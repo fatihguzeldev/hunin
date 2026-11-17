@@ -17,7 +17,18 @@ pub enum CaptureMetric {
     CaptureElapsed,
 }
 
+/// Equality of the input identities declared by the caller across all repetitions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeclaredInputs {
+    Match,
+    Differ,
+    Unknown,
+}
+
+const INPUT_IDENTITY: &str = "declared workload inputs";
+
 pub struct RunComparison {
+    pub inputs: DeclaredInputs,
     pub revision: u64,
     pub baseline: Series,
     pub changed: Series,
@@ -82,6 +93,23 @@ pub fn compare_runs(
         ));
     }
     let mut summary = compare(&baseline, &changed).map_err(|err| Error::Invalid(err.0))?;
+    let trials = baseline.trials.iter().chain(&changed.trials);
+    let first = baseline.trials[0].conditions.get(INPUT_IDENTITY);
+    let inputs = if trials
+        .clone()
+        .any(|t| !t.conditions.contains_key(INPUT_IDENTITY))
+    {
+        qualifications.insert("no workload input identity was declared for at least one run");
+        DeclaredInputs::Unknown
+    } else if trials
+        .clone()
+        .all(|t| t.conditions.get(INPUT_IDENTITY) == first)
+    {
+        DeclaredInputs::Match
+    } else {
+        qualifications.insert("declared workload inputs differ between runs");
+        DeclaredInputs::Differ
+    };
     if !qualifications.is_empty() && summary.status == ComparisonStatus::Compatible {
         summary.status = ComparisonStatus::Conditional;
     }
@@ -89,6 +117,7 @@ pub fn compare_runs(
         .conditions
         .extend(qualifications.into_iter().map(String::from));
     Ok(RunComparison {
+        inputs,
         revision,
         baseline,
         changed,
@@ -174,19 +203,19 @@ fn recorded_trial(
         });
     }
     let run_conditions = project.run_conditions(run)?;
-    let input_declared = [&run_conditions, &launch.arguments["conditions"]]
-        .iter()
-        .any(|conditions| {
-            ["input", "inputs", "input_sha256"].iter().any(|key| {
-                conditions.get(*key).is_some_and(|input| match input {
-                    Value::Null => false,
-                    Value::String(s) => !s.trim().is_empty(),
-                    _ => true,
-                })
-            })
-        });
-    if !input_declared {
-        qualifications.insert("no workload input identity was declared");
+    let mut inputs = BTreeMap::new();
+    for (origin, values) in [
+        ("run", &run_conditions),
+        ("capture", &launch.arguments["conditions"]),
+    ] {
+        for key in ["input", "inputs", "input_sha256"] {
+            if let Some(value) = values.get(key)
+                && !value.is_null()
+                && !value.as_str().is_some_and(|s| s.trim().is_empty())
+            {
+                inputs.insert((origin, key), value);
+            }
+        }
     }
     let hashes = &code.metadata["preparation_artifacts"]["sha256"];
     if !hashes.as_object().is_some_and(|object| !object.is_empty()) {
@@ -206,7 +235,7 @@ fn recorded_trial(
         qualifications.insert("a comparable host boot identity was not recorded");
     }
     let host = serde_json::json!([platform, instance["boot_identity"], instance["namespace"]]);
-    let conditions = BTreeMap::from([
+    let mut conditions = BTreeMap::from([
         ("host boot and namespace".into(), fingerprint(&host)),
         ("run conditions".into(), fingerprint(&run_conditions)),
         (
@@ -216,6 +245,14 @@ fn recorded_trial(
         ("preparation artifacts".into(), fingerprint(hashes)),
         ("collector interpretation".into(), code.interpretation),
     ]);
+    if !inputs.is_empty() {
+        // Tuples preserve origin, field name and JSON type in the identity.
+        let entries: Vec<_> = inputs.into_iter().collect();
+        conditions.insert(
+            INPUT_IDENTITY.into(),
+            fingerprint(&serde_json::to_value(entries)?),
+        );
+    }
     let trial = Trial {
         run: run.id.clone(),
         value: value as f64,

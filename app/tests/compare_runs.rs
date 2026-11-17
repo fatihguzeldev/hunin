@@ -1,4 +1,4 @@
-use hunin_app::{CaptureMetric, compare_runs};
+use hunin_app::{CaptureMetric, DeclaredInputs, compare_runs};
 use hunin_core::{
     compare::{CheckOutcome, ComparisonStatus},
     control::{Action, Controller, RequestId},
@@ -83,6 +83,7 @@ fn shared_process_measurements_and_undeclared_inputs_stay_conditional_after_reop
             )
         })
         .collect::<Vec<_>>();
+    let other = run(&project, &inv, "other", json!({"input":"different"}));
     drop(project);
     let project = Project::open(dir.path(), "p").unwrap();
     let compare = |runs: &[Reference], metric| {
@@ -90,6 +91,20 @@ fn shared_process_measurements_and_undeclared_inputs_stay_conditional_after_reop
             .unwrap()
             .summary
     };
+    let inputs = |a: &[Reference], b: &[Reference]| {
+        compare_runs(&project, a, b, CaptureMetric::CaptureElapsed)
+            .unwrap()
+            .inputs
+    };
+    assert_eq!(
+        inputs(&captures[..2], &captures[2..]),
+        DeclaredInputs::Match
+    );
+    assert_eq!(inputs(&captures[..2], &[other]), DeclaredInputs::Differ);
+    assert_eq!(
+        inputs(&captures[..2], &undeclared[2..]),
+        DeclaredInputs::Unknown
+    );
     let cpu = compare(&captures, CaptureMetric::ProcessCpu);
     assert_eq!(cpu.status, ComparisonStatus::Conditional);
     assert!(
