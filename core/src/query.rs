@@ -20,6 +20,7 @@ use crate::{
 
 mod annotations;
 mod catalog;
+mod checks;
 pub use annotations::*;
 pub use catalog::*;
 

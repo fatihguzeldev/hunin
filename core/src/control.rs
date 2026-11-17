@@ -116,6 +116,24 @@ impl Controller {
         })
     }
 
+    /// Select the launch that supplied a run's measurements. A run with multiple
+    /// launches has no single population or measurement interval.
+    pub fn launch_for_run(&self, run: &Reference) -> Result<RequestOutcome> {
+        self.project.check_reference(run)?;
+        self.project.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT caller,id FROM control_requests WHERE run_id=?1 AND action='launch' LIMIT 2",
+            )?;
+            let mut rows = statement.query([&run.id])?;
+            let row = rows.next()?.ok_or_else(|| Error::NotFound(format!("launch for run {}", run.id)))?;
+            let key = RequestId { project: run.project.clone(), caller: row.get(0)?, id: row.get(1)? };
+            if rows.next()?.is_some() {
+                return Err(Error::Conflict(format!("multiple launches in run {}", run.id)));
+            }
+            load(connection, &key)?.ok_or_else(|| Error::NotFound("launch request".into()))
+        })
+    }
+
     // This compare-and-set must commit before issuing the external effect, even on a retry.
     pub fn dispatch(&self, key: &RequestId) -> Result<RequestOutcome> {
         self.check(key)?;

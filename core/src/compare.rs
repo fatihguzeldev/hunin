@@ -11,7 +11,8 @@ pub struct MeasurementMeaning {
     pub aggregation: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CheckOutcome {
     Passed,
     Failed,
