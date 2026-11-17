@@ -57,7 +57,7 @@ def export(profiler):
             "vm_version": list(sys.pypy_version_info) if hasattr(sys, "pypy_version_info") else list(sys.version_info),
             "pid": os.getpid(), "functions": functions,
             "callee_resolution_counts": resolution_counts,
-            "thread_coverage": "bootstrap thread only", "timer": "cProfile default timer",
+            "thread_coverage": "unknown", "timer": "cProfile default timer",
             "units": {"total_seconds": "profiler elapsed seconds", "self_seconds": "profiler elapsed seconds"}}
 
 

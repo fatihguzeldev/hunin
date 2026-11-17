@@ -88,6 +88,38 @@ fn python_keeps_call_edges_and_recursion_separate_from_elapsed_cost() {
 }
 
 #[test]
+fn negative_python_times_preserve_the_counts_and_the_other_elapsed_components() {
+    let input = json!({"runtime":"pypy","version":"3.12.15","functions":[
+        {"id":0,"name":"wait","calls":2,"recursive_calls":0,"total_seconds":0.1,
+         "self_seconds":-0.01,"callees":[{"callee":0,"calls":1,"recursive_calls":0,
+                                         "total_seconds":-0.03,"self_seconds":0.01}]}
+    ]});
+    let extracted =
+        python::extract(&serde_json::to_vec(&input).unwrap(), "p", Limits::default()).unwrap();
+    assert!(!extracted.capture_complete);
+    let function = &extracted
+        .records
+        .iter()
+        .find(|r| r.id == "function:0")
+        .unwrap()
+        .payload;
+    assert_eq!(function["calls"], 2);
+    assert_eq!(function["total_seconds"], 0.1);
+    assert_eq!(function["self_seconds"], json!(null));
+    assert_eq!(function["reported_self_seconds"], -0.01);
+    let edge = &extracted
+        .records
+        .iter()
+        .find(|r| r.id == "edge:0:0")
+        .unwrap()
+        .payload;
+    assert_eq!(edge["total_seconds"], json!(null));
+    assert_eq!(edge["reported_total_seconds"], -0.03);
+    assert_eq!(edge["self_seconds"], 0.01);
+    assert_eq!(edge["calls"], 1);
+}
+
+#[test]
 fn extractor_enforces_input_and_record_budgets() {
     let limits = Limits {
         max_input_bytes: 2,

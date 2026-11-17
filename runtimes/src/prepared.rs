@@ -421,6 +421,10 @@ impl PreparedRuntime {
     }
 
     pub fn definition(&self, id: &str, target: &TargetRef) -> SourceDefinition {
+        let scope = match self.kind {
+            RuntimeKind::CPython | RuntimeKind::PyPy => python::THREAD_SCOPE,
+            _ => "prepared process bootstrap; additional threads/isolates require explicit coverage",
+        };
         SourceDefinition {
             id: id.into(),
             target: Some(target.clone()),
@@ -428,7 +432,7 @@ impl PreparedRuntime {
             clocks: self.clocks(),
             interpretation: "runtime-extractor-v1".into(),
             metadata: json!({"runtime_kind":format!("{:?}", self.kind),
-                "selected_executable": self.launch.program, "scope":"prepared process bootstrap; additional threads/isolates require explicit coverage"}),
+                "selected_executable": self.launch.program, "scope":scope}),
         }
     }
 

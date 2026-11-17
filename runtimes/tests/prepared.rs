@@ -221,6 +221,47 @@ fn real_python_profile_keeps_the_complete_caller_graph() {
 }
 
 #[test]
+#[ignore = "requires selected HUNIN_PYTHON and HUNIN_PYPY"]
+fn python_thread_coverage_preserves_only_the_calls_observed_by_each_profiler() {
+    let fixture = "threaded-preview.py";
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture);
+    for runtime in ["HUNIN_PYTHON", "HUNIN_PYPY"] {
+        let control = std::process::Command::new(std::env::var_os(runtime).unwrap())
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(control.status.success());
+        let expected: u64 = serde_json::from_slice(&control.stdout).unwrap();
+
+        let (bytes, report) = run(runtime, fixture);
+        let output = &report["output"];
+        assert_ne!(
+            output["caller"].as_u64().unwrap(),
+            output["worker"].as_u64().unwrap()
+        );
+        let raw: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(raw["thread_coverage"], "unknown");
+        let extracted = python::extract(&bytes, "process", Limits::default()).unwrap();
+        let observed: u64 = extracted
+            .records
+            .iter()
+            .filter(|r| r.function.as_deref() == Some("worker_pixels"))
+            .map(|r| r.payload["calls"].as_u64().unwrap())
+            .sum();
+        assert_eq!(observed, expected);
+        let header = extracted
+            .records
+            .iter()
+            .find(|r| r.id == "profile")
+            .unwrap();
+        assert_eq!(header.payload["thread_coverage"], "unknown");
+        assert_eq!(header.schema_version, 2);
+    }
+}
+
+#[test]
 #[ignore = "requires HUNIN_PYPY absolute selected runtime"]
 fn real_pypy_profile_retains_jit_runtime_identity_and_call_edges() {
     let (bytes, _) = run("HUNIN_PYPY", "preview.py");

@@ -1,9 +1,13 @@
 use crate::{
     Error, Extraction, Limits, Result, array, input, object, record, schema, text, unsigned,
 };
-use hunin_core::records::FieldType;
+use hunin_core::records::{FieldType, Record};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+
+const SCHEMA_VERSION: u32 = 2;
+pub(crate) const THREAD_SCOPE: &str =
+    "cProfile function and caller/callee aggregates do not identify their contributing threads";
 
 pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
     let mut root = input(bytes, limits)?;
@@ -27,15 +31,16 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     extracted.schemas = schemas();
     let mut unresolved_edges = 0u64;
     let mut unresolved_calls = 0u64;
+    let mut invalid_times = 0usize;
     for function in functions {
         let mut payload = object(function)?.clone();
         let id = unsigned(&payload, "id")?;
         let name = text(&payload, "name", limits)?.to_string();
-        costs(&payload)?;
+        invalid_times += normalize_costs(&mut payload)?;
         let callees = payload
             .remove("callees")
             .ok_or_else(|| Error("missing caller/callee coverage".into()))?;
-        let mut function = record(
+        let mut function = profile_record(
             format!("function:{id}"),
             "python.cprofile-function",
             subject,
@@ -59,7 +64,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             .enumerate()
         {
             let mut callee = object(callee)?.clone();
-            costs(&callee)?;
+            invalid_times += normalize_costs(&mut callee)?;
             if let Some(target) = callee.get("callee").and_then(Value::as_u64) {
                 if !identities.contains(&target) {
                     return Err(Error("unresolved python callee identity".into()));
@@ -71,7 +76,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                     .ok_or_else(|| crate::Error("unresolved callee call count overflow".into()))?;
             }
             callee.insert("caller".into(), json!(id));
-            extracted.push(record(
+            extracted.push(profile_record(
                 format!("edge:{id}:{ordinal}"),
                 "python.cprofile-edge",
                 subject,
@@ -83,8 +88,17 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     if unresolved_edges > 0 {
         extracted.warnings.push(format!("{unresolved_edges} callee aggregate identities unavailable ({unresolved_calls} reported calls); code and edge statistics retained"));
     }
+    if invalid_times > 0 {
+        extracted.capture_complete = false;
+        extracted.warnings.push(format!(
+            "{invalid_times} negative cProfile elapsed values retained as reported values; those timing components are unavailable"
+        ));
+    }
     root.remove("functions");
-    extracted.push(record(
+    // getstats() has no thread identities. Older helpers inferred the population
+    // from the thread which enabled the profiler.
+    root.insert("thread_coverage".into(), json!("unknown"));
+    extracted.push(profile_record(
         "profile".into(),
         "python.cprofile",
         subject,
@@ -93,7 +107,14 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     Ok(extracted)
 }
 
-fn costs(value: &serde_json::Map<String, Value>) -> Result<()> {
+fn profile_record(id: String, name: &str, subject: &str, payload: Value) -> Record {
+    let mut result = record(id, name, subject, payload);
+    result.schema_version = SCHEMA_VERSION;
+    result
+}
+
+fn normalize_costs(value: &mut serde_json::Map<String, Value>) -> Result<usize> {
+    let mut invalid = 0;
     unsigned(value, "calls")?;
     unsigned(value, "recursive_calls")?;
     for name in ["total_seconds", "self_seconds"] {
@@ -101,15 +122,22 @@ fn costs(value: &serde_json::Map<String, Value>) -> Result<()> {
             .get(name)
             .and_then(Value::as_f64)
             .ok_or_else(|| Error(format!("invalid {name}")))?;
-        if !number.is_finite() || number < 0.0 {
+        if !number.is_finite() {
             return Err(Error(format!("invalid {name}")));
         }
+        if number < 0.0 {
+            let raw = value
+                .insert(name.into(), Value::Null)
+                .expect("validated field");
+            value.insert(format!("reported_{name}"), raw);
+            invalid += 1;
+        }
     }
-    Ok(())
+    Ok(invalid)
 }
 
 pub fn schemas() -> Vec<hunin_core::records::RecordSchema> {
-    vec![
+    let mut schemas = vec![
         schema(
             "python.cprofile",
             "profiler runtime and coverage metadata",
@@ -121,6 +149,7 @@ pub fn schemas() -> Vec<hunin_core::records::RecordSchema> {
                     None,
                     "actual interpreter version",
                 ),
+                ("thread_coverage", FieldType::String, None, THREAD_SCOPE),
             ],
         ),
         schema(
@@ -165,15 +194,15 @@ pub fn schemas() -> Vec<hunin_core::records::RecordSchema> {
                 ),
                 (
                     "total_seconds",
-                    FieldType::Float,
+                    FieldType::Nullable(Box::new(FieldType::Float)),
                     Some("seconds"),
-                    "inclusive profiler elapsed time",
+                    "inclusive profiler elapsed time; null when the producer value is negative",
                 ),
                 (
                     "self_seconds",
-                    FieldType::Float,
+                    FieldType::Nullable(Box::new(FieldType::Float)),
                     Some("seconds"),
-                    "exclusive profiler elapsed time",
+                    "exclusive profiler elapsed time; null when the producer value is negative",
                 ),
             ],
         ),
@@ -202,17 +231,21 @@ pub fn schemas() -> Vec<hunin_core::records::RecordSchema> {
                 ),
                 (
                     "total_seconds",
-                    FieldType::Float,
+                    FieldType::Nullable(Box::new(FieldType::Float)),
                     Some("seconds"),
-                    "inclusive elapsed on this edge",
+                    "inclusive elapsed on this edge; null when the producer value is negative",
                 ),
                 (
                     "self_seconds",
-                    FieldType::Float,
+                    FieldType::Nullable(Box::new(FieldType::Float)),
                     Some("seconds"),
-                    "exclusive elapsed on this edge",
+                    "exclusive elapsed on this edge; null when the producer value is negative",
                 ),
             ],
         ),
-    ]
+    ];
+    for schema in &mut schemas {
+        schema.version = SCHEMA_VERSION;
+    }
+    schemas
 }
