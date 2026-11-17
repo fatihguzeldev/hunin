@@ -421,16 +421,21 @@ impl PreparedRuntime {
     }
 
     pub fn definition(&self, id: &str, target: &TargetRef) -> SourceDefinition {
-        let scope = match self.kind {
-            RuntimeKind::CPython | RuntimeKind::PyPy => python::THREAD_SCOPE,
-            _ => "prepared process bootstrap; additional threads/isolates require explicit coverage",
+        let (scope, interpretation) = match self.kind {
+            RuntimeKind::CPython | RuntimeKind::PyPy => {
+                (python::THREAD_SCOPE, "python-cprofile-v2")
+            }
+            _ => (
+                "prepared process bootstrap; additional threads/isolates require explicit coverage",
+                "runtime-extractor-v1",
+            ),
         };
         SourceDefinition {
             id: id.into(),
             target: Some(target.clone()),
             schemas: self.schemas(),
             clocks: self.clocks(),
-            interpretation: "runtime-extractor-v1".into(),
+            interpretation: interpretation.into(),
             metadata: json!({"runtime_kind":format!("{:?}", self.kind),
                 "selected_executable": self.launch.program, "scope":scope}),
         }
@@ -476,7 +481,7 @@ impl PreparedRuntime {
                 } else {
                     "pypy"
                 };
-                if profile.payload["runtime"] != expected {
+                if python::profile_metadata(profile)?["runtime"] != expected {
                     return Err(Error(
                         "actual python implementation differs from request".into(),
                     ));

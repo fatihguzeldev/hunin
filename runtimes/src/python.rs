@@ -3,11 +3,32 @@ use crate::{
 };
 use hunin_core::records::{FieldType, Record};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 const SCHEMA_VERSION: u32 = 2;
 pub(crate) const THREAD_SCOPE: &str =
     "cProfile function and caller/callee aggregates do not identify their contributing threads";
+
+/// Interprets a retained cProfile header, including profiles from the v1
+/// recorder which labeled all entries as bootstrap-thread observations.
+/// The original producer metadata remains available in `header.payload`.
+pub fn profile_metadata(header: &Record) -> Result<Cow<'_, Value>> {
+    if header.schema != "python.cprofile" || !header.payload.is_object() {
+        return Err(Error("expected a python.cprofile header".into()));
+    }
+    match header.schema_version {
+        1 => {
+            let mut metadata = header.payload.clone();
+            metadata["thread_coverage"] = json!("unknown");
+            Ok(Cow::Owned(metadata))
+        }
+        SCHEMA_VERSION if header.payload["thread_coverage"] == "unknown" => {
+            Ok(Cow::Borrowed(&header.payload))
+        }
+        _ => Err(Error("unsupported cProfile header interpretation".into())),
+    }
+}
 
 pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
     let mut root = input(bytes, limits)?;
