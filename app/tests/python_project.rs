@@ -7,7 +7,17 @@ use std::{fs, path::PathBuf, process::Command, time::Duration};
 #[test]
 #[ignore = "requires selected HUNIN_PYTHON with venv"]
 fn python_project_preserves_imports_interpreter_arguments_and_working_directory() {
-    let python = std::env::var_os("HUNIN_PYTHON").unwrap();
+    project_entries(RuntimeKind::CPython, "HUNIN_PYTHON");
+}
+
+#[test]
+#[ignore = "requires selected HUNIN_PYPY with venv"]
+fn pypy_project_preserves_imports_interpreter_arguments_and_working_directory() {
+    project_entries(RuntimeKind::PyPy, "HUNIN_PYPY");
+}
+
+fn project_entries(runtime: RuntimeKind, variable: &str) {
+    let python = std::env::var_os(variable).unwrap();
     let area = tempfile::tempdir().unwrap();
     let root = area.path().canonicalize().unwrap();
     let venv = root.join("venv");
@@ -63,7 +73,7 @@ if __name__ == "__main__":
             id: id.into(),
         },
         run: project.create_run(&i, id, json!({})).unwrap(),
-        runtime: RuntimeKind::CPython,
+        runtime,
         executable: interpreter.clone(),
         workload,
         conditions: json!({}),
