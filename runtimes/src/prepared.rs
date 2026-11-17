@@ -59,7 +59,12 @@ pub fn prepare(
         ));
     }
     let area = fs::canonicalize(area).map_err(|e| Error(e.to_string()))?;
-    let executable = fs::canonicalize(executable).map_err(|e| Error(e.to_string()))?;
+    // Python locates pyvenv.cfg relative to the invoked executable, including a venv symlink.
+    let executable = if matches!(kind, RuntimeKind::CPython | RuntimeKind::PyPy) {
+        executable.to_path_buf()
+    } else {
+        fs::canonicalize(executable).map_err(|e| Error(e.to_string()))?
+    };
     let workload = fs::canonicalize(workload).map_err(|e| Error(e.to_string()))?;
     if [area.as_path(), workload.as_path()]
         .iter()

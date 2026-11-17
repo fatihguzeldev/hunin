@@ -44,7 +44,11 @@ pub(crate) struct Extracted {
 }
 
 impl Backend {
-    pub fn runtime(plan: &CapturePlan, area: &Path) -> Result<Self, Error> {
+    pub fn runtime(
+        plan: &CapturePlan,
+        area: &Path,
+        python_script: Option<(&Path, &[String])>,
+    ) -> Result<Self, Error> {
         let mut runtime = if plan.runtime == RuntimeKind::PHP {
             hunin_runtimes::php::prepare(
                 &plan.executable,
@@ -61,6 +65,11 @@ impl Backend {
             hunin_runtimes::prepare(plan.runtime, &plan.executable, &plan.workload, area)?
         };
         runtime.configure(&plan.environment, &plan.read_paths, &plan.write_paths)?;
+        if let Some((directory, arguments)) = python_script {
+            runtime.launch.directory = directory.to_owned();
+            runtime.launch.args.push("--script".into());
+            runtime.launch.args.extend_from_slice(arguments);
+        }
         runtime
             .launch
             .environment

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import runpy
 import sys
 import time
 import traceback
@@ -87,10 +88,20 @@ def main():
     try:
         if command == "HUNIN_GO":
             work_start_ns = time.monotonic_ns()
-            spec = importlib.util.spec_from_file_location("hunin_prepared_workload", workload)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            output = module.run()
+            sys.path.insert(0, str(workload.parent))
+            if sys.argv[4:5] == ["--script"]:
+                sys.argv = [str(workload), *sys.argv[5:]]
+                try:
+                    runpy.run_path(str(workload), run_name="__main__")
+                except SystemExit as exit_result:
+                    if exit_result.code not in (None, 0):
+                        raise
+            else:
+                spec = importlib.util.spec_from_file_location("hunin_prepared_workload", workload)
+                module = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = module
+                spec.loader.exec_module(module)
+                output = module.run()
             outcome = "completed"
         elif command not in ["HUNIN_STOP", ""]:
             raise ValueError("invalid prepared-work gate command")

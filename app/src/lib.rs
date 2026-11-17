@@ -107,12 +107,40 @@ fn file_digest(path: &Path) -> Result<String, Error> {
 }
 
 pub fn begin(project: Project, plan: CapturePlan) -> Result<BeginCapture, Error> {
+    begin_runtime(project, plan, None)
+}
+
+/// Run an existing Python file as `__main__` with its normal arguments and project directory.
+pub fn begin_python_script(
+    project: Project,
+    plan: CapturePlan,
+    working_directory: &Path,
+    arguments: &[String],
+) -> Result<BeginCapture, Error> {
+    if !matches!(plan.runtime, RuntimeKind::CPython | RuntimeKind::PyPy)
+        || !working_directory.is_absolute()
+    {
+        return Err(Error::Invalid(
+            "Python script capture needs a Python runtime and an absolute working directory",
+        ));
+    }
+    begin_runtime(project, plan, Some((working_directory, arguments)))
+}
+
+fn begin_runtime(
+    project: Project,
+    plan: CapturePlan,
+    python_script: Option<(&Path, &[String])>,
+) -> Result<BeginCapture, Error> {
     if !plan.executable.is_absolute() || !plan.workload.is_absolute() {
         return Err(Error::Invalid(
             "capture requires absolute executable and workload paths",
         ));
     }
-    let intent = json!({"runtime":format!("{:?}",plan.runtime),"executable":plan.executable,"workload":plan.workload,"conditions":plan.conditions,"environment":plan.environment,"read_paths":plan.read_paths,"write_paths":plan.write_paths,"xdebug_extension":plan.xdebug_extension,"ownership":"new process group or job and its launched descendants"});
+    let mut intent = json!({"runtime":format!("{:?}",plan.runtime),"executable":plan.executable,"workload":plan.workload,"conditions":plan.conditions,"environment":plan.environment,"read_paths":plan.read_paths,"write_paths":plan.write_paths,"xdebug_extension":plan.xdebug_extension,"ownership":"new process group or job and its launched descendants"});
+    if let Some((directory, arguments)) = python_script {
+        intent["python_script"] = json!({"working_directory":directory,"arguments":arguments});
+    }
     let mut artifacts = vec![
         ("executable", plan.executable.clone()),
         ("workload", plan.workload.clone()),
@@ -126,7 +154,7 @@ pub fn begin(project: Project, plan: CapturePlan) -> Result<BeginCapture, Error>
         &plan.run,
         intent,
         artifacts,
-        |area| Backend::runtime(&plan, area),
+        |area| Backend::runtime(&plan, area, python_script),
     )
 }
 
