@@ -11,6 +11,8 @@ use hunin_platforms::read_resources;
 use hunin_runtimes::RuntimeKind;
 
 mod backend;
+mod comparison;
+pub use comparison::{CaptureMetric, RunComparison, compare_runs};
 mod resources;
 use backend::Backend;
 pub use backend::BrowserCapturePlan;

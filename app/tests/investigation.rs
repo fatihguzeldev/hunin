@@ -3,9 +3,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use hunin_app::{BeginCapture, CapturePlan};
-use hunin_core::compare::{
-    CheckOutcome, ComparisonStatus, MeasurementMeaning, Series, Trial, compare,
-};
+use hunin_app::{CaptureMetric, compare_runs};
+use hunin_core::compare::ComparisonStatus;
 use hunin_core::control::RequestId;
 use hunin_core::project::Project;
 use hunin_core::query::{Context, Origin, Query, QueryLimits};
@@ -106,37 +105,8 @@ fn run_investigation(kind: RuntimeKind, variable: &str, fixture: &str) {
             ),
             "lost response retry cannot launch again"
         );
-        observed.push(Trial {
-            run: run.id,
-            value: report.cpu_ns.parse().unwrap(),
-            conditions: BTreeMap::from([("input".into(), "fixed pixel vector".into())]),
-            complete_coverage: true,
-            required_output_checks: BTreeMap::from([(
-                "every output pixel".into(),
-                CheckOutcome::Passed,
-            )]),
-        });
+        observed.push(run);
     }
-    let meaning = MeasurementMeaning {
-        quantity: "cpu time".into(),
-        unit: "ns".into(),
-        method: "process counter delta from readiness to held completion".into(),
-        population: "one prepared process".into(),
-        denominator: "one fixed preview batch".into(),
-        aggregation: "user plus system".into(),
-    };
-    let a = Series {
-        meaning: meaning.clone(),
-        trials: observed[..2].to_vec(),
-    };
-    let b = Series {
-        meaning,
-        trials: observed[2..].to_vec(),
-    };
-    assert_eq!(
-        compare(&a, &b).unwrap().status,
-        ComparisonStatus::Compatible
-    );
     assert_eq!(
         std::fs::read_dir(project.directory().join("tmp"))
             .unwrap()
@@ -146,6 +116,24 @@ fn run_investigation(kind: RuntimeKind, variable: &str, fixture: &str) {
     );
     drop(project);
     let reopened = Project::open(area.path(), "preview-project").unwrap();
+    let result = compare_runs(
+        &reopened,
+        &observed[..2],
+        &observed[2..],
+        CaptureMetric::ProcessCpu,
+    )
+    .unwrap();
+    assert_eq!(result.summary.status, ComparisonStatus::Compatible);
+    assert!(result.summary.declared_output_checks_preserved);
+    assert!(
+        compare_runs(
+            &reopened,
+            &observed[..2],
+            &observed[1..],
+            CaptureMetric::ProcessCpu
+        )
+        .is_err()
+    );
     for (reference, expected) in retained {
         assert_eq!(reopened.record(&reference, None).unwrap(), expected);
     }

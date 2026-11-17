@@ -1,0 +1,218 @@
+//! Compare measurements from finalized captures in a retained project.
+use crate::Error;
+use hunin_core::{
+    compare::{Comparison, ComparisonStatus, MeasurementMeaning, Series, Trial, compare},
+    control::Controller,
+    project::{Project, Reference},
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Clone, Copy, Debug)]
+pub enum CaptureMetric {
+    /// Delta of user and system counters across the observed process population.
+    ProcessCpu,
+    /// Controller release through the helper's completion acknowledgment, including exporter work.
+    CaptureElapsed,
+}
+
+pub struct RunComparison {
+    pub revision: u64,
+    pub baseline: Series,
+    pub changed: Series,
+    /// Descriptive differences; conditions qualify comparability and output checks.
+    pub summary: Comparison,
+}
+
+/// Select distinct runs, each containing a single launch with recorded measurements.
+/// All output checks must be reported by the caller that knows the expected output.
+/// Sources, runs and checks may be read after the original programs and recordings are gone.
+pub fn compare_runs(
+    project: &Project,
+    baseline: &[Reference],
+    changed: &[Reference],
+    metric: CaptureMetric,
+) -> Result<RunComparison, Error> {
+    if baseline.is_empty() || changed.is_empty() || baseline.len() + changed.len() > 256 {
+        return Err(Error::Invalid(
+            "select two nonempty groups totaling at most 256 runs",
+        ));
+    }
+    let mut selected = HashSet::new();
+    for run in baseline.iter().chain(changed) {
+        if !selected.insert(run) {
+            return Err(Error::Invalid(
+                "each repetition must select a different run",
+            ));
+        }
+    }
+    let revision = project.revision()?;
+    let mut qualifications = std::collections::BTreeSet::new();
+    let mut read_group = |runs: &[Reference]| -> Result<Series, Error> {
+        let mut trials = Vec::with_capacity(runs.len());
+        let mut group_meaning = None;
+        for run in runs {
+            let (trial, meaning) =
+                recorded_trial(project, run, revision, metric, &mut qualifications)?;
+            if group_meaning
+                .as_ref()
+                .is_some_and(|first| first != &meaning)
+            {
+                return Err(Error::Invalid(
+                    "a comparison group mixes measurement methods or populations",
+                ));
+            }
+            group_meaning = Some(meaning);
+            trials.push(trial);
+        }
+        Ok(Series {
+            meaning: group_meaning.expect("nonempty group"),
+            trials,
+        })
+    };
+    let baseline = read_group(baseline)?;
+    let changed = read_group(changed)?;
+    if project.revision()? != revision {
+        return Err(Error::Invalid(
+            "project changed while reading compared runs; retry comparison",
+        ));
+    }
+    let mut summary = compare(&baseline, &changed).map_err(|err| Error::Invalid(err.0))?;
+    if !qualifications.is_empty() && summary.status == ComparisonStatus::Compatible {
+        summary.status = ComparisonStatus::Conditional;
+    }
+    summary
+        .conditions
+        .extend(qualifications.into_iter().map(String::from));
+    Ok(RunComparison {
+        revision,
+        baseline,
+        changed,
+        summary,
+    })
+}
+
+fn recorded_trial(
+    project: &Project,
+    run: &Reference,
+    revision: u64,
+    metric: CaptureMetric,
+    qualifications: &mut std::collections::BTreeSet<&'static str>,
+) -> Result<(Trial, MeasurementMeaning), Error> {
+    let launch = Controller::new(project.clone()).launch_for_run(run)?;
+    if !matches!(launch.state.as_str(), "succeeded" | "failed") {
+        return Err(Error::Invalid(
+            "selected launch has no finalized measurements",
+        ));
+    }
+    let result = launch
+        .result
+        .ok_or(Error::Invalid("missing capture result"))?;
+    let string = |key: &str| {
+        result[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(Error::Invalid(
+                "capture measurement or scope is unavailable",
+            ))
+    };
+    let (name, key, scope, aggregation) = match metric {
+        CaptureMetric::ProcessCpu => (
+            "process CPU time",
+            "cpu_ns",
+            "cpu_scope",
+            "sum of process counter deltas",
+        ),
+        CaptureMetric::CaptureElapsed => (
+            "capture elapsed time",
+            "elapsed_ns",
+            "elapsed_scope",
+            "one controller interval",
+        ),
+    };
+    let value: u64 = string(key)?
+        .parse()
+        .map_err(|_| Error::Invalid("invalid recorded nanoseconds"))?;
+    let family = ["runtime", "browser_kind", "native"]
+        .into_iter()
+        .find_map(|key| launch.arguments[key].as_str())
+        .ok_or(Error::Invalid("capture execution family is unavailable"))?;
+    let resources = result["resource_sources"]
+        .as_array()
+        .filter(|ids| !ids.is_empty())
+        .ok_or(Error::Invalid("capture resource population is unavailable"))?;
+    let primary = resources[0]
+        .as_str()
+        .ok_or(Error::Invalid("missing primary resource source"))?;
+    let resource = project.source(run, primary)?.definition()?;
+    let platform = resource.metadata["platform"]
+        .as_str()
+        .ok_or(Error::Invalid("resource platform is unavailable"))?;
+    let code = project
+        .source(run, string("collection_source")?)?
+        .definition()?;
+    let policy = &code.metadata["resource_population"];
+    let population = policy["scope"]
+        .as_str()
+        .or_else(|| policy["resource_scope"].as_str())
+        .ok_or(Error::Invalid("resource collection scope is unavailable"))?;
+    if launch.arguments.get("browser_kind").is_some() && family != "Safari" {
+        qualifications
+            .insert("browser process membership is selected independently for each capture");
+    }
+    let run_conditions = project.run_conditions(run)?;
+    let capture_conditions = &launch.arguments["conditions"];
+    let declared = |v: &Value| match v {
+        Value::Null => false,
+        Value::Object(o) => !o.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    };
+    if !declared(&run_conditions) && !declared(capture_conditions) {
+        qualifications.insert("workload conditions were not declared");
+    }
+    let hashes = &code.metadata["preparation_artifacts"]["sha256"];
+    if !hashes.as_object().is_some_and(|object| !object.is_empty()) {
+        qualifications.insert("capture preparation build identities are unavailable");
+    }
+    if result["application_success"] != true {
+        qualifications.insert("an application did not report a successful outcome");
+    }
+    // Keep comparison inputs bounded and avoid returning target environment values.
+    // The original values are retained on the run, launch and collection source.
+    let fingerprint = |v: &Value| format!("{:x}", Sha256::digest(v.to_string().as_bytes()));
+    let conditions = BTreeMap::from([
+        ("run conditions".into(), fingerprint(&run_conditions)),
+        (
+            "launch configuration".into(),
+            fingerprint(&launch.arguments),
+        ),
+        ("preparation artifacts".into(), fingerprint(hashes)),
+        ("collector interpretation".into(), code.interpretation),
+    ]);
+    let trial = Trial {
+        run: run.id.clone(),
+        value: value as f64,
+        conditions,
+        complete_coverage: result["collection_complete"] == true,
+        required_output_checks: project.output_checks(run, revision)?,
+    };
+    let population = match metric {
+        CaptureMetric::ProcessCpu => format!(
+            "{family} on {platform}; {population}; {} selected process(es)",
+            resources.len()
+        ),
+        CaptureMetric::CaptureElapsed => format!("one {family} controller interval on {platform}"),
+    };
+    let meaning = MeasurementMeaning {
+        quantity: name.into(),
+        unit: "ns".into(),
+        method: string(scope)?.into(),
+        population,
+        denominator: "one declared workload execution".into(),
+        aggregation: aggregation.into(),
+    };
+    Ok((trial, meaning))
+}

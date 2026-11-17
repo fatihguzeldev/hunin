@@ -1,6 +1,6 @@
-use hunin_app::{BeginCapture, BrowserCapturePlan};
+use hunin_app::{BeginCapture, BrowserCapturePlan, CaptureMetric, compare_runs};
 use hunin_core::{
-    compare::{CheckOutcome, ComparisonStatus, MeasurementMeaning, Series, Trial, compare},
+    compare::{CheckOutcome, ComparisonStatus},
     control::RequestId,
     project::Project,
     query::{Context, Origin, Query, QueryLimits},
@@ -197,19 +197,15 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
                 hunin_app::begin_browser(project.clone(), plan()).unwrap(),
                 BeginCapture::Existing(_)
             ));
-            trials.push(Trial {
-                run: run.id,
-                value: report.cpu_ns.parse().unwrap(),
-                conditions: BTreeMap::from([
-                    ("input".into(), "known-64x64-rgb8".into()),
-                    ("passes".into(), passes.to_string()),
-                ]),
-                complete_coverage: report.collection_complete,
-                required_output_checks: BTreeMap::from([(
-                    "all preview bytes and manifest".into(),
+            project
+                .record_output_check(
+                    &run,
+                    "output-check",
+                    "all preview bytes and manifest",
                     CheckOutcome::Passed,
-                )]),
-            });
+                )
+                .unwrap();
+            trials.push(run);
             eprintln!(
                 "browser-acceptance {kind:?} variant={variant} repetition={repetition} targets={} code_sources={} collection_complete={} warnings={}",
                 report.targets.len(),
@@ -219,30 +215,16 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
             );
         }
     }
-    let meaning = MeasurementMeaning {
-        quantity: "cpu time".into(),
-        unit: "ns".into(),
-        method: "sum of explicit pre-work process counter differences".into(),
-        population: if kind == BrowserKind::Safari {
-            "borrowed shared Safari process set; no page ownership"
-        } else {
-            "fresh browser's explicit process set; no page ownership"
-        }
-        .into(),
-        denominator: "two caller-selected previews".into(),
-        aggregation: "all registered process instances, user+system, children counted separately"
-            .into(),
-    };
-    let baseline = Series {
-        meaning: meaning.clone(),
-        trials: trials[..2].to_vec(),
-    };
-    let changed = Series {
-        meaning,
-        trials: trials[2..].to_vec(),
-    };
+    let result = compare_runs(
+        &project,
+        &trials[..2],
+        &trials[2..],
+        CaptureMetric::CaptureElapsed,
+    )
+    .unwrap();
+    assert!(result.summary.declared_output_checks_preserved);
     assert!(matches!(
-        compare(&baseline, &changed).unwrap().status,
+        result.summary.status,
         ComparisonStatus::Conditional | ComparisonStatus::UndefinedRatio
     ));
     assert_eq!(

@@ -1,6 +1,6 @@
-use hunin_app::{BeginCapture, CapturePlan};
+use hunin_app::{BeginCapture, CaptureMetric, CapturePlan, compare_runs};
 use hunin_core::{
-    compare::{CheckOutcome, ComparisonStatus, MeasurementMeaning, Series, Trial, compare},
+    compare::{CheckOutcome, ComparisonStatus},
     control::RequestId,
     project::Project,
     query::{Context, Direction, FieldFilter, Origin, Query, QueryLimits, Relationship},
@@ -230,40 +230,18 @@ fn asset_investigation(kind: RuntimeKind, variable: &str, fixture: &str, repetit
             ));
             project.add_context(&run,Context{id:"output-check".into(),subject:"preview-operation".into(),origin:Origin::Contributed,value:json!({"outcome":"passed","scope":"every produced byte and manifest field"}),corrects:None}).unwrap();
             retained.push(evidence);
-            trials.push(Trial {
-                run: run.id,
-                value: report.cpu_ns.parse().unwrap(),
-                conditions: BTreeMap::from([
-                    ("input".into(), input_identity.clone()),
-                    ("algorithm".into(), "nearest-neighbor-rgb8".into()),
-                    ("configured_repeated_work".into(), count.to_string()),
-                ]),
-                complete_coverage: report.collection_complete,
-                required_output_checks: BTreeMap::from([(
-                    "every produced byte and manifest field".into(),
-                    CheckOutcome::Passed,
-                )]),
-            });
+            trials.push(run);
         }
     }
-    let meaning = MeasurementMeaning {
-        quantity: "process CPU".into(),
-        unit: "ns".into(),
-        method: "user+system process counter delta, readiness through held completion snapshot"
-            .into(),
-        population: format!("one {kind:?} prepared process, all threads, excluding children"),
-        denominator: "two selected asset previews".into(),
-        aggregation: "cumulative difference".into(),
-    };
-    let baseline = Series {
-        meaning: meaning.clone(),
-        trials: trials[..2].to_vec(),
-    };
-    let changed = Series {
-        meaning,
-        trials: trials[2..].to_vec(),
-    };
-    let comparison = compare(&baseline, &changed).unwrap();
+    let comparison = compare_runs(
+        &project,
+        &trials[..2],
+        &trials[2..],
+        CaptureMetric::ProcessCpu,
+    )
+    .unwrap()
+    .summary;
+    assert!(comparison.declared_output_checks_preserved);
     assert!(
         matches!(
             comparison.status,
@@ -274,7 +252,6 @@ fn asset_investigation(kind: RuntimeKind, variable: &str, fixture: &str, repetit
     if comparison.status == ComparisonStatus::UndefinedRatio {
         assert!(comparison.ratio.is_none());
     }
-    let mut failed = changed.clone();
     let bad_path = project.directory().join("deliberately-bad.preview.ppm");
     let mut bad_bytes = expected[0].2.clone();
     bad_bytes[13] ^= 1;
@@ -286,21 +263,22 @@ fn asset_investigation(kind: RuntimeKind, variable: &str, fixture: &str, repetit
     };
     assert_eq!(failed_check, CheckOutcome::Failed);
     project.add_context(&project.reference("variant-1-1"),Context{id:"negative-output-check".into(),subject:"deliberately-bad-artifact".into(),origin:Origin::Contributed,value:json!({"outcome":"failed","path":bad_path,"scope":"independent negative-control artifact; original capture checks remain unchanged","expected_sha256":format!("{:x}",Sha256::digest(&expected[0].2)),"actual_sha256":format!("{:x}",Sha256::digest(&bad_bytes))}),corrects:None}).unwrap();
-    failed.trials[0].required_output_checks.insert(
-        "every produced byte and manifest field".into(),
-        failed_check,
-    );
-    assert!(
-        !compare(&baseline, &failed)
-            .unwrap()
-            .declared_output_checks_preserved
-    );
-    let mut incompatible = changed;
-    incompatible.meaning.population = "different process set".into();
-    assert_eq!(
-        compare(&baseline, &incompatible).unwrap().status,
-        ComparisonStatus::Incompatible
-    );
+    project
+        .record_output_check(
+            &trials[2],
+            "negative-control-output",
+            "independent negative-control artifact",
+            failed_check,
+        )
+        .unwrap();
+    let failed = compare_runs(
+        &project,
+        &trials[..2],
+        &trials[2..],
+        CaptureMetric::ProcessCpu,
+    )
+    .unwrap();
+    assert!(!failed.summary.declared_output_checks_preserved);
     assert_eq!(
         fs::read_dir(project.directory().join("tmp"))
             .unwrap()
