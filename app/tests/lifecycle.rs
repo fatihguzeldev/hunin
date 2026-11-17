@@ -339,12 +339,19 @@ fn uncertain_cancel_retries_cleanup_without_terminating_a_detached_pipe_holder()
         .path();
     let report_path = capture_area.join("runtime-report.json");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !report_path.exists() {
+    let report: serde_json::Value = loop {
+        match fs::read(&report_path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(report) => break report,
+                Err(error) if error.is_eof() => {}
+                Err(error) => panic!("invalid application report: {error}"),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot read application report: {error}"),
+        }
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
-    }
-    let report: serde_json::Value =
-        serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
+    };
     let detached = report["output"]["detached_pid"].as_u64().unwrap() as u32;
     let cancel = RequestId {
         project: "p".into(),
