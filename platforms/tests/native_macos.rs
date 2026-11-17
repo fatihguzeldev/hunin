@@ -75,8 +75,10 @@ fn diagnostic_sample_resolves_only_matching_build_and_cpu_matches_getrusage() {
     )
     .unwrap();
     let uuid = parse_uuids(&uuid.stdout).unwrap()[0].0.clone();
+    let snapshot_taken = dir.join("snapshot-taken");
     let mut process = OwnedProcess::spawn(
         Command::new(&binary)
+            .arg(&snapshot_taken)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
         OwnedScope::ProcessGroup,
@@ -103,6 +105,7 @@ fn diagnostic_sample_resolves_only_matching_build_and_cpu_matches_getrusage() {
     )
     .unwrap();
     let during = read_resources(process.instance()).unwrap();
+    std::fs::write(snapshot_taken, b"").unwrap();
     let mut profile =
         parse_sample(&std::fs::read_to_string(&report).unwrap(), Language::Cpp).unwrap();
     resolve_profile(&mut profile, &binary, &debug, &uuid, dir).unwrap();
@@ -258,8 +261,11 @@ fn c_and_rust_share_collection_but_resolve_their_own_builds_and_source() {
         )
         .unwrap();
         let uuid = parse_uuids(&uuid.stdout).unwrap()[0].0.clone();
+        let sample_done = dir.join("sample-done");
         let mut process = OwnedProcess::spawn(
-            Command::new(&binary).stdout(Stdio::piped()),
+            Command::new(&binary)
+                .arg(&sample_done)
+                .stdout(Stdio::piped()),
             OwnedScope::ProcessGroup,
         )
         .unwrap();
@@ -282,6 +288,7 @@ fn c_and_rust_share_collection_but_resolve_their_own_builds_and_source() {
             .unwrap(),
         )
         .unwrap();
+        std::fs::write(sample_done, b"").unwrap();
         let mut profile =
             parse_sample(&std::fs::read_to_string(report).unwrap(), language).unwrap();
         resolve_profile(&mut profile, &binary, &debug, &uuid, dir).unwrap();
