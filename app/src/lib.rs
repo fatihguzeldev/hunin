@@ -780,7 +780,18 @@ impl Capture {
         if execution.cleanup_pending {
             self.controller.interrupted(&self.request)?;
         }
-        let outcome=self.controller.complete(&self.request,self.generation,application_success&&collection_complete,json!({"application_success":application_success,"application_report":application_reference,"collection_complete":collection_complete,"target":self.target,"targets":targets,"collection_source":self.code.id(),"resource_sources":resource_sources,"code_sources":code_sources,"cpu_ns":cpu_ns.to_string(),"cpu_scope":"sum of explicit pre-work process instances, all threads excluding children; no implicit operation/page ownership","elapsed_ns":elapsed,"elapsed_scope":"controller release to helper completion acknowledgment, including producer drain/export and excluding final held exit","cleanup_pending":execution.cleanup_pending,"temporary_area":self.retained_area,"source_inputs_retained_for_retry":false}))?;
+        let (cpu_scope, elapsed_scope) = if matches!(self.backend, Backend::Native(_)) {
+            (
+                "target process user and system counter delta from pre-release acquisition to held completion acquisition; all threads excluding children",
+                "controller release to native workload completion acknowledgment; excludes observer finalization and held process exit",
+            )
+        } else {
+            (
+                "sum of explicit pre-work process instances, all threads excluding children; no implicit operation/page ownership",
+                "controller release to helper completion acknowledgment, including producer drain/export and excluding final held exit",
+            )
+        };
+        let outcome=self.controller.complete(&self.request,self.generation,application_success&&collection_complete,json!({"application_success":application_success,"application_report":application_reference,"collection_complete":collection_complete,"target":self.target,"targets":targets,"collection_source":self.code.id(),"resource_sources":resource_sources,"code_sources":code_sources,"cpu_ns":cpu_ns.to_string(),"cpu_scope":cpu_scope,"elapsed_ns":elapsed,"elapsed_scope":elapsed_scope,"cleanup_pending":execution.cleanup_pending,"temporary_area":self.retained_area,"source_inputs_retained_for_retry":false}))?;
         self.finalized = true;
         Ok(CaptureReport {
             request: outcome,
