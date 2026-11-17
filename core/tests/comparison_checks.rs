@@ -73,3 +73,44 @@ fn retained_checks_follow_corrections_and_launch_selection_rejects_ambiguity() {
     assert_eq!(checks["manifest bytes"], CheckOutcome::Failed);
     assert_eq!(checks["all pixels"], CheckOutcome::Passed);
 }
+
+#[test]
+fn legacy_notes_and_inferred_corrections_cannot_certify_outputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let p = Project::create(directory.path(), "p").unwrap();
+    let i = p.create_investigation("i", "checks", json!({})).unwrap();
+    let run = p.create_run(&i, "r", json!({})).unwrap();
+    p.add_context(
+        &run,
+        Context {
+            id: "output-check".into(),
+            subject: "operation".into(),
+            origin: Origin::Contributed,
+            value: json!("old unstructured note"),
+            corrects: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        p.output_checks(&run, p.revision().unwrap())
+            .unwrap()
+            .is_empty()
+    );
+    p.record_output_check(&run, "actual", "digest", CheckOutcome::Failed)
+        .unwrap();
+    p.add_context(
+        &run,
+        Context {
+            id: "guess".into(),
+            subject: "operation".into(),
+            origin: Origin::Inferred,
+            value: json!({"scope":"digest","outcome":"passed"}),
+            corrects: Some("actual".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        p.output_checks(&run, p.revision().unwrap()).unwrap()["digest"],
+        CheckOutcome::Missing
+    );
+}

@@ -123,7 +123,18 @@ fn run_investigation(kind: RuntimeKind, variable: &str, fixture: &str) {
         CaptureMetric::ProcessCpu,
     )
     .unwrap();
-    assert_eq!(result.summary.status, ComparisonStatus::Compatible);
+    if cfg!(windows) {
+        assert_eq!(result.summary.status, ComparisonStatus::Conditional);
+        assert!(
+            result
+                .summary
+                .conditions
+                .iter()
+                .any(|message| message.contains("boot identity"))
+        );
+    } else {
+        assert_eq!(result.summary.status, ComparisonStatus::Compatible);
+    }
     assert!(result.summary.declared_output_checks_preserved);
     assert!(
         compare_runs(

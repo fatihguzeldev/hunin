@@ -26,7 +26,10 @@ pub struct RunComparison {
 }
 
 /// Select distinct runs, each containing a single launch with recorded measurements.
-/// All output checks must be reported by the caller that knows the expected output.
+/// A caller can declare the workload input under `input`, `inputs`, or `input_sha256`
+/// in the run or capture conditions. Without an input identity, the difference is conditional.
+/// Grouping repetitions with different CPU population sizes is rejected.
+/// Output checks come from the caller that knows the expected output.
 /// Sources, runs and checks may be read after the original programs and recordings are gone.
 pub fn compare_runs(
     project: &Project,
@@ -131,13 +134,18 @@ fn recorded_trial(
             "one controller interval",
         ),
     };
-    let value: u64 = string(key)?
-        .parse()
-        .map_err(|_| Error::Invalid("invalid recorded nanoseconds"))?;
+    let value = result[key]
+        .as_u64()
+        .or_else(|| result[key].as_str()?.parse::<u64>().ok())
+        .ok_or(Error::Invalid(
+            "selected run has no retained measurement in nanoseconds",
+        ))?;
     let family = ["runtime", "browser_kind", "native"]
         .into_iter()
         .find_map(|key| launch.arguments[key].as_str())
-        .ok_or(Error::Invalid("capture execution family is unavailable"))?;
+        .ok_or(Error::Invalid(
+            "retained launch lacks the capture family needed to establish measurement scope",
+        ))?;
     let resources = result["resource_sources"]
         .as_array()
         .filter(|ids| !ids.is_empty())
@@ -157,21 +165,28 @@ fn recorded_trial(
         .as_str()
         .or_else(|| policy["resource_scope"].as_str())
         .ok_or(Error::Invalid("resource collection scope is unavailable"))?;
-    if launch.arguments.get("browser_kind").is_some() && family != "Safari" {
-        qualifications
-            .insert("browser process membership is selected independently for each capture");
+    if matches!(metric, CaptureMetric::ProcessCpu) && launch.arguments.get("browser_kind").is_some()
+    {
+        qualifications.insert(if family == "Safari" {
+            "Safari process CPU includes a shared application and can contain unrelated work"
+        } else {
+            "browser process membership is selected independently for each capture"
+        });
     }
     let run_conditions = project.run_conditions(run)?;
-    let capture_conditions = &launch.arguments["conditions"];
-    let declared = |v: &Value| match v {
-        Value::Null => false,
-        Value::Object(o) => !o.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    };
-    if !declared(&run_conditions) && !declared(capture_conditions) {
-        qualifications.insert("workload conditions were not declared");
+    let input_declared = [&run_conditions, &launch.arguments["conditions"]]
+        .iter()
+        .any(|conditions| {
+            ["input", "inputs", "input_sha256"].iter().any(|key| {
+                conditions.get(*key).is_some_and(|input| match input {
+                    Value::Null => false,
+                    Value::String(s) => !s.trim().is_empty(),
+                    _ => true,
+                })
+            })
+        });
+    if !input_declared {
+        qualifications.insert("no workload input identity was declared");
     }
     let hashes = &code.metadata["preparation_artifacts"]["sha256"];
     if !hashes.as_object().is_some_and(|object| !object.is_empty()) {
@@ -183,7 +198,16 @@ fn recorded_trial(
     // Keep comparison inputs bounded and avoid returning target environment values.
     // The original values are retained on the run, launch and collection source.
     let fingerprint = |v: &Value| format!("{:x}", Sha256::digest(v.to_string().as_bytes()));
+    let instance = &resource.metadata["instance"];
+    if !instance["boot_identity"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty())
+    {
+        qualifications.insert("a comparable host boot identity was not recorded");
+    }
+    let host = serde_json::json!([platform, instance["boot_identity"], instance["namespace"]]);
     let conditions = BTreeMap::from([
+        ("host boot and namespace".into(), fingerprint(&host)),
         ("run conditions".into(), fingerprint(&run_conditions)),
         (
             "launch configuration".into(),
