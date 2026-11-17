@@ -93,7 +93,12 @@ fn interruption_at_every_effect_barrier_never_redispatches_an_accepted_request()
         );
         if matches!(point, "after_dispatch" | "after_effect") {
             assert!(c.dispatch(&key).is_err(), "{point}");
-            assert_eq!(c.interrupted(&key).unwrap().state, "uncertain");
+            let recovered = c.lookup(&key).unwrap();
+            assert_eq!(recovered.state, "uncertain");
+            assert_eq!(recovered.result.unwrap()["interrupted"], true);
+        }
+        if point == "after_intent" {
+            assert_eq!(c.lookup(&key).unwrap().state, "cancelled");
         }
         if point == "after_result" {
             assert_eq!(c.lookup(&key).unwrap().state, "succeeded");

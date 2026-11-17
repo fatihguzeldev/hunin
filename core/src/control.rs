@@ -1,3 +1,6 @@
+mod owner;
+pub(crate) use owner::{OwnerSession, SCHEMA as OWNER_SCHEMA};
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -86,6 +89,7 @@ impl Controller {
         self.project.check_reference(run)?;
         self.project.check_run(run)?;
         let arguments = encode_bounded(&arguments)?;
+        self.project.recover_interrupted()?;
         self.project.transaction(|tx| {
             if let Some(existing) = load(tx, key)? {
                 let stored: String = tx.query_row("SELECT arguments FROM control_requests WHERE caller=?1 AND id=?2",params![key.caller,key.id],|row|row.get(0))?;
@@ -104,6 +108,8 @@ impl Controller {
             }
             let generation: i64 = tx.query_row("SELECT generation FROM control_scopes WHERE run_id=?1",[&run.id],|row|row.get(0))?;
             tx.execute("INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,result) VALUES (?1,?2,?3,?4,?5,?6,'accepted',NULL)",params![key.caller,key.id,run.id,action.name(),arguments,generation])?;
+            let slot = self.project.owner_slot(tx)?;
+            tx.execute("INSERT INTO control_owners(caller,id,slot) VALUES (?1,?2,?3)", params![key.caller,key.id,slot])?;
             bump_revision(tx)?;
             Ok(AcceptedRequest { outcome: load(tx,key)?.ok_or_else(||Error::NotFound("accepted request".into()))?, newly_accepted: true })
         })
@@ -111,6 +117,7 @@ impl Controller {
 
     pub fn lookup(&self, key: &RequestId) -> Result<RequestOutcome> {
         self.check(key)?;
+        self.project.recover_interrupted()?;
         self.project.with_connection(|connection| {
             load(connection, key)?.ok_or_else(|| Error::NotFound("control request".into()))
         })
@@ -120,6 +127,7 @@ impl Controller {
     /// launches has no single population or measurement interval.
     pub fn launch_for_run(&self, run: &Reference) -> Result<RequestOutcome> {
         self.project.check_reference(run)?;
+        self.project.recover_interrupted()?;
         self.project.with_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT caller,id FROM control_requests WHERE run_id=?1 AND action='launch' LIMIT 2",
@@ -154,6 +162,8 @@ impl Controller {
                 "UPDATE control_requests SET state='dispatched' WHERE caller=?1 AND id=?2",
                 params![key.caller, key.id],
             )?;
+            let slot = self.project.owner_slot(tx)?;
+            tx.execute("INSERT INTO control_owners(caller,id,slot) VALUES (?1,?2,?3) ON CONFLICT(caller,id) DO UPDATE SET slot=excluded.slot",params![key.caller,key.id,slot])?;
             bump_revision(tx)?;
             load(tx, key)?.ok_or_else(|| Error::NotFound("dispatched request".into()))
         })
@@ -217,6 +227,7 @@ impl Controller {
                     params![request.run.id, terminal],
                 )?;
             }
+            release_control_owner(tx, key)?;
             bump_revision(tx)?;
             load(tx, key)?.ok_or_else(|| Error::NotFound("completed request".into()))
         })
@@ -241,9 +252,6 @@ impl Controller {
         cleanup_complete: bool,
     ) -> Result<RequestOutcome> {
         self.check(key)?;
-        let body = encode_bounded(
-            &json!({"reconciliation":evidence,"cleanup_pending":!cleanup_complete}),
-        )?;
         self.project.transaction(|tx| {
             let request =
                 load(tx, key)?.ok_or_else(|| Error::NotFound("control request".into()))?;
@@ -252,6 +260,16 @@ impl Controller {
                     "only uncertain effects can be reconciled".into(),
                 ));
             }
+            let mut result = json!({"reconciliation":evidence,"cleanup_pending":!cleanup_complete});
+            if request
+                .result
+                .as_ref()
+                .is_some_and(|old| old["interrupted"] == true)
+            {
+                result["interrupted"] = json!(true);
+                result["collection_complete"] = json!(false);
+            }
+            let body = encode_bounded(&result)?;
             tx.execute(
                 "UPDATE control_requests SET state=?3,result=?4 WHERE caller=?1 AND id=?2",
                 params![
@@ -265,6 +283,7 @@ impl Controller {
                     body
                 ],
             )?;
+            release_control_owner(tx, key)?;
             bump_revision(tx)?;
             load(tx, key)?.ok_or_else(|| Error::NotFound("reconciled request".into()))
         })
@@ -273,6 +292,7 @@ impl Controller {
     pub fn run_state(&self, run: &Reference) -> Result<Value> {
         self.project.check_reference(run)?;
         self.project.check_run(run)?;
+        self.project.recover_interrupted()?;
         self.project.with_connection(|connection| {
             let state: Option<(i64, Option<String>)> = connection
                 .query_row(
@@ -282,9 +302,17 @@ impl Controller {
                 )
                 .optional()?;
             let (generation, terminal) = state.unwrap_or((1, None));
-            Ok(json!({"generation":generation,"terminal":terminal}))
+            let interrupted:bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1 AND action IN ('launch','attach') AND json_extract(result,'$.interrupted')=1)",
+                [&run.id], |row|row.get(0))?;
+            Ok(json!({"generation":generation,"terminal":terminal,"has_interrupted_capture":interrupted}))
         })
     }
+}
+
+fn release_control_owner(tx: &rusqlite::Transaction<'_>, key: &RequestId) -> Result<()> {
+    tx.execute("DELETE FROM control_owners WHERE caller=?1 AND id=?2 AND NOT EXISTS(SELECT 1 FROM owned_sources o JOIN sources s ON (s.run,s.id)=(o.run,o.source) WHERE o.caller=?1 AND o.request=?2 AND s.closed=0)",params![key.caller,key.id])?;
+    Ok(())
 }
 
 fn load(connection: &Connection, key: &RequestId) -> Result<Option<RequestOutcome>> {

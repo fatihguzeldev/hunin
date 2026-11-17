@@ -158,6 +158,7 @@ impl SourceHandle {
     }
 
     pub fn status(&self) -> Result<SourceStatus> {
+        self.project.recover_interrupted()?;
         self.project.with_connection(|connection| {
             let (definition,closed,cutoff,outcome,ready,gap_count): (String,bool,Option<u64>,Option<String>,bool,u64) = connection.query_row("SELECT definition,closed,cutoff,outcome,EXISTS(SELECT 1 FROM source_events WHERE run=?1 AND source=?2 AND kind='ready'),(SELECT count(*) FROM source_events WHERE run=?1 AND source=?2 AND kind='gap') FROM sources WHERE run=?1 AND id=?2",params![self.run,self.id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).optional()?.ok_or_else(||Error::NotFound(format!("source {}",self.id)))?;
             Ok(SourceStatus { definition:serde_json::from_str(&definition)?,ready,closed,cutoff,outcome:outcome.map(|body|serde_json::from_str(&body)).transpose()?,gap_count })
@@ -294,6 +295,29 @@ impl Project {
         run: &Reference,
         definition: SourceDefinition,
     ) -> Result<SourceHandle> {
+        self.register_source_for(run, definition, None)
+    }
+
+    /// Tie this source to the lifetime of a dispatched capture. External producers
+    /// can retain independent lifetimes through ordinary source registration.
+    pub fn register_capture_source(
+        &self,
+        run: &Reference,
+        definition: SourceDefinition,
+        request: &crate::control::RequestId,
+    ) -> Result<SourceHandle> {
+        if request.project != self.id() {
+            return Err(Error::ForeignProject);
+        }
+        self.register_source_for(run, definition, Some(request))
+    }
+
+    fn register_source_for(
+        &self,
+        run: &Reference,
+        definition: SourceDefinition,
+        request: Option<&crate::control::RequestId>,
+    ) -> Result<SourceHandle> {
         self.check_reference(run)?;
         crate::project::validate_id(&definition.id)?;
         crate::project::validate_id(&definition.interpretation)?;
@@ -338,12 +362,26 @@ impl Project {
                 if !found { return Err(Error::NotFound(format!("target {}",target.id))); }
             }
             let existing:Option<String>=transaction.query_row("SELECT definition FROM sources WHERE run=?1 AND id=?2",params![run.id,definition.id],|row|row.get(0)).optional()?;
+            if let Some(request) = request {
+                let slot = self.owner_slot(transaction)?;
+                let owned: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM control_owners o JOIN control_requests r USING(caller,id) WHERE r.run_id=?1 AND r.caller=?2 AND r.id=?3 AND o.slot=?4 AND r.action IN ('launch','attach') AND r.state='dispatched')",
+                    params![run.id,request.caller,request.id,slot],|row| row.get(0))?;
+                if !owned { return Err(Error::Conflict("source requires a dispatched capture owned by this session".into())); }
+                if existing.is_some() {
+                    let same: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM owned_sources WHERE run=?1 AND source=?2 AND caller=?3 AND request=?4)",params![run.id,definition.id,request.caller,request.id],|row|row.get(0))?;
+                    if !same { return Err(Error::Conflict("source already belongs to another producer".into())); }
+                }
+            }
             if let Some(existing)=existing {
                 if existing!=body { return Err(Error::Conflict(format!("source {}",definition.id))); }
             } else {
                 crate::project::ensure_run_active(transaction,&run.id)?;
                 let revision=crate::project::bump_revision(transaction)?;
                 transaction.execute("INSERT INTO sources(run,id,definition,created_revision) VALUES (?1,?2,?3,?4)",params![run.id,definition.id,body,revision])?;
+                if let Some(request) = request {
+                    transaction.execute("INSERT INTO owned_sources(run,source,caller,request) VALUES (?1,?2,?3,?4)",params![run.id,definition.id,request.caller,request.id])?;
+                }
                 for schema in &definition.schemas {
                     transaction.execute("INSERT INTO source_schemas(run,source,name,version,body) VALUES (?1,?2,?3,?4,?5)",params![run.id,definition.id,schema.name,schema.version,crate::project::encode_bounded(schema)?])?;
                 }

@@ -60,6 +60,7 @@ struct Inner {
     id: String,
     directory: PathBuf,
     connection: Mutex<Connection>,
+    owner: crate::control::OwnerSession,
 }
 
 impl std::fmt::Debug for Project {
@@ -72,7 +73,7 @@ impl std::fmt::Debug for Project {
 }
 
 const APPLICATION_ID: i64 = 0x4855_4e49;
-const DATABASE_VERSION: i64 = 2;
+const DATABASE_VERSION: i64 = 3;
 
 impl Project {
     pub fn new_id() -> Result<String> {
@@ -141,49 +142,49 @@ impl Project {
             };
         let mut connection = Connection::open_with_flags(&database, flags)?;
         connection.busy_timeout(Duration::from_secs(2))?;
-        let app: i64 = connection.query_row("PRAGMA application_id", [], |row| row.get(0))?;
-        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        let tables: i64 = connection.query_row(
+        // Keep schema inspection, identity checks and migration in the same
+        // transaction when several processes first open an older project.
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let app: i64 = transaction.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        let version: i64 =
+            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let tables: i64 = transaction.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
             [],
             |row| row.get(0),
         )?;
         if tables == 0 && create && app == 0 && version == 0 {
-            let transaction =
-                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             transaction.execute_batch(SCHEMA)?;
-            transaction.execute("INSERT INTO project_info(project_id,revision,metadata) VALUES (?1,0,'{}') ON CONFLICT(project_id) DO NOTHING", [id])?;
-            let stored: String =
-                transaction
-                    .query_row("SELECT project_id FROM project_info", [], |row| row.get(0))?;
-            if stored != id {
-                return Err(Error::ForeignProject);
-            }
+            transaction.execute(
+                "INSERT INTO project_info(project_id,revision,metadata) VALUES (?1,0,'{}')",
+                [id],
+            )?;
             transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
-            transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
-            transaction.commit()?;
-        } else {
-            if app != APPLICATION_ID || !(1..=DATABASE_VERSION).contains(&version) {
-                return Err(Error::Invalid(
-                    "unknown project database or incompatible schema".into(),
-                ));
-            }
-            let stored: String =
-                connection
-                    .query_row("SELECT project_id FROM project_info", [], |row| row.get(0))?;
-            if stored != id {
-                return Err(Error::ForeignProject);
-            }
-            if version == 1 {
-                let transaction =
-                    connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                transaction.execute_batch("ALTER TABLE investigations ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0; ALTER TABLE runs ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0; ALTER TABLE targets ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0; ALTER TABLE sources ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0;")?;
-                transaction
-                    .execute_batch("CREATE INDEX IF NOT EXISTS records_run ON records(run,seq)")?;
-                transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
-                transaction.commit()?;
-            }
+        } else if app != APPLICATION_ID || !(1..=DATABASE_VERSION).contains(&version) {
+            return Err(Error::Invalid(
+                "unknown project database or incompatible schema".into(),
+            ));
         }
+        let stored: String =
+            transaction.query_row("SELECT project_id FROM project_info", [], |row| row.get(0))?;
+        if stored != id {
+            return Err(Error::ForeignProject);
+        }
+        if version == 1 {
+            transaction.execute_batch("ALTER TABLE investigations ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0; ALTER TABLE runs ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0; ALTER TABLE targets ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0; ALTER TABLE sources ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0;")?;
+            transaction
+                .execute_batch("CREATE INDEX IF NOT EXISTS records_run ON records(run,seq)")?;
+        }
+        if version < DATABASE_VERSION {
+            transaction.execute_batch(crate::control::OWNER_SCHEMA)?;
+            // An older writer may still be alive. Its database carries no
+            // ownership witness that would justify closing a request or source.
+            if version > 0 && transaction.execute("UPDATE control_requests SET result=json_object('owner_liveness','unknown','reason','this request predates execution-owner tracking') WHERE state IN ('accepted','dispatched') AND result IS NULL", [])? > 0 {
+                bump_revision(&transaction)?;
+            }
+            transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
+        }
+        transaction.commit()?;
         configure(&connection)?;
         let temporary = directory.join("tmp");
         if fs::symlink_metadata(&temporary).is_ok_and(|metadata| metadata.file_type().is_symlink())
@@ -193,13 +194,20 @@ impl Project {
             ));
         }
         fs::create_dir_all(&temporary)?;
-        Ok(Self {
+        let project = Self {
             inner: Arc::new(Inner {
                 id: id.to_owned(),
                 directory,
                 connection: Mutex::new(connection),
+                owner: Default::default(),
             }),
-        })
+        };
+        project.recover_interrupted()?;
+        Ok(project)
+    }
+
+    pub(crate) fn owner_session(&self) -> &crate::control::OwnerSession {
+        &self.inner.owner
     }
 
     pub fn id(&self) -> &str {
@@ -591,6 +599,38 @@ CREATE INDEX IF NOT EXISTS relation_corrections ON relationships(run,corrects,re
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_dispatch_without_an_owner_witness_remains_explicitly_unknown() {
+        use crate::control::{Action, Controller, RequestId};
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::create(dir.path(), "p").unwrap();
+        let investigation = project
+            .create_investigation("i", "legacy", json!({}))
+            .unwrap();
+        let run = project.create_run(&investigation, "r", json!({})).unwrap();
+        let request = RequestId {
+            project: "p".into(),
+            caller: "agent".into(),
+            id: "work".into(),
+        };
+        let control = Controller::new(project.clone());
+        control
+            .accept(&request, &run, Action::Launch, json!({}))
+            .unwrap();
+        control.dispatch(&request).unwrap();
+        project.with_connection(|db| {
+            db.execute_batch("DROP TABLE owned_sources; DROP TABLE control_owners; DROP INDEX control_requests_by_run; PRAGMA user_version=2")?;
+            Ok(())
+        }).unwrap();
+        drop(control);
+        drop(project);
+        let controller = Controller::new(Project::open(dir.path(), "p").unwrap());
+        let old = controller.lookup(&request).unwrap();
+        assert_eq!(old.state, "dispatched");
+        assert_eq!(old.result.unwrap()["owner_liveness"], "unknown");
+        assert!(controller.dispatch(&request).is_err());
+    }
 
     #[test]
     fn prior_catalog_schema_migrates_atomically_and_preserves_identity() {

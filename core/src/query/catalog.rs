@@ -108,6 +108,9 @@ impl Project {
         cursor: Option<&CatalogCursor>,
     ) -> Result<CatalogPage<SourceInfo>> {
         self.check_reference(run)?;
+        if cursor.is_none() {
+            self.recover_interrupted()?;
+        }
         self.catalog(CatalogScope::Sources{run:run.id.clone()},limits,cursor,
             "SELECT s.rowid,s.id,length(CAST(s.definition AS BLOB)),s.closed AND s.cutoff<=?1,CASE WHEN s.cutoff<=?1 THEN s.cutoff END,EXISTS(SELECT 1 FROM source_events e WHERE e.run=s.run AND e.source=s.id AND e.kind='ready' AND e.revision<=?1),(SELECT count(*) FROM source_events e WHERE e.run=s.run AND e.source=s.id AND e.kind='gap' AND e.revision<=?1) FROM sources s WHERE s.created_revision<=?1 AND s.rowid>?2 AND s.run=?4 ORDER BY s.rowid LIMIT ?3",vec![SqlValue::Text(run.id.clone())],
             |transaction,row,revision,remaining| {

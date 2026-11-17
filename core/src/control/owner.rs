@@ -1,0 +1,152 @@
+use super::RequestId;
+use crate::project::{Error, Project, Result, bump_revision, encode_bounded};
+use rusqlite::{Transaction, params};
+use serde_json::json;
+use std::{
+    fs::{File, TryLockError},
+    path::Path,
+    sync::OnceLock,
+};
+
+// Each independently opened project handle owns its dispatched work. The OS releases
+// the lock on process exit, including a crash. Slot files are reused, never unlinked.
+#[derive(Default)]
+pub(crate) struct OwnerSession(OnceLock<(i64, File)>);
+
+fn lock_slot(directory: &Path, slot: i64) -> Result<Option<File>> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join(format!("control-owner-{slot}.lock")))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+impl Project {
+    // Called under the connection's immediate transaction. A slot carrying
+    // durable ownership cannot be reused until recovery commits.
+    pub(crate) fn owner_slot(&self, tx: &Transaction<'_>) -> Result<i64> {
+        let session = &self.owner_session().0;
+        if let Some((slot, _)) = session.get() {
+            return Ok(*slot);
+        }
+        for slot in 0..i64::MAX {
+            let used = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM control_owners WHERE slot=?1)",
+                [slot],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !used && let Some(lock) = lock_slot(self.directory(), slot)? {
+                session
+                    .set((slot, lock))
+                    .expect("project writer serialized");
+                return Ok(slot);
+            }
+        }
+        Err(Error::Limit("no available control owner slot".into()))
+    }
+
+    /// A fresh open and status reads both detect interrupted owners. Other project
+    /// handles in the same process use independent open file descriptions.
+    pub(crate) fn recover_interrupted(&self) -> Result<()> {
+        let own = self.owner_session().0.get().map(|(slot, _)| *slot);
+        let slots = self.with_connection(|db| {
+            let mut statement =
+                db.prepare("SELECT DISTINCT slot FROM control_owners WHERE slot!=?1")?;
+            Ok(statement
+                .query_map([own.unwrap_or(-1)], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?)
+        })?;
+        if slots.is_empty() {
+            return Ok(());
+        }
+        // Serialize the liveness decision with dispatch and other recoveries. A
+        // simultaneous opener must not mistake another recoverer's lock for a live owner.
+        self.transaction(|tx| {
+            for slot in slots {
+                if let Some(_lock) = lock_slot(self.directory(), slot)? {
+                    recover_slot(tx, self.directory(), slot)?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+fn recover_slot(tx: &Transaction<'_>, directory: &Path, slot: i64) -> Result<()> {
+    let mut rows = tx.prepare("SELECT o.caller,o.id,o.scratch,r.run_id,r.action,r.generation,r.state FROM control_owners o JOIN control_requests r USING(caller,id) WHERE o.slot=?1")?;
+    let mut entries = rows.query([slot])?;
+    while let Some(row) = entries.next()? {
+        let caller: String = row.get(0)?;
+        let id: String = row.get(1)?;
+        let scratch: Option<String> = row.get(2)?;
+        let run: String = row.get(3)?;
+        let action: String = row.get(4)?;
+        let generation: i64 = row.get(5)?;
+        let state: String = row.get(6)?;
+        let dispatched = state != "accepted" && state != "cancelled";
+        let temporary_area = scratch.map(|name| directory.join("tmp").join(name));
+        let details = encode_bounded(&json!({
+            "interrupted": true, "complete": false, "collection_complete": false,
+            "reason": "execution owner ended before completion",
+            "application_outcome": "unknown", "cleanup_pending": dispatched,
+            "temporary_area": temporary_area,
+            "durability_boundary": "previously committed structured records only"
+        }))?;
+        let revision = bump_revision(tx)?;
+        tx.execute("UPDATE sources SET closed=1,cutoff=?3,outcome=?4 WHERE closed=0 AND (run,id) IN (SELECT run,source FROM owned_sources WHERE caller=?1 AND request=?2)",
+            params![caller,id,revision,details])?;
+        if matches!(state.as_str(), "accepted" | "dispatched" | "uncertain") {
+            let outcome = if dispatched { "uncertain" } else { "cancelled" };
+            tx.execute(
+                "UPDATE control_requests SET state=?3,result=?4 WHERE caller=?1 AND id=?2",
+                params![caller, id, outcome, details],
+            )?;
+            if matches!(action.as_str(), "stop" | "cancel" | "finalize") {
+                tx.execute(
+                    "UPDATE control_scopes SET terminal=?3 WHERE run_id=?1 AND generation=?2",
+                    params![run, generation, format!("{action}:interrupted")],
+                )?;
+            }
+        }
+    }
+    tx.execute("DELETE FROM control_owners WHERE slot=?1", [slot])?;
+    Ok(())
+}
+
+impl super::Controller {
+    /// Record an empty capture directory before preparation can put producer
+    /// output there. Recovery retains the locator even if a child outlives its owner.
+    pub fn bind_capture_directory(&self, request: &RequestId, path: &Path) -> Result<()> {
+        self.check(request)?;
+        if path.parent() != Some(self.project.directory().join("tmp").as_path()) {
+            return Err(Error::Invalid(
+                "capture directory must belong to the project".into(),
+            ));
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| Error::Invalid("invalid capture directory name".into()))?;
+        self.project.transaction(|tx| {
+            let slot = self.project.owner_slot(tx)?;
+            if tx.execute("UPDATE control_owners SET scratch=?4 WHERE caller=?1 AND id=?2 AND slot=?3 AND scratch IS NULL AND EXISTS(SELECT 1 FROM control_requests r WHERE r.caller=?1 AND r.id=?2 AND r.action='launch' AND r.state='dispatched')", params![request.caller,request.id,slot,name])? != 1 {
+                return Err(Error::Conflict("capture scratch requires a fresh owned dispatch".into()));
+            }
+            Ok(())
+        })
+    }
+}
+
+pub(crate) const SCHEMA: &str = "
+CREATE INDEX IF NOT EXISTS control_requests_by_run ON control_requests(run_id,action);
+CREATE TABLE IF NOT EXISTS control_owners(caller TEXT NOT NULL,id TEXT NOT NULL,slot INTEGER NOT NULL CHECK(slot>=0),scratch TEXT,PRIMARY KEY(caller,id),FOREIGN KEY(caller,id) REFERENCES control_requests(caller,id)) STRICT;
+CREATE INDEX IF NOT EXISTS control_owner_slot ON control_owners(slot);
+CREATE TABLE IF NOT EXISTS owned_sources(run TEXT NOT NULL,source TEXT NOT NULL,caller TEXT NOT NULL,request TEXT NOT NULL,PRIMARY KEY(run,source),FOREIGN KEY(run,source) REFERENCES sources(run,id),FOREIGN KEY(caller,request) REFERENCES control_owners(caller,id) ON DELETE CASCADE) STRICT;
+CREATE INDEX IF NOT EXISTS owned_source_request ON owned_sources(caller,request);
+";
