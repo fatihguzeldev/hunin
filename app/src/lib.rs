@@ -6,16 +6,18 @@ use std::time::{Duration, Instant};
 use hunin_core::control::{Action, Controller, RequestId, RequestOutcome};
 use hunin_core::execution::PreparedProcess;
 use hunin_core::project::{Project, Reference, TargetRef};
-use hunin_core::records::SourceHandle;
+use hunin_core::records::{Record, SourceHandle};
 use hunin_platforms::read_resources;
 use hunin_runtimes::RuntimeKind;
 
 mod backend;
 mod comparison;
 pub use comparison::{CaptureMetric, RunComparison, compare_runs};
+mod native;
 mod resources;
 use backend::Backend;
 pub use backend::BrowserCapturePlan;
+pub use native::{NativeCapturePlan, begin_native};
 use resources::ProcessResources;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -279,7 +281,7 @@ fn prepare_capture(
         for (name, path) in artifacts {
             hashes.insert(name, file_digest(&path)?);
         }
-        let backend = prepare(&path)?;
+        let mut backend = prepare(&path)?;
         preparation.process = Some(hunin_platforms::native::control::spawn_prepared(
             backend.launch(),
             hunin_platforms::native::control::OwnedScope::ProcessGroup,
@@ -337,7 +339,8 @@ fn prepare_capture(
             .ok_or(Error::Invalid("capture has no readable primary target"))?
             .target
             .clone();
-        let mut definition = backend.definition(&format!("code-{prefix}"), &target);
+        let (mut definition, initial_records) =
+            backend.arm(&format!("code-{prefix}"), &target, &resources[0].instance)?;
         let metadata = definition
             .metadata
             .as_object_mut()
@@ -346,7 +349,13 @@ fn prepare_capture(
         metadata.insert("resource_population".into(), population);
         let code = project.register_capture_source(run, definition, request)?;
         preparation.sources.push(code.clone());
-        code.ready(json!({"basis":"prepared observer acknowledged source start before work release","scope":"declared runtime or browser collection; child stream schemas can become available at stop"}))?;
+        publish(
+            &code,
+            &initial_records,
+            "initial",
+            Instant::now() + Duration::from_secs(30),
+        )?;
+        code.ready(json!({"basis":"collector armed before work release","scope":"declared source population; child stream schemas can become available at stop"}))?;
         preparation.published = true;
         Ok(Capture {
             project,
@@ -507,6 +516,9 @@ impl Capture {
         Ok(())
     }
     pub fn sample(&mut self) -> Result<(), Error> {
+        if let Backend::Native(source) = &mut self.backend {
+            source.drain()?;
+        }
         for resource in &mut self.resources {
             if let Some(warning) = resource.sample()? {
                 self.warnings.push(warning);
@@ -517,6 +529,7 @@ impl Capture {
     pub fn finish(mut self, timeout: Duration) -> Result<CaptureReport, Error> {
         let result = self.finish_inner(timeout);
         if let Err(error) = &result {
+            self.backend.disarm();
             let sources = self.owned_sources();
             let _ = abort_capture(
                 &self.controller,
@@ -527,7 +540,10 @@ impl Capture {
                 (&mut self.area, &mut self.retained_area),
                 CaptureFailure {
                     reason: &error.to_string(),
-                    input: (!self.import_complete).then_some(self.backend.profile_path()),
+                    input: self
+                        .backend
+                        .profile_path()
+                        .filter(|_| !self.import_complete),
                 },
             );
             self.finalized = true;
@@ -549,6 +565,7 @@ impl Capture {
             return Ok(accepted.outcome);
         };
         let result = (|| {
+            self.backend.disarm();
             let cleanup = self
                 .process
                 .cancel(Duration::from_millis(100), Duration::from_secs(2));
@@ -558,8 +575,10 @@ impl Capture {
                 .unwrap_or(false);
             self.cleanup_confirmed = !pending;
             let retain_inputs = !self.import_complete
-                && std::fs::symlink_metadata(self.backend.profile_path())
-                    .is_ok_and(|metadata| metadata.file_type().is_file());
+                && self.backend.profile_path().is_some_and(|path| {
+                    std::fs::symlink_metadata(path)
+                        .is_ok_and(|metadata| metadata.file_type().is_file())
+                });
             let area_path = self
                 .area
                 .as_ref()
@@ -618,8 +637,10 @@ impl Capture {
             if Instant::now() >= until {
                 return Err(Error::Invalid("work completion deadline exceeded"));
             }
-            if std::fs::metadata(self.backend.profile_path())
-                .is_ok_and(|metadata| metadata.len() > 16 * 1024 * 1024)
+            if !matches!(self.backend, Backend::Native(_))
+                && self.backend.profile_path().is_some_and(|path| {
+                    std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 16 * 1024 * 1024)
+                })
             {
                 return Err(Error::Invalid(
                     "runtime recording exceeds extraction input budget",
@@ -631,11 +652,6 @@ impl Capture {
             );
         }
         self.sample()?;
-        self.process.finish()?;
-        let execution = self
-            .process
-            .wait(Duration::from_secs(5).min(until.saturating_duration_since(Instant::now())))?;
-        self.cleanup_confirmed = !execution.cleanup_pending;
         let subject = if self.backend.is_browser() {
             format!("collection:{}", self.code.id())
         } else {
@@ -646,23 +662,46 @@ impl Capture {
                 "capture deadline exceeded before extraction",
             ));
         }
-        let extracted = self.backend.extract(&subject)?;
-        let collection = extracted.collection;
+        let mut finish_process = || -> Result<_, Error> {
+            self.process.finish()?;
+            let execution = self.process.wait(
+                Duration::from_secs(5).min(until.saturating_duration_since(Instant::now())),
+            )?;
+            self.cleanup_confirmed = !execution.cleanup_pending;
+            Ok(execution)
+        };
+        let (collection, execution) = if matches!(self.backend, Backend::Native(_)) {
+            // Sample the final counters or stop the sampler while the target is held.
+            let mut collection = self.backend.extract(&subject)?;
+            let execution = finish_process()?;
+            collection
+                .records
+                .push(native::exit_record(&subject, &execution));
+            (collection, execution)
+        } else {
+            let execution = finish_process()?;
+            if Instant::now() >= until {
+                return Err(Error::Invalid(
+                    "capture deadline exceeded before extraction",
+                ));
+            }
+            (self.backend.extract(&subject)?, execution)
+        };
         let application_record = collection
             .records
             .iter()
-            .find(|record| record.schema == "prepared.report")
+            .find(|record| matches!(record.schema.as_str(), "prepared.report" | "native.exit"))
             .ok_or(Error::Invalid("missing application report"))?;
         let application = application_record.payload.clone();
         let application_reference = self.code.record_ref(&application_record.id);
-        let mut code_records = publish(&self.code, &collection, until)?;
+        let mut code_records = publish(&self.code, &collection.records, "extraction", until)?;
         let mut code_sources = Vec::new();
         let mut capture_complete = collection.capture_complete;
         self.warnings.extend(collection.warnings.clone());
         if !self.backend.is_browser() {
             code_sources.push(self.code.id().to_owned());
         }
-        for stream in extracted.streams {
+        for stream in collection.streams {
             let target = stream.process_id.and_then(|pid| {
                 self.resources
                     .iter()
@@ -698,7 +737,7 @@ impl Capture {
             )?;
             self.derived_sources.push(source.clone());
             source.ready(json!({"basis":"exported stream schema validated before ingestion","capture_readiness_source":self.code.id(),"schema_available":"at source stop; no synthetic start timestamp"}))?;
-            code_records += publish(&source, &stream.extraction, until)?;
+            code_records += publish(&source, &stream.extraction.records, "extraction", until)?;
             capture_complete &= stream.extraction.capture_complete;
             self.warnings.extend(stream.extraction.warnings.clone());
             source.close(json!({"supported_retention_complete":stream.extraction.capture_complete,"warnings":stream.extraction.warnings,"extraction_metadata":stream.extraction.metadata,"parent_collection_source":self.code.id()}))?;
@@ -768,13 +807,14 @@ impl Capture {
 
 fn publish(
     source: &SourceHandle,
-    extracted: &hunin_runtimes::Extraction,
+    records: &[Record],
+    phase: &str,
     deadline: Instant,
 ) -> Result<usize, Error> {
     let mut batch = Vec::new();
     let mut bytes = 0;
     let mut delivery = 0;
-    for record in &extracted.records {
+    for record in records {
         if Instant::now() >= deadline {
             return Err(Error::Invalid(
                 "source ingestion deadline exceeded; committed prefix remains durable",
@@ -782,7 +822,7 @@ fn publish(
         }
         let size = serde_json::to_vec(record)?.len();
         if !batch.is_empty() && (batch.len() == 256 || bytes + size > 4 * 1024 * 1024) {
-            source.append_batch(&format!("extraction-{delivery}"), &batch)?;
+            source.append_batch(&format!("{phase}-{delivery}"), &batch)?;
             batch.clear();
             bytes = 0;
             delivery += 1;
@@ -791,14 +831,15 @@ fn publish(
         bytes += size;
     }
     if !batch.is_empty() {
-        source.append_batch(&format!("extraction-{delivery}"), &batch)?;
+        source.append_batch(&format!("{phase}-{delivery}"), &batch)?;
     }
-    Ok(extracted.records.len())
+    Ok(records.len())
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
         if !self.finalized {
+            self.backend.disarm();
             let sources = self.owned_sources();
             let _ = abort_capture(
                 &self.controller,
@@ -809,7 +850,10 @@ impl Drop for Capture {
                 (&mut self.area, &mut self.retained_area),
                 CaptureFailure {
                     reason: "capture ended without finalization",
-                    input: (!self.import_complete).then_some(self.backend.profile_path()),
+                    input: self
+                        .backend
+                        .profile_path()
+                        .filter(|_| !self.import_complete),
                 },
             );
         }

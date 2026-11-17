@@ -1,0 +1,304 @@
+//! Native workloads use the prepared stdin/stdout gates. On macOS an instrumented
+//! build flushes LLVM counters before acknowledging readiness and completion.
+use crate::{
+    BeginCapture, Error,
+    backend::{Backend, Extracted},
+    begin_with,
+};
+use hunin_core::{
+    control::RequestId,
+    execution::{ExecutionOutcome, PreparedLaunch},
+    project::{Project, Reference, TargetRef},
+    records::{FieldSchema, FieldType, Record, RecordSchema, SourceDefinition},
+};
+use hunin_platforms::{ProcessInstance, native::Language};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+/// The application owns its arguments, working directory and workload completion signal.
+/// On macOS the LLVM tools must match the instrumented build. On Windows supply
+/// the matching PDB. Linux uses the executable's ELF build ID and debug symbols.
+pub struct NativeCapturePlan {
+    pub request: RequestId,
+    pub run: Reference,
+    pub language: Language,
+    pub launch: PreparedLaunch,
+    pub conditions: Value,
+    #[cfg(target_os = "macos")]
+    pub llvm_profdata: PathBuf,
+    #[cfg(target_os = "macos")]
+    pub llvm_cov: PathBuf,
+    #[cfg(windows)]
+    pub pdb: PathBuf,
+}
+
+/// Capture a prepared native application with the platform's code and resource collectors.
+pub fn begin_native(project: Project, plan: NativeCapturePlan) -> Result<BeginCapture, Error> {
+    if !plan.launch.program.is_absolute() || !plan.launch.directory.is_absolute() {
+        return Err(Error::Invalid(
+            "native capture needs absolute executable and working directory paths",
+        ));
+    }
+    #[cfg(windows)]
+    if !plan.pdb.is_absolute() {
+        return Err(Error::Invalid("native capture needs an absolute PDB path"));
+    }
+    #[cfg(target_os = "macos")]
+    let collector =
+        json!({"method":"llvm coverage","profdata":plan.llvm_profdata,"cov":plan.llvm_cov});
+    #[cfg(target_os = "linux")]
+    let collector = json!({"method":"perf_event_open","frequency_hz":99});
+    #[cfg(windows)]
+    let collector = json!({"method":"ETW sampled profile","pdb":plan.pdb});
+    let intent = json!({"native":plan.language,"collector":collector,"executable":plan.launch.program,
+        "arguments":plan.launch.args,"working_directory":plan.launch.directory,"environment":plan.launch.environment,
+        "stdout_limit":plan.launch.stdout_limit,"conditions":plan.conditions,
+        "ownership":"new process group or job and its launched descendants"});
+    let artifacts = vec![("executable", plan.launch.program.clone())];
+    #[cfg(windows)]
+    let artifacts = {
+        let mut artifacts = artifacts;
+        artifacts.push(("pdb", plan.pdb.clone()));
+        artifacts
+    };
+    let request = plan.request.clone();
+    let run = plan.run.clone();
+    begin_with(project, &request, &run, intent, artifacts, |area| {
+        Ok(Backend::Native(Box::new(Native::prepare(plan, area)?)))
+    })
+}
+
+pub(crate) struct Native {
+    pub launch: PreparedLaunch,
+    area: PathBuf,
+    #[cfg(not(target_os = "macos"))]
+    language: Language,
+    #[cfg(target_os = "macos")]
+    coverage: hunin_platforms::native::coverage::CoverageBuild,
+    #[cfg(target_os = "macos")]
+    raw: PathBuf,
+    #[cfg(windows)]
+    etl: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    collector: Option<hunin_platforms::native::perf::PerfCollector>,
+    #[cfg(windows)]
+    collector: Option<hunin_platforms::native::windows::EtwRecording>,
+    #[cfg(windows)]
+    pdb: PathBuf,
+}
+
+impl Native {
+    fn prepare(plan: NativeCapturePlan, area: &Path) -> Result<Self, Error> {
+        #[cfg(target_os = "macos")]
+        let (launch, coverage, raw) = {
+            let coverage = hunin_platforms::native::coverage::CoverageBuild::bind(
+                &plan.launch.program,
+                plan.language,
+                &plan.llvm_profdata,
+                &plan.llvm_cov,
+                area,
+            )?;
+            let raw = area.join("coverage.profraw");
+            let mut launch = plan.launch;
+            if launch
+                .environment
+                .insert(
+                    "LLVM_PROFILE_FILE".into(),
+                    raw.to_string_lossy().into_owned(),
+                )
+                .is_some()
+            {
+                return Err(Error::Invalid("LLVM_PROFILE_FILE belongs to the capture"));
+            }
+            (launch, coverage, raw)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let launch = plan.launch;
+        Ok(Self {
+            launch,
+            area: area.to_owned(),
+            #[cfg(not(target_os = "macos"))]
+            language: plan.language,
+            #[cfg(target_os = "macos")]
+            coverage,
+            #[cfg(target_os = "macos")]
+            raw,
+            #[cfg(windows)]
+            etl: None,
+            #[cfg(not(target_os = "macos"))]
+            collector: None,
+            #[cfg(windows)]
+            pdb: plan.pdb,
+        })
+    }
+    pub fn recording(&self) -> Option<&Path> {
+        #[cfg(target_os = "macos")]
+        {
+            Some(&self.raw)
+        }
+        #[cfg(windows)]
+        {
+            self.etl.as_deref()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            None
+        }
+    }
+    pub fn arm(
+        &mut self,
+        id: &str,
+        target: &TargetRef,
+        _instance: &ProcessInstance,
+    ) -> Result<(SourceDefinition, Vec<Record>), Error> {
+        #[cfg(target_os = "macos")]
+        let (mut definition, initial) = {
+            let before = self
+                .coverage
+                .export_owned_capture(&self.raw, "before", &self.area)?;
+            (
+                before.definition(id, target.clone()),
+                before.records(&target.id),
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let (mut definition, initial) = {
+            let collector = hunin_platforms::native::perf::PerfCollector::start(
+                _instance,
+                self.language,
+                99,
+                100000,
+                128,
+            )?;
+            let definition = collector.definition(id, target.clone());
+            self.collector = Some(collector);
+            (definition, vec![])
+        };
+        #[cfg(windows)]
+        let (mut definition, initial) = {
+            let collector =
+                hunin_platforms::native::windows::EtwRecording::start(_instance, &self.area)?;
+            let definition = collector.definition(id, target.clone())?;
+            self.etl = Some(collector.path.clone());
+            self.collector = Some(collector);
+            (definition, vec![])
+        };
+        definition.schemas.push(RecordSchema {
+            name: "native.exit".into(),
+            version: 1,
+            description: "owned application exit following the work acknowledgment".into(),
+            fields: BTreeMap::from([(
+                "outcome".into(),
+                FieldSchema {
+                    kind: FieldType::String,
+                    required: true,
+                    unit: None,
+                    meaning: "application outcome from the process exit status".into(),
+                },
+            )]),
+        });
+        Ok((definition, initial))
+    }
+    pub fn drain(&mut self) -> Result<(), Error> {
+        #[cfg(target_os = "linux")]
+        if let Some(collector) = &mut self.collector {
+            collector.drain()?;
+        }
+        Ok(())
+    }
+    pub fn disarm(&mut self) {
+        #[cfg(not(target_os = "macos"))]
+        drop(self.collector.take());
+    }
+    pub fn extract(&mut self, subject: &str) -> Result<Extracted, Error> {
+        #[cfg(target_os = "macos")]
+        let (records, complete, warnings) = {
+            let after = self
+                .coverage
+                .export_owned_capture(&self.raw, "after", &self.area)?;
+            (after.records(subject), true, vec![])
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (records, complete, warnings) = {
+            let collector = self
+                .collector
+                .take()
+                .ok_or(Error::Invalid("native source not armed"))?;
+            #[cfg(target_os = "linux")]
+            let pid = collector.target().pid;
+            #[cfg(target_os = "linux")]
+            let mut profile = collector.stop()?;
+            #[cfg(windows)]
+            let pid = collector.target.pid;
+            #[cfg(windows)]
+            let mut profile = collector.stop(self.language)?;
+            let observed_target = profile
+                .samples
+                .iter()
+                .any(|sample| sample.process_id == pid);
+            #[cfg(target_os = "linux")]
+            let loss_free = profile.metadata["lifetime_events"]
+                .as_array()
+                .is_some_and(|events| {
+                    events
+                        .iter()
+                        .all(|e| e["properties"]["lost"].as_u64().unwrap_or(0) == 0)
+                });
+            #[cfg(windows)]
+            let loss_free = profile.metadata["etl_header"]["finalized"] == true
+                && profile.metadata["etl_header"]["events_lost"] == 0
+                && profile.metadata["etl_header"]["buffers_lost"] == 0
+                && profile.metadata["etw_events_lost"] == 0
+                && profile.metadata["etw_log_buffers_lost"] == 0;
+            let mut complete = observed_target && loss_free;
+            #[cfg(target_os = "linux")]
+            let resolution = hunin_platforms::native::symbols::resolve_elf_profile(
+                &mut profile,
+                &self.launch.program,
+                &self.area,
+            );
+            #[cfg(windows)]
+            let resolution = hunin_platforms::native::windows::resolve_pdb_profile(
+                &mut profile,
+                &self.launch.program,
+                &self.pdb,
+            );
+            if let Err(error) = resolution {
+                complete = false;
+                profile
+                    .issues
+                    .push(format!("native symbol resolution: {error}"));
+            }
+            let records = profile.records(subject)?;
+            let mut warnings = profile.issues;
+            if !observed_target {
+                warnings.push("no native code samples for the selected process".into());
+            }
+            (records, complete, warnings)
+        };
+        Ok(Extracted {
+            records,
+            capture_complete: complete,
+            warnings,
+            metadata: json!({"capture":"prepared native workload"}),
+            streams: vec![],
+        })
+    }
+}
+
+pub(crate) fn exit_record(subject: &str, execution: &ExecutionOutcome) -> Record {
+    Record {
+        id: "application-exit".into(),
+        schema: "native.exit".into(),
+        schema_version: 1,
+        subject: subject.into(),
+        time: None,
+        function: None,
+        location: None,
+        operation: None,
+        payload: json!({"outcome":if execution.success {"completed"} else {"application_failed"},"exit_code":execution.exit_code,"stdout_truncated":execution.stdout_truncated,"stderr_truncated":execution.stderr_truncated}),
+    }
+}

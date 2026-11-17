@@ -3,7 +3,7 @@ use hunin_core::{
     control::RequestId,
     execution::PreparedLaunch,
     project::{Reference, TargetRef},
-    records::SourceDefinition,
+    records::{Record, SourceDefinition},
 };
 use hunin_platforms::{ProcessInstance, discover_processes, inspect_process};
 use hunin_runtimes::{
@@ -37,12 +37,27 @@ pub struct BrowserCapturePlan {
 pub(crate) enum Backend {
     Runtime(PreparedRuntime),
     Browser(PreparedBrowser),
+    Native(Box<crate::native::Native>),
 }
 pub(crate) struct Extracted {
-    pub collection: Extraction,
+    pub records: Vec<Record>,
+    pub capture_complete: bool,
+    pub warnings: Vec<String>,
+    pub metadata: Value,
     pub streams: Vec<BrowserStream>,
 }
 
+impl From<Extraction> for Extracted {
+    fn from(collection: Extraction) -> Self {
+        Self {
+            records: collection.records,
+            capture_complete: collection.capture_complete,
+            warnings: collection.warnings,
+            metadata: collection.metadata,
+            streams: vec![],
+        }
+    }
+}
 impl Backend {
     pub fn runtime(
         plan: &CapturePlan,
@@ -118,34 +133,46 @@ impl Backend {
         match self {
             Self::Runtime(source) => &source.launch,
             Self::Browser(source) => &source.launch,
+            Self::Native(source) => &source.launch,
         }
     }
-    pub fn profile_path(&self) -> &Path {
+    pub fn profile_path(&self) -> Option<&Path> {
         match self {
-            Self::Runtime(source) => &source.profile_path,
-            Self::Browser(source) => &source.profile_path,
+            Self::Runtime(source) => Some(&source.profile_path),
+            Self::Browser(source) => Some(&source.profile_path),
+            Self::Native(source) => source.recording(),
         }
     }
-    pub fn definition(&self, id: &str, target: &TargetRef) -> SourceDefinition {
-        match self {
+    pub fn arm(
+        &mut self,
+        id: &str,
+        target: &TargetRef,
+        instance: &ProcessInstance,
+    ) -> Result<(SourceDefinition, Vec<Record>), Error> {
+        let definition = match self {
             Self::Runtime(source) => source.definition(id, target),
             Self::Browser(source) => source.definition(id, target),
-        }
+            Self::Native(source) => return source.arm(id, target, instance),
+        };
+        Ok((definition, vec![]))
     }
-    pub fn extract(&self, subject: &str) -> Result<Extracted, Error> {
+    pub fn extract(&mut self, subject: &str) -> Result<Extracted, Error> {
         Ok(match self {
-            Self::Runtime(source) => Extracted {
-                collection: source.extract(subject, Limits::default())?,
-                streams: vec![],
-            },
+            Self::Runtime(source) => source.extract(subject, Limits::default())?.into(),
             Self::Browser(source) => {
                 let extracted = source.extract(subject, Limits::default())?;
                 Extracted {
-                    collection: extracted.collection,
                     streams: extracted.streams,
+                    ..extracted.collection.into()
                 }
             }
+            Self::Native(source) => return source.extract(subject),
         })
+    }
+    pub fn disarm(&mut self) {
+        if let Self::Native(source) = self {
+            source.disarm();
+        }
     }
     pub fn is_browser(&self) -> bool {
         matches!(self, Self::Browser(_))
@@ -161,7 +188,7 @@ impl Backend {
             return Ok((
                 vec![inspect_process(helper)?],
                 vec![],
-                json!({"scope":"one prepared runtime process"}),
+                json!({"scope":if matches!(self,Self::Native(_)){"one prepared native process"}else{"one prepared runtime process"}}),
             ));
         };
         let targets = browser.targets()?;
