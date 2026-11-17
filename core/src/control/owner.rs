@@ -1,6 +1,6 @@
 use super::RequestId;
 use crate::project::{Error, Project, Result, bump_revision, encode_bounded};
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
 use std::{
     fs::{File, TryLockError},
@@ -51,24 +51,40 @@ impl Project {
         Err(Error::Limit("no available control owner slot".into()))
     }
 
+    pub(crate) fn active_owner_slot(&self) -> Option<i64> {
+        self.owner_session().0.get().map(|(slot, _)| *slot)
+    }
+
     /// A fresh open and status reads both detect interrupted owners. Other project
     /// handles in the same process use independent open file descriptions.
     pub(crate) fn recover_interrupted(&self) -> Result<()> {
-        let own = self.owner_session().0.get().map(|(slot, _)| *slot);
+        let own = self.active_owner_slot().unwrap_or(-1);
         let slots = self.with_connection(|db| {
             let mut statement =
                 db.prepare("SELECT DISTINCT slot FROM control_owners WHERE slot!=?1")?;
             Ok(statement
-                .query_map([own.unwrap_or(-1)], |row| row.get(0))?
+                .query_map([own], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<i64>>>()?)
         })?;
+        self.recover_slots(&slots)
+    }
+
+    pub(crate) fn recover_source_owner(&self, run: &str, source: &str) -> Result<()> {
+        let own = self.active_owner_slot().unwrap_or(-1);
+        let slot = self.with_connection(|db| Ok(db.query_row(
+            "SELECT c.slot FROM owned_sources o JOIN control_owners c ON (c.caller,c.id)=(o.caller,o.request) WHERE o.run=?1 AND o.source=?2 AND c.slot!=?3",
+            params![run,source,own], |row| row.get(0)).optional()?))?;
+        self.recover_slots(slot.as_slice())
+    }
+
+    fn recover_slots(&self, slots: &[i64]) -> Result<()> {
         if slots.is_empty() {
             return Ok(());
         }
         // Serialize the liveness decision with dispatch and other recoveries. A
         // simultaneous opener must not mistake another recoverer's lock for a live owner.
         self.transaction(|tx| {
-            for slot in slots {
+            for &slot in slots {
                 if let Some(_lock) = lock_slot(self.directory(), slot)? {
                     recover_slot(tx, self.directory(), slot)?;
                 }
@@ -134,7 +150,7 @@ impl super::Controller {
             .and_then(|n| n.to_str())
             .ok_or_else(|| Error::Invalid("invalid capture directory name".into()))?;
         self.project.transaction(|tx| {
-            let slot = self.project.owner_slot(tx)?;
+            let slot = self.project.active_owner_slot().ok_or_else(|| Error::Conflict("capture has no execution owner".into()))?;
             if tx.execute("UPDATE control_owners SET scratch=?4 WHERE caller=?1 AND id=?2 AND slot=?3 AND scratch IS NULL AND EXISTS(SELECT 1 FROM control_requests r WHERE r.caller=?1 AND r.id=?2 AND r.action='launch' AND r.state='dispatched')", params![request.caller,request.id,slot,name])? != 1 {
                 return Err(Error::Conflict("capture scratch requires a fresh owned dispatch".into()));
             }

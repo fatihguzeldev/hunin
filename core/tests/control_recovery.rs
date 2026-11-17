@@ -112,3 +112,91 @@ fn interruption_at_every_effect_barrier_never_redispatches_an_accepted_request()
         );
     }
 }
+
+#[test]
+fn reusing_a_dead_session_slot_preserves_live_owners_and_rejects_source_takeover() {
+    use hunin_core::records::SourceDefinition;
+    let dir = tempfile::tempdir().unwrap();
+    let (one, first, run, a) = prepare(dir.path());
+    let second = Project::open(dir.path(), "crash-project").unwrap();
+    let b = RequestId {
+        id: "other".into(),
+        ..a.clone()
+    };
+    let other = Controller::new(second.clone());
+    first.accept(&a, &run, Action::Launch, json!({})).unwrap();
+    first.dispatch(&a).unwrap();
+    other.accept(&b, &run, Action::Launch, json!({})).unwrap();
+    other.dispatch(&b).unwrap();
+    let definition = |id: &str| SourceDefinition {
+        id: id.into(),
+        target: None,
+        schemas: vec![],
+        clocks: vec![],
+        interpretation: "external".into(),
+        metadata: json!({}),
+    };
+    let s = one
+        .register_capture_source(&run, definition("one"), &a)
+        .unwrap();
+    s.ready(json!({})).unwrap();
+    assert!(
+        second
+            .register_capture_source(&run, definition("one"), &b)
+            .is_err()
+    );
+    assert!(
+        second
+            .register_capture_source(&run, definition("foreign"), &a)
+            .is_err()
+    );
+    second
+        .register_source(&run, definition("independent"))
+        .unwrap();
+    assert!(
+        one.register_capture_source(&run, definition("independent"), &a)
+            .is_err()
+    );
+    let live = second
+        .register_capture_source(&run, definition("two"), &b)
+        .unwrap();
+    live.ready(json!({})).unwrap();
+    assert_eq!(other.lookup(&a).unwrap().state, "dispatched");
+    drop(s);
+    drop(first);
+    drop(one);
+
+    // A recycled lock must never become evidence of life for its old owner.
+    let stale = second.source(&run, "one").unwrap();
+    assert!(matches!(
+        stale.report_gap("late", json!({})),
+        Err(hunin_core::project::Error::Closed)
+    ));
+    let next = Project::open(dir.path(), "crash-project").unwrap();
+    let next_control = Controller::new(next.clone());
+    let c = RequestId {
+        id: "next".into(),
+        ..a.clone()
+    };
+    next_control
+        .accept(&c, &run, Action::Launch, json!({}))
+        .unwrap();
+    next_control.dispatch(&c).unwrap();
+    assert_eq!(other.lookup(&a).unwrap().state, "uncertain");
+    assert!(next.source(&run, "one").unwrap().status().unwrap().closed);
+    assert_eq!(next_control.lookup(&b).unwrap().state, "dispatched");
+    assert!(!live.status().unwrap().closed);
+    assert!(
+        !next
+            .source(&run, "independent")
+            .unwrap()
+            .status()
+            .unwrap()
+            .closed
+    );
+    assert_eq!(other.lookup(&c).unwrap().state, "dispatched");
+    assert!(
+        next.register_capture_source(&run, definition("one"), &c)
+            .is_err()
+    );
+}

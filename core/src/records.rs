@@ -158,7 +158,7 @@ impl SourceHandle {
     }
 
     pub fn status(&self) -> Result<SourceStatus> {
-        self.project.recover_interrupted()?;
+        self.project.recover_source_owner(&self.run, &self.id)?;
         self.project.with_connection(|connection| {
             let (definition,closed,cutoff,outcome,ready,gap_count): (String,bool,Option<u64>,Option<String>,bool,u64) = connection.query_row("SELECT definition,closed,cutoff,outcome,EXISTS(SELECT 1 FROM source_events WHERE run=?1 AND source=?2 AND kind='ready'),(SELECT count(*) FROM source_events WHERE run=?1 AND source=?2 AND kind='gap') FROM sources WHERE run=?1 AND id=?2",params![self.run,self.id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).optional()?.ok_or_else(||Error::NotFound(format!("source {}",self.id)))?;
             Ok(SourceStatus { definition:serde_json::from_str(&definition)?,ready,closed,cutoff,outcome:outcome.map(|body|serde_json::from_str(&body)).transpose()?,gap_count })
@@ -175,6 +175,7 @@ impl SourceHandle {
     }
 
     fn event(&self, kind: &str, id: &str, value: Value) -> Result<u64> {
+        self.project.recover_source_owner(&self.run, &self.id)?;
         let body = crate::project::encode_bounded(&value)?;
         self.project.transaction(|transaction| {
             let closed: bool=transaction.query_row("SELECT closed FROM sources WHERE run=?1 AND id=?2",params![self.run,self.id],|row|row.get(0))?;
@@ -203,6 +204,7 @@ impl SourceHandle {
         if records.len() > MAX_BATCH_RECORDS {
             return Err(Error::Limit("batch exceeds 256 records".into()));
         }
+        self.project.recover_source_owner(&self.run, &self.id)?;
         let definition = self.definition()?;
         let mut encoded = Vec::with_capacity(records.len());
         let mut total = 0_usize;
@@ -262,6 +264,7 @@ impl SourceHandle {
     }
 
     pub fn close(&self, outcome: Value) -> Result<u64> {
+        self.project.recover_source_owner(&self.run, &self.id)?;
         let body = crate::project::encode_bounded(&outcome)?;
         self.project.transaction(|transaction| {
             let (closed, previous, cutoff): (bool, Option<String>, Option<u64>) = transaction
@@ -363,7 +366,7 @@ impl Project {
             }
             let existing:Option<String>=transaction.query_row("SELECT definition FROM sources WHERE run=?1 AND id=?2",params![run.id,definition.id],|row|row.get(0)).optional()?;
             if let Some(request) = request {
-                let slot = self.owner_slot(transaction)?;
+                let slot = self.active_owner_slot().ok_or_else(|| Error::Conflict("source requires an execution owner".into()))?;
                 let owned: bool = transaction.query_row(
                     "SELECT EXISTS(SELECT 1 FROM control_owners o JOIN control_requests r USING(caller,id) WHERE r.run_id=?1 AND r.caller=?2 AND r.id=?3 AND o.slot=?4 AND r.action IN ('launch','attach') AND r.state='dispatched')",
                     params![run.id,request.caller,request.id,slot],|row| row.get(0))?;
