@@ -67,7 +67,10 @@ pub fn compile(
     temporary: &Path,
     instrument: bool,
 ) -> (PathBuf, String, Vec<String>) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("platforms/tests/fixtures");
     let binary = temporary.join(if cfg!(windows) {
         "preview.exe"
     } else {
