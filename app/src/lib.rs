@@ -273,6 +273,7 @@ fn prepare_capture(
             .prefix("capture-")
             .tempdir_in(project.directory().join("tmp"))?;
         let path = area.path().to_owned();
+        controller.bind_capture_directory(request, &path)?;
         preparation.area = Some(area);
         let mut hashes = BTreeMap::new();
         for (name, path) in artifacts {
@@ -321,9 +322,10 @@ fn prepare_capture(
             } else {
                 format!("resources-{prefix}-{}", instance.pid)
             };
-            let source = project.register_source(
+            let source = project.register_capture_source(
                 run,
                 hunin_platforms::recording::resource_definition(&source_id, target.clone(), &first),
+                request,
             )?;
             preparation.sources.push(source.clone());
             source.append(&[first.to_record("0", &target.id)?])?;
@@ -342,7 +344,7 @@ fn prepare_capture(
             .ok_or(Error::Invalid("source metadata must be an object"))?;
         metadata.insert("preparation_artifacts".into(),json!({"sha256":hashes,"meaning":"input snapshots before preparation and target launch"}));
         metadata.insert("resource_population".into(), population);
-        let code = project.register_source(run, definition)?;
+        let code = project.register_capture_source(run, definition, request)?;
         preparation.sources.push(code.clone());
         code.ready(json!({"basis":"prepared observer acknowledged source start before work release","scope":"declared runtime or browser collection; child stream schemas can become available at stop"}))?;
         preparation.published = true;
@@ -689,7 +691,11 @@ impl Capture {
                     "unavailable; no process or page CPU ownership inferred"
                 }),
             );
-            let source = self.project.register_source(&self.code.run(), definition)?;
+            let source = self.project.register_capture_source(
+                &self.code.run(),
+                definition,
+                &self.request,
+            )?;
             self.derived_sources.push(source.clone());
             source.ready(json!({"basis":"exported stream schema validated before ingestion","capture_readiness_source":self.code.id(),"schema_available":"at source stop; no synthetic start timestamp"}))?;
             code_records += publish(&source, &stream.extraction, until)?;
