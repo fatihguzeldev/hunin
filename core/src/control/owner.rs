@@ -69,6 +69,20 @@ impl Project {
         self.recover_slots(&slots)
     }
 
+    pub(super) fn recover_request_owner(&self, key: &RequestId) -> Result<()> {
+        let own = self.active_owner_slot().unwrap_or(-1);
+        let slot = self.with_connection(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT slot FROM control_owners WHERE caller=?1 AND id=?2 AND slot!=?3",
+                    params![key.caller, key.id, own],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })?;
+        self.recover_slots(slot.as_slice())
+    }
+
     pub(crate) fn recover_source_owner(&self, run: &str, source: &str) -> Result<()> {
         let own = self.active_owner_slot().unwrap_or(-1);
         let slot = self.with_connection(|db| Ok(db.query_row(

@@ -117,7 +117,7 @@ impl Controller {
 
     pub fn lookup(&self, key: &RequestId) -> Result<RequestOutcome> {
         self.check(key)?;
-        self.project.recover_interrupted()?;
+        self.project.recover_request_owner(key)?;
         self.project.with_connection(|connection| {
             load(connection, key)?.ok_or_else(|| Error::NotFound("control request".into()))
         })
@@ -145,6 +145,7 @@ impl Controller {
     // This compare-and-set must commit before issuing the external effect, even on a retry.
     pub fn dispatch(&self, key: &RequestId) -> Result<RequestOutcome> {
         self.check(key)?;
+        self.project.recover_request_owner(key)?;
         self.project.transaction(|tx| {
             let request =
                 load(tx, key)?.ok_or_else(|| Error::NotFound("control request".into()))?;
@@ -177,6 +178,7 @@ impl Controller {
         result: Value,
     ) -> Result<RequestOutcome> {
         self.check(key)?;
+        self.project.recover_request_owner(key)?;
         let encoded = encode_bounded(&result)?;
         self.project.transaction(|tx| {
             let request =
@@ -208,7 +210,10 @@ impl Controller {
                 "failed"
             };
             let body = if stale {
-                encode_bounded(&json!({"late_completion":result,"cleanup_pending":true}))?
+                let mut late = interruption_details(&request);
+                late["late_completion"] = result;
+                late["cleanup_pending"] = json!(true);
+                encode_bounded(&late)?
             } else {
                 encoded.clone()
             };
@@ -235,6 +240,7 @@ impl Controller {
 
     pub fn interrupted(&self, key: &RequestId) -> Result<RequestOutcome> {
         self.check(key)?;
+        self.project.recover_request_owner(key)?;
         self.project.transaction(|tx| {
             let request = load(tx,key)?.ok_or_else(||Error::NotFound("control request".into()))?;
             if request.state == "dispatched" {
@@ -252,6 +258,7 @@ impl Controller {
         cleanup_complete: bool,
     ) -> Result<RequestOutcome> {
         self.check(key)?;
+        self.project.recover_request_owner(key)?;
         self.project.transaction(|tx| {
             let request =
                 load(tx, key)?.ok_or_else(|| Error::NotFound("control request".into()))?;
@@ -260,14 +267,11 @@ impl Controller {
                     "only uncertain effects can be reconciled".into(),
                 ));
             }
-            let mut result = json!({"reconciliation":evidence,"cleanup_pending":!cleanup_complete});
-            if request
-                .result
-                .as_ref()
-                .is_some_and(|old| old["interrupted"] == true)
-            {
-                result["interrupted"] = json!(true);
-                result["collection_complete"] = json!(false);
+            let mut result = interruption_details(&request);
+            result["reconciliation"] = evidence;
+            result["cleanup_pending"] = json!(!cleanup_complete);
+            if cleanup_complete && result.get("temporary_area").is_some() {
+                result["temporary_area"] = Value::Null;
             }
             let body = encode_bounded(&result)?;
             tx.execute(
@@ -308,6 +312,15 @@ impl Controller {
             Ok(json!({"generation":generation,"terminal":terminal,"has_interrupted_capture":interrupted}))
         })
     }
+}
+
+fn interruption_details(request: &RequestOutcome) -> Value {
+    request
+        .result
+        .as_ref()
+        .filter(|old| old["interrupted"] == true)
+        .cloned()
+        .unwrap_or_else(|| json!({}))
 }
 
 fn release_control_owner(tx: &rusqlite::Transaction<'_>, key: &RequestId) -> Result<()> {

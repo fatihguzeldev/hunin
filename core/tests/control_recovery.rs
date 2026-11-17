@@ -200,3 +200,54 @@ fn reusing_a_dead_session_slot_preserves_live_owners_and_rejects_source_takeover
             .is_err()
     );
 }
+
+#[test]
+fn a_delayed_control_result_preserves_the_interruption_and_scratch_locator() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, control, run, key) = prepare(dir.path());
+    control
+        .accept(&key, &run, Action::Launch, json!({}))
+        .unwrap();
+    let dispatched = control.dispatch(&key).unwrap();
+    let scratch = tempfile::tempdir_in(project.directory().join("tmp")).unwrap();
+    control
+        .bind_capture_directory(&key, scratch.path())
+        .unwrap();
+    let observer = Controller::new(Project::open(dir.path(), "crash-project").unwrap());
+    drop(control);
+    drop(project);
+    let late = observer
+        .complete(
+            &key,
+            dispatched.generation,
+            true,
+            json!({"producer_replied":true}),
+        )
+        .unwrap();
+    assert_eq!(late.state, "uncertain");
+    let details = late.result.unwrap();
+    assert_eq!(details["interrupted"], true);
+    assert_eq!(details["collection_complete"], false);
+    assert_eq!(details["late_completion"]["producer_replied"], true);
+    assert_eq!(details["temporary_area"], json!(scratch.path()));
+    let pending = observer
+        .reconcile(&key, json!({"waiting":true}), false)
+        .unwrap();
+    assert_eq!(
+        pending.result.unwrap()["temporary_area"],
+        json!(scratch.path())
+    );
+    scratch.close().unwrap();
+    let closed = observer
+        .reconcile(&key, json!({"scratch_removed":true}), true)
+        .unwrap();
+    assert_eq!(closed.state, "reconciled");
+    assert_eq!(
+        closed.result.unwrap()["temporary_area"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        observer.run_state(&run).unwrap()["has_interrupted_capture"],
+        true
+    );
+}
