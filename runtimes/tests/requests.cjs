@@ -140,6 +140,14 @@ test('times observed completions without changing what the driver returns or thr
     assert(call.at_ms <= call.end_ms && call.end_ms <= row.elapsed_ms);
   }
   assert(row.calls[0].end_ms >= row.calls[1].end_ms);
+  const timing = row.client_time;
+  assert.equal(timing.timed_calls, 5);
+  assert.equal(timing.peak, 2);
+  assert.equal(timing.pg_ms, timing.in_flight_ms);
+  const second = row.calls[1];
+  assert.equal(timing.redis_ms, second.end_ms - second.at_ms);
+  assert.equal(timing.overlap_ms, timing.redis_ms);
+  assert(timing.in_flight_ms <= row.elapsed_ms);
   assert(row.calls.slice(5).every(c => c.end_ms === null));
 });
 

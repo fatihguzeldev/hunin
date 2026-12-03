@@ -224,6 +224,7 @@ fn retained_http_calls_are_request_scoped_and_opt_in() {
     assert_eq!(rows.len(), 2);
     for row in rows {
         assert!(row.get("calls").is_none());
+        assert_eq!(row["client_time"]["timed_calls"], 1);
         let post = row["method"] == "POST";
         assert_eq!(row["pg"], u64::from(post));
         assert_eq!(row["redis"], u64::from(!post));
@@ -312,6 +313,7 @@ fn many_unique_tables_keep_the_dispatch_sequence_readable() {
     );
     let mut calls = body["request"]["calls"].as_array().unwrap().clone();
     let mut next = body["next_offset"].as_u64();
+    assert!(next.is_some());
     while let Some(offset) = next {
         assert_eq!(offset as usize, calls.len());
         let more = page(offset);

@@ -466,7 +466,13 @@ impl PreparedRuntime {
                         "calls",
                         FieldType::Array,
                         None,
-                        "retained dispatches with request-relative millisecond offsets",
+                        "client calls with request-relative offsets, observed completions, direct continuations and workload sites",
+                    ),
+                    (
+                        "client_time",
+                        FieldType::Object,
+                        None,
+                        "union and overlap of retained client intervals with observed ends, in milliseconds",
                     ),
                     ("pg", FieldType::Unsigned, None, "pg client query calls"),
                     (

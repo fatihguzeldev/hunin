@@ -25,6 +25,31 @@ function sqlOperation(query) {
   return relation ? verb + ' ' + (relation[1] || relation[2]) : verb;
 }
 
+// Count each interval once even when multiple clients are in flight.
+function clientTime(calls) {
+  const result = { timed_calls: 0, in_flight_ms: 0, pg_ms: 0, redis_ms: 0, overlap_ms: 0, peak: 0 };
+  const events = [];
+  for (const { at_ms, end_ms, driver } of calls) {
+    if (end_ms === null) continue;
+    result.timed_calls++;
+    if (end_ms > at_ms) events.push([at_ms, 1, driver], [end_ms, -1, driver]);
+  }
+  events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const pending = { pg: 0, redis: 0 };
+  let last = 0;
+  for (const [time, delta, driver] of events) {
+    const elapsed = time - last;
+    if (pending.pg) result.pg_ms += elapsed;
+    if (pending.redis) result.redis_ms += elapsed;
+    if (pending.pg + pending.redis > 0) result.in_flight_ms += elapsed;
+    if (pending.pg + pending.redis > 1) result.overlap_ms += elapsed;
+    pending[driver] += delta;
+    result.peak = Math.max(result.peak, pending.pg + pending.redis);
+    last = time;
+  }
+  return result;
+}
+
 module.exports = function observe(workloadPath) {
   const load = createRequire(workloadPath);
   const site = require('./callsite.cjs')(workloadPath);
@@ -178,6 +203,7 @@ module.exports = function observe(workloadPath) {
     for (const close of pending) close();
     for (const undo of restore) undo();
     context.disable();
+    for (const row of report.requests) row.client_time = clientTime(row.calls);
     return report;
   };
 };

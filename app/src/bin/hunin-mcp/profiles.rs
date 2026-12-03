@@ -81,7 +81,7 @@ pub(super) fn requests(
     let mut response = json!({
         "run":run, "http":http, "application_success":result["application_success"],
         "collection_complete":result["collection_complete"],
-        "scope":"incoming node:http requests. client calls started in each async context before its response ended. offsets are milliseconds from request entry, not query durations or network round trips. labels are approximate. only loaded driver copies are observed."
+        "scope":"incoming node:http requests, loaded drivers only. at_ms and end_ms are offsets from request entry. client_time covers retained calls with observed ends. in_flight_ms counts overlapping calls once, overlap_ms counts time with at least two active. includes client queues and scheduling, does not measure server execution or exclusive waiting. continued_from links a direct promise continuation or callback to a request-local call id. null means unknown. site is a workload-relative frame, one-based. labels are approximate. older runs may only have starts."
     });
     if let Some(id) = request {
         let mut row = project.record(&source.record_ref(format!("http:{id}")), None)?;
