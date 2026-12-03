@@ -2,13 +2,13 @@
 
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { promiseHooks } = require('node:v8');
-const { isPromise } = require('node:util/types');
+const { isPromise, isProxy } = require('node:util/types');
 const { Server } = require('node:http');
 const { createRequire } = require('node:module');
 const { performance } = require('node:perf_hooks');
 
 function field(object, key) {
-  if (object == null) return;
+  if (object == null || isProxy(object)) return;
   try { return Object.getOwnPropertyDescriptor(object, key)?.value; } catch { return; }
 }
 

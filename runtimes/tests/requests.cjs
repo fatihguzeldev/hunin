@@ -97,6 +97,9 @@ test('operation labels skip accessors, quoted text and long whitespace', t => {
   const { pg, redis, finish } = setup(t);
   let reads = 0;
   const server = http.createServer((req, res) => {
+    pg.query(new Proxy({ text: 'select * from private' }, {
+      getOwnPropertyDescriptor() { reads++; pg.query('select 1'); }
+    }));
     pg.query({ get text() { reads++; return 'select * from private'; } });
     redis.sendCommand({ get name() { reads++; return 'private'; } });
     pg.query('select "a from private alias" from "cart"');
@@ -108,7 +111,7 @@ test('operation labels skip accessors, quoted text and long whitespace', t => {
   const row = finish().requests[0];
   assert.equal(reads, 0);
   assert.equal(row.complete, false);
-  assert.deepEqual(row.calls.map(c => c.operation), ['other', 'other', 'select', 'select', 'select cart']);
+  assert.deepEqual(row.calls.map(c => c.operation), ['other', 'other', 'other', 'select', 'select', 'select cart']);
 });
 
 test('times observed completions without changing what the driver returns or throws', async t => {
