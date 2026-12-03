@@ -14,7 +14,7 @@ function setup(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const modules = path.join(dir, 'node_modules');
   fs.mkdirSync(modules);
-  fs.writeFileSync(path.join(modules, 'pg.js'), 'exports.Client = class {query(q,cb){if(cb)return cb.call(this,q)??this;if(q===null)throw Error("query");if(q===1)return Promise.resolve(1);return q?.promise??this}}');
+  fs.writeFileSync(path.join(modules, 'pg.js'), 'exports.Client = class {query(q,cb){if(q?.defer)return q.defer(cb);if(cb)return cb.call(this,q)??this;if(q===null)throw Error("query");if(q===1)return Promise.resolve(1);return q?.promise??this}}');
   fs.writeFileSync(path.join(modules, 'ioredis.js'), 'module.exports = class {sendCommand(cmd){return cmd.promise??cmd}}');
   const pg = new (require(path.join(modules, 'pg')).Client)();
   const redis = new (require(path.join(modules, 'ioredis')))();
@@ -198,4 +198,23 @@ test('distinguishes settlement through wrappers from a direct continuation', asy
   assert.deepEqual(calls.map(c => c.continued_from), [null, null, null, null]);
   // The last input settled the join. It is not the join's only dependency.
   assert.deepEqual(calls.map(c => c.resumed_via), [null, 1, 1, 2]);
+});
+
+test('a late callback cannot charge follow-up work to another request', t => {
+  const { pg, finish } = setup(t);
+  let resume;
+  const server = http.createServer((req, res) => {
+    if (req.first) {
+      pg.query({ text: 'select * from a', defer(cb) { resume = cb; } },
+        () => pg.query('select * from late'));
+    } else {
+      resume();
+      pg.query('select * from b');
+    }
+    res.emit('finish');
+  });
+  for (const first of [true, false]) server.emit('request', { method: 'GET', first }, new EventEmitter());
+  const rows = finish().requests;
+  assert.deepEqual(rows.map(r => r.calls.map(c => c.operation)), [['select a'], ['select b']]);
+  assert.equal(rows[0].calls[0].end_ms, null);
 });

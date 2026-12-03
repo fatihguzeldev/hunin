@@ -124,7 +124,9 @@ module.exports = function observe(workloadPath) {
     if (entry.call.driver === 'pg' && typeof callback === 'function') {
       args[index] = function (...values) {
         complete(entry, 'callback');
-        if (!entry.active.open) return callback.apply(this, values);
+        // A pooled connection can invoke a late callback inside another request.
+        // Keep the closed owner while observing, and leave disabled storage alone.
+        if (!entry.active.open && !context.getStore()) return callback.apply(this, values);
         const prior = current;
         current = entry;
         try { return context.run(entry.active, () => callback.apply(this, values)); }
