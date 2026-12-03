@@ -23,9 +23,15 @@ pub(super) fn list() -> Vec<Value> {
     vec![
         tool(
             "capture",
-            "run the configured trusted node workload once and retain its profile. input identifies the dataset, it is not passed to run(). provide expected to check the entire returned JSON value.",
-            json!({"input":{"type":"string","minLength":1,"maxLength":256},"expected":{}}),
+            "run the configured trusted node workload once and retain its profile. input identifies the dataset, it is not passed to run(). provide expected to check the entire returned JSON value. set http=true to trace incoming HTTP requests and pg/ioredis calls for the requests tool.",
+            json!({"input":{"type":"string","minLength":1,"maxLength":256},"expected":{},"http":{"type":"boolean","default":false}}),
             &["input"],
+        ),
+        tool(
+            "requests",
+            "list HTTP requests in arrival order with observed elapsed time and pg/ioredis call counts. capture with http=true first. pass request id for call sequence and operation counts.",
+            json!({"run":run,"request":{"type":"integer","minimum":1}}),
+            &["run"],
         ),
         tool(
             "hotspots",
@@ -60,6 +66,12 @@ enum Tool {
         input: String,
         #[serde(default)]
         expected: Option<Value>,
+        #[serde(default)]
+        http: bool,
+    },
+    Requests {
+        run: String,
+        request: Option<u64>,
     },
     Hotspots {
         run: String,
@@ -118,11 +130,17 @@ fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
     let tool: Tool = serde_json::from_value(json!({"name":name,"arguments":args}))?;
     let project = &server.project;
     match tool {
-        Tool::Capture { input, expected } => capture(
+        Tool::Capture {
+            input,
+            expected,
+            http,
+        } => capture(
             server,
             input,
             has_expected.then(|| expected.unwrap_or(Value::Null)),
+            http,
         ),
+        Tool::Requests { run, request } => profiles::requests(project, &run, request),
         Tool::Hotspots { run, limit } => profiles::hotspots(project, &run, limit),
         Tool::Evidence { run, sample } => profiles::evidence(project, &run, &sample),
         Tool::CompareRuns {
@@ -160,7 +178,7 @@ fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
     }
 }
 
-fn capture(server: &Server, input: String, expected: Option<Value>) -> Result<Value> {
+fn capture(server: &Server, input: String, expected: Option<Value>, http: bool) -> Result<Value> {
     if input.trim().is_empty() || input.len() > 256 {
         return Err("input requires 1..=256 nonblank bytes".into());
     }
@@ -179,7 +197,11 @@ fn capture(server: &Server, input: String, expected: Option<Value>) -> Result<Va
         executable: server.node.clone(),
         workload: server.workload.clone(),
         conditions: json!({}),
-        environment: Default::default(),
+        environment: if http {
+            [("HUNIN_HTTP_REQUESTS".into(), "1".into())].into()
+        } else {
+            Default::default()
+        },
         read_paths: vec![],
         write_paths: vec![],
         xdebug_extension: None,
@@ -209,6 +231,6 @@ fn capture(server: &Server, input: String, expected: Option<Value>) -> Result<Va
         json!({"run":id,"cpu_ns":report.cpu_ns,"capture_elapsed_ns":report.elapsed_ns,
         "output":output,"output_present":output.is_some(),"output_check":check,"application_success":report.application_success,
         "application_error":report.application["applicationError"],"collection_complete":report.collection_complete,
-        "warnings":report.warnings}),
+        "http":report.application["http"],"warnings":report.warnings}),
     )
 }

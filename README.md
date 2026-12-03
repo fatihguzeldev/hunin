@@ -39,3 +39,13 @@ exports.run = async () => {
 check the reported conditions and collection status. the executable and workload entry are fingerprinted. record the revision of imported code separately. keep the same data directory to query retained runs after restarting. the server accepts lines up to 1 MiB and limits each structured tool result to 256 KiB. the capture finish timeout is 60 seconds.
 
 run the protocol tests with `cargo test -p hunin-app --test mcp --locked`. include live node captures with `HUNIN_NODE="$(command -v node)" cargo test -p hunin-app --test mcp --locked -- --include-ignored`.
+
+### overlapping http requests
+
+for a trusted node workload that starts an http server in the captured process, use `capture` with `{"input":"mixed-v1","http":true}`. the opt-in observer wraps the node http server’s request dispatch and tracks async context through response finish or close. it loads the commonjs copies of `pg` and `ioredis` resolved from the workload and observes their client query and command methods when available. it restores the hooks after the workload. instrumentation can affect timing and module initialization.
+
+call `requests` with `{"run":"RUN_ID"}` to list incoming requests in arrival order. use `{"run":"RUN_ID","request":3}` for one request’s dispatch sequence and counts by operation. ids start at 1 in each capture. server elapsed time ends at response finish, close or the end of observation. check `complete` before comparing times. call offsets are relative to request entry. dispatches can overlap and do not establish database execution time, network round trips or cpu ownership.
+
+check `http.coverage` for attached hooks. other driver copies, other processes and work outside the observed async context can be missed. the observer keeps at most 64 requests and 1,500 call details per capture. inspect `dropped_requests` and each row’s `dropped_calls` alongside `collection_complete`. call totals include omitted details. the operation summary counts the first 128 distinct labels. further labels remain in the dispatch sequence and their occurrences contribute to `unaggregated_calls`. route templates and simple relation or command names can be retained. labels are approximate. this observer omits raw urls, headers, sql text, bindings and redis arguments.
+
+run `node --test runtimes/tests/requests.cjs` for the observer checks.

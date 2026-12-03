@@ -61,6 +61,59 @@ fn scan(
     }
 }
 
+pub(super) fn requests(project: &Project, run: &str, request: Option<u64>) -> Result<Value> {
+    let (source, result) = profile(project, run)?;
+    let reference = serde_json::from_value(result["application_report"].clone())?;
+    let report = project.record(&reference, None)?;
+    let http = report
+        .payload
+        .get("http")
+        .filter(|v| v.is_object())
+        .ok_or("no http observations for this run. capture with http=true")?;
+    let mut response = json!({
+        "run":run, "http":http, "application_success":result["application_success"],
+        "collection_complete":result["collection_complete"],
+        "scope":"incoming node:http requests. client calls started in each async context before its response ended. offsets are milliseconds from request entry, not query durations or network round trips. labels are approximate. only loaded driver copies are observed."
+    });
+    if let Some(id) = request {
+        let row = project.record(&source.record_ref(format!("http:{id}")), None)?;
+        let mut counts = BTreeMap::new();
+        let mut unaggregated = 0;
+        for call in row.payload["calls"]
+            .as_array()
+            .ok_or("missing dispatch details")?
+        {
+            let key = format!(
+                "{} {}",
+                call["driver"].as_str().ok_or("missing driver")?,
+                call["operation"].as_str().ok_or("missing operation")?
+            );
+            // Leave room for the full dispatch sequence within the tool result budget.
+            if counts.len() >= 128 && !counts.contains_key(&key) {
+                unaggregated += 1;
+            } else {
+                *counts.entry(key).or_insert(0usize) += 1;
+            }
+        }
+        response["retained_call_counts"] = json!(counts);
+        response["unaggregated_calls"] = json!(unaggregated);
+        response["request"] = row.payload;
+    } else {
+        let mut rows = Vec::new();
+        scan(&source, "node.http.request", |mut r| {
+            r.payload
+                .as_object_mut()
+                .ok_or("invalid http record")?
+                .remove("calls");
+            rows.push(r.payload);
+            Ok(())
+        })?;
+        rows.sort_by_key(|r| r["id"].as_u64());
+        response["requests"] = json!(rows);
+    }
+    Ok(response)
+}
+
 pub(super) fn hotspots(project: &Project, run: &str, limit: usize) -> Result<Value> {
     if !(1..=30).contains(&limit) {
         return Err("limit must be between 1 and 30".into());
