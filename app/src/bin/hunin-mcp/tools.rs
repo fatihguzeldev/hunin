@@ -29,8 +29,8 @@ pub(super) fn list() -> Vec<Value> {
         ),
         tool(
             "requests",
-            "list HTTP requests in arrival order with observed elapsed time and pg/ioredis call counts. capture with http=true first. pass request id for call sequence and operation counts.",
-            json!({"run":run,"request":{"type":"integer","minimum":1}}),
+            "list HTTP requests in arrival order with observed elapsed time and pg/ioredis call counts. capture with http=true first. pass request id for call sequence and operation counts. continue large sequences with offset set to next_offset.",
+            json!({"run":run,"request":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0}}),
             &["run"],
         ),
         tool(
@@ -72,6 +72,7 @@ enum Tool {
     Requests {
         run: String,
         request: Option<u64>,
+        offset: Option<usize>,
     },
     Hotspots {
         run: String,
@@ -140,7 +141,11 @@ fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
             has_expected.then(|| expected.unwrap_or(Value::Null)),
             http,
         ),
-        Tool::Requests { run, request } => profiles::requests(project, &run, request),
+        Tool::Requests {
+            run,
+            request,
+            offset,
+        } => profiles::requests(project, &run, request, offset),
         Tool::Hotspots { run, limit } => profiles::hotspots(project, &run, limit),
         Tool::Evidence { run, sample } => profiles::evidence(project, &run, &sample),
         Tool::CompareRuns {

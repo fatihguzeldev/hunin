@@ -278,6 +278,37 @@ fn many_unique_tables_keep_the_dispatch_sequence_readable() {
         details["structuredContent"]["error"]
     );
     let body = &details["structuredContent"];
-    assert_eq!(body["request"]["calls"].as_array().unwrap().len(), 1500);
+    let run = &cap["structuredContent"]["run"];
+    let page = |offset| {
+        call(
+            &dir,
+            "requests",
+            json!({"run":run,"request":1,"offset":offset}),
+        )
+    };
+    let last = page(1495);
+    let tail = &last["structuredContent"];
+    assert_eq!(tail["request"]["calls"].as_array().unwrap().len(), 5);
+    assert_eq!(tail["next_offset"], Value::Null);
+    assert_eq!(tail["unaggregated_calls"], 1372);
+    assert_eq!(page(1501)["isError"], true);
+    assert_eq!(
+        call(&dir, "requests", json!({"run":run,"offset":1}))["isError"],
+        true
+    );
+    let mut calls = body["request"]["calls"].as_array().unwrap().clone();
+    let mut next = body["next_offset"].as_u64();
+    while let Some(offset) = next {
+        assert_eq!(offset as usize, calls.len());
+        let more = page(offset);
+        let more = &more["structuredContent"];
+        assert!(more.to_string().len() <= 256 * 1024);
+        calls.extend_from_slice(more["request"]["calls"].as_array().unwrap());
+        next = more["next_offset"].as_u64();
+    }
+    assert_eq!(calls.len(), 1500);
+    for (i, call) in calls.iter().enumerate() {
+        assert_eq!(call["operation"], format!("select {i:x>63}"));
+    }
     assert_eq!(body["unaggregated_calls"], 1372);
 }

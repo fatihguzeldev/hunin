@@ -61,7 +61,15 @@ fn scan(
     }
 }
 
-pub(super) fn requests(project: &Project, run: &str, request: Option<u64>) -> Result<Value> {
+pub(super) fn requests(
+    project: &Project,
+    run: &str,
+    request: Option<u64>,
+    offset: Option<usize>,
+) -> Result<Value> {
+    if request.is_none() && offset.is_some() {
+        return Err("offset requires a request id".into());
+    }
     let (source, result) = profile(project, run)?;
     let reference = serde_json::from_value(result["application_report"].clone())?;
     let report = project.record(&reference, None)?;
@@ -76,19 +84,19 @@ pub(super) fn requests(project: &Project, run: &str, request: Option<u64>) -> Re
         "scope":"incoming node:http requests. client calls started in each async context before its response ended. offsets are milliseconds from request entry, not query durations or network round trips. labels are approximate. only loaded driver copies are observed."
     });
     if let Some(id) = request {
-        let row = project.record(&source.record_ref(format!("http:{id}")), None)?;
+        let mut row = project.record(&source.record_ref(format!("http:{id}")), None)?;
         let mut counts = BTreeMap::new();
         let mut unaggregated = 0;
-        for call in row.payload["calls"]
-            .as_array()
-            .ok_or("missing dispatch details")?
-        {
+        let calls = row.payload["calls"]
+            .as_array_mut()
+            .ok_or("missing dispatch details")?;
+        for call in calls.iter() {
             let key = format!(
                 "{} {}",
                 call["driver"].as_str().ok_or("missing driver")?,
                 call["operation"].as_str().ok_or("missing operation")?
             );
-            // Leave room for the full dispatch sequence within the tool result budget.
+            // Bound the summary independently of the selected page.
             if counts.len() >= 128 && !counts.contains_key(&key) {
                 unaggregated += 1;
             } else {
@@ -97,6 +105,24 @@ pub(super) fn requests(project: &Project, run: &str, request: Option<u64>) -> Re
         }
         response["retained_call_counts"] = json!(counts);
         response["unaggregated_calls"] = json!(unaggregated);
+        let start = offset.unwrap_or(0);
+        let page = calls.get(start..).ok_or("offset exceeds retained calls")?;
+        // Reserve 32 KiB for the bounded labels, request metadata and tool envelope.
+        let mut remaining = 224 * 1024usize;
+        let mut end = start;
+        for call in page {
+            let Some(left) = remaining.checked_sub(call.to_string().len() + 1) else {
+                break;
+            };
+            remaining = left;
+            end += 1;
+        }
+        if end == start && !page.is_empty() {
+            return Err("call exceeds the page budget".into());
+        }
+        response["next_offset"] = json!((end < calls.len()).then_some(end));
+        calls.truncate(end);
+        calls.drain(..start);
         response["request"] = row.payload;
     } else {
         let mut rows = Vec::new();
