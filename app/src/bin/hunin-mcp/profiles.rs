@@ -8,13 +8,13 @@ use hunin_core::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-fn profile(project: &Project, run: &str) -> Result<(SourceHandle, Value)> {
+fn profile(project: &Project, run: &str, runtime: &str) -> Result<(SourceHandle, Value)> {
     let run = project.reference(run);
     let launch = Controller::new(project.clone()).launch_for_run(&run)?;
-    if launch.arguments["runtime"] != "Node"
+    if launch.arguments["runtime"] != runtime
         || !matches!(launch.state.as_str(), "succeeded" | "failed")
     {
-        return Err("select a finalized node capture".into());
+        return Err("select a finalized capture for this runtime".into());
     }
     let result = launch.result.ok_or("missing capture result")?;
     let source = project.source(
@@ -61,6 +61,84 @@ fn scan(
     }
 }
 
+pub(super) fn python(
+    project: &Project,
+    run: &str,
+    callee: Option<u64>,
+    offset: usize,
+    limit: usize,
+) -> Result<Value> {
+    if !(1..=30).contains(&limit) {
+        return Err("limit must be between 1 and 30".into());
+    }
+    let (source, result) = profile(project, run, "CPython")?;
+    let header = project.record(&source.record_ref("profile"), None)?;
+    let metadata = hunin_runtimes::python::profile_metadata(&header)?;
+    let function = |id| -> Result<Record> {
+        let record = project.record(&source.record_ref(format!("function:{id}")), None)?;
+        if record.schema != "python.cprofile-function" {
+            return Err("select a retained python function".into());
+        }
+        Ok(record)
+    };
+    let mut rows = Vec::new();
+    let mut unresolved = 0;
+    let key = if let Some(id) = callee {
+        function(id)?;
+        scan(&source, "python.cprofile-edge", |edge| {
+            match edge.payload["callee"].as_u64() {
+                None => unresolved += 1,
+                Some(target) if target == id => rows.push(edge),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        rows.sort_by_key(|r| {
+            (
+                std::cmp::Reverse(r.payload["calls"].as_u64()),
+                r.payload["caller"].as_u64(),
+            )
+        });
+        "callers"
+    } else {
+        scan(&source, "python.cprofile-function", |row| {
+            rows.push(row);
+            Ok(())
+        })?;
+        let cost = |r: &Record| r.payload["self_seconds"].as_f64().unwrap_or(-1.0);
+        rows.sort_by(|a, b| cost(b).total_cmp(&cost(a)).then_with(|| a.id.cmp(&b.id)));
+        "functions"
+    };
+    let total = rows.len();
+    let page = rows.get(offset..).ok_or("offset exceeds retained rows")?;
+    let mut items = Vec::new();
+    for row in page.iter().take(limit) {
+        let p = &row.payload;
+        let caller;
+        let identity = if callee.is_some() {
+            caller = function(p["caller"].as_u64().ok_or("missing caller")?)?;
+            &caller
+        } else {
+            row
+        };
+        items.push(
+            json!({"id":identity.payload["id"],"function":identity.function,
+            "location":identity.location,"calls":p["calls"],"recursive_calls":p["recursive_calls"],
+            "self_seconds":p["self_seconds"],"total_seconds":p["total_seconds"]}),
+        );
+    }
+    let next = offset + items.len();
+    let mut response = json!({"run":run,"application_success":result["application_success"],
+        "collection_complete":result["collection_complete"],"thread_coverage":metadata["thread_coverage"],
+        "total":total,"next_offset":(next<total).then_some(next),(key):items,
+        "scope":"cProfile aggregates in elapsed seconds, including imports and setup. total includes descendants. counts include recursive calls. caller costs describe edges. no per-invocation chronology, thread identity or process cpu attribution."});
+    if let Some(id) = callee {
+        response["function_id"] = json!(id);
+        response["unresolved_edges_in_profile"] = json!(unresolved);
+    }
+    Ok(response)
+}
+
 pub(super) fn requests(
     project: &Project,
     run: &str,
@@ -70,7 +148,7 @@ pub(super) fn requests(
     if request.is_none() && offset.is_some() {
         return Err("offset requires a request id".into());
     }
-    let (source, result) = profile(project, run)?;
+    let (source, result) = profile(project, run, "Node")?;
     let reference = serde_json::from_value(result["application_report"].clone())?;
     let report = project.record(&reference, None)?;
     let http = report
@@ -144,7 +222,7 @@ pub(super) fn hotspots(project: &Project, run: &str, limit: usize) -> Result<Val
     if !(1..=30).contains(&limit) {
         return Err("limit must be between 1 and 30".into());
     }
-    let (source, result) = profile(project, run)?;
+    let (source, result) = profile(project, run, "Node")?;
     let mut counts = BTreeMap::new();
     let mut total = 0usize;
     scan(&source, "v8.sample", |record| {
@@ -172,7 +250,7 @@ pub(super) fn hotspots(project: &Project, run: &str, limit: usize) -> Result<Val
 }
 
 pub(super) fn evidence(project: &Project, run: &str, sample: &str) -> Result<Value> {
-    let (source, result) = profile(project, run)?;
+    let (source, result) = profile(project, run, "Node")?;
     let record = project.record(&source.record_ref(sample), None)?;
     if record.schema != "v8.sample" {
         return Err("select a sample returned by hotspots".into());

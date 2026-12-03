@@ -50,6 +50,12 @@ pub(super) fn list(runtime: RuntimeKind) -> Vec<Value> {
                 &["run", "sample"],
             ),
         ]);
+    } else {
+        let mut page = json!({"run":run,"offset":{"type":"integer","minimum":0,"default":0},
+            "limit":{"type":"integer","minimum":1,"maximum":30,"default":10}});
+        tools.push(tool("functions", "rank retained cProfile functions by self seconds. pass next_offset as offset to continue.", page.clone(), &["run"]));
+        page["function_id"] = json!({"type":"integer","minimum":0});
+        tools.push(tool("callers", "list resolved direct callers of a function id from this run, ordered by call count. pass next_offset as offset to continue.", page, &["run","function_id"]));
     }
     tools.push(tool(
         "compare_runs",
@@ -82,6 +88,21 @@ enum Tool {
     },
     Hotspots {
         run: String,
+        #[serde(default = "default_limit")]
+        limit: usize,
+    },
+    Functions {
+        run: String,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "default_limit")]
+        limit: usize,
+    },
+    Callers {
+        run: String,
+        function_id: u64,
+        #[serde(default)]
+        offset: usize,
         #[serde(default = "default_limit")]
         limit: usize,
     },
@@ -155,6 +176,15 @@ fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
             request,
             offset,
         } => profiles::requests(project, &run, request, offset),
+        Tool::Functions { run, offset, limit } => {
+            profiles::python(project, &run, None, offset, limit)
+        }
+        Tool::Callers {
+            run,
+            function_id,
+            offset,
+            limit,
+        } => profiles::python(project, &run, Some(function_id), offset, limit),
         Tool::Hotspots { run, limit } => profiles::hotspots(project, &run, limit),
         Tool::Evidence { run, sample } => profiles::evidence(project, &run, &sample),
         Tool::CompareRuns {

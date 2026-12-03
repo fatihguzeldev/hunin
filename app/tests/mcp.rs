@@ -402,3 +402,106 @@ fn python_capture_preserves_venv_checks_and_errors() {
             .contains("expected failure")
     );
 }
+
+#[test]
+#[ignore = "requires HUNIN_PYTHON"]
+fn python_functions_and_callers_are_retained_aggregates() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = std::path::PathBuf::from(std::env::var_os("HUNIN_PYTHON").unwrap());
+    let workload = dir.path().join("workload.py");
+    std::fs::write(
+        &workload,
+        r#"def leaf(n):
+    if n: return leaf(n-1)
+    return sum(i*i for i in range(50000))
+def parent(): return leaf(2)
+def run():
+    parent()
+    parent()
+    leaf(0)
+    return 3
+"#,
+    )
+    .unwrap();
+    let call = |name, args| python(&dir, &exe, name, args);
+    let cap = call("capture", json!({"input":"calls","expected":3}));
+    assert_eq!(cap["isError"], false, "{cap}");
+    let run = &cap["structuredContent"]["run"];
+    std::fs::write(workload, "raise RuntimeError('must not reload')").unwrap();
+    let functions = call("functions", json!({"run":run,"limit":30}));
+    assert_eq!(functions["isError"], false, "{functions}");
+    let body = &functions["structuredContent"];
+    assert_eq!(body["thread_coverage"], "unknown");
+    let rows = body["functions"].as_array().unwrap();
+    assert!(
+        rows.windows(2)
+            .all(|pair| pair[0]["self_seconds"].as_f64() >= pair[1]["self_seconds"].as_f64())
+    );
+    let leaf = rows.iter().find(|r| r["function"] == "leaf").unwrap();
+    assert_eq!(leaf["calls"], 7);
+    assert_eq!(leaf["recursive_calls"], 4);
+    assert!(
+        leaf["location"]
+            .as_str()
+            .unwrap()
+            .ends_with("workload.py:1")
+    );
+    let callers = |offset| {
+        call(
+            "callers",
+            json!({"run":run,"function_id":leaf["id"],"limit":1,"offset":offset}),
+        )
+    };
+    let first = callers(0);
+    assert_eq!(first["isError"], false, "{first}");
+    let first = &first["structuredContent"];
+    assert_eq!(first["callers"][0]["function"], "leaf");
+    assert_eq!(first["callers"][0]["calls"], 4);
+    assert_eq!(first["next_offset"], 1);
+    let next = callers(1);
+    assert_eq!(
+        next["structuredContent"]["callers"][0]["function"],
+        "parent"
+    );
+    assert_eq!(next["structuredContent"]["callers"][0]["calls"], 2);
+    assert_eq!(callers(2)["structuredContent"]["next_offset"], Value::Null);
+    assert_eq!(callers(4)["isError"], true);
+    assert_eq!(
+        call("functions", json!({"run":run,"limit":0}))["isError"],
+        true
+    );
+    assert_eq!(
+        call("callers", json!({"run":run,"function_id":999999}))["isError"],
+        true
+    );
+}
+
+#[test]
+fn python_protocol_only_offers_python_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let workload = dir.path().join("workload.py");
+    std::fs::write(&workload, "").unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"));
+    cmd.arg("--cpython")
+        .arg(dir.path())
+        .arg(std::env::current_exe().unwrap())
+        .arg(workload);
+    let mut inputs = init();
+    inputs.push(request(2, "tools/list", json!({})));
+    inputs.push(request(
+        3,
+        "tools/call",
+        json!({"name":"requests","arguments":{"run":"absent"}}),
+    ));
+    let r = exchange(cmd, inputs);
+    let tools = r[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(
+        tools
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["capture", "functions", "callers", "compare_runs"]
+    );
+    assert!(tools[0]["inputSchema"]["properties"].get("http").is_none());
+    assert_eq!(r[2]["error"]["code"], -32602);
+}
