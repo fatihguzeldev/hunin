@@ -172,3 +172,30 @@ test('links direct continuations and keeps siblings and fan-in distinct', async 
   assert.deepEqual(calls.map(c => c.id), [1, 2, 3, 4, 5, 6, 7]);
   assert.deepEqual(calls.map(c => c.continued_from), [null, 1, 1, null, 4, null, 6]);
 });
+
+test('distinguishes settlement through wrappers from a direct continuation', async t => {
+  const { pg, finish } = setup(t);
+  const done = Promise.withResolvers();
+  const server = http.createServer(async (_req, res) => {
+    try {
+      const wrapped = async () => await new Promise(resolve => {
+        pg.query('select 1', () => resolve(42));
+      });
+      assert.equal(await wrapped(), 42);
+      const slow = Promise.withResolvers();
+      const a = pg.query({ promise: slow.promise });
+      const b = pg.query(1);
+      setImmediate(slow.resolve);
+      await Promise.all([a, b]);
+      pg.query(1);
+      res.emit('finish');
+      done.resolve();
+    } catch (error) { done.reject(error); }
+  });
+  server.emit('request', { method: 'GET' }, new EventEmitter());
+  await done.promise;
+  const calls = finish().requests[0].calls;
+  assert.deepEqual(calls.map(c => c.continued_from), [null, null, null, null]);
+  // The last input settled the join. It is not the join's only dependency.
+  assert.deepEqual(calls.map(c => c.resumed_via), [null, 1, 1, 2]);
+});

@@ -72,7 +72,17 @@ module.exports = function observe(workloadPath) {
 
   // Attaching a then handler would consume unhandled rejections. Observe the
   // original promise instead, including settlements inside the driver method.
-  const operations = new WeakMap();
+  // A continuation can be registered before its parent settles. Share only
+  // attribution metadata, never a strong reference to the parent promise.
+  const origins = new WeakMap();
+  function origin(promise) {
+    let source = origins.get(promise);
+    if (!source) {
+      source = {};
+      origins.set(promise, source);
+    }
+    return source;
+  }
   const continuations = new WeakMap();
   const stack = [];
   let current;
@@ -84,19 +94,27 @@ module.exports = function observe(workloadPath) {
   }
   const stop = promiseHooks.createHook({
     init(promise, parent) {
-      const entries = operations.get(parent);
-      if (entries) continuations.set(promise, entries);
+      if (parent && context.getStore()?.open) continuations.set(promise, origin(parent));
     },
     before(promise) {
       stack.push(current);
-      const entries = continuations.get(promise);
-      current = entries?.length === 1 ? entries[0] : undefined;
+      const source = continuations.get(promise);
+      current = source?.via;
+      if (source?.entries) {
+        current = source.entries.length === 1 ? source.entries[0] : undefined;
+      }
     },
     after() { current = stack.pop(); },
     settled(promise) {
       inDispatch?.add(promise);
-      const entries = operations.get(promise);
-      if (entries) for (const entry of entries) complete(entry, 'promise');
+      const entries = origins.get(promise)?.entries;
+      if (entries) {
+        for (const entry of entries) complete(entry, 'promise');
+      } else if (current?.active.open && context.getStore() === current.active) {
+        // This identifies the settlement chain, including the last input to a
+        // join. It cannot enumerate all promises awaited by that join.
+        origin(promise).via = current.indirect ? current : { ...current, indirect: true };
+      }
     },
   });
 
@@ -119,9 +137,8 @@ module.exports = function observe(workloadPath) {
       const result = original.apply(receiver, args);
       if (isPromise(result)) {
         // Retries can return the same command promise.
-        const entries = operations.get(result) ?? [];
+        const entries = origin(result).entries ??= [];
         entries.push(entry);
-        operations.set(result, entries);
         if (inDispatch.has(result)) complete(entry, 'promise');
       }
       return result;
@@ -149,7 +166,8 @@ module.exports = function observe(workloadPath) {
             const call = {
               id: row.calls.length + 1, at_ms, driver, operation: label(args[0]),
               end_ms: null, completion: null, site: site(),
-              continued_from: current?.active === active ? current.call.id : null,
+              continued_from: current?.active === active && !current.indirect ? current.call.id : null,
+              resumed_via: current?.active === active && current.indirect ? current.call.id : null,
             };
             row.calls.push(call);
             return dispatch(original, this, args, { active, call });

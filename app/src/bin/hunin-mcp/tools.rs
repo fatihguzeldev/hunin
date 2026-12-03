@@ -29,7 +29,7 @@ pub(super) fn list() -> Vec<Value> {
         ),
         tool(
             "requests",
-            "list HTTP requests in arrival order with observed elapsed time and pg/ioredis client time and counts. capture with http=true first. pass request id for call offsets, completion, direct continuations, source sites and operation counts. continue large sequences with offset set to next_offset.",
+            "list HTTP requests in arrival order with observed elapsed time and pg/ioredis client time and counts. capture with http=true first. pass request id for call offsets, completion, direct continuations, settlement chains, source sites and operation counts. continue large sequences with offset set to next_offset.",
             json!({"run":run,"request":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0}}),
             &["run"],
         ),
