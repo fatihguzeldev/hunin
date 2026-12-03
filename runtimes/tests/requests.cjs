@@ -142,3 +142,25 @@ test('times observed completions without changing what the driver returns or thr
   assert(row.calls[0].end_ms >= row.calls[1].end_ms);
   assert(row.calls.slice(5).every(c => c.end_ms === null));
 });
+
+test('links direct continuations and keeps siblings and fan-in distinct', async t => {
+  const { pg, redis, finish } = setup(t);
+  const done = Promise.withResolvers();
+  const server = http.createServer(async (_req, res) => {
+    try {
+      await pg.query(1);
+      const p = pg.query(1);
+      const q = redis.sendCommand({ name: 'get', promise: new Promise(resolve => setImmediate(resolve)) });
+      await Promise.all([p, q]);
+      pg.query('select 1', () => { pg.query(1); });
+      await pg.query(1).then(() => pg.query(1));
+      res.emit('finish');
+      done.resolve();
+    } catch (error) { done.reject(error); }
+  });
+  server.emit('request', { method: 'GET' }, new EventEmitter());
+  await done.promise;
+  const calls = finish().requests[0].calls;
+  assert.deepEqual(calls.map(c => c.id), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(calls.map(c => c.continued_from), [null, 1, 1, null, 4, null, 6]);
+});

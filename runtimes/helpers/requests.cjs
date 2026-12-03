@@ -47,6 +47,9 @@ module.exports = function observe(workloadPath) {
   // Attaching a then handler would consume unhandled rejections. Observe the
   // original promise instead, including settlements inside the driver method.
   const operations = new WeakMap();
+  const continuations = new WeakMap();
+  const stack = [];
+  let current;
   let inDispatch;
   function complete({ active, call }, kind) {
     if (!active.open || call.end_ms !== null) return;
@@ -54,6 +57,16 @@ module.exports = function observe(workloadPath) {
     call.completion = kind;
   }
   const stop = promiseHooks.createHook({
+    init(promise, parent) {
+      const entries = operations.get(parent);
+      if (entries) continuations.set(promise, entries);
+    },
+    before(promise) {
+      stack.push(current);
+      const entries = continuations.get(promise);
+      current = entries?.length === 1 ? entries[0] : undefined;
+    },
+    after() { current = stack.pop(); },
     settled(promise) {
       inDispatch?.add(promise);
       const entries = operations.get(promise);
@@ -68,7 +81,10 @@ module.exports = function observe(workloadPath) {
       args[index] = function (...values) {
         complete(entry, 'callback');
         if (!entry.active.open) return callback.apply(this, values);
-        return context.run(entry.active, () => callback.apply(this, values));
+        const prior = current;
+        current = entry;
+        try { return context.run(entry.active, () => callback.apply(this, values)); }
+        finally { current = prior; }
       };
     }
     const outer = inDispatch;
@@ -104,7 +120,11 @@ module.exports = function observe(workloadPath) {
           if (remaining > 0) {
             remaining--;
             const at_ms = performance.now() - active.start;
-            const call = { at_ms, driver, operation: label(args[0]), end_ms: null, completion: null };
+            const call = {
+              id: row.calls.length + 1, at_ms, driver, operation: label(args[0]),
+              end_ms: null, completion: null,
+              continued_from: current?.active === active ? current.call.id : null,
+            };
             row.calls.push(call);
             return dispatch(original, this, args, { active, call });
           } else row.dropped_calls++;
