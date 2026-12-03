@@ -38,7 +38,7 @@ exports.run = async () => {
 
 check the reported conditions and collection status. the executable and workload entry are fingerprinted. record the revision of imported code separately. keep the same data directory to query retained runs after restarting. the server accepts lines up to 1 MiB and limits each structured tool result to 256 KiB. the capture finish timeout is 60 seconds.
 
-run the protocol tests with `cargo test -p hunin-app --test mcp --locked`. include live node and cpython captures with `HUNIN_NODE="$(command -v node)" HUNIN_PYTHON="$(command -v python3)" cargo test -p hunin-app --test mcp --locked -- --include-ignored`.
+run the protocol tests with `cargo test -p hunin-app --test mcp --locked`. include live node, cpython, go and java captures with `HUNIN_NODE="$(command -v node)" HUNIN_PYTHON="$(command -v python3)" HUNIN_GO="$(command -v go)" HUNIN_JAVA="$(command -v java)" cargo test -p hunin-app --test mcp --locked -- --include-ignored`.
 
 ### overlapping http requests
 
@@ -72,3 +72,19 @@ the trusted module must define a synchronous `run()` returning a small json valu
 4. both queries accept `limit` from 1 to 30 and a zero-based `offset`. use the returned `next_offset` until it is null. `compare_runs` accepts the same groups and metrics as in node.
 
 cProfile aggregates do not identify individual requests, threads or the order of invocations. overlapping totals can double-count elapsed time. measure changes outside the profiler as well. http tracing and sampled node stacks are available only in node mode.
+
+## local go and java investigations over mcp
+
+use a separate data root for each project. pass a go toolchain executable or the java executable of a full jdk with javac and flight recorder.
+
+```sh
+target/release/hunin-mcp --go /absolute/path/to/data /absolute/path/to/go /absolute/path/to/workload.go
+target/release/hunin-mcp --java /absolute/path/to/data /absolute/path/to/java /absolute/path/to/Workload.java
+```
+
+supply one trusted source file. go needs `package main` and `func run() any`. the helper provides `main`. java needs a default-package `public class Workload` with `public static Object run()`. return a small json-compatible result. compilation and execution run locally with the user's permissions.
+
+1. call `capture` with a dataset label in `input` and optionally an exact json result in `expected`. the label is metadata. check the output, warnings and collection status.
+2. call `functions` with `{"run":"RUN_ID","limit":10}`. use `next_offset` as `offset` to continue. limits range from 1 to 30. go uses pprof samples/count weights including inline frames. java counts jdk.ExecutionSample events, distinguishing overloads by descriptor and loaded classes by class id.
+3. check `unresolved_samples` for samples without a resolved leaf. `total_samples` includes them. rows rank by `self_samples` at the leaf. `inclusive_samples` includes descendants and counts recursion once per stack. both measures cover the recording, including runtime frames. short methods can be missed and truncated stacks can omit callers. these counts cannot establish elapsed time or attribute cpu to an individual request.
+4. use `compare_runs` for process cpu or elapsed measurements across comparable runs from the same runtime. the recorded measurements can include profiler and helper work.
