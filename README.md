@@ -38,7 +38,7 @@ exports.run = async () => {
 
 check the reported conditions and collection status. the executable and workload entry are fingerprinted. record the revision of imported code separately. keep the same data directory to query retained runs after restarting. the server accepts lines up to 1 MiB and limits each structured tool result to 256 KiB. the capture finish timeout is 60 seconds.
 
-run the protocol tests with `cargo test -p hunin-app --test mcp --locked`. include live node captures with `HUNIN_NODE="$(command -v node)" cargo test -p hunin-app --test mcp --locked -- --include-ignored`.
+run the protocol tests with `cargo test -p hunin-app --test mcp --locked`. include live node and cpython captures with `HUNIN_NODE="$(command -v node)" HUNIN_PYTHON="$(command -v python3)" cargo test -p hunin-app --test mcp --locked -- --include-ignored`.
 
 ### overlapping http requests
 
@@ -55,3 +55,20 @@ call `requests` with `{"run":"RUN_ID"}` to list incoming requests in arrival ord
 check `http.coverage` for attached hooks. other driver copies, other processes and work outside the observed async context can be missed. the observer keeps at most 64 requests and 1,500 call details per capture. inspect `dropped_requests` and each row’s `dropped_calls` alongside `collection_complete`. call totals include omitted details. the operation summary counts the first 128 distinct labels. further labels remain in the dispatch sequence and their occurrences contribute to `unaggregated_calls`. route templates and simple relation or command names can be retained. labels are approximate. this observer omits raw urls, headers, sql text, bindings and redis arguments.
 
 run `node --test runtimes/tests/requests.cjs runtimes/tests/callsite.cjs` for the observer checks.
+
+## local cpython investigations over mcp
+
+use the same stdio server with `--cpython` before the three launch arguments. pass the virtual environment's interpreter path directly if the workload depends on installed packages.
+
+```sh
+target/release/hunin-mcp --cpython /absolute/path/to/data /absolute/path/to/.venv/bin/python /absolute/path/to/workload.py
+```
+
+the trusted module must define a synchronous `run()` returning a small json value. its directory is on the import path. use a separate data root per project. the server launches a new interpreter for each capture. it retains cProfile aggregates, which can include source paths, module initialization and setup. keep this data private.
+
+1. call `capture` with `{"input":"batch-v1","expected":{"count":288}}` for a workload that returns this count. as with node, input is a label. check the run outcome, warnings and collection status.
+2. call `functions` with `{"run":"RUN_ID","limit":10}`. rows are sorted by exclusive elapsed time (`self_seconds`). `total_seconds` includes descendants. counts include recursion. times unavailable from the profiler are null.
+3. call `callers` with `{"run":"RUN_ID","function_id":7}`, replacing 7 with an id from the same run. each row names a direct caller. its counts and times describe that caller's edge to the requested function. check `unresolved_edges_in_profile` for edges without a resolved callee anywhere in the capture.
+4. both queries accept `limit` from 1 to 30 and a zero-based `offset`. use the returned `next_offset` until it is null. `compare_runs` accepts the same groups and metrics as in node.
+
+cProfile aggregates do not identify individual requests, threads or the order of invocations. overlapping totals can double-count elapsed time. measure changes outside the profiler as well. http tracing and sampled node stacks are available only in node mode.
