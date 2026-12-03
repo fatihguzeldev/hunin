@@ -97,7 +97,17 @@ fn main() -> Result<()> {
         [flag, root, python, workload] if flag.as_os_str() == "--cpython" => {
             (RuntimeKind::CPython, "cpython-mcp", root, python, workload)
         }
-        _ => return Err("usage: hunin-mcp [--cpython] DATA_ROOT EXECUTABLE WORKLOAD".into()),
+        [flag, root, go, workload] if flag.as_os_str() == "--go" => {
+            (RuntimeKind::Go, "go-mcp", root, go, workload)
+        }
+        [flag, root, java, workload] if flag.as_os_str() == "--java" => {
+            (RuntimeKind::HotSpot, "java-mcp", root, java, workload)
+        }
+        _ => {
+            return Err(
+                "usage: hunin-mcp [--cpython|--go|--java] DATA_ROOT EXECUTABLE WORKLOAD".into(),
+            );
+        }
     };
     if !executable.is_file() || !workload.is_file() {
         return Err("provide an existing executable and workload file".into());

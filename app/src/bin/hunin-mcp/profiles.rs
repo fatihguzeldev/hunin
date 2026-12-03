@@ -26,14 +26,14 @@ fn profile(project: &Project, run: &str, runtime: &str) -> Result<(SourceHandle,
     Ok((source, result))
 }
 
-fn scan(
+fn scan<'a>(
     source: &SourceHandle,
-    schema: &str,
+    schema: impl Into<Option<&'a str>>,
     mut visit: impl FnMut(Record) -> Result<()>,
 ) -> Result<()> {
     let mut query = Query::new(source.run());
     query.source = Some(source.id().to_owned());
-    query.schema = Some(schema.into());
+    query.schema = schema.into().map(str::to_owned);
     let mut cursor = None;
     let mut budget = hunin_runtimes::Limits::default();
     loop {
@@ -59,6 +59,80 @@ fn scan(
             return Ok(());
         }
     }
+}
+
+pub(super) fn sampled(
+    project: &Project,
+    run: &str,
+    runtime: hunin_runtimes::RuntimeKind,
+    offset: usize,
+    limit: usize,
+) -> Result<Value> {
+    use hunin_runtimes::{RuntimeKind, jfr, pprof};
+    use std::cmp::Reverse;
+    if !(1..=30).contains(&limit) {
+        return Err("limit must be between 1 and 30".into());
+    }
+    let (source, result) = profile(project, run, &format!("{runtime:?}"))?;
+    let mut records = Vec::new();
+    scan(&source, None, |r| {
+        records.push(r);
+        Ok(())
+    })?;
+    let (unit, total_samples, unresolved, total, items) =
+        match runtime {
+            RuntimeKind::Go => {
+                let mut costs = pprof::costs(&records, "samples", "count")?;
+                let unresolved = u64::try_from(costs.unresolved_self_value)?;
+                let rows = &mut costs.functions;
+                let samples = rows
+                    .iter()
+                    .try_fold(unresolved, |sum, row| {
+                        sum.checked_add(u64::try_from(row.self_value).ok()?)
+                    })
+                    .ok_or("invalid pprof sample total")?;
+                rows.sort_by_key(|f| (Reverse(f.self_value), f.id));
+                let items: Vec<_> = rows
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|f| {
+                        json!({"function":f.name,"id":f.id,"file":f.filename,
+                "self_samples":f.self_value,"inclusive_samples":f.inclusive_value})
+                    })
+                    .collect();
+                ("samples", samples, unresolved, rows.len(), items)
+            }
+            RuntimeKind::HotSpot => {
+                let mut costs = jfr::costs(&records)?;
+                let rows = &mut costs.methods;
+                let samples = costs.unresolved + rows.iter().map(|m| m.self_samples).sum::<usize>();
+                rows.sort_by_key(|m| Reverse(m.self_samples));
+                let items = rows.iter().skip(offset).take(limit).map(|m|
+                json!({"function":m.function,"descriptor":m.descriptor,"class_id":m.class_id,
+                "self_samples":m.self_samples,"inclusive_samples":m.inclusive_samples})
+            ).collect();
+                (
+                    "events",
+                    samples as u64,
+                    costs.unresolved as u64,
+                    rows.len(),
+                    items,
+                )
+            }
+            _ => return Err("expected a sampled go or java profile".into()),
+        };
+    if offset > total {
+        return Err("offset exceeds retained rows".into());
+    }
+    let next = offset + items.len();
+    Ok(
+        json!({"run":run,"application_success":result["application_success"],
+        "collection_complete":result["collection_complete"],"unit":unit,
+        "total_samples":total_samples,"unresolved_samples":unresolved,
+        "total":total,"next_offset":(next<total).then_some(next),"functions":items,
+        "scope":"whole recording including runtime frames. self counts leaf samples. inclusive counts each function once per observed stack. sample weights are not elapsed time or per-request attribution."}),
+    )
 }
 
 pub(super) fn python(

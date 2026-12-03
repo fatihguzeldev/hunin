@@ -24,6 +24,8 @@ pub(super) fn list(runtime: RuntimeKind) -> Vec<Value> {
     let mut fields = json!({"input":{"type":"string","minLength":1,"maxLength":256},"expected":{}});
     let description = if runtime == RuntimeKind::CPython {
         "run the trusted cpython workload and retain its cProfile aggregates. input identifies the dataset and is not passed to run(). expected checks the entire json result."
+    } else if matches!(runtime, RuntimeKind::Go | RuntimeKind::HotSpot) {
+        "run the trusted workload and retain CPU samples. input identifies the dataset and is not passed to run(). expected checks the entire json result."
     } else {
         fields["http"] = json!({"type":"boolean","default":false});
         "run the configured trusted node workload once and retain its profile. input identifies the dataset, it is not passed to run(). provide expected to check the entire returned JSON value. set http=true to trace incoming HTTP requests and pg/ioredis calls for the requests tool."
@@ -53,9 +55,13 @@ pub(super) fn list(runtime: RuntimeKind) -> Vec<Value> {
     } else {
         let mut page = json!({"run":run,"offset":{"type":"integer","minimum":0,"default":0},
             "limit":{"type":"integer","minimum":1,"maximum":30,"default":10}});
-        tools.push(tool("functions", "rank retained cProfile functions by self seconds. pass next_offset as offset to continue.", page.clone(), &["run"]));
-        page["function_id"] = json!({"type":"integer","minimum":0});
-        tools.push(tool("callers", "list resolved direct callers of a function id from this run, ordered by call count. pass next_offset as offset to continue.", page, &["run","function_id"]));
+        if runtime == RuntimeKind::CPython {
+            tools.push(tool("functions", "rank retained cProfile functions by self seconds. pass next_offset as offset to continue.", page.clone(), &["run"]));
+            page["function_id"] = json!({"type":"integer","minimum":0});
+            tools.push(tool("callers", "list resolved direct callers of a function id from this run, ordered by call count. pass next_offset as offset to continue.", page, &["run","function_id"]));
+        } else {
+            tools.push(tool("functions", "rank functions by self samples across the recording. inclusive counts each function once per sample. pass next_offset as offset to continue.", page, &["run"]));
+        }
     }
     tools.push(tool(
         "compare_runs",
@@ -154,7 +160,7 @@ fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
     if !args.is_object() {
         return Err("tool arguments must be an object".into());
     }
-    if server.runtime == RuntimeKind::CPython && args.get("http").is_some() {
+    if server.runtime != RuntimeKind::Node && args.get("http").is_some() {
         return Err("http is only supported for node workloads".into());
     }
     let has_expected = args.get("expected").is_some();
@@ -176,8 +182,11 @@ fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
             request,
             offset,
         } => profiles::requests(project, &run, request, offset),
-        Tool::Functions { run, offset, limit } => {
+        Tool::Functions { run, offset, limit } if server.runtime == RuntimeKind::CPython => {
             profiles::python(project, &run, None, offset, limit)
+        }
+        Tool::Functions { run, offset, limit } => {
+            profiles::sampled(project, &run, server.runtime, offset, limit)
         }
         Tool::Callers {
             run,
@@ -227,10 +236,12 @@ fn capture(server: &Server, input: String, expected: Option<Value>, http: bool) 
         return Err("input requires 1..=256 nonblank bytes".into());
     }
     let project = &server.project;
-    let language = if server.runtime == RuntimeKind::CPython {
-        "cpython"
-    } else {
-        "node"
+    let (language, error_field) = match server.runtime {
+        RuntimeKind::Node => ("node", "applicationError"),
+        RuntimeKind::CPython => ("cpython", "application_error"),
+        RuntimeKind::Go => ("go", "failure"),
+        RuntimeKind::HotSpot => ("java", "application_error"),
+        _ => return Err("unsupported mcp runtime".into()),
     };
     let inv = project.create_investigation(language, &format!("{language} workload"), json!({}))?;
     let id = Project::new_id()?;
@@ -279,7 +290,7 @@ fn capture(server: &Server, input: String, expected: Option<Value>, http: bool) 
     Ok(
         json!({"run":id,"cpu_ns":report.cpu_ns,"capture_elapsed_ns":report.elapsed_ns,
         "output":output,"output_present":output.is_some(),"output_check":check,"application_success":report.application_success,
-        "application_error":report.application[if server.runtime == RuntimeKind::CPython { "application_error" } else { "applicationError" }],"collection_complete":report.collection_complete,
+        "application_error":report.application[error_field],"collection_complete":report.collection_complete,
         "http":report.application["http"],"warnings":report.warnings}),
     )
 }
