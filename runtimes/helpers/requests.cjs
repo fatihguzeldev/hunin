@@ -1,0 +1,110 @@
+'use strict';
+
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { Server } = require('node:http');
+const { createRequire } = require('node:module');
+const { performance } = require('node:perf_hooks');
+
+function field(object, key) {
+  if (object == null) return;
+  try { return Object.getOwnPropertyDescriptor(object, key)?.value; } catch { return; }
+}
+
+// Only label simple statements. Never search through string literals or comments for a relation.
+function sqlOperation(query) {
+  const text = typeof query === 'string' ? query : field(query, 'text');
+  if (typeof text !== 'string') return 'other';
+  const sql = text.slice(0, 4096).trimStart().toLowerCase().replace(/\s+/g, ' ');
+  const verb = /^(select|update|insert|delete|begin|commit|rollback|savepoint|release|set|show|with)\b/.exec(sql)?.[1];
+  if (!verb) return 'other';
+  const prefix = /^(?:select (?:[a-z0-9_.*, ]|"[a-z_][a-z0-9_]{0,62}")+? from|delete from|insert into|update) /.exec(sql);
+  if (!prefix) return verb;
+  const relation = /^(?:"([a-z_][a-z0-9_]{0,62})"|([a-z_][a-z0-9_]{0,62}))(?=\s|;|$)/.exec(sql.slice(prefix[0].length));
+  return relation ? verb + ' ' + (relation[1] || relation[2]) : verb;
+}
+
+module.exports = function observe(workloadPath) {
+  const load = createRequire(workloadPath);
+  const context = new AsyncLocalStorage();
+  const pending = new Set();
+  const restore = [];
+  const report = { coverage: { http: true, pg: false, redis: false }, dropped_requests: 0, requests: [] };
+  let remaining = 1500;
+
+  function wrap(proto, key, instrument) {
+    const prior = Object.getOwnPropertyDescriptor(proto, key);
+    const wrapped = instrument(proto[key]);
+    proto[key] = wrapped;
+    restore.push(() => {
+      if (proto[key] !== wrapped) return;
+      if (prior) Object.defineProperty(proto, key, prior);
+      else delete proto[key];
+    });
+  }
+
+  function attach(driver, pkg, key, label) {
+    try {
+      const lib = load(pkg);
+      const proto = (driver === 'pg' ? lib.Client : lib)?.prototype;
+      if (typeof proto?.[key] !== 'function') return;
+      wrap(proto, key, original => function (...args) {
+        const active = context.getStore();
+        if (active?.open) {
+          const row = active.row;
+          row[driver]++;
+          if (remaining > 0) {
+            remaining--;
+            const at_ms = performance.now() - active.start;
+            row.calls.push({ at_ms, driver, operation: label(args[0]) });
+          } else row.dropped_calls++;
+        }
+        return original.apply(this, args);
+      });
+      report.coverage[driver] = true;
+    } catch { /* optional driver not available to this workload */ }
+  }
+  attach('pg', 'pg', 'query', sqlOperation);
+  attach('redis', 'ioredis', 'sendCommand', command => {
+    const name = field(command, 'name');
+    return typeof name === 'string' && /^[a-z][a-z0-9_.-]{0,31}$/i.test(name) ? name.toLowerCase() : 'other';
+  });
+
+  wrap(Server.prototype, 'emit', emit => function (event, ...args) {
+    if (event !== 'request') return emit.call(this, event, ...args);
+    if (report.requests.length === 64) {
+      report.dropped_requests++;
+      return context.run(null, () => emit.call(this, event, ...args));
+    }
+    const [req, res] = args;
+    const row = {
+      id: report.requests.length + 1, method: req.method?.slice(0, 16), route: null,
+      status: null, elapsed_ms: null, complete: false, pg: 0, redis: 0, dropped_calls: 0, calls: [],
+    };
+    report.requests.push(row);
+    const active = { row, start: performance.now(), open: true };
+    const finish = () => end(true);
+    const close = () => end(false);
+    function end(complete) {
+      active.open = false;
+      pending.delete(close);
+      res.off('finish', finish);
+      res.off('close', close);
+      row.elapsed_ms = performance.now() - active.start;
+      row.complete = complete;
+      if (complete) row.status = res.statusCode;
+      const route = field(field(req, 'route'), 'path');
+      if (typeof route === 'string' && route.length <= 256) row.route = route;
+    }
+    pending.add(close);
+    res.once('finish', finish);
+    res.once('close', close);
+    return context.run(active, () => emit.call(this, event, ...args));
+  });
+
+  return function finish() {
+    for (const close of pending) close();
+    for (const undo of restore) undo();
+    context.disable();
+    return report;
+  };
+};

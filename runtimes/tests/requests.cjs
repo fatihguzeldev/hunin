@@ -1,0 +1,103 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const observe = require('../helpers/requests.cjs');
+
+function setup(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hunin-requests-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const modules = path.join(dir, 'node_modules');
+  fs.mkdirSync(modules);
+  fs.writeFileSync(path.join(modules, 'pg.js'), 'exports.Client = class {query(q,cb){if(cb)cb(q);return this}}');
+  fs.writeFileSync(path.join(modules, 'ioredis.js'), 'module.exports = class {sendCommand(cmd){return cmd}}');
+  const pg = new (require(path.join(modules, 'pg')).Client)();
+  const redis = new (require(path.join(modules, 'ioredis')))();
+  const original = [http.Server.prototype.emit, pg.query, redis.sendCommand];
+  const finish = observe(path.join(dir, 'workload.cjs'));
+  t.after(finish);
+  return { pg, redis, finish, original };
+}
+
+test('overlapping request scopes retain dispatch identity and exclude other work', async t => {
+  const { pg, redis, finish, original } = setup(t);
+  const gate = Promise.withResolvers();
+  const server = http.createServer(async (req, res) => {
+    req.route = { path: req.url.startsWith('/a') ? '/a/:id' : '/b' };
+    if (req.route.path === '/a/:id') {
+      const q = { text: 'select "c0".* from "cart" as "c0" where id = $1', values: ['private'] };
+      assert.equal(pg.query(q, value => assert.equal(value, q)), pg);
+      await gate.promise;
+      pg.query("select 'from private' as v");
+      res.statusCode = 201;
+      res.end();
+      setImmediate(() => pg.query('select * from private'));
+    } else {
+      const command = { name: 'GET', args: ['private'] };
+      assert.equal(redis.sendCommand(command), command);
+      res.end();
+      gate.resolve();
+    }
+  });
+  t.after(() => server.close());
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const a = fetch(base + '/a/private?user=private', { method: 'POST' });
+  await new Promise(resolve => server.once('request', resolve));
+  pg.query('select * from private');
+  await Promise.all([a, fetch(base + '/b')]);
+  await new Promise(resolve => setImmediate(resolve));
+  const report = finish();
+  assert.deepEqual([http.Server.prototype.emit, pg.query, redis.sendCommand], original);
+  assert.deepEqual(report.coverage, { http: true, pg: true, redis: true });
+  assert.deepEqual(report.requests.map(r => [r.id, r.method, r.route, r.status, r.pg, r.redis]), [
+    [1, 'POST', '/a/:id', 201, 2, 0], [2, 'GET', '/b', 200, 0, 1],
+  ]);
+  assert.deepEqual(report.requests.flatMap(r => r.calls.map(c => c.operation)), ['select cart', 'select', 'get']);
+  assert(report.requests.every(r => r.complete && r.calls.every(c => c.at_ms >= 0 && c.at_ms <= r.elapsed_ms)));
+  assert(!JSON.stringify(report).includes('private'));
+});
+
+test('global budgets preserve totals and unfinished requests do not keep collecting', t => {
+  const { pg, finish } = setup(t);
+  const server = http.createServer((req, res) => {
+    for (let i = 0; i < 25; i++) pg.query('update "cart" set id=$1');
+    if (req.finish) res.emit('finish');
+  });
+  const open = new EventEmitter();
+  server.emit('request', { method: 'POST' }, open);
+  for (let i = 0; i < 66; i++) server.emit('request', { method: 'POST', finish: true }, new EventEmitter());
+  const report = finish();
+  assert.equal(report.requests.length, 64);
+  assert.equal(report.dropped_requests, 3);
+  assert.equal(report.requests.flatMap(r => r.calls).length, 1500);
+  assert.equal(report.requests.reduce((n, r) => n + r.dropped_calls, 0), 100);
+  assert(report.requests.every(r => r.pg === 25));
+  open.emit('finish');
+  assert.equal(report.requests[0].complete, false);
+  assert.equal(report.requests[0].status, null);
+  assert.equal(open.listenerCount('close'), 0);
+});
+
+test('operation labels skip accessors, quoted text and long whitespace', t => {
+  const { pg, redis, finish } = setup(t);
+  let reads = 0;
+  const server = http.createServer((req, res) => {
+    pg.query({ get text() { reads++; return 'select * from private'; } });
+    redis.sendCommand({ get name() { reads++; return 'private'; } });
+    pg.query('select "a from private alias" from "cart"');
+    pg.query('select' + ' '.repeat(3000) + '1');
+    pg.query('select\n"c0".*  from\t"cart" as "c0"');
+    res.emit('close');
+  });
+  server.emit('request', { method: 'GET', get route() { reads++; } }, new EventEmitter());
+  const row = finish().requests[0];
+  assert.equal(reads, 0);
+  assert.equal(row.complete, false);
+  assert.deepEqual(row.calls.map(c => c.operation), ['other', 'other', 'select', 'select', 'select cart']);
+});

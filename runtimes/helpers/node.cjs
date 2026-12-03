@@ -93,9 +93,13 @@ async function main() {
   let applicationError = null;
   let workStartNs = null;
   let workEndNs = null;
+  let finishRequests;
   try {
     if (command === 'HUNIN_GO') {
       workStartNs = process.hrtime.bigint().toString();
+      if (!process.versions.deno && !process.versions.bun && process.env.HUNIN_HTTP_REQUESTS === '1') {
+        finishRequests = require('./requests.cjs')(workload);
+      }
       const module = require(workload);
       if (typeof module.run !== 'function') throw new Error('prepared workload must export run()');
       output = await module.run();
@@ -109,6 +113,7 @@ async function main() {
   } finally {
     if (workStartNs !== null) workEndNs = process.hrtime.bigint().toString();
   }
+  const http = finishRequests?.();
   const stopBeforeNs = process.hrtime.bigint().toString();
   const { profile } = await post('Profiler.stop');
   const stopAfterNs = process.hrtime.bigint().toString();
@@ -135,7 +140,7 @@ async function main() {
   if (ownedInspector) { inspector.close(); cleanup.inspector = false; }
   writeDurable(profilePath, profile);
   writeDurable(reportPath, {
-    outcome, output, applicationError, pid: process.pid, runtime: process.versions, scripts,
+    outcome, output, applicationError, http, pid: process.pid, runtime: process.versions, scripts,
     profilePath, samplingIntervalUs: 1000,
     sourceClock: 'v8 profile microseconds; not implicitly the helper hrtime clock',
     helperClock: 'process.hrtime nanoseconds',

@@ -382,9 +382,29 @@ impl PreparedRuntime {
             }
             self.launch.args = args;
         }
+        if self.kind == RuntimeKind::Node
+            && !self.observes_requests()
+            && environment
+                .get("HUNIN_HTTP_REQUESTS")
+                .is_some_and(|v| v == "1")
+        {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(self.report_path.with_file_name("requests.cjs"))
+                .and_then(|mut file| file.write_all(include_bytes!("../helpers/requests.cjs")))
+                .map_err(|e| Error(e.to_string()))?;
+        }
         self.launch.environment.extend(environment.clone());
         Ok(())
     }
+    fn observes_requests(&self) -> bool {
+        self.launch
+            .environment
+            .get("HUNIN_HTTP_REQUESTS")
+            .is_some_and(|v| v == "1")
+    }
+
     pub fn schemas(&self) -> Vec<RecordSchema> {
         let mut schemas = match self.kind {
             RuntimeKind::Node | RuntimeKind::Deno | RuntimeKind::Bun => v8::schemas(),
@@ -395,6 +415,64 @@ impl PreparedRuntime {
             RuntimeKind::PHP => php::schemas(),
             RuntimeKind::CoreCLR => clr::schemas(),
         };
+        if self.kind == RuntimeKind::Node && self.observes_requests() {
+            schemas.push(schema(
+                "node.http.request",
+                "incoming http request and client dispatches in its async context",
+                &[
+                    (
+                        "id",
+                        FieldType::Unsigned,
+                        None,
+                        "capture-local request sequence number",
+                    ),
+                    ("method", FieldType::String, None, "http method"),
+                    (
+                        "route",
+                        FieldType::Nullable(Box::new(FieldType::String)),
+                        None,
+                        "route template when available",
+                    ),
+                    (
+                        "status",
+                        FieldType::Nullable(Box::new(FieldType::Unsigned)),
+                        None,
+                        "completed response status",
+                    ),
+                    (
+                        "elapsed_ms",
+                        FieldType::Float,
+                        Some("milliseconds"),
+                        "server entry to finish, close or end of observation",
+                    ),
+                    (
+                        "complete",
+                        FieldType::Boolean,
+                        None,
+                        "response emitted finish",
+                    ),
+                    (
+                        "calls",
+                        FieldType::Array,
+                        None,
+                        "retained dispatches with request-relative millisecond offsets",
+                    ),
+                    ("pg", FieldType::Unsigned, None, "pg client query calls"),
+                    (
+                        "redis",
+                        FieldType::Unsigned,
+                        None,
+                        "ioredis command dispatches",
+                    ),
+                    (
+                        "dropped_calls",
+                        FieldType::Unsigned,
+                        None,
+                        "call details omitted by the observer",
+                    ),
+                ],
+            ));
+        }
         schemas.push(schema(
             "prepared.report",
             "prepared application outcome and actual runtime identity",
@@ -443,7 +521,7 @@ impl PreparedRuntime {
 
     pub fn extract(&self, subject: &str, limits: Limits) -> Result<Extraction> {
         let bytes = bounded_file(&self.profile_path, limits.max_input_bytes)?;
-        let report: Value =
+        let mut report: Value =
             serde_json::from_slice(&bounded_file(&self.report_path, limits.max_input_bytes)?)
                 .map_err(|e| Error(e.to_string()))?;
         if !report["outcome"].is_string() {
@@ -495,6 +573,26 @@ impl PreparedRuntime {
             RuntimeKind::CoreCLR => clr::extract(&bytes, subject, limits)?,
         };
         extraction.schemas = self.schemas();
+        if self.kind == RuntimeKind::Node
+            && self.observes_requests()
+            && let Some(http) = report.get_mut("http").and_then(Value::as_object_mut)
+        {
+            let rows = http
+                .remove("requests")
+                .ok_or_else(|| Error("missing http observations".into()))?;
+            let Value::Array(rows) = rows else {
+                return Err(Error("invalid http observations".into()));
+            };
+            http.insert("retained_requests".into(), json!(rows.len()));
+            for row in rows {
+                let id = row["id"]
+                    .as_u64()
+                    .ok_or_else(|| Error("missing http request id".into()))?;
+                let mut entry = record(format!("http:{id}"), "node.http.request", subject, row);
+                entry.operation = Some(entry.id.clone());
+                extraction.push(entry)?;
+            }
+        }
         extraction.push(record(
             "prepared-report".into(),
             "prepared.report",
