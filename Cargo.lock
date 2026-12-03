@@ -283,6 +283,7 @@ dependencies = [
  "hunin-core",
  "hunin-platforms",
  "hunin-runtimes",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",

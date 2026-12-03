@@ -1,0 +1,214 @@
+use super::{Result, Server, profiles};
+use hunin_app::{BeginCapture, CaptureMetric, CapturePlan, DeclaredInputs, compare_runs};
+use hunin_core::{
+    compare::{CheckOutcome, ComparisonStatus},
+    control::RequestId,
+    project::Project,
+};
+use hunin_runtimes::RuntimeKind;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+
+pub(super) fn list() -> Vec<Value> {
+    let run = json!({"type":"string","minLength":1,"maxLength":256});
+    let group = json!({"type":"array","items":run,"minItems":1,"maxItems":256,"uniqueItems":true});
+    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        json!({
+            "name":name,"description":description,
+            "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}
+        })
+    };
+    vec![
+        tool(
+            "capture",
+            "run the configured trusted node workload once and retain its profile. input identifies the dataset, it is not passed to run(). provide expected to check the entire returned JSON value.",
+            json!({"input":{"type":"string","minLength":1,"maxLength":256},"expected":{}}),
+            &["input"],
+        ),
+        tool(
+            "hotspots",
+            "rank functions by leaf sample count for one run. counts include runtime frames and do not imply per-request CPU time.",
+            json!({"run":run,"limit":{"type":"integer","minimum":1,"maximum":30,"default":10}}),
+            &["run"],
+        ),
+        tool(
+            "evidence",
+            "inspect one observed call stack, leaf first. pass a sample from hotspots with its run.",
+            json!({"run":run,"sample":{"type":"string"}}),
+            &["run", "sample"],
+        ),
+        tool(
+            "compare_runs",
+            "compare mean process CPU or capture elapsed time across distinct retained runs. check conditions, declared inputs and output checks before drawing conclusions. at most 256 runs total.",
+            json!({"baseline":group,"changed":group,"metric":{"type":"string","enum":["cpu","elapsed"],"default":"cpu"}}),
+            &["baseline", "changed"],
+        ),
+    ]
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "name",
+    content = "arguments",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+enum Tool {
+    Capture {
+        input: String,
+        #[serde(default)]
+        expected: Option<Value>,
+    },
+    Hotspots {
+        run: String,
+        #[serde(default = "default_limit")]
+        limit: usize,
+    },
+    Evidence {
+        run: String,
+        sample: String,
+    },
+    CompareRuns {
+        baseline: Vec<String>,
+        changed: Vec<String>,
+        #[serde(default)]
+        metric: Metric,
+    },
+}
+
+fn default_limit() -> usize {
+    10
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Metric {
+    #[default]
+    Cpu,
+    Elapsed,
+}
+
+pub(super) fn call(server: &Server, name: &str, args: Value) -> Value {
+    let (mut body, mut failed) = match execute(server, name, args) {
+        Ok(v) => {
+            let failed = name == "capture"
+                && (v["application_success"] != true
+                    || v["collection_complete"] != true
+                    || v["output_check"] == "failed");
+            (v, failed)
+        }
+        Err(e) => (json!({"error":e.to_string()}), true),
+    };
+    let mut text = body.to_string();
+    if text.len() > 256 * 1024 {
+        body = json!({"error":"result exceeds 256 KiB, reduce arguments, return a digest or request fewer rows","run":body["run"]});
+        text = body.to_string();
+        failed = true;
+    }
+    json!({"isError":failed,"content":[{"type":"text","text":text}],"structuredContent":body})
+}
+
+fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
+    if !args.is_object() {
+        return Err("tool arguments must be an object".into());
+    }
+    let has_expected = args.get("expected").is_some();
+    let tool: Tool = serde_json::from_value(json!({"name":name,"arguments":args}))?;
+    let project = &server.project;
+    match tool {
+        Tool::Capture { input, expected } => capture(
+            server,
+            input,
+            has_expected.then(|| expected.unwrap_or(Value::Null)),
+        ),
+        Tool::Hotspots { run, limit } => profiles::hotspots(project, &run, limit),
+        Tool::Evidence { run, sample } => profiles::evidence(project, &run, &sample),
+        Tool::CompareRuns {
+            baseline,
+            changed,
+            metric,
+        } => {
+            let refs = |ids: Vec<String>| {
+                ids.into_iter()
+                    .map(|id| project.reference(id))
+                    .collect::<Vec<_>>()
+            };
+            let metric = match metric {
+                Metric::Cpu => CaptureMetric::ProcessCpu,
+                Metric::Elapsed => CaptureMetric::CaptureElapsed,
+            };
+            let cmp = compare_runs(project, &refs(baseline), &refs(changed), metric)?;
+            let s = cmp.summary;
+            let meaning = cmp.baseline.meaning;
+            Ok(json!({
+                "metric":meaning.quantity,"method":meaning.method,"population":meaning.population,
+                "baseline_mean_ms":s.baseline_mean/1e6,"changed_mean_ms":s.changed_mean/1e6,
+                "changed_over_baseline":s.ratio,"conditions":s.conditions,
+                "inputs": match cmp.inputs {
+                    DeclaredInputs::Match=>"match", DeclaredInputs::Differ=>"differ", DeclaredInputs::Unknown=>"unknown"
+                },
+                "scope":"input identity is caller-declared. the executable and workload entry are hashed, imported modules are not.",
+                "status": match s.status {
+                    ComparisonStatus::Compatible=>"compatible", ComparisonStatus::Conditional=>"conditional",
+                    ComparisonStatus::Incompatible=>"incompatible", ComparisonStatus::UndefinedRatio=>"undefined_ratio"
+                },
+                "output_checks_preserved":s.declared_output_checks_preserved
+            }))
+        }
+    }
+}
+
+fn capture(server: &Server, input: String, expected: Option<Value>) -> Result<Value> {
+    if input.trim().is_empty() || input.len() > 256 {
+        return Err("input requires 1..=256 nonblank bytes".into());
+    }
+    let project = &server.project;
+    let inv = project.create_investigation("node", "node workload", json!({}))?;
+    let id = Project::new_id()?;
+    let run = project.create_run(&inv, &id, json!({"input":input}))?;
+    let plan = CapturePlan {
+        request: RequestId {
+            project: project.id().into(),
+            caller: "mcp".into(),
+            id: id.clone(),
+        },
+        run: run.clone(),
+        runtime: RuntimeKind::Node,
+        executable: server.node.clone(),
+        workload: server.workload.clone(),
+        conditions: json!({}),
+        environment: Default::default(),
+        read_paths: vec![],
+        write_paths: vec![],
+        xdebug_extension: None,
+    };
+    let BeginCapture::Started(mut session) = hunin_app::begin(project.clone(), plan)? else {
+        return Err("run already exists".into());
+    };
+    session.release()?;
+    let report = session.finish(Duration::from_secs(60))?;
+    let output = report.application.get("output");
+    let check = if let Some(expected) = expected {
+        let outcome = if report.application_success && output == Some(&expected) {
+            CheckOutcome::Passed
+        } else {
+            CheckOutcome::Failed
+        };
+        let scope = format!(
+            "exact json output sha256 {:x}",
+            Sha256::digest(expected.to_string().as_bytes())
+        );
+        project.record_output_check(&run, "expected", &scope, outcome)?;
+        outcome
+    } else {
+        CheckOutcome::Missing
+    };
+    Ok(
+        json!({"run":id,"cpu_ns":report.cpu_ns,"capture_elapsed_ns":report.elapsed_ns,
+        "output":output,"output_present":output.is_some(),"output_check":check,"application_success":report.application_success,
+        "application_error":report.application["applicationError"],"collection_complete":report.collection_complete,
+        "warnings":report.warnings}),
+    )
+}

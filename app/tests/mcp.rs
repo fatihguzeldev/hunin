@@ -1,0 +1,169 @@
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use tempfile::TempDir;
+
+fn server(dir: &TempDir, inputs: Vec<Value>) -> Vec<Value> {
+    let node =
+        std::env::var_os("HUNIN_NODE").unwrap_or_else(|| std::env::current_exe().unwrap().into());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"))
+        .arg(dir.path())
+        .arg(node)
+        .arg(dir.path().join("workload.cjs"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for msg in inputs {
+        writeln!(stdin, "{msg}").unwrap();
+    }
+    drop(stdin);
+    let replies = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert!(child.wait().unwrap().success());
+    replies
+}
+
+fn request(id: u32, method: &str, params: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+}
+
+fn init() -> Vec<Value> {
+    vec![
+        request(
+            1,
+            "initialize",
+            json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}),
+        ),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    ]
+}
+
+fn call(dir: &TempDir, name: &str, args: Value) -> Value {
+    let mut requests = init();
+    requests.push(request(
+        2,
+        "tools/call",
+        json!({"name":name,"arguments":args}),
+    ));
+    let replies = server(dir, requests);
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[1]["id"], 2);
+    replies[1]["result"].clone()
+}
+
+#[test]
+fn protocol_discovery_and_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("workload.cjs"), "").unwrap();
+    let mut requests = vec![request(0, "tools/list", json!({}))];
+    requests.extend(init());
+    requests.push(request(2, "tools/list", json!({})));
+    requests.push(request(3, "unknown", json!({})));
+    requests.push(request(4, "ping", json!({})));
+    let r = server(&dir, requests);
+    assert_eq!(r.len(), 5);
+    assert!(r[0]["error"].is_object());
+    assert_eq!(r[1]["result"]["capabilities"]["tools"], json!({}));
+    assert_eq!(r[2]["result"]["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(r[3]["error"]["code"], -32601);
+    assert_eq!(r[4]["result"], json!({}));
+    for (name, args) in [
+        ("capture", json!({"input":"x","executable":"/tmp/wrong"})),
+        ("capture", json!({"input":" "})),
+        ("hotspots", json!({"run":"absent","limit":0})),
+        ("evidence", json!({"run":"absent","sample":"node:1"})),
+        ("compare_runs", json!({"baseline":[],"changed":[]})),
+    ] {
+        assert_eq!(call(&dir, name, args)["isError"], true);
+    }
+}
+
+#[test]
+#[ignore = "requires HUNIN_NODE"]
+fn profile_and_compare_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("workload.cjs"),
+        r#"
+        exports.run = function work() {
+            console.log("any stdout belongs to the workload");
+            const until = Date.now()+120;
+            while(Date.now()<until) {}
+            return {count:42};
+        };"#,
+    )
+    .unwrap();
+    let tool = |name: &str, args: Value| {
+        let r = call(&dir, name, args);
+        assert_eq!(r["isError"], false, "{r}");
+        r["structuredContent"].clone()
+    };
+    let capture = |input: &str| {
+        tool("capture", json!({"input":input,"expected":{"count":42}}))["run"].clone()
+    };
+    let a = capture("same");
+    let b = capture("same");
+    assert_ne!(a, b);
+    let top = tool("hotspots", json!({"run":a}));
+    assert!(top["total_samples"].as_u64().unwrap() > 0);
+    let first = &top["hotspots"][0];
+    let stack = tool("evidence", json!({"run":a,"sample":first["sample"]}));
+    assert_eq!(stack["stack"][0]["function"], first["function"]);
+    let compare =
+        |changed: &Value| tool("compare_runs", json!({"baseline":[a],"changed":[changed]}));
+    let same = compare(&b);
+    assert_eq!(same["inputs"], "match");
+    assert_eq!(same["output_checks_preserved"], true);
+    assert_eq!(same["status"], "conditional");
+    assert_eq!(compare(&capture("other"))["inputs"], "differ");
+    let bad = call(
+        &dir,
+        "capture",
+        json!({"input":"same","expected":{"count":7}}),
+    );
+    assert_eq!(bad["isError"], true);
+    assert_eq!(
+        compare(&bad["structuredContent"]["run"])["output_checks_preserved"],
+        false
+    );
+}
+
+#[test]
+#[ignore = "requires HUNIN_NODE"]
+fn absent_output_does_not_satisfy_a_null_expectation() {
+    let dir = tempfile::tempdir().unwrap();
+    for (body, expected_error) in [("undefined", true), ("null", false)] {
+        std::fs::write(
+            dir.path().join("workload.cjs"),
+            format!("exports.run = () => {body};"),
+        )
+        .unwrap();
+        let result = call(&dir, "capture", json!({"input":"empty","expected":null}));
+        assert_eq!(result["isError"], expected_error, "{result}");
+        assert_eq!(
+            result["structuredContent"]["output_present"],
+            !expected_error
+        );
+    }
+}
+
+#[test]
+fn oversized_tool_error_is_bounded_and_the_connection_survives() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("workload.cjs"), "").unwrap();
+    let mut requests = init();
+    requests.push(request(
+        2,
+        "tools/call",
+        json!({"name":"capture","arguments":{"input":"x",("x".repeat(300_000)):true}}),
+    ));
+    requests.push(request(3, "ping", json!({})));
+    let replies = server(&dir, requests);
+    assert_eq!(replies[1]["result"]["isError"], true);
+    assert!(replies[1]["result"]["structuredContent"].to_string().len() <= 256 * 1024);
+    assert_eq!(replies[2]["result"], json!({}));
+}
