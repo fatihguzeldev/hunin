@@ -388,12 +388,23 @@ impl PreparedRuntime {
                 .get("HUNIN_HTTP_REQUESTS")
                 .is_some_and(|v| v == "1")
         {
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(self.report_path.with_file_name("requests.cjs"))
-                .and_then(|mut file| file.write_all(include_bytes!("../helpers/requests.cjs")))
-                .map_err(|e| Error(e.to_string()))?;
+            for (name, source) in [
+                (
+                    "requests.cjs",
+                    include_bytes!("../helpers/requests.cjs").as_slice(),
+                ),
+                (
+                    "callsite.cjs",
+                    include_bytes!("../helpers/callsite.cjs").as_slice(),
+                ),
+            ] {
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(self.report_path.with_file_name(name))
+                    .and_then(|mut file| file.write_all(source))
+                    .map_err(|e| Error(e.to_string()))?;
+            }
         }
         self.launch.environment.extend(environment.clone());
         Ok(())

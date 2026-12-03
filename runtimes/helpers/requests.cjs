@@ -27,6 +27,7 @@ function sqlOperation(query) {
 
 module.exports = function observe(workloadPath) {
   const load = createRequire(workloadPath);
+  const site = require('./callsite.cjs')(workloadPath);
   const context = new AsyncLocalStorage();
   const pending = new Set();
   const restore = [];
@@ -122,7 +123,7 @@ module.exports = function observe(workloadPath) {
             const at_ms = performance.now() - active.start;
             const call = {
               id: row.calls.length + 1, at_ms, driver, operation: label(args[0]),
-              end_ms: null, completion: null,
+              end_ms: null, completion: null, site: site(),
               continued_from: current?.active === active ? current.call.id : null,
             };
             row.calls.push(call);

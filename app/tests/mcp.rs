@@ -181,8 +181,14 @@ fn oversized_tool_error_is_bounded_and_the_connection_survives() {
 fn retained_http_calls_are_request_scoped_and_opt_in() {
     let dir = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("pg", "exports.Client=class {query(){return 42}}"),
-        ("ioredis", "module.exports=class {sendCommand(){return 7}}"),
+        (
+            "pg",
+            "exports.Client=class {query(){return Promise.resolve(42)}}",
+        ),
+        (
+            "ioredis",
+            "module.exports=class {sendCommand(){return Promise.resolve(7)}}",
+        ),
     ] {
         let pkg = dir.path().join("node_modules").join(name);
         std::fs::create_dir_all(&pkg).unwrap();
@@ -195,8 +201,8 @@ fn retained_http_calls_are_request_scoped_and_opt_in() {
           const server=http.createServer(async(req,res)=>{
             req.route={path:'/items/:id'};
             await new Promise(r=>setTimeout(r,5));
-            if(req.method==='POST') pg.query("select * from cart where id='private-value'");
-            else redis.sendCommand({name:'get',args:['private-value']});
+            if(req.method==='POST') await pg.query("select * from cart where id='private-value'");
+            else await redis.sendCommand({name:'get',args:['private-value']});
             res.end('ok');
           });
           server.listen(0,'127.0.0.1');await once(server,'listening');
@@ -224,6 +230,14 @@ fn retained_http_calls_are_request_scoped_and_opt_in() {
         let details = call(&dir, "requests", json!({"run":run,"request":row["id"]}));
         assert!(!details.to_string().contains("private-value"));
         let detail = &details["structuredContent"]["request"];
+        let first = &detail["calls"][0];
+        assert_eq!(first["completion"], "promise");
+        assert!(first["end_ms"].as_f64().unwrap() >= first["at_ms"].as_f64().unwrap());
+        assert!(first["site"].as_str().unwrap().starts_with(if post {
+            "workload.cjs:8:"
+        } else {
+            "workload.cjs:9:"
+        }));
         assert_eq!(
             detail["calls"][0]["operation"],
             if post { "select cart" } else { "get" }
