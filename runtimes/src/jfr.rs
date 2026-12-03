@@ -1,9 +1,9 @@
 use crate::{
     Error, Extraction, Limits, Result, array, input, object, record, schema, text, unsigned,
 };
-use hunin_core::records::{Clock, FieldType, RecordSchema, RecordTime};
+use hunin_core::records::{Clock, FieldType, Record, RecordSchema, RecordTime};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
     let mut header = input(bytes, limits)?;
@@ -129,6 +129,74 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         Value::Object(header),
     ))?;
     Ok(result)
+}
+
+#[derive(Debug)]
+pub struct MethodCost<'a> {
+    pub function: &'a str,
+    pub class_id: Option<u64>,
+    pub descriptor: &'a str,
+    pub self_samples: usize,
+    pub inclusive_samples: usize,
+}
+
+#[derive(Debug)]
+pub struct Costs<'a> {
+    pub methods: Vec<MethodCost<'a>>,
+    pub unresolved: usize,
+}
+
+/// Aggregate a single retained recording. Frame order in storage is immaterial.
+pub fn costs(records: &[Record]) -> Result<Costs<'_>> {
+    let mut methods = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut leaves = BTreeSet::new();
+    let samples = records.iter().filter(|r| r.schema == "jfr.sample").count();
+    if records
+        .iter()
+        .filter(|r| r.schema == "jfr.recording")
+        .count()
+        != 1
+    {
+        return Err(Error("expected one jfr recording".into()));
+    }
+    for frame in records.iter().filter(|r| r.schema == "jfr.frame") {
+        let p = object(&frame.payload)?;
+        let sample = unsigned(p, "sample")?;
+        if sample >= samples as u64 {
+            return Err(Error("missing jfr sample".into()));
+        }
+        let function = frame
+            .function
+            .as_deref()
+            .ok_or_else(|| Error("missing jfr method".into()))?;
+        let descriptor = p
+            .get("descriptor")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error("missing jfr descriptor".into()))?;
+        let class_id = p.get("class_id").and_then(Value::as_u64);
+        let key = (function, descriptor, class_id);
+        let cost = methods.entry(key).or_insert(MethodCost {
+            function,
+            descriptor,
+            class_id,
+            self_samples: 0,
+            inclusive_samples: 0,
+        });
+        if unsigned(p, "ordinal")? == 0 {
+            if !leaves.insert(sample) {
+                return Err(Error("duplicate jfr leaf".into()));
+            }
+            cost.self_samples += 1;
+        }
+        if seen.insert((sample, key)) {
+            cost.inclusive_samples += 1;
+        }
+    }
+    Ok(Costs {
+        methods: methods.into_values().collect(),
+        unresolved: samples - leaves.len(),
+    })
 }
 
 pub fn clocks() -> Vec<Clock> {
@@ -263,4 +331,38 @@ pub fn schemas() -> Vec<RecordSchema> {
             ],
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recursive_samples_count_once_and_method_identities_stay_separate() {
+        let frame = |class, descriptor| json!({"class_id":class,"class":"A","method":"read","descriptor":descriptor});
+        let sample = |frames: Value| json!({"timestamp_ns":123,"truncated":false,"frames":frames});
+        let f = frame(1, "()V");
+        let raw = json!({"runtime":"hotspot","version":"25","lost_samples":0,"samples":[
+            sample(json!([f,f,frame(1,"(I)V")])),sample(json!([frame(2,"()V"),f])),sample(json!([]))
+        ]});
+        let mut rows = extract(raw.to_string().as_bytes(), "test", Limits::default())
+            .unwrap()
+            .records;
+        rows.reverse();
+        let summary = costs(&rows).unwrap();
+        assert_eq!(summary.unresolved, 1);
+        assert_eq!(summary.methods.len(), 3);
+        let m = summary
+            .methods
+            .iter()
+            .find(|m| m.class_id == Some(1) && m.descriptor == "()V")
+            .unwrap();
+        assert_eq!((m.self_samples, m.inclusive_samples), (1, 2));
+        let overload = summary
+            .methods
+            .iter()
+            .find(|m| m.descriptor == "(I)V")
+            .unwrap();
+        assert_eq!((overload.self_samples, overload.inclusive_samples), (0, 1));
+    }
 }
