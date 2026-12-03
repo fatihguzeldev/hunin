@@ -1,6 +1,8 @@
 'use strict';
 
 const { AsyncLocalStorage } = require('node:async_hooks');
+const { promiseHooks } = require('node:v8');
+const { isPromise } = require('node:util/types');
 const { Server } = require('node:http');
 const { createRequire } = require('node:module');
 const { performance } = require('node:perf_hooks');
@@ -42,6 +44,53 @@ module.exports = function observe(workloadPath) {
     });
   }
 
+  // Attaching a then handler would consume unhandled rejections. Observe the
+  // original promise instead, including settlements inside the driver method.
+  const operations = new WeakMap();
+  let inDispatch;
+  function complete({ active, call }, kind) {
+    if (!active.open || call.end_ms !== null) return;
+    call.end_ms = performance.now() - active.start;
+    call.completion = kind;
+  }
+  const stop = promiseHooks.createHook({
+    settled(promise) {
+      inDispatch?.add(promise);
+      const entries = operations.get(promise);
+      if (entries) for (const entry of entries) complete(entry, 'promise');
+    },
+  });
+
+  function dispatch(original, receiver, args, entry) {
+    const index = typeof args[1] === 'function' ? 1 : 2;
+    const callback = args[index];
+    if (entry.call.driver === 'pg' && typeof callback === 'function') {
+      args[index] = function (...values) {
+        complete(entry, 'callback');
+        if (!entry.active.open) return callback.apply(this, values);
+        return context.run(entry.active, () => callback.apply(this, values));
+      };
+    }
+    const outer = inDispatch;
+    inDispatch = new WeakSet();
+    try {
+      const result = original.apply(receiver, args);
+      if (isPromise(result)) {
+        // Retries can return the same command promise.
+        const entries = operations.get(result) ?? [];
+        entries.push(entry);
+        operations.set(result, entries);
+        if (inDispatch.has(result)) complete(entry, 'promise');
+      }
+      return result;
+    } catch (error) {
+      complete(entry, 'throw');
+      throw error;
+    } finally {
+      inDispatch = outer;
+    }
+  }
+
   function attach(driver, pkg, key, label) {
     try {
       const lib = load(pkg);
@@ -55,7 +104,9 @@ module.exports = function observe(workloadPath) {
           if (remaining > 0) {
             remaining--;
             const at_ms = performance.now() - active.start;
-            row.calls.push({ at_ms, driver, operation: label(args[0]) });
+            const call = { at_ms, driver, operation: label(args[0]), end_ms: null, completion: null };
+            row.calls.push(call);
+            return dispatch(original, this, args, { active, call });
           } else row.dropped_calls++;
         }
         return original.apply(this, args);
@@ -102,6 +153,7 @@ module.exports = function observe(workloadPath) {
   });
 
   return function finish() {
+    stop();
     for (const close of pending) close();
     for (const undo of restore) undo();
     context.disable();

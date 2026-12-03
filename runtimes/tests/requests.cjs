@@ -14,8 +14,8 @@ function setup(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const modules = path.join(dir, 'node_modules');
   fs.mkdirSync(modules);
-  fs.writeFileSync(path.join(modules, 'pg.js'), 'exports.Client = class {query(q,cb){if(cb)cb(q);return this}}');
-  fs.writeFileSync(path.join(modules, 'ioredis.js'), 'module.exports = class {sendCommand(cmd){return cmd}}');
+  fs.writeFileSync(path.join(modules, 'pg.js'), 'exports.Client = class {query(q,cb){if(cb)return cb.call(this,q)??this;if(q===null)throw Error("query");if(q===1)return Promise.resolve(1);return q?.promise??this}}');
+  fs.writeFileSync(path.join(modules, 'ioredis.js'), 'module.exports = class {sendCommand(cmd){return cmd.promise??cmd}}');
   const pg = new (require(path.join(modules, 'pg')).Client)();
   const redis = new (require(path.join(modules, 'ioredis')))();
   const original = [http.Server.prototype.emit, pg.query, redis.sendCommand];
@@ -100,4 +100,45 @@ test('operation labels skip accessors, quoted text and long whitespace', t => {
   assert.equal(reads, 0);
   assert.equal(row.complete, false);
   assert.deepEqual(row.calls.map(c => c.operation), ['other', 'other', 'select', 'select', 'select cart']);
+});
+
+test('times observed completions without changing what the driver returns or throws', async t => {
+  const { pg, redis, finish } = setup(t);
+  const done = Promise.withResolvers();
+  const one = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  const rejected = Promise.withResolvers();
+  const server = http.createServer(async (_req, res) => {
+    try {
+      const first = pg.query({ promise: one.promise });
+      assert.equal(first, one.promise);
+      const other = redis.sendCommand({ name: 'get', promise: rejected.promise });
+      assert.equal(other, rejected.promise);
+      rejected.reject(Error('failed'));
+      await assert.rejects(other, /failed/);
+      one.resolve(3);
+      assert.equal(await first, 3);
+      assert.equal(pg.query('select 1', function (q) {
+        assert.equal(this, pg);
+        assert.equal(q, 'select 1');
+        return 42;
+      }), 42);
+      assert.throws(() => pg.query(null), /query/);
+      assert.equal(await pg.query(1), 1);
+      pg.query({ promise: late.promise });
+      pg.query('select 2');
+      res.emit('finish');
+      late.resolve();
+      done.resolve();
+    } catch (error) { done.reject(error); }
+  });
+  server.emit('request', { method: 'GET' }, new EventEmitter());
+  await done.promise;
+  const row = finish().requests[0];
+  assert.deepEqual(row.calls.map(c => c.completion), ['promise', 'promise', 'callback', 'throw', 'promise', null, null]);
+  for (const call of row.calls.slice(0, 5)) {
+    assert(call.at_ms <= call.end_ms && call.end_ms <= row.elapsed_ms);
+  }
+  assert(row.calls[0].end_ms >= row.calls[1].end_ms);
+  assert(row.calls.slice(5).every(c => c.end_ms === null));
 });
