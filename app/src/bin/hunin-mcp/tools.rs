@@ -24,8 +24,10 @@ pub(super) fn list(runtime: RuntimeKind) -> Vec<Value> {
     let mut fields = json!({"input":{"type":"string","minLength":1,"maxLength":256},"expected":{}});
     let description = if runtime == RuntimeKind::CPython {
         "run the trusted cpython workload and retain its cProfile aggregates. input identifies the dataset and is not passed to run(). expected checks the entire json result."
-    } else if matches!(runtime, RuntimeKind::Go | RuntimeKind::HotSpot) {
-        "run the trusted workload and retain CPU samples. input identifies the dataset and is not passed to run(). expected checks the entire json result."
+    } else if runtime == RuntimeKind::HotSpot {
+        "run the trusted java workload and retain jdk.ExecutionSample events. input identifies the dataset and is not passed to run(). expected checks the entire json result."
+    } else if runtime == RuntimeKind::Go {
+        "run the trusted go workload and retain pprof CPU samples. input identifies the dataset and is not passed to run(). expected checks the entire json result."
     } else {
         fields["http"] = json!({"type":"boolean","default":false});
         "run the configured trusted node workload once and retain its profile. input identifies the dataset, it is not passed to run(). provide expected to check the entire returned JSON value. set http=true to trace incoming HTTP requests and pg/ioredis calls for the requests tool."

@@ -129,6 +129,7 @@ pub(super) fn sampled(
     Ok(
         json!({"run":run,"application_success":result["application_success"],
         "collection_complete":result["collection_complete"],"unit":unit,
+        "sample_type": if runtime==RuntimeKind::Go {"samples/count"} else {"jdk.ExecutionSample"},
         "total_samples":total_samples,"unresolved_samples":unresolved,
         "total":total,"next_offset":(next<total).then_some(next),"functions":items,
         "scope":"whole recording including runtime frames. self counts leaf samples. inclusive counts each function once per observed stack. sample weights are not elapsed time or per-request attribution."}),

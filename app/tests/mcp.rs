@@ -585,7 +585,14 @@ fn sampled_capture(flag: &str, env: &str, file: &str, source: &str) {
     );
     let method = rows
         .iter()
-        .find(|r| r["function"].as_str().unwrap().ends_with(".run"))
+        .find(|r| {
+            r["function"]
+                == if flag == "--java" {
+                    "Workload.run"
+                } else {
+                    "main.run"
+                }
+        })
         .unwrap();
     assert!(method["inclusive_samples"].as_u64().unwrap() > 0);
     assert!(method["self_samples"].as_u64() <= method["inclusive_samples"].as_u64());

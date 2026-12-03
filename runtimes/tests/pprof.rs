@@ -39,10 +39,13 @@ fn profile_named(location_id: u64, name: &str) -> Vec<u8> {
         "fixture.go",
         "phase",
         "preview",
+        "samples",
+        "count",
     ] {
         root.extend(data(6, text.as_bytes()));
     }
     root.extend(data(1, &[number(1, 1), number(2, 2)].concat()));
+    root.extend(data(1, &[number(1, 7), number(2, 8)].concat()));
     root.extend(data(
         5,
         &[number(1, 1), number(2, 3), number(4, 4), number(5, 9)].concat(),
@@ -57,7 +60,7 @@ fn profile_named(location_id: u64, name: &str) -> Vec<u8> {
         2,
         &[
             data(1, &var(location_id)),
-            data(2, &var(30_000_000)),
+            data(2, &[var(30_000_000), var(3)].concat()),
             data(3, &label),
             data(100, &[0, 255]),
         ]
@@ -94,6 +97,9 @@ fn pprof_keeps_units_values_labels_inline_source_and_unknown_wire_extensions() {
     assert_eq!(query.functions[0].self_value, 30_000_000);
     assert_eq!(query.functions[0].inclusive_value, 30_000_000);
     assert_eq!(query.unresolved_self_value, 0);
+    let samples = pprof::costs(&extraction.records, "samples", "count").unwrap();
+    assert_eq!(samples.functions[0].self_value, 3);
+    assert_eq!(samples.functions[0].inclusive_value, 3);
     assert!(pprof::costs(&extraction.records, "cpu", "milliseconds").is_err());
 }
 #[test]
