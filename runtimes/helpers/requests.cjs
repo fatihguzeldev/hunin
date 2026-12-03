@@ -87,9 +87,10 @@ module.exports = function observe(workloadPath) {
   const stack = [];
   let current;
   let inDispatch;
-  function complete({ active, call }, kind) {
-    if (!active.open || call.end_ms !== null) return;
-    call.end_ms = performance.now() - active.start;
+  function complete({ active, call }, kind, time = performance.now()) {
+    const end = time - active.start;
+    if (call.end_ms !== null || end < call.at_ms || (!active.open && end > active.row.elapsed_ms)) return;
+    call.end_ms = end;
     call.completion = kind;
   }
   const stop = promiseHooks.createHook({
@@ -106,11 +107,13 @@ module.exports = function observe(workloadPath) {
     },
     after() { current = stack.pop(); },
     settled(promise) {
-      inDispatch?.add(promise);
       const entries = origins.get(promise)?.entries;
-      if (entries) {
-        for (const entry of entries) complete(entry, 'promise');
-      } else if (current?.active.open && context.getStore() === current.active) {
+      if (inDispatch || entries) {
+        const now = performance.now();
+        inDispatch?.set(promise, now);
+        if (entries) for (const entry of entries) complete(entry, 'promise', now);
+      }
+      if (!entries && current?.active.open && context.getStore() === current.active) {
         // This identifies the settlement chain, including the last input to a
         // join. It cannot enumerate all promises awaited by that join.
         origin(promise).via = current.indirect ? current : { ...current, indirect: true };
@@ -126,22 +129,23 @@ module.exports = function observe(workloadPath) {
         complete(entry, 'callback');
         // A pooled connection can invoke a late callback inside another request.
         // Keep the closed owner while observing, and leave disabled storage alone.
-        if (!entry.active.open && !context.getStore()) return callback.apply(this, values);
+        if (!entry.active.open && !context.getStore()) return Reflect.apply(callback, this, values);
         const prior = current;
         current = entry;
-        try { return context.run(entry.active, () => callback.apply(this, values)); }
+        try { return context.run(entry.active, () => Reflect.apply(callback, this, values)); }
         finally { current = prior; }
       };
     }
     const outer = inDispatch;
-    inDispatch = new WeakSet();
+    inDispatch ??= new WeakMap();
     try {
-      const result = original.apply(receiver, args);
+      const result = Reflect.apply(original, receiver, args);
       if (isPromise(result)) {
         // Retries can return the same command promise.
         const entries = origin(result).entries ??= [];
         entries.push(entry);
-        if (inDispatch.has(result)) complete(entry, 'promise');
+        const settled = inDispatch.get(result);
+        if (settled !== undefined) complete(entry, 'promise', settled);
       }
       return result;
     } catch (error) {
@@ -175,7 +179,7 @@ module.exports = function observe(workloadPath) {
             return dispatch(original, this, args, { active, call });
           } else row.dropped_calls++;
         }
-        return original.apply(this, args);
+        return Reflect.apply(original, this, args);
       });
       report.coverage[driver] = true;
     } catch { /* optional driver not available to this workload */ }

@@ -14,7 +14,16 @@ function setup(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const modules = path.join(dir, 'node_modules');
   fs.mkdirSync(modules);
-  fs.writeFileSync(path.join(modules, 'pg.js'), 'exports.Client = class {query(q,cb){if(q?.defer)return q.defer(cb);if(cb)return cb.call(this,q)??this;if(q===null)throw Error("query");if(q===1)return Promise.resolve(1);return q?.promise??this}}');
+  fs.writeFileSync(path.join(modules, 'pg.js'), `
+    exports.Client = class {
+      query(q, cb) {
+        if (q?.defer) return q.defer(cb);
+        if (cb) return cb.call(this, q) ?? this;
+        if (q === null) throw Error('query');
+        if (q === 1) return Promise.resolve(1);
+        return q?.promise ?? this;
+      }
+    };`);
   fs.writeFileSync(path.join(modules, 'ioredis.js'), 'module.exports = class {sendCommand(cmd){return cmd.promise??cmd}}');
   const pg = new (require(path.join(modules, 'pg')).Client)();
   const redis = new (require(path.join(modules, 'ioredis')))();
@@ -217,4 +226,33 @@ test('a late callback cannot charge follow-up work to another request', t => {
   const rows = finish().requests;
   assert.deepEqual(rows.map(r => r.calls.map(c => c.operation)), [['select a'], ['select b']]);
   assert.equal(rows[0].calls[0].end_ms, null);
+});
+
+test('nested dispatches use the actual settlement instant even when returning after finish', t => {
+  const { pg, finish } = setup(t);
+  const server = http.createServer((_req, res) => {
+    const promise = pg.query({ defer() {
+      const nested = pg.query(1);
+      pg.query({ promise: nested });
+      res.emit('finish');
+      return nested;
+    } });
+    assert(promise instanceof Promise);
+  });
+  server.emit('request', { method: 'GET' }, new EventEmitter());
+  const [outer, inner, reused] = finish().requests[0].calls;
+  assert.equal(outer.completion, 'promise');
+  assert.equal(outer.end_ms, inner.end_ms);
+  assert.equal(reused.end_ms, null);
+});
+
+test('callback forwarding ignores a shadowed apply property', t => {
+  const { pg } = setup(t);
+  const callback = () => 42;
+  callback.apply = undefined;
+  const server = http.createServer((_req, res) => {
+    assert.equal(pg.query('select 1', callback), 42);
+    res.emit('finish');
+  });
+  server.emit('request', { method: 'GET' }, new EventEmitter());
 });
