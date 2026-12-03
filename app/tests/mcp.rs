@@ -428,11 +428,21 @@ def run():
     assert_eq!(cap["isError"], false, "{cap}");
     let run = &cap["structuredContent"]["run"];
     std::fs::write(workload, "raise RuntimeError('must not reload')").unwrap();
-    let functions = call("functions", json!({"run":run,"limit":30}));
-    assert_eq!(functions["isError"], false, "{functions}");
-    let body = &functions["structuredContent"];
-    assert_eq!(body["thread_coverage"], "unknown");
-    let rows = body["functions"].as_array().unwrap();
+    let mut offset = 0;
+    let mut rows = Vec::new();
+    loop {
+        let page = call("functions", json!({"run":run,"limit":30,"offset":offset}));
+        assert_eq!(page["isError"], false, "{page}");
+        let body = &page["structuredContent"];
+        assert_eq!(body["thread_coverage"], "unknown");
+        rows.extend_from_slice(body["functions"].as_array().unwrap());
+        let Some(next) = body["next_offset"].as_u64() else {
+            break;
+        };
+        assert!(next > offset);
+        assert_eq!(next as usize, rows.len());
+        offset = next;
+    }
     assert!(
         rows.windows(2)
             .all(|pair| pair[0]["self_seconds"].as_f64() >= pair[1]["self_seconds"].as_f64())
