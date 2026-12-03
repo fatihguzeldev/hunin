@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
-pub(super) fn list() -> Vec<Value> {
+pub(super) fn list(runtime: RuntimeKind) -> Vec<Value> {
     let run = json!({"type":"string","minLength":1,"maxLength":256});
     let group = json!({"type":"array","items":run,"minItems":1,"maxItems":256,"uniqueItems":true});
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
@@ -20,38 +20,44 @@ pub(super) fn list() -> Vec<Value> {
             "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}
         })
     };
-    vec![
-        tool(
-            "capture",
-            "run the configured trusted node workload once and retain its profile. input identifies the dataset, it is not passed to run(). provide expected to check the entire returned JSON value. set http=true to trace incoming HTTP requests and pg/ioredis calls for the requests tool.",
-            json!({"input":{"type":"string","minLength":1,"maxLength":256},"expected":{},"http":{"type":"boolean","default":false}}),
-            &["input"],
-        ),
-        tool(
-            "requests",
-            "list HTTP requests in arrival order with observed elapsed time and pg/ioredis client time and counts. capture with http=true first. pass request id for call offsets, completion, direct continuations, settlement chains, source sites and operation counts. continue large sequences with offset set to next_offset.",
-            json!({"run":run,"request":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0}}),
-            &["run"],
-        ),
-        tool(
-            "hotspots",
-            "rank functions by leaf sample count for one run. counts include runtime frames and do not imply per-request CPU time.",
-            json!({"run":run,"limit":{"type":"integer","minimum":1,"maximum":30,"default":10}}),
-            &["run"],
-        ),
-        tool(
-            "evidence",
-            "inspect one observed call stack, leaf first. pass a sample from hotspots with its run.",
-            json!({"run":run,"sample":{"type":"string"}}),
-            &["run", "sample"],
-        ),
-        tool(
-            "compare_runs",
-            "compare mean process CPU or capture elapsed time across distinct retained runs. check conditions, declared inputs and output checks before drawing conclusions. at most 256 runs total.",
-            json!({"baseline":group,"changed":group,"metric":{"type":"string","enum":["cpu","elapsed"],"default":"cpu"}}),
-            &["baseline", "changed"],
-        ),
-    ]
+    let mut tools = Vec::new();
+    let mut fields = json!({"input":{"type":"string","minLength":1,"maxLength":256},"expected":{}});
+    let description = if runtime == RuntimeKind::CPython {
+        "run the trusted cpython workload and retain its cProfile aggregates. input identifies the dataset and is not passed to run(). expected checks the entire json result."
+    } else {
+        fields["http"] = json!({"type":"boolean","default":false});
+        "run the configured trusted node workload once and retain its profile. input identifies the dataset, it is not passed to run(). provide expected to check the entire returned JSON value. set http=true to trace incoming HTTP requests and pg/ioredis calls for the requests tool."
+    };
+    tools.push(tool("capture", description, fields, &["input"]));
+    if runtime == RuntimeKind::Node {
+        tools.extend([
+            tool(
+                "requests",
+                "list HTTP requests in arrival order with observed elapsed time and pg/ioredis client time and counts. capture with http=true first. pass request id for call offsets, completion, direct continuations, settlement chains, source sites and operation counts. continue large sequences with offset set to next_offset.",
+                json!({"run":run,"request":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0}}),
+                &["run"],
+            ),
+            tool(
+                "hotspots",
+                "rank functions by leaf sample count for one run. counts include runtime frames and do not imply per-request CPU time.",
+                json!({"run":run,"limit":{"type":"integer","minimum":1,"maximum":30,"default":10}}),
+                &["run"],
+            ),
+            tool(
+                "evidence",
+                "inspect one observed call stack, leaf first. pass a sample from hotspots with its run.",
+                json!({"run":run,"sample":{"type":"string"}}),
+                &["run", "sample"],
+            ),
+        ]);
+    }
+    tools.push(tool(
+        "compare_runs",
+        "compare mean process CPU or capture elapsed time across distinct retained runs. check conditions, declared inputs and output checks before drawing conclusions. at most 256 runs total.",
+        json!({"baseline":group,"changed":group,"metric":{"type":"string","enum":["cpu","elapsed"],"default":"cpu"}}),
+        &["baseline", "changed"],
+    ));
+    tools
 }
 
 #[derive(Deserialize)]
@@ -127,6 +133,9 @@ fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
     if !args.is_object() {
         return Err("tool arguments must be an object".into());
     }
+    if server.runtime == RuntimeKind::CPython && args.get("http").is_some() {
+        return Err("http is only supported for node workloads".into());
+    }
     let has_expected = args.get("expected").is_some();
     let tool: Tool = serde_json::from_value(json!({"name":name,"arguments":args}))?;
     let project = &server.project;
@@ -188,7 +197,12 @@ fn capture(server: &Server, input: String, expected: Option<Value>, http: bool) 
         return Err("input requires 1..=256 nonblank bytes".into());
     }
     let project = &server.project;
-    let inv = project.create_investigation("node", "node workload", json!({}))?;
+    let language = if server.runtime == RuntimeKind::CPython {
+        "cpython"
+    } else {
+        "node"
+    };
+    let inv = project.create_investigation(language, &format!("{language} workload"), json!({}))?;
     let id = Project::new_id()?;
     let run = project.create_run(&inv, &id, json!({"input":input}))?;
     let plan = CapturePlan {
@@ -198,8 +212,8 @@ fn capture(server: &Server, input: String, expected: Option<Value>, http: bool) 
             id: id.clone(),
         },
         run: run.clone(),
-        runtime: RuntimeKind::Node,
-        executable: server.node.clone(),
+        runtime: server.runtime,
+        executable: server.executable.clone(),
         workload: server.workload.clone(),
         conditions: json!({}),
         environment: if http {
@@ -235,7 +249,7 @@ fn capture(server: &Server, input: String, expected: Option<Value>, http: bool) 
     Ok(
         json!({"run":id,"cpu_ns":report.cpu_ns,"capture_elapsed_ns":report.elapsed_ns,
         "output":output,"output_present":output.is_some(),"output_check":check,"application_success":report.application_success,
-        "application_error":report.application["applicationError"],"collection_complete":report.collection_complete,
+        "application_error":report.application[if server.runtime == RuntimeKind::CPython { "application_error" } else { "applicationError" }],"collection_complete":report.collection_complete,
         "http":report.application["http"],"warnings":report.warnings}),
     )
 }

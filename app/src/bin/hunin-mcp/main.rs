@@ -2,6 +2,7 @@ mod profiles;
 mod tools;
 
 use hunin_core::project::Project;
+use hunin_runtimes::RuntimeKind;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
@@ -12,7 +13,8 @@ const MAX_LINE: u64 = 1024 * 1024;
 
 struct Server {
     project: Project,
-    node: PathBuf,
+    runtime: RuntimeKind,
+    executable: PathBuf,
     workload: PathBuf,
 }
 
@@ -66,12 +68,15 @@ fn respond(server: &Server, phase: &mut Phase, msg: Value) -> Option<Value> {
         _ if *phase != Phase::Ready => {
             return Some(error(id, -32600, "complete initialization first"));
         }
-        "tools/list" => json!({"tools":tools::list()}),
+        "tools/list" => json!({"tools":tools::list(server.runtime)}),
         "tools/call" => {
             let Some(name) = params["name"].as_str() else {
                 return Some(error(id, -32602, "missing tool name"));
             };
-            if !tools::list().iter().any(|t| t["name"] == name) {
+            if !tools::list(server.runtime)
+                .iter()
+                .any(|t| t["name"] == name)
+            {
                 return Some(error(id, -32602, "unknown tool"));
             }
             let args = params
@@ -87,16 +92,26 @@ fn respond(server: &Server, phase: &mut Phase, msg: Value) -> Option<Value> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let [root, node, workload] = args.as_slice() else {
-        return Err("usage: hunin-mcp DATA_ROOT NODE_EXECUTABLE WORKLOAD.cjs".into());
+    let (runtime, project, root, executable, workload) = match args.as_slice() {
+        [root, node, workload] => (RuntimeKind::Node, "node-mcp", root, node, workload),
+        [flag, root, python, workload] if flag.as_os_str() == "--cpython" => {
+            (RuntimeKind::CPython, "cpython-mcp", root, python, workload)
+        }
+        _ => return Err("usage: hunin-mcp [--cpython] DATA_ROOT EXECUTABLE WORKLOAD".into()),
     };
-    if !node.is_file() || !workload.is_file() {
-        return Err("provide an existing node executable and workload file".into());
+    if !executable.is_file() || !workload.is_file() {
+        return Err("provide an existing executable and workload file".into());
     }
     let server = Server {
-        node: node.canonicalize()?,
+        runtime,
+        // Resolving a python symlink would bypass its virtual environment.
+        executable: if runtime == RuntimeKind::CPython {
+            std::path::absolute(executable)?
+        } else {
+            executable.canonicalize()?
+        },
         workload: workload.canonicalize()?,
-        project: Project::create(root, "node-mcp")?,
+        project: Project::create(root, project)?,
     };
     let mut phase = Phase::New;
     let mut input = io::stdin().lock();

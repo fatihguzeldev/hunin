@@ -6,10 +6,15 @@ use tempfile::TempDir;
 fn server(dir: &TempDir, inputs: Vec<Value>) -> Vec<Value> {
     let node =
         std::env::var_os("HUNIN_NODE").unwrap_or_else(|| std::env::current_exe().unwrap().into());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"))
-        .arg(dir.path())
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"));
+    cmd.arg(dir.path())
         .arg(node)
-        .arg(dir.path().join("workload.cjs"))
+        .arg(dir.path().join("workload.cjs"));
+    exchange(cmd, inputs)
+}
+
+fn exchange(mut cmd: Command, inputs: Vec<Value>) -> Vec<Value> {
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -327,4 +332,73 @@ fn many_unique_tables_keep_the_dispatch_sequence_readable() {
         assert_eq!(call["operation"], format!("select {i:x>63}"));
     }
     assert_eq!(body["unaggregated_calls"], 1372);
+}
+
+fn python(dir: &TempDir, exe: &std::path::Path, name: &str, args: Value) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"));
+    cmd.arg("--cpython")
+        .arg(dir.path())
+        .arg(exe)
+        .arg(dir.path().join("workload.py"));
+    let mut messages = init();
+    messages.push(request(
+        2,
+        "tools/call",
+        json!({"name":name,"arguments":args}),
+    ));
+    exchange(cmd, messages)[1]["result"].clone()
+}
+
+#[test]
+#[ignore = "requires HUNIN_PYTHON with venv"]
+fn python_capture_preserves_venv_checks_and_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let venv = dir.path().join("venv");
+    assert!(
+        Command::new(std::env::var_os("HUNIN_PYTHON").unwrap())
+            .args(["-m", "venv", "--without-pip"])
+            .arg(&venv)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let exe = venv.join(if cfg!(windows) {
+        "Scripts/python.exe"
+    } else {
+        "bin/python"
+    });
+    let path = dir.path().join("workload.py");
+    std::fs::write(
+        &path,
+        "import sys\ndef run(): return sys.prefix != sys.base_prefix\n",
+    )
+    .unwrap();
+    let call = |name, args| python(&dir, &exe, name, args);
+    for args in [
+        json!({"input":"x","http":true}),
+        json!({"input":"x","http":false}),
+    ] {
+        assert_eq!(call("capture", args)["isError"], true);
+    }
+    let capture = || call("capture", json!({"input":"test","expected":true}));
+    let a = capture();
+    assert_eq!(a["isError"], false, "{a}");
+    let a = &a["structuredContent"]["run"];
+    let b = capture();
+    assert_eq!(
+        call(
+            "compare_runs",
+            json!({"baseline":[a],"changed":[b["structuredContent"]["run"]]})
+        )["structuredContent"]["output_checks_preserved"],
+        true
+    );
+    std::fs::write(path, "def run(): raise ValueError('expected failure')\n").unwrap();
+    let failure = capture();
+    assert_eq!(failure["isError"], true);
+    assert!(
+        failure["structuredContent"]["application_error"]
+            .as_str()
+            .unwrap()
+            .contains("expected failure")
+    );
 }
