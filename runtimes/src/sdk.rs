@@ -66,6 +66,10 @@ pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
             ("hunin.rb", include_str!("../sdk/hunin.rb")),
             ("probe.rb", include_str!("../sdk/probe.rb")),
         ],
+        "rust" => &[
+            ("hunin.rs", include_str!("../sdk/hunin.rs")),
+            ("probe.rs", include_str!("../sdk/probe.rs")),
+        ],
         "c" => &[
             ("hunin.h", include_str!("../sdk/hunin.h")),
             ("probe.c", include_str!("../sdk/probe.c")),
@@ -404,6 +408,7 @@ mod tests {
             "python",
             "php",
             "ruby",
+            "rust",
             "cpp",
             "c",
         ] {
