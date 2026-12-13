@@ -21,6 +21,7 @@ pub enum Runtime {
     Python,
     Ruby,
     Php,
+    Executable,
 }
 
 pub struct Probe {
@@ -64,6 +65,14 @@ pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
         "ruby" => &[
             ("hunin.rb", include_str!("../sdk/hunin.rb")),
             ("probe.rb", include_str!("../sdk/probe.rb")),
+        ],
+        "c" => &[
+            ("hunin.h", include_str!("../sdk/hunin.h")),
+            ("probe.c", include_str!("../sdk/probe.c")),
+        ],
+        "cpp" => &[
+            ("hunin.h", include_str!("../sdk/hunin.h")),
+            ("probe.cpp", include_str!("../sdk/probe.c")),
         ],
         _ => return Err(Error("unsupported SDK language".into())),
     };
@@ -142,6 +151,7 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
             write(&path, driver)?;
             args.extend([as_string(&path)?, as_string(workload)?]);
         }
+        Runtime::Executable => launch.program = workload.to_owned(),
     }
     if matches!(
         runtime,
@@ -388,7 +398,15 @@ mod tests {
     #[test]
     fn scaffold_never_overwrites_existing_work() {
         let dir = tempfile::tempdir().unwrap();
-        for language in ["typescript", "javascript", "python", "php", "ruby"] {
+        for language in [
+            "typescript",
+            "javascript",
+            "python",
+            "php",
+            "ruby",
+            "cpp",
+            "c",
+        ] {
             let dst = dir.path().join(language);
             scaffold(language, &dst).unwrap();
             assert!(scaffold(language, &dst).is_err());
