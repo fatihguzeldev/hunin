@@ -73,7 +73,7 @@ impl std::fmt::Debug for Project {
 }
 
 const APPLICATION_ID: i64 = 0x4855_4e49;
-const DATABASE_VERSION: i64 = 3;
+const DATABASE_VERSION: i64 = 4;
 
 impl Project {
     pub fn new_id() -> Result<String> {
@@ -175,13 +175,25 @@ impl Project {
             transaction
                 .execute_batch("CREATE INDEX IF NOT EXISTS records_run ON records(run,seq)")?;
         }
-        if version < DATABASE_VERSION {
+        if version < 3 {
             transaction.execute_batch(crate::control::OWNER_SCHEMA)?;
             // An older writer may still be alive. Its database carries no
             // ownership witness that would justify closing a request or source.
             if version > 0 && transaction.execute("UPDATE control_requests SET result=json_object('owner_liveness','unknown','reason','this request predates execution-owner tracking') WHERE state IN ('accepted','dispatched') AND result IS NULL", [])? > 0 {
                 bump_revision(&transaction)?;
             }
+        }
+        if version < 4 {
+            transaction.execute_batch(
+                "ALTER TABLE project_info ADD COLUMN store_id TEXT;
+                 ALTER TABLE runs ADD COLUMN created_at_ms INTEGER;
+                 ALTER TABLE runs ADD COLUMN label TEXT;
+                 ALTER TABLE control_requests ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE control_requests ADD COLUMN intent_hash BLOB;
+                 CREATE INDEX runs_by_investigation ON runs(investigation);
+                 CREATE INDEX requests_in_run ON control_requests(run_id);",
+            )?;
+            transaction.execute("UPDATE project_info SET store_id=?1", [Self::new_id()?])?;
             transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
         }
         transaction.commit()?;
@@ -336,7 +348,7 @@ impl Project {
             } else {
                 let revision = bump_revision(transaction)?;
                 transaction.execute(
-                    "INSERT INTO runs(id,investigation,conditions,created_revision) VALUES (?1,?2,?3,?4)",
+                    "INSERT INTO runs(id,investigation,conditions,created_revision,created_at_ms) VALUES (?1,?2,?3,?4,CAST(unixepoch('subsec')*1000 AS INTEGER))",
                     params![id, investigation.id, body, revision],
                 )?;
             }
@@ -600,6 +612,53 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn remove_v4(db: &Connection) -> Result<()> {
+        db.execute_batch(
+            "DROP INDEX runs_by_investigation;
+             DROP INDEX requests_in_run;
+             ALTER TABLE project_info DROP COLUMN store_id;
+             ALTER TABLE runs DROP COLUMN created_at_ms;
+             ALTER TABLE runs DROP COLUMN label;
+             ALTER TABLE control_requests DROP COLUMN created_revision;
+             ALTER TABLE control_requests DROP COLUMN intent_hash;
+             PRAGMA user_version=3;",
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn upgrading_v3_preserves_owner_witness_and_does_not_invent_history() {
+        use crate::control::{Action, Controller, RequestId};
+        let dir = tempfile::tempdir().unwrap();
+        let p = Project::create(dir.path(), "p").unwrap();
+        let inv = p.create_investigation("i", "test", json!({})).unwrap();
+        let run = p.create_run(&inv, "r", json!({})).unwrap();
+        let key = RequestId {
+            project: "p".into(),
+            caller: "legacy".into(),
+            id: "start".into(),
+        };
+        let c = Controller::new(p.clone());
+        c.accept(&key, &run, Action::Launch, json!({})).unwrap();
+        c.dispatch(&key).unwrap();
+        p.with_connection(|db| remove_v4(db)).unwrap();
+        let migrated = Project::open(dir.path(), "p").unwrap();
+        let status = Controller::new(migrated.clone()).lookup(&key).unwrap();
+        assert!(status.result.is_none());
+        assert_eq!(status.state, "dispatched");
+        migrated
+            .with_connection(|db| {
+                let old: bool = db.query_row(
+                    "SELECT created_at_ms IS NULL AND label IS NULL FROM runs",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert!(old);
+                Ok(())
+            })
+            .unwrap();
+    }
+
     #[test]
     fn legacy_dispatch_without_an_owner_witness_remains_explicitly_unknown() {
         use crate::control::{Action, Controller, RequestId};
@@ -620,6 +679,7 @@ mod tests {
             .unwrap();
         control.dispatch(&request).unwrap();
         project.with_connection(|db| {
+            remove_v4(db)?;
             db.execute_batch("DROP TABLE owned_sources; DROP TABLE control_owners; DROP INDEX control_requests_by_run; PRAGMA user_version=2")?;
             Ok(())
         }).unwrap();
@@ -642,6 +702,7 @@ mod tests {
         project.create_run(&investigation, "r", json!({})).unwrap();
         let before = project.revision().unwrap();
         project.with_connection(|connection|{
+            remove_v4(connection)?;
             connection.execute_batch("DROP INDEX records_run; ALTER TABLE investigations DROP COLUMN created_revision; ALTER TABLE runs DROP COLUMN created_revision; ALTER TABLE targets DROP COLUMN created_revision; ALTER TABLE sources DROP COLUMN created_revision; PRAGMA user_version=1;")?;Ok(())
         }).unwrap();
         drop(project);

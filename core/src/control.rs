@@ -107,10 +107,10 @@ impl Controller {
                 tx.execute("UPDATE control_requests SET result=CASE WHEN state='accepted' THEN ?2 ELSE ?3 END,state=CASE WHEN state='accepted' THEN 'cancelled' ELSE 'uncertain' END WHERE run_id=?1 AND state IN ('accepted','dispatched')",params![run.id,encode_bounded(&json!({"reason":"terminal control accepted before dispatch","cleanup_pending":false}))?,encode_bounded(&json!({"reason":"terminal control accepted after dispatch","cleanup_pending":true}))?])?;
             }
             let generation: i64 = tx.query_row("SELECT generation FROM control_scopes WHERE run_id=?1",[&run.id],|row|row.get(0))?;
-            tx.execute("INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,result) VALUES (?1,?2,?3,?4,?5,?6,'accepted',NULL)",params![key.caller,key.id,run.id,action.name(),arguments,generation])?;
+            let revision = bump_revision(tx)?;
+            tx.execute("INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,result,created_revision) VALUES (?1,?2,?3,?4,?5,?6,'accepted',NULL,?7)",params![key.caller,key.id,run.id,action.name(),arguments,generation,revision])?;
             let slot = self.project.owner_slot(tx)?;
             tx.execute("INSERT INTO control_owners(caller,id,slot) VALUES (?1,?2,?3)", params![key.caller,key.id,slot])?;
-            bump_revision(tx)?;
             Ok(AcceptedRequest { outcome: load(tx,key)?.ok_or_else(||Error::NotFound("accepted request".into()))?, newly_accepted: true })
         })
     }
