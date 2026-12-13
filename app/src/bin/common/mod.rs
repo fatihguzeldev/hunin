@@ -1,0 +1,114 @@
+use super::Result;
+use serde_json::{Value, json};
+use std::io::{self, BufRead, Read, Write};
+
+pub trait Tools {
+    fn list(&self) -> Vec<Value>;
+    fn call(&self, name: &str, args: Value) -> Value;
+}
+
+const VERSION: &str = "2025-11-25";
+const MAX_LINE: u64 = 1024 * 1024;
+
+#[derive(PartialEq)]
+enum Phase {
+    New,
+    Initializing,
+    Ready,
+}
+
+fn error(id: &Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+fn respond(server: &impl Tools, phase: &mut Phase, msg: Value) -> Option<Value> {
+    let id = &msg["id"];
+    let Some(method) = msg["method"].as_str().filter(|_| msg["jsonrpc"] == "2.0") else {
+        return Some(error(&Value::Null, -32600, "invalid request"));
+    };
+    if msg.get("id").is_none() {
+        if method == "notifications/initialized" && *phase == Phase::Initializing {
+            *phase = Phase::Ready;
+        }
+        return None;
+    }
+    if !(id.is_string() || id.is_i64() || id.is_u64()) {
+        return Some(error(&Value::Null, -32600, "invalid request id"));
+    }
+    let params = &msg["params"];
+    if msg.get("params").is_some() && !params.is_object() {
+        return Some(error(id, -32602, "expected object parameters"));
+    }
+    let result = match method {
+        "ping" => json!({}),
+        "initialize" if *phase == Phase::New => {
+            if !params["protocolVersion"].is_string()
+                || !params["capabilities"].is_object()
+                || !params["clientInfo"]["name"].is_string()
+                || !params["clientInfo"]["version"].is_string()
+            {
+                return Some(error(
+                    id,
+                    -32602,
+                    "expected protocolVersion, clientInfo and capabilities",
+                ));
+            }
+            *phase = Phase::Initializing;
+            json!({"protocolVersion":VERSION,"capabilities":{"tools":{}},
+                "serverInfo":{"name":"hunin","version":env!("CARGO_PKG_VERSION")}})
+        }
+        _ if *phase != Phase::Ready => {
+            return Some(error(id, -32600, "complete initialization first"));
+        }
+        "tools/list" => json!({"tools":server.list()}),
+        "tools/call" => {
+            let Some(name) = params["name"].as_str() else {
+                return Some(error(id, -32602, "missing tool name"));
+            };
+            if !server.list().iter().any(|t| t["name"] == name) {
+                return Some(error(id, -32602, "unknown tool"));
+            }
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            server.call(name, args)
+        }
+        _ => return Some(error(id, -32601, "method not found")),
+    };
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+pub fn serve(server: impl Tools) -> Result<()> {
+    let mut phase = Phase::New;
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let size = input
+            .by_ref()
+            .take(MAX_LINE + 1)
+            .read_until(b'\n', &mut line)?;
+        if size == 0 {
+            break;
+        }
+        let response = if size as u64 > MAX_LINE {
+            if !line.ends_with(b"\n") {
+                input.skip_until(b'\n')?;
+            }
+            Some(error(&Value::Null, -32600, "request exceeds 1 MiB"))
+        } else {
+            match serde_json::from_slice(&line) {
+                Ok(msg) => respond(&server, &mut phase, msg),
+                Err(_) => Some(error(&Value::Null, -32700, "parse error")),
+            }
+        };
+        if let Some(response) = response {
+            serde_json::to_writer(&mut output, &response)?;
+            writeln!(output)?;
+            output.flush()?;
+        }
+    }
+    Ok(())
+}
