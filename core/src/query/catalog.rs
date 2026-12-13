@@ -1,18 +1,22 @@
 use super::*;
+use crate::control::RequestId;
 use crate::records::SourceDefinition;
 use rusqlite::{Row, Transaction};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum CatalogScope {
     Investigations,
+    AllRuns,
     Runs { investigation: String },
+    Run { run: String },
+    Requests { run: String },
     Sources { run: String },
     Events { run: String, source: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogCursor {
-    project: String,
+    binding: project::ProjectBinding,
     scope: CatalogScope,
     revision: u64,
     after: i64,
@@ -42,7 +46,20 @@ pub struct InvestigationInfo {
 pub struct RunInfo {
     pub reference: Reference,
     pub investigation: Reference,
+    pub label: Option<String>,
+    pub created_at_ms: Option<i64>,
+    pub created_revision: Option<u64>,
     pub conditions: StoredValue<Value>,
+}
+
+/// Immutable request identity at the catalog revision. Use
+/// [`Controller::lookup`](crate::control::Controller::lookup) for live status.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RequestInfo {
+    pub request: RequestId,
+    pub run: Reference,
+    pub action: String,
+    pub created_revision: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -90,15 +107,128 @@ impl Project {
         cursor: Option<&CatalogCursor>,
     ) -> Result<CatalogPage<RunInfo>> {
         self.check_reference(investigation)?;
-        self.catalog(CatalogScope::Runs{investigation:investigation.id.clone()},limits,cursor,
-            "SELECT rowid,id,length(CAST(conditions AS BLOB)) FROM runs WHERE created_revision<=?1 AND rowid>?2 AND investigation=?4 ORDER BY rowid LIMIT ?3",vec![SqlValue::Text(investigation.id.clone())],
-            |transaction,row,revision,remaining| {
-                let seq=row.get(0)?;let id:String=row.get(1)?;let bytes=row.get(2)?;
-                let mut item=RunInfo{reference:self.reference(&id),investigation:investigation.clone(),conditions:StoredValue{value:None,reference:self.catalog_value(StoredKind::Run,seq,(&id,None),id.clone(),bytes,revision)}};
-                if encoded_size(&item)?+bytes<=remaining {item.conditions.value=Some(read_json(transaction,"runs","conditions",seq)?);}
-                if encoded_size(&item)?>remaining {item.conditions.value=None;}
+        self.run_catalog(
+            CatalogScope::Runs {
+                investigation: investigation.id.clone(),
+            },
+            limits,
+            cursor,
+            "AND investigation=?4",
+            vec![SqlValue::Text(investigation.id.clone())],
+        )
+    }
+
+    /// Includes unfinished runs and runs created without a launch.
+    pub fn all_runs(
+        &self,
+        limits: QueryLimits,
+        cursor: Option<&CatalogCursor>,
+    ) -> Result<CatalogPage<RunInfo>> {
+        self.run_catalog(CatalogScope::AllRuns, limits, cursor, "", Vec::new())
+    }
+
+    pub fn run(&self, run: &Reference, limits: QueryLimits) -> Result<RunInfo> {
+        self.check_reference(run)?;
+        self.run_catalog(
+            CatalogScope::Run {
+                run: run.id.clone(),
+            },
+            limits,
+            None,
+            "AND id=?4",
+            vec![SqlValue::Text(run.id.clone())],
+        )?
+        .items
+        .pop()
+        .ok_or_else(|| Error::NotFound(format!("run {}", run.id)))
+    }
+
+    fn run_catalog(
+        &self,
+        scope: CatalogScope,
+        limits: QueryLimits,
+        cursor: Option<&CatalogCursor>,
+        predicate: &str,
+        extra: Vec<SqlValue>,
+    ) -> Result<CatalogPage<RunInfo>> {
+        let sql = format!(
+            "SELECT rowid,id,investigation,label,created_at_ms,NULLIF(created_revision,0),
+                    length(CAST(conditions AS BLOB))
+             FROM runs WHERE created_revision<=?1 AND rowid>?2 {predicate}
+             ORDER BY rowid LIMIT ?3"
+        );
+        self.catalog(
+            scope,
+            limits,
+            cursor,
+            &sql,
+            extra,
+            |transaction, row, revision, remaining| {
+                let seq = row.get(0)?;
+                let id: String = row.get(1)?;
+                let bytes = row.get(6)?;
+                let mut item = RunInfo {
+                    reference: self.reference(&id),
+                    investigation: self.reference(&row.get::<_, String>(2)?),
+                    label: row.get(3)?,
+                    created_at_ms: row.get(4)?,
+                    created_revision: row.get(5)?,
+                    conditions: StoredValue {
+                        value: None,
+                        reference: self.catalog_value(
+                            StoredKind::Run,
+                            seq,
+                            (&id, None),
+                            id.clone(),
+                            bytes,
+                            revision,
+                        ),
+                    },
+                };
+                if encoded_size(&item)? + bytes <= remaining {
+                    item.conditions.value =
+                        Some(read_json(transaction, "runs", "conditions", seq)?);
+                }
+                if encoded_size(&item)? > remaining {
+                    item.conditions.value = None;
+                }
                 Ok(item)
-            })
+            },
+        )
+    }
+
+    /// Enumerate all controls for a run, including multiple legacy launches.
+    /// The catalog omits mutable outcomes and potentially large launch arguments.
+    pub fn requests(
+        &self,
+        run: &Reference,
+        limits: QueryLimits,
+        cursor: Option<&CatalogCursor>,
+    ) -> Result<CatalogPage<RequestInfo>> {
+        self.check_reference(run)?;
+        self.catalog(
+            CatalogScope::Requests {
+                run: run.id.clone(),
+            },
+            limits,
+            cursor,
+            "SELECT rowid,caller,id,action,NULLIF(created_revision,0)
+             FROM control_requests WHERE created_revision<=?1 AND rowid>?2 AND run_id=?4
+             ORDER BY rowid LIMIT ?3",
+            vec![SqlValue::Text(run.id.clone())],
+            |_, row, _, _| {
+                Ok(RequestInfo {
+                    request: RequestId {
+                        project: self.id().to_owned(),
+                        caller: row.get(1)?,
+                        id: row.get(2)?,
+                    },
+                    run: run.clone(),
+                    action: row.get(3)?,
+                    created_revision: row.get(4)?,
+                })
+            },
+        )
     }
 
     pub fn sources(
@@ -174,9 +304,7 @@ impl Project {
     ) -> Result<CatalogPage<T>> {
         limits.validate()?;
         if let Some(cursor) = cursor {
-            if cursor.project != self.id() {
-                return Err(Error::ForeignProject);
-            }
+            self.check_binding(&cursor.binding)?;
             if cursor.scope != scope || cursor.after < 0 {
                 return Err(Error::Conflict(
                     "catalog continuation belongs to another scope".into(),
@@ -188,11 +316,14 @@ impl Project {
             let mut connection = self.reader(&budget)?;
             let transaction = connection.transaction()?;
             match &scope {
-                CatalogScope::Investigations => {}
+                CatalogScope::Investigations | CatalogScope::AllRuns | CatalogScope::Run { .. } => {
+                }
                 CatalogScope::Runs { investigation } => {
                     project::require_id(&transaction, "investigations", investigation)?
                 }
-                CatalogScope::Sources { run } => project::require_id(&transaction, "runs", run)?,
+                CatalogScope::Sources { run } | CatalogScope::Requests { run } => {
+                    project::require_id(&transaction, "runs", run)?
+                }
                 CatalogScope::Events { run, source } => {
                     if transaction
                         .query_row(
@@ -210,7 +341,7 @@ impl Project {
             let revision = checked_view(&transaction, cursor.map(|cursor| cursor.revision))?;
             let mut after = cursor.map_or(0, |cursor| cursor.after);
             let token = CatalogCursor {
-                project: self.id().to_owned(),
+                binding: self.binding(),
                 scope,
                 revision,
                 after: i64::MAX,
