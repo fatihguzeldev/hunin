@@ -177,3 +177,42 @@ fn legacy_launches_remain_discoverable_across_recovery_without_mixing_live_statu
         Err(Error::ForeignProject)
     ));
 }
+
+#[test]
+fn condition_chunks_stay_bound_to_their_store_after_reopen_or_replacement() {
+    let populate = |root: &std::path::Path, value: &str| {
+        let project = Project::create(root, "p").unwrap();
+        let investigation = project
+            .create_investigation("i", "export", json!({}))
+            .unwrap();
+        project
+            .create_run(&investigation, "r", json!(value.repeat(4096)))
+            .unwrap();
+        project
+    };
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let project = populate(first.path(), "a");
+    let runs = project.all_runs(ONE, None).unwrap();
+    let conditions = &runs.items[0].conditions;
+    assert!(conditions.value.is_none());
+    let saved = serde_json::to_vec(&conditions.reference).unwrap();
+    drop(project);
+
+    let reference = serde_json::from_slice(&saved).unwrap();
+    let reopened = Project::open(first.path(), "p").unwrap();
+    assert_eq!(reopened.read_value(&reference, 1, 3).unwrap().bytes, b"aaa");
+
+    // Both roots use exactly the same project, row, revision, run id and byte count.
+    let other = populate(second.path(), "b");
+    assert!(matches!(
+        other.read_value(&reference, 1, 3),
+        Err(Error::ForeignProject)
+    ));
+    reopened.invalidate_bindings().unwrap();
+    let restored = Project::open(first.path(), "p").unwrap();
+    assert!(matches!(
+        restored.read_value(&reference, 1, 3),
+        Err(Error::ForeignProject)
+    ));
+}

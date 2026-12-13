@@ -158,6 +158,7 @@ impl Project {
             let id: String = row.get(1)?;
             let bytes: usize = row.get(2)?;
             let value = ValueRef {
+                binding: self.binding(),
                 project: self.id().to_owned(),
                 run: run.id.clone(),
                 source: None,
@@ -323,6 +324,7 @@ impl Project {
                 id: row.get(9)?,
             };
             let value = ValueRef {
+                binding: self.binding(),
                 project: self.id().to_owned(),
                 run,
                 id,

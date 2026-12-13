@@ -194,6 +194,7 @@ impl StoredKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValueRef {
+    binding: project::ProjectBinding,
     pub project: String,
     pub run: String,
     pub id: String,
@@ -432,6 +433,7 @@ impl Project {
                     id: id.clone(),
                 };
                 let value = ValueRef {
+                    binding: self.binding(),
                     project: self.id().to_owned(),
                     run: query.run.id.clone(),
                     source: Some(source),
@@ -508,7 +510,7 @@ impl Project {
         offset: usize,
         max_bytes: usize,
     ) -> Result<ValueChunk> {
-        if value.project != self.id() {
+        if value.project != self.id() || value.binding != self.binding() {
             return Err(Error::ForeignProject);
         }
         if max_bytes == 0 || max_bytes > 1024 * 1024 {

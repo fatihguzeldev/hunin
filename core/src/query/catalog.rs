@@ -282,6 +282,7 @@ impl Project {
         revision: u64,
     ) -> ValueRef {
         ValueRef {
+            binding: self.binding(),
             project: self.id().to_owned(),
             run: scope.0.to_owned(),
             source: scope.1,
