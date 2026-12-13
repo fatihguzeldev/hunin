@@ -19,6 +19,8 @@ pub enum Runtime {
     Bun,
     Deno,
     Python,
+    Ruby,
+    Php,
 }
 
 pub struct Probe {
@@ -54,6 +56,14 @@ pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
         "javascript" => &[
             ("hunin.mjs", include_str!("../sdk/hunin.mjs")),
             ("probe.mjs", include_str!("../sdk/probe.mjs")),
+        ],
+        "php" => &[
+            ("hunin.php", include_str!("../sdk/hunin.php")),
+            ("probe.php", include_str!("../sdk/probe.php")),
+        ],
+        "ruby" => &[
+            ("hunin.rb", include_str!("../sdk/hunin.rb")),
+            ("probe.rb", include_str!("../sdk/probe.rb")),
         ],
         _ => return Err(Error("unsupported SDK language".into())),
     };
@@ -113,8 +123,32 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
             write(&area.join("driver.py"), include_str!("../sdk/driver.py"))?;
             args.extend(["-B".into(), as_string(&area.join("driver.py"))?]);
         }
+        Runtime::Ruby | Runtime::Php => {
+            let (filename, helper, driver) = if runtime == Runtime::Ruby {
+                (
+                    "rb",
+                    include_str!("../sdk/hunin.rb"),
+                    include_str!("../sdk/driver.rb"),
+                )
+            } else {
+                (
+                    "php",
+                    include_str!("../sdk/hunin.php"),
+                    include_str!("../sdk/driver.php"),
+                )
+            };
+            let path = area.join(format!("driver.{filename}"));
+            write(&area.join(format!("hunin.{filename}")), helper)?;
+            write(&path, driver)?;
+            args.extend([as_string(&path)?, as_string(workload)?]);
+        }
     }
-    args.extend([as_string(workload)?, as_string(&report)?]);
+    if matches!(
+        runtime,
+        Runtime::Node | Runtime::Bun | Runtime::Deno | Runtime::Python
+    ) {
+        args.extend([as_string(workload)?, as_string(&report)?]);
+    }
     Ok(Probe {
         launch,
         report,
@@ -354,7 +388,7 @@ mod tests {
     #[test]
     fn scaffold_never_overwrites_existing_work() {
         let dir = tempfile::tempdir().unwrap();
-        for language in ["typescript", "javascript", "python"] {
+        for language in ["typescript", "javascript", "python", "php", "ruby"] {
             let dst = dir.path().join(language);
             scaffold(language, &dst).unwrap();
             assert!(scaffold(language, &dst).is_err());
