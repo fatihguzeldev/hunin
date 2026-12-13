@@ -47,6 +47,20 @@ fn write(path: &Path, text: &str) -> Result<()> {
 
 pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
     let files: &[(&str, &str)] = match language {
+        "browser" => &[
+            (
+                "probe.html",
+                concat!(
+                    "<!doctype html><meta charset=utf-8><script type=module>\n",
+                    include_str!("../sdk/hunin.mjs"),
+                    include_str!("../sdk/probe.mjs"),
+                    include_str!("../sdk/browser.mjs"),
+                    "</script>\n"
+                ),
+            ),
+            ("hunin.mjs", include_str!("../sdk/hunin.mjs")),
+            ("hunin.d.mts", include_str!("../sdk/hunin.d.mts")),
+        ],
         "typescript" => &[
             ("hunin.mjs", include_str!("../sdk/hunin.mjs")),
             ("hunin.d.mts", include_str!("../sdk/hunin.d.mts")),
@@ -492,6 +506,7 @@ mod tests {
         for language in [
             "typescript",
             "javascript",
+            "browser",
             "python",
             "php",
             "ruby",

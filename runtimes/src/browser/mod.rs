@@ -18,7 +18,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum BrowserKind {
     Chromium,
     Firefox,
@@ -40,6 +41,7 @@ pub struct PreparedBrowser {
     pub report_path: PathBuf,
     pub targets_path: PathBuf,
     safari_scripts: Vec<Value>,
+    pub sdk_output: bool,
 }
 
 pub struct BrowserStream {
@@ -147,6 +149,7 @@ pub fn prepare(
         report_path: area.join("browser-report.json"),
         targets_path: area.join("browser-targets.json"),
         safari_scripts: vec![],
+        sdk_output: false,
     })
 }
 
@@ -355,7 +358,13 @@ impl PreparedBrowser {
         SourceDefinition {
             id: id.into(),
             target: Some(target.clone()),
-            schemas: collection_schemas(),
+            schemas: {
+                let mut schemas = collection_schemas();
+                if self.sdk_output {
+                    schemas.push(crate::sdk::event_schema());
+                }
+                schemas
+            },
             clocks: vec![],
             interpretation: "browser-collection-v2".into(),
             metadata: json!({"method":if self.kind==BrowserKind::Safari {"compiler-inserted function observation"}else{"browser profiler"},"kind":format!("{:?}",self.kind),"stream_registration":"source-specific streams are declared before durable extraction; data may become available only at source stop"}),
@@ -364,15 +373,23 @@ impl PreparedBrowser {
     pub fn extract(&self, subject: &str, limits: Limits) -> Result<BrowserExtraction> {
         let bytes = read_owned(&self.profile_path, limits.max_input_bytes)?;
         let body: Value = serde_json::from_slice(&bytes).map_err(|e| Error(e.to_string()))?;
-        extract(
-            &body,
+        let mut report: Value =
+            serde_json::from_slice(&read_owned(&self.report_path, limits.max_input_bytes)?)
+                .map_err(|e| Error(e.to_string()))?;
+        if !self.sdk_output {
+            return extract(&body, subject, limits, Some(report));
+        }
+        let mut extracted = extract(&body, subject, limits, None)?;
+        let collection = &mut extracted.collection;
+        collection.schemas.push(crate::sdk::event_schema());
+        crate::sdk::project_output(subject, &mut report, collection)?;
+        collection.push(record(
+            "prepared-report".into(),
+            "prepared.report",
             subject,
-            limits,
-            Some(
-                serde_json::from_slice(&read_owned(&self.report_path, limits.max_input_bytes)?)
-                    .map_err(|e| Error(e.to_string()))?,
-            ),
-        )
+            report,
+        ))?;
+        Ok(extracted)
     }
 }
 
