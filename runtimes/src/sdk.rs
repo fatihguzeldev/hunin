@@ -23,6 +23,7 @@ pub enum Runtime {
     Php,
     Executable,
     Java,
+    Dotnet,
 }
 
 pub struct Probe {
@@ -78,6 +79,11 @@ pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
         "java" => &[
             ("Hunin.java", include_str!("../sdk/Hunin.java")),
             ("Probe.java", include_str!("../sdk/Probe.java")),
+        ],
+        "csharp" => &[
+            ("Hunin.cs", include_str!("../sdk/Hunin.cs")),
+            ("Probe.cs", include_str!("../sdk/Probe.cs")),
+            ("Probe.csproj", include_str!("../sdk/Probe.csproj")),
         ],
         "c" => &[
             ("hunin.h", include_str!("../sdk/hunin.h")),
@@ -174,6 +180,7 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
                 .ok_or_else(|| Error("invalid class".into()))?;
             args.extend(["-cp".into(), as_string(parent)?, class.into()]);
         }
+        Runtime::Dotnet => args.push(as_string(workload)?),
         Runtime::Executable => launch.program = workload.to_owned(),
     }
     if matches!(
@@ -428,6 +435,7 @@ mod tests {
             "php",
             "ruby",
             "java",
+            "csharp",
             "go",
             "rust",
             "cpp",
