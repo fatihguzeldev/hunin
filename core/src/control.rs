@@ -1,5 +1,7 @@
 mod owner;
+mod submission;
 pub(crate) use owner::{OwnerSession, SCHEMA as OWNER_SCHEMA};
+pub use submission::{Investigation, NewRun, RunIntent, RunRequest, Submission};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -64,6 +66,12 @@ pub struct Controller {
     project: Project,
 }
 
+struct Admission<'a> {
+    key: &'a RequestId,
+    revision: u64,
+    intent_hash: Option<&'a [u8]>,
+}
+
 impl Controller {
     pub fn new(project: Project) -> Self {
         Self { project }
@@ -86,6 +94,9 @@ impl Controller {
         arguments: Value,
     ) -> Result<AcceptedRequest> {
         self.check(key)?;
+        if key.caller == submission::CALLER {
+            return Err(Error::Invalid("use submit for sidecar requests".into()));
+        }
         self.project.check_reference(run)?;
         self.project.check_run(run)?;
         let arguments = encode_bounded(&arguments)?;
@@ -107,24 +118,47 @@ impl Controller {
                     newly_accepted: false,
                 });
             }
-            self.accept_effect(tx, key, run, action, &arguments, None)
+            let admission = Admission {
+                key,
+                revision: bump_revision(tx)?,
+                intent_hash: None,
+            };
+            self.accept_effect(tx, admission, run, action, &arguments)
         })
     }
 
     fn accept_effect(
         &self,
         tx: &Transaction<'_>,
-        key: &RequestId,
+        admission: Admission<'_>,
         run: &Reference,
         action: Action,
         arguments: &str,
-        intent_hash: Option<&[u8]>,
     ) -> Result<AcceptedRequest> {
+        let Admission {
+            key,
+            revision,
+            intent_hash,
+        } = admission;
+        ensure_run_active(tx, &run.id)?;
         tx.execute(
             "INSERT INTO control_scopes(run_id,generation,terminal) VALUES (?1,1,NULL) ON CONFLICT DO NOTHING",
             [&run.id],
         )?;
-        ensure_run_active(tx, &run.id)?;
+        // Legacy callers can have multiple launches. Once a run uses the
+        // single-launch contract, enforce it across both entry points.
+        if action == Action::Launch {
+            let conflict: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1
+                 AND action='launch') AND (?2 OR EXISTS(
+                 SELECT 1 FROM control_requests WHERE run_id=?1 AND intent_hash IS NOT NULL))",
+                params![run.id, intent_hash.is_some()],
+                |row| row.get(0),
+            )?;
+            if conflict {
+                return Err(Error::Conflict("run already has a launch".into()));
+            }
+        }
         let mut generation: i64 = tx.query_row(
             "SELECT generation FROM control_scopes WHERE run_id=?1",
             [&run.id],
@@ -146,7 +180,6 @@ impl Controller {
                 params![run.id,encode_bounded(&json!({"reason":"terminal control accepted before dispatch","cleanup_pending":false}))?,encode_bounded(&json!({"reason":"terminal control accepted after dispatch","cleanup_pending":true}))?],
             )?;
         }
-        let revision = bump_revision(tx)?;
         tx.execute(
             "INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,created_revision,intent_hash)
              VALUES (?1,?2,?3,?4,?5,?6,'accepted',?7,?8)",
@@ -197,15 +230,26 @@ impl Controller {
         self.project.transaction(|tx| {
             let request =
                 load(tx, key)?.ok_or_else(|| Error::NotFound("control request".into()))?;
+            if request.state != "accepted" {
+                return Err(Error::Conflict("only an accepted request can be dispatched".into()));
+            }
             let generation: i64 = tx.query_row(
                 "SELECT generation FROM control_scopes WHERE run_id=?1",
                 [&request.run.id],
                 |row| row.get(0),
             )?;
-            if request.state != "accepted" || request.generation != generation {
+            if request.generation != generation {
                 return Err(Error::Conflict(
                     "request cannot be dispatched again or after terminal control".into(),
                 ));
+            }
+            let owner: Option<i64> = tx.query_row(
+                "SELECT o.slot FROM control_requests r LEFT JOIN control_owners o USING(caller,id)
+                 WHERE r.caller=?1 AND r.id=?2 AND r.intent_hash IS NOT NULL",
+                params![key.caller,key.id], |row| row.get(0),
+            ).optional()?;
+            if owner.is_some() && self.project.active_owner_slot() != owner {
+                return Err(Error::Conflict("request belongs to a different execution owner".into()));
             }
             tx.execute(
                 "UPDATE control_requests SET state='dispatched' WHERE caller=?1 AND id=?2",

@@ -338,7 +338,7 @@ impl Project {
                     return Err(Error::Conflict(format!("investigation {id}")));
                 }
             } else {
-                insert_investigation(transaction, id, name, &body)?;
+                insert_investigation(transaction, id, name, &body, bump_revision(transaction)?)?;
             }
             Ok(self.reference(id))
         })
@@ -367,7 +367,14 @@ impl Project {
                     return Err(Error::Conflict(format!("run {id}")));
                 }
             } else {
-                insert_run(transaction, id, &investigation.id, &body, None)?;
+                insert_run(
+                    transaction,
+                    id,
+                    &investigation.id,
+                    &body,
+                    None,
+                    bump_revision(transaction)?,
+                )?;
             }
             Ok(self.reference(id))
         })
@@ -461,8 +468,8 @@ pub(crate) fn insert_investigation(
     id: &str,
     name: &str,
     metadata: &str,
+    revision: u64,
 ) -> Result<()> {
-    let revision = bump_revision(tx)?;
     tx.execute(
         "INSERT INTO investigations(id,name,metadata,created_revision) VALUES (?1,?2,?3,?4)",
         params![id, name, metadata, revision],
@@ -476,8 +483,8 @@ pub(crate) fn insert_run(
     investigation: &str,
     conditions: &str,
     label: Option<&str>,
+    revision: u64,
 ) -> Result<()> {
-    let revision = bump_revision(tx)?;
     tx.execute(
         "INSERT INTO runs(id,investigation,conditions,created_revision,created_at_ms,label)
          VALUES (?1,?2,?3,?4,CAST(unixepoch('subsec')*1000 AS INTEGER),?5)",

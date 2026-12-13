@@ -1,0 +1,149 @@
+use hunin_core::{
+    control::{
+        Action, Controller, Investigation, NewRun, RequestId, RunIntent, RunRequest, Submission,
+    },
+    project::{Error, Project},
+};
+use serde_json::{Value, json};
+
+fn request(p: &Project) -> RunRequest {
+    let inv = p.create_investigation("i", "compile", json!({})).unwrap();
+    RunRequest {
+        project: p.binding(),
+        request_id: Some(Project::new_id().unwrap()),
+        intent: RunIntent::Capture {
+            run: NewRun {
+                investigation: Investigation::Existing(inv),
+                label: None,
+                conditions: json!({"input":"file"}),
+            },
+            arguments: json!({"program":"compile","options":["a","b"],"count":1}),
+        },
+    }
+}
+
+#[test]
+fn a_replay_cannot_claim_dispatch_or_change_the_original_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "p").unwrap();
+    let request = request(&p);
+    let c = Controller::new(p.clone());
+    let before = p.revision().unwrap();
+    let Submission::Accepted(first) = c.submit(request.clone()).unwrap() else {
+        panic!()
+    };
+    let result = first.outcome;
+    assert_eq!(result.run.id.len(), 32);
+    assert_ne!(result.run.id, result.request.id);
+    assert_eq!(p.revision().unwrap(), before + 1);
+    let peer = Controller::new(Project::open_bound(dir.path(), &request.project).unwrap());
+    let serialized = serde_json::to_string(&request).unwrap();
+    let Submission::Accepted(second) = peer
+        .submit(serde_json::from_str(&serialized).unwrap())
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(!second.newly_accepted);
+    assert_eq!(second.outcome.run, result.run);
+    assert!(matches!(
+        peer.dispatch(&result.request),
+        Err(Error::Conflict(_))
+    ));
+    for (k, v) in [
+        ("program", json!("other")),
+        ("options", json!(["b", "a"])),
+        ("count", json!("1")),
+    ] {
+        let mut changed = request.clone();
+        let RunIntent::Capture { arguments, .. } = &mut changed.intent else {
+            panic!()
+        };
+        arguments[k] = v;
+        assert!(matches!(c.submit(changed), Err(Error::Conflict(_))));
+    }
+    assert_eq!(p.revision().unwrap(), before + 1);
+    c.dispatch(&result.request).unwrap();
+    assert!(c.dispatch(&result.request).is_err());
+}
+
+#[test]
+fn invalid_input_leaves_the_key_unclaimed_and_rejects_id_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "p").unwrap();
+    let c = Controller::new(p.clone());
+    let request = request(&p);
+    let before = p.revision().unwrap();
+    for invalid in ["", "123", &"A".repeat(32), &"z".repeat(32), &"a".repeat(33)] {
+        let mut bad = request.clone();
+        bad.request_id = Some(invalid.into());
+        assert!(matches!(c.submit(bad), Err(Error::Invalid(_))));
+    }
+    for field in ["caller", "run_id"] {
+        let mut wire = serde_json::to_value(&request).unwrap();
+        wire[field] = json!("injected");
+        assert!(serde_json::from_value::<RunRequest>(wire).is_err());
+    }
+    let mut wire = serde_json::to_value(&request).unwrap();
+    wire["intent"]["run"]["id"] = json!("external");
+    assert!(serde_json::from_value::<RunRequest>(wire).is_err());
+    let mut missing = request.clone();
+    missing.intent = RunIntent::Launch {
+        run: p.reference("missing"),
+        arguments: Value::Null,
+    };
+    assert!(matches!(c.submit(missing), Err(Error::NotFound(_))));
+    let mut bad = request.clone();
+    if let RunIntent::Capture { run, .. } = &mut bad.intent {
+        run.label = Some("x".repeat(257));
+    }
+    assert!(matches!(c.submit(bad), Err(Error::Invalid(_))));
+    assert_eq!(p.revision().unwrap(), before);
+    assert!(matches!(c.submit(request), Ok(Submission::Accepted(_))));
+}
+
+#[test]
+fn mixed_clients_cannot_double_launch_or_cancel_unrelated_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "p").unwrap();
+    let c = Controller::new(p.clone());
+    let mut create = request(&p);
+    let RunIntent::Capture { run, .. } = create.intent else {
+        panic!()
+    };
+    create.intent = RunIntent::Create { run };
+    let Submission::Accepted(created) = c.submit(create).unwrap() else {
+        panic!()
+    };
+    assert!(matches!(
+        c.dispatch(&created.outcome.request),
+        Err(Error::Conflict(_))
+    ));
+    let managed = created.outcome.run;
+    let legacy_key = |id: &str| RequestId {
+        project: "p".into(),
+        caller: "legacy".into(),
+        id: id.into(),
+    };
+    c.accept(&legacy_key("first"), &managed, Action::Launch, Value::Null)
+        .unwrap();
+    assert!(matches!(
+        c.accept(&legacy_key("second"), &managed, Action::Launch, Value::Null),
+        Err(Error::Conflict(_))
+    ));
+    for (name, action) in [("multi", Action::Launch), ("attached", Action::Attach)] {
+        let r = p.create_run(&p.reference("i"), name, Value::Null).unwrap();
+        let target = legacy_key(name);
+        c.accept(&target, &r, Action::Launch, Value::Null).unwrap();
+        let other = legacy_key(&format!("{name}-other"));
+        c.accept(&other, &r, action, Value::Null).unwrap();
+        let mut cancel = request(&p);
+        cancel.intent = RunIntent::Cancel {
+            run: r,
+            launch: target.clone(),
+        };
+        assert!(matches!(c.submit(cancel), Err(Error::Conflict(_))));
+        assert_eq!(c.lookup(&target).unwrap().state, "accepted");
+        assert_eq!(c.lookup(&other).unwrap().state, "accepted");
+    }
+}
