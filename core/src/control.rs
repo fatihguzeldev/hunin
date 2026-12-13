@@ -1,7 +1,7 @@
 mod owner;
 pub(crate) use owner::{OwnerSession, SCHEMA as OWNER_SCHEMA};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -92,26 +92,74 @@ impl Controller {
         self.project.recover_interrupted()?;
         self.project.transaction(|tx| {
             if let Some(existing) = load(tx, key)? {
-                let stored: String = tx.query_row("SELECT arguments FROM control_requests WHERE caller=?1 AND id=?2",params![key.caller,key.id],|row|row.get(0))?;
+                let stored: String = tx.query_row(
+                    "SELECT arguments FROM control_requests WHERE caller=?1 AND id=?2",
+                    params![key.caller, key.id],
+                    |row| row.get(0),
+                )?;
                 if stored != arguments || existing.run != *run || existing.action != action.name() {
-                    return Err(Error::Conflict("request identity reused with different intent".into()));
+                    return Err(Error::Conflict(
+                        "request identity reused with different intent".into(),
+                    ));
                 }
-                return Ok(AcceptedRequest { outcome: existing, newly_accepted: false });
+                return Ok(AcceptedRequest {
+                    outcome: existing,
+                    newly_accepted: false,
+                });
             }
-            tx.execute("INSERT INTO control_scopes(run_id,generation,terminal) VALUES (?1,1,NULL) ON CONFLICT DO NOTHING",[&run.id])?;
-            ensure_run_active(tx,&run.id)?;
-            if action.terminal() {
-                let generation: i64 = tx.query_row("SELECT generation FROM control_scopes WHERE run_id=?1",[&run.id],|row|row.get(0))?;
-                if generation == i64::MAX { return Err(Error::Limit("control generation exhausted".into())); }
-                tx.execute("UPDATE control_scopes SET generation=generation+1,terminal=?2 WHERE run_id=?1",params![run.id,format!("{}:accepted",action.name())])?;
-                tx.execute("UPDATE control_requests SET result=CASE WHEN state='accepted' THEN ?2 ELSE ?3 END,state=CASE WHEN state='accepted' THEN 'cancelled' ELSE 'uncertain' END WHERE run_id=?1 AND state IN ('accepted','dispatched')",params![run.id,encode_bounded(&json!({"reason":"terminal control accepted before dispatch","cleanup_pending":false}))?,encode_bounded(&json!({"reason":"terminal control accepted after dispatch","cleanup_pending":true}))?])?;
-            }
-            let generation: i64 = tx.query_row("SELECT generation FROM control_scopes WHERE run_id=?1",[&run.id],|row|row.get(0))?;
-            let revision = bump_revision(tx)?;
-            tx.execute("INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,result,created_revision) VALUES (?1,?2,?3,?4,?5,?6,'accepted',NULL,?7)",params![key.caller,key.id,run.id,action.name(),arguments,generation,revision])?;
-            let slot = self.project.owner_slot(tx)?;
-            tx.execute("INSERT INTO control_owners(caller,id,slot) VALUES (?1,?2,?3)", params![key.caller,key.id,slot])?;
-            Ok(AcceptedRequest { outcome: load(tx,key)?.ok_or_else(||Error::NotFound("accepted request".into()))?, newly_accepted: true })
+            self.accept_effect(tx, key, run, action, &arguments, None)
+        })
+    }
+
+    fn accept_effect(
+        &self,
+        tx: &Transaction<'_>,
+        key: &RequestId,
+        run: &Reference,
+        action: Action,
+        arguments: &str,
+        intent_hash: Option<&[u8]>,
+    ) -> Result<AcceptedRequest> {
+        tx.execute(
+            "INSERT INTO control_scopes(run_id,generation,terminal) VALUES (?1,1,NULL) ON CONFLICT DO NOTHING",
+            [&run.id],
+        )?;
+        ensure_run_active(tx, &run.id)?;
+        let mut generation: i64 = tx.query_row(
+            "SELECT generation FROM control_scopes WHERE run_id=?1",
+            [&run.id],
+            |row| row.get(0),
+        )?;
+        if action.terminal() {
+            generation = generation
+                .checked_add(1)
+                .ok_or_else(|| Error::Limit("control generation exhausted".into()))?;
+            tx.execute(
+                "UPDATE control_scopes SET generation=?3,terminal=?2 WHERE run_id=?1",
+                params![run.id, format!("{}:accepted", action.name()), generation],
+            )?;
+            tx.execute(
+                "UPDATE control_requests
+                 SET result=CASE WHEN state='accepted' THEN ?2 ELSE ?3 END,
+                     state=CASE WHEN state='accepted' THEN 'cancelled' ELSE 'uncertain' END
+                 WHERE run_id=?1 AND state IN ('accepted','dispatched')",
+                params![run.id,encode_bounded(&json!({"reason":"terminal control accepted before dispatch","cleanup_pending":false}))?,encode_bounded(&json!({"reason":"terminal control accepted after dispatch","cleanup_pending":true}))?],
+            )?;
+        }
+        let revision = bump_revision(tx)?;
+        tx.execute(
+            "INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,created_revision,intent_hash)
+             VALUES (?1,?2,?3,?4,?5,?6,'accepted',?7,?8)",
+            params![key.caller,key.id,run.id,action.name(),arguments,generation,revision,intent_hash],
+        )?;
+        let slot = self.project.owner_slot(tx)?;
+        tx.execute(
+            "INSERT INTO control_owners(caller,id,slot) VALUES (?1,?2,?3)",
+            params![key.caller, key.id, slot],
+        )?;
+        Ok(AcceptedRequest {
+            outcome: load(tx, key)?.ok_or_else(|| Error::NotFound("accepted request".into()))?,
+            newly_accepted: true,
         })
     }
 

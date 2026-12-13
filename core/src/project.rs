@@ -323,11 +323,7 @@ impl Project {
 
     pub fn create_investigation(&self, id: &str, name: &str, metadata: Value) -> Result<Reference> {
         validate_id(id)?;
-        if name.is_empty() || name.len() > 4096 {
-            return Err(Error::Invalid(
-                "investigation name must contain 1..=4096 bytes".into(),
-            ));
-        }
+        validate_name(name)?;
         let body = encode_bounded(&metadata)?;
         self.transaction(|transaction| {
             let existing: Option<(String, String)> = transaction
@@ -342,11 +338,7 @@ impl Project {
                     return Err(Error::Conflict(format!("investigation {id}")));
                 }
             } else {
-                let revision = bump_revision(transaction)?;
-                transaction.execute(
-                    "INSERT INTO investigations(id,name,metadata,created_revision) VALUES (?1,?2,?3,?4)",
-                    params![id, name, body, revision],
-                )?;
+                insert_investigation(transaction, id, name, &body)?;
             }
             Ok(self.reference(id))
         })
@@ -375,11 +367,7 @@ impl Project {
                     return Err(Error::Conflict(format!("run {id}")));
                 }
             } else {
-                let revision = bump_revision(transaction)?;
-                transaction.execute(
-                    "INSERT INTO runs(id,investigation,conditions,created_revision,created_at_ms) VALUES (?1,?2,?3,?4,CAST(unixepoch('subsec')*1000 AS INTEGER))",
-                    params![id, investigation.id, body, revision],
-                )?;
+                insert_run(transaction, id, &investigation.id, &body, None)?;
             }
             Ok(self.reference(id))
         })
@@ -455,6 +443,45 @@ fn configure(connection: &Connection) -> Result<()> {
     connection.set_limit(
         rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
         2 * 1024 * 1024,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn validate_name(name: &str) -> Result<()> {
+    if name.is_empty() || name.len() > 4096 {
+        return Err(Error::Invalid(
+            "investigation name must contain 1..=4096 bytes".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn insert_investigation(
+    tx: &Transaction<'_>,
+    id: &str,
+    name: &str,
+    metadata: &str,
+) -> Result<()> {
+    let revision = bump_revision(tx)?;
+    tx.execute(
+        "INSERT INTO investigations(id,name,metadata,created_revision) VALUES (?1,?2,?3,?4)",
+        params![id, name, metadata, revision],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn insert_run(
+    tx: &Transaction<'_>,
+    id: &str,
+    investigation: &str,
+    conditions: &str,
+    label: Option<&str>,
+) -> Result<()> {
+    let revision = bump_revision(tx)?;
+    tx.execute(
+        "INSERT INTO runs(id,investigation,conditions,created_revision,created_at_ms,label)
+         VALUES (?1,?2,?3,?4,CAST(unixepoch('subsec')*1000 AS INTEGER),?5)",
+        params![id, investigation, conditions, revision, label],
     )?;
     Ok(())
 }
