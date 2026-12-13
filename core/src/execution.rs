@@ -495,10 +495,15 @@ impl PreparedProcess {
     }
 
     pub fn work_complete(&mut self) -> Result<bool, ExecutionError> {
+        self.wait_for_work(Duration::ZERO)
+    }
+
+    /// Wait for the held target's acknowledgment, or return false at the next sampling deadline.
+    pub fn wait_for_work(&mut self, timeout: Duration) -> Result<bool, ExecutionError> {
         if self.completed_at.is_some() {
             return Ok(true);
         }
-        match self.completion.try_recv() {
+        match self.completion.recv_timeout(timeout) {
             Ok(Ok(completed_at)) => {
                 if self.released.is_none_or(|released| completed_at < released) {
                     return Err(ExecutionError::Readiness(
@@ -509,8 +514,8 @@ impl PreparedProcess {
                 Ok(true)
             }
             Ok(Err(error)) => Err(ExecutionError::Readiness(error)),
-            Err(mpsc::TryRecvError::Empty) => Ok(false),
-            Err(mpsc::TryRecvError::Disconnected) => Err(ExecutionError::Readiness(
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(false),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ExecutionError::Readiness(
                 "work completion channel closed".into(),
             )),
         }
@@ -785,13 +790,11 @@ mod tests {
             128,
         );
         p.await_ready(Duration::from_secs(2)).unwrap();
+        assert!(!p.wait_for_work(Duration::from_millis(1)).unwrap());
         p.release().unwrap();
         assert!(p.finish().is_err());
-        let until = Instant::now() + Duration::from_secs(2);
-        while !p.work_complete().unwrap() {
-            assert!(Instant::now() < until);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        assert!(p.wait_for_work(Duration::from_secs(2)).unwrap());
+        assert!(p.work_complete().unwrap());
         assert!(p.child.as_mut().unwrap().poll().unwrap().is_none());
         let frozen = p.acknowledged_elapsed().unwrap();
         std::thread::sleep(Duration::from_millis(120));

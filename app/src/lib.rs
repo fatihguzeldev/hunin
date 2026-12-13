@@ -647,9 +647,11 @@ impl Capture {
                 ));
             }
             self.sample()?;
-            std::thread::sleep(
+            if self.process.wait_for_work(
                 Duration::from_millis(50).min(until.saturating_duration_since(Instant::now())),
-            );
+            )? {
+                break;
+            }
         }
         self.sample()?;
         let subject = if self.backend.is_browser() {
