@@ -22,6 +22,7 @@ pub enum Runtime {
     Ruby,
     Php,
     Executable,
+    Java,
 }
 
 pub struct Probe {
@@ -73,6 +74,10 @@ pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
         "rust" => &[
             ("hunin.rs", include_str!("../sdk/hunin.rs")),
             ("probe.rs", include_str!("../sdk/probe.rs")),
+        ],
+        "java" => &[
+            ("Hunin.java", include_str!("../sdk/Hunin.java")),
+            ("Probe.java", include_str!("../sdk/Probe.java")),
         ],
         "c" => &[
             ("hunin.h", include_str!("../sdk/hunin.h")),
@@ -158,6 +163,16 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
             write(&area.join(format!("hunin.{filename}")), helper)?;
             write(&path, driver)?;
             args.extend([as_string(&path)?, as_string(workload)?]);
+        }
+        Runtime::Java => {
+            let parent = workload
+                .parent()
+                .ok_or_else(|| Error("missing class directory".into()))?;
+            let class = workload
+                .file_stem()
+                .and_then(|p| p.to_str())
+                .ok_or_else(|| Error("invalid class".into()))?;
+            args.extend(["-cp".into(), as_string(parent)?, class.into()]);
         }
         Runtime::Executable => launch.program = workload.to_owned(),
     }
@@ -412,6 +427,7 @@ mod tests {
             "python",
             "php",
             "ruby",
+            "java",
             "go",
             "rust",
             "cpp",
