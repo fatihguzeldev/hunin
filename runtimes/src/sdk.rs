@@ -196,6 +196,50 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
     })
 }
 
+pub fn prepare_profile(
+    runtime: Runtime,
+    executable: &Path,
+    workload: &Path,
+    area: &Path,
+) -> Result<crate::PreparedRuntime> {
+    let (kind, entry) = match runtime {
+        Runtime::Node => {
+            write(&area.join("hunin.mjs"), include_str!("../sdk/hunin.mjs"))?;
+            write(
+                &area.join("profile.cjs"),
+                include_str!("../sdk/profile.cjs"),
+            )?;
+            (crate::RuntimeKind::Node, area.join("profile.cjs"))
+        }
+        Runtime::Python => {
+            write(&area.join("hunin.py"), include_str!("../sdk/hunin.py"))?;
+            write(
+                &area.join("probe_profile.py"),
+                include_str!("../sdk/profile.py"),
+            )?;
+            (crate::RuntimeKind::CPython, area.join("probe_profile.py"))
+        }
+        _ => return Err(Error("SDK profiling supports Node and CPython".into())),
+    };
+    let mut prepared = crate::prepare(kind, executable, &entry, area)?;
+    if runtime == Runtime::Node
+        && workload
+            .extension()
+            .is_some_and(|e| e == "mts" || e == "ts")
+    {
+        prepared
+            .launch
+            .args
+            .insert(0, "--experimental-strip-types".into());
+    }
+    prepared.launch.environment.extend([
+        ("HUNIN_PROBE_PATH".into(), as_string(workload)?),
+        ("HUNIN_SDK_V1".into(), "1".into()),
+        ("HUNIN_FINALIZE_GATE".into(), "1".into()),
+    ]);
+    Ok(prepared)
+}
+
 pub(crate) fn event_schema() -> RecordSchema {
     schema(
         "sdk.event",
@@ -293,6 +337,23 @@ fn decode(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
         report,
     ))?;
     Ok(result)
+}
+
+pub(crate) fn project_output(
+    subject: &str,
+    report: &mut Value,
+    result: &mut Extraction,
+) -> Result<()> {
+    if report["outcome"] != "completed" {
+        result.capture_complete = false;
+        result
+            .warnings
+            .push("probe failed before returning its SDK batch".into());
+        return Ok(());
+    }
+    let batch = serde_json::from_value(report["output"].take())
+        .map_err(|e| Error(format!("invalid SDK output: {e}")))?;
+    project_batch(batch, subject, report, result)
 }
 
 fn project_batch(

@@ -409,6 +409,13 @@ impl PreparedRuntime {
         self.launch.environment.extend(environment.clone());
         Ok(())
     }
+    fn sdk_output(&self) -> bool {
+        self.launch
+            .environment
+            .get("HUNIN_SDK_V1")
+            .is_some_and(|v| v == "1")
+    }
+
     fn observes_requests(&self) -> bool {
         self.launch
             .environment
@@ -489,6 +496,9 @@ impl PreparedRuntime {
                     ),
                 ],
             ));
+        }
+        if self.sdk_output() {
+            schemas.push(crate::sdk::event_schema());
         }
         schemas.push(schema(
             "prepared.report",
@@ -609,6 +619,9 @@ impl PreparedRuntime {
                 entry.operation = Some(entry.id.clone());
                 extraction.push(entry)?;
             }
+        }
+        if self.sdk_output() {
+            crate::sdk::project_output(subject, &mut report, &mut extraction)?;
         }
         extraction.push(record(
             "prepared-report".into(),
