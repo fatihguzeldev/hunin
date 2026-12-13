@@ -18,6 +18,7 @@ pub enum Runtime {
     Node,
     Bun,
     Deno,
+    Python,
 }
 
 pub struct Probe {
@@ -45,6 +46,10 @@ pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
             ("hunin.mjs", include_str!("../sdk/hunin.mjs")),
             ("hunin.d.mts", include_str!("../sdk/hunin.d.mts")),
             ("probe.mts", include_str!("../sdk/probe.mts")),
+        ],
+        "python" => &[
+            ("hunin.py", include_str!("../sdk/hunin.py")),
+            ("probe.py", include_str!("../sdk/probe.py")),
         ],
         "javascript" => &[
             ("hunin.mjs", include_str!("../sdk/hunin.mjs")),
@@ -102,6 +107,11 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
                 args.push("--experimental-strip-types".into());
             }
             args.push(as_string(&area.join("driver.mjs"))?);
+        }
+        Runtime::Python => {
+            write(&area.join("hunin.py"), include_str!("../sdk/hunin.py"))?;
+            write(&area.join("driver.py"), include_str!("../sdk/driver.py"))?;
+            args.extend(["-B".into(), as_string(&area.join("driver.py"))?]);
         }
     }
     args.extend([as_string(workload)?, as_string(&report)?]);
@@ -344,7 +354,7 @@ mod tests {
     #[test]
     fn scaffold_never_overwrites_existing_work() {
         let dir = tempfile::tempdir().unwrap();
-        for language in ["typescript", "javascript"] {
+        for language in ["typescript", "javascript", "python"] {
             let dst = dir.path().join(language);
             scaffold(language, &dst).unwrap();
             assert!(scaffold(language, &dst).is_err());
