@@ -1,0 +1,200 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+// Each request opens a fresh MCP host to test recovery without process-local state.
+fn call(config: &Path, name: &str, args: Value) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hunin"))
+        .arg("mcp")
+        .arg(config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for msg in [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":args}}),
+    ] {
+        writeln!(input, "{msg}").unwrap();
+    }
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let lines = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(lines.lines().count(), 2);
+    let response: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+    assert_eq!(response["id"], 2);
+    response["result"].clone()
+}
+
+#[test]
+fn idle_and_invalid_requests_create_no_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let missing = dir.path().join("missing");
+    fs::write(&path,json!({"data_root":dir.path(),"project":"bound","probe":{"runtime":"node","executable":missing,"workload":missing}}).to_string()).unwrap();
+    let prepared = call(&path, "prepare", json!({}))["structuredContent"].clone();
+    assert_eq!(prepared["request_id"].as_str().unwrap().len(), 32);
+    let mut req =
+        json!({"project":prepared["project"],"request_id":prepared["request_id"],"input":"x"});
+    req["workload"] = json!("not allowed");
+    assert_eq!(call(&path, "measure", req.clone())["isError"], true);
+    req.as_object_mut().unwrap().remove("workload");
+    req["project"]["store_id"] = json!("00000000000000000000000000000000");
+    assert_eq!(call(&path, "measure", req)["isError"], true);
+    assert_eq!(
+        call(&path, "runs", json!({}))["structuredContent"]["items"],
+        json!([])
+    );
+}
+
+#[test]
+#[ignore = "requires HUNIN_NODE with TypeScript type stripping"]
+fn typescript_probe_replay_pagination_and_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.json");
+    let workload = dir.path().join("my probe.mts");
+    let node = std::env::var("HUNIN_NODE").unwrap();
+    let app = dir.path().join("target.mjs");
+    fs::write(&app, "export const bytes = new Uint8Array(4096)").unwrap();
+    fs::write(&config,json!({"data_root":dir.path(),"project":"sdk","probe":{"runtime":"node","executable":node,"workload":workload}}).to_string()).unwrap();
+    let prepare = || {
+        let r = call(&config, "prepare", json!({}))["structuredContent"].clone();
+        json!({"project":r["project"],"request_id":r["request_id"],"input":"test"})
+    };
+    fs::write(
+        &workload,
+        r#"
+        import { bytes } from "./target.mjs"
+        export async function run(h: any) {
+            console.log('HUNIN_WORK_COMPLETE')
+            const end = h.span("process")
+            h.mark("start")
+            for(let i=0;i<70;i++) { h.counter("items"); h.measure("image",bytes.length,"bytes") }
+            end()
+            return {ok:true}
+        }
+    "#,
+    )
+    .unwrap();
+    let req = prepare();
+    let r = call(&config, "measure", req.clone());
+    assert_eq!(r["isError"], false, "{r}");
+    let result = &r["structuredContent"];
+    assert_eq!(result["report"]["output"], json!({"ok":true}));
+    assert_eq!(result["report"]["events"], 73);
+    assert_eq!(result["events"][1]["measurement"]["value"], 70);
+    let run = &result["run"];
+    assert_ne!(run, &req["request_id"]);
+    fs::remove_file(&workload).unwrap();
+    assert_eq!(call(&config, "measure", req.clone()), r);
+    let recovered = call(
+        &config,
+        "request",
+        json!({"request_id":req["request_id"],"project":req["project"]}),
+    );
+    assert_eq!(recovered, r);
+    let mut conflict = req;
+    conflict["input"] = json!("different");
+    assert_eq!(call(&config, "measure", conflict)["isError"], true);
+    let first = call(&config, "measurements", json!({"run":run,"name":"image"}));
+    let page = &first["structuredContent"];
+    assert_eq!(page["events"][0]["measurement"]["value"], 4096);
+    let next = call(
+        &config,
+        "measurements",
+        json!({"run":run,"name":"image","cursor":page["next"]}),
+    );
+    assert_eq!(
+        page["events"].as_array().unwrap().len()
+            + next["structuredContent"]["events"]
+                .as_array()
+                .unwrap()
+                .len(),
+        70
+    );
+    assert!(next["structuredContent"]["next"].is_null());
+    assert_eq!(
+        call(&config, "runs", json!({}))["structuredContent"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    fs::write(
+        &workload,
+        "export function run(h: any) {for(let i=0;i<1025;i++)h.mark('event')}",
+    )
+    .unwrap();
+    let lost = call(&config, "measure", prepare());
+    assert_eq!(lost["isError"], true);
+    assert_eq!(lost["structuredContent"]["report"]["dropped"], 1, "{lost}");
+    assert_eq!(lost["structuredContent"]["collection_complete"], false);
+    assert_eq!(lost["structuredContent"]["application_success"], true);
+    assert!(!dir.path().join("node_modules").exists());
+}
+
+#[test]
+#[ignore = "requires HUNIN_NODE and HUNIN_PYTHON"]
+fn profile_and_project_measurements_share_one_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    for (runtime, env, file, schema) in [
+        ("node", "HUNIN_NODE", "probe.mts", "v8.sample"),
+        (
+            "python",
+            "HUNIN_PYTHON",
+            "probe.py",
+            "python.cprofile-function",
+        ),
+    ] {
+        let exe = std::env::var(env).unwrap();
+        let probe = dir.path().join(runtime);
+        hunin_runtimes::sdk::scaffold(
+            if runtime == "node" {
+                "typescript"
+            } else {
+                "python"
+            },
+            &probe,
+        )
+        .unwrap();
+        fs::write(&path,json!({"data_root":dir.path(),"project":"test","probe":{"runtime":runtime,"profile":true,"executable":exe,"workload":probe.join(file)}}).to_string()).unwrap();
+        let key = call(&path, "prepare", json!({}))["structuredContent"].clone();
+        let result = call(
+            &path,
+            "measure",
+            json!({"project":key["project"],"request_id":key["request_id"],"input":"image"}),
+        );
+        assert_eq!(result["isError"], false, "{result}");
+        let data = &result["structuredContent"];
+        assert_eq!(data["events"][0]["measurement"]["value"], 4096);
+        let sources = call(&path, "sources", json!({"run":data["run"]}));
+        assert!(
+            sources["structuredContent"]["items"]
+                .as_array()
+                .unwrap()
+                .len()
+                >= 2
+        );
+        let records = call(
+            &path,
+            "records",
+            json!({"run":data["run"],"source":data["source"],"schema":schema}),
+        );
+        assert_eq!(records["isError"], false, "{records}");
+        assert!(
+            !records["structuredContent"]["records"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
