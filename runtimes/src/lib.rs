@@ -8,6 +8,7 @@ pub mod pprof;
 pub mod prepared;
 pub mod python;
 pub mod ruby;
+pub mod sdk;
 pub mod source_maps;
 pub mod v8;
 
