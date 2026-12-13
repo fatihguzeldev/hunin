@@ -7,7 +7,10 @@ use hunin_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -21,6 +24,92 @@ pub struct Probe {
     pub launch: PreparedLaunch,
     pub report: PathBuf,
     runtime: Runtime,
+}
+
+fn as_string(path: &Path) -> Result<String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error("SDK paths must be UTF-8".into()))
+}
+
+fn write(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    fs::File::create_new(path)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| Error(e.to_string()))
+}
+
+pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
+    let files: &[(&str, &str)] = match language {
+        "typescript" => &[
+            ("hunin.mjs", include_str!("../sdk/hunin.mjs")),
+            ("hunin.d.mts", include_str!("../sdk/hunin.d.mts")),
+            ("probe.mts", include_str!("../sdk/probe.mts")),
+        ],
+        "javascript" => &[
+            ("hunin.mjs", include_str!("../sdk/hunin.mjs")),
+            ("probe.mjs", include_str!("../sdk/probe.mjs")),
+        ],
+        _ => return Err(Error("unsupported SDK language".into())),
+    };
+    fs::create_dir(directory).map_err(|e| Error(e.to_string()))?;
+    for (name, contents) in files {
+        write(&directory.join(name), contents)?;
+    }
+    Ok(())
+}
+
+pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path) -> Result<Probe> {
+    let report = area.join("sdk.json");
+    let mut launch = PreparedLaunch {
+        program: executable.to_owned(),
+        args: vec![],
+        directory: area.to_owned(),
+        stdout_limit: 64 * 1024,
+        environment: [
+            ("HUNIN_CONTROL_PROTOCOL".into(), "nonce-lines-v1".into()),
+            ("HUNIN_SDK_REPORT".into(), as_string(&report)?),
+        ]
+        .into(),
+    };
+    let args = &mut launch.args;
+    match runtime {
+        Runtime::Node | Runtime::Bun | Runtime::Deno => {
+            write(&area.join("hunin.mjs"), include_str!("../sdk/hunin.mjs"))?;
+            write(&area.join("driver.mjs"), include_str!("../sdk/driver.mjs"))?;
+            if runtime == Runtime::Deno {
+                let root = workload
+                    .parent()
+                    .ok_or_else(|| Error("probe directory missing".into()))?;
+                let read = as_string(root)?;
+                let scratch = as_string(area)?;
+                if read.contains(',') || scratch.contains(',') {
+                    return Err(Error("Deno grants cannot contain commas".into()));
+                }
+                args.extend([
+                    "run".into(),
+                    "--no-prompt".into(),
+                    "--no-config".into(),
+                    "--allow-env=HUNIN_CONTROL_TOKEN".into(),
+                    format!("--allow-read={scratch},{read}"),
+                    format!("--allow-write={scratch}"),
+                ]);
+            } else if runtime == Runtime::Node
+                && workload
+                    .extension()
+                    .is_some_and(|e| e == "mts" || e == "ts")
+            {
+                args.push("--experimental-strip-types".into());
+            }
+            args.push(as_string(&area.join("driver.mjs"))?);
+        }
+    }
+    args.extend([as_string(workload)?, as_string(&report)?]);
+    Ok(Probe {
+        launch,
+        report,
+        runtime,
+    })
 }
 
 pub(crate) fn event_schema() -> RecordSchema {
@@ -250,5 +339,18 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn scaffold_never_overwrites_existing_work() {
+        let dir = tempfile::tempdir().unwrap();
+        for language in ["typescript", "javascript"] {
+            let dst = dir.path().join(language);
+            scaffold(language, &dst).unwrap();
+            assert!(scaffold(language, &dst).is_err());
+        }
+        let bad = dir.path().join("unknown");
+        assert!(scaffold("unknown", &bad).is_err());
+        assert!(!bad.exists());
     }
 }
