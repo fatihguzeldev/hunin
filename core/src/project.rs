@@ -1,3 +1,6 @@
+mod discovery;
+pub use discovery::{ProjectBinding, ProjectPage};
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -57,6 +60,7 @@ pub struct Project {
 }
 
 struct Inner {
+    binding: ProjectBinding,
     id: String,
     directory: PathBuf,
     connection: Mutex<Connection>,
@@ -75,6 +79,20 @@ impl std::fmt::Debug for Project {
 const APPLICATION_ID: i64 = 0x4855_4e49;
 const DATABASE_VERSION: i64 = 4;
 
+fn validate_project_id(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(Error::Invalid(
+            "project id must contain 1..=128 ascii letters, digits, '-' or '_'".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Project {
     pub fn new_id() -> Result<String> {
         let mut bytes = [0_u8; 16];
@@ -83,24 +101,20 @@ impl Project {
     }
 
     pub fn create(data_root: impl AsRef<Path>, id: &str) -> Result<Self> {
-        Self::load(data_root.as_ref(), id, true)
+        Self::load(data_root.as_ref(), id, true, None)
     }
 
     pub fn open(data_root: impl AsRef<Path>, id: &str) -> Result<Self> {
-        Self::load(data_root.as_ref(), id, false)
+        Self::load(data_root.as_ref(), id, false, None)
     }
 
-    fn load(root: &Path, id: &str, create: bool) -> Result<Self> {
-        if id.is_empty()
-            || id.len() > 128
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return Err(Error::Invalid(
-                "project id must contain 1..=128 ascii letters, digits, '-' or '_'".into(),
-            ));
-        }
+    fn load(
+        root: &Path,
+        id: &str,
+        create: bool,
+        expected: Option<&ProjectBinding>,
+    ) -> Result<Self> {
+        validate_project_id(id)?;
         if rusqlite::version() != "3.54.1" {
             return Err(Error::Invalid(format!(
                 "sqlite 3.54.1 is required, found {}",
@@ -114,7 +128,7 @@ impl Project {
         };
         let mut directory = root.join("projects").join(id);
         let database = directory.join("project.sqlite");
-        for path in [&directory, &database] {
+        for path in [&root.join("projects"), &directory, &database] {
             match fs::symlink_metadata(path) {
                 Ok(metadata) if metadata.file_type().is_symlink() => {
                     return Err(Error::Invalid(
@@ -196,6 +210,7 @@ impl Project {
             transaction.execute("UPDATE project_info SET store_id=?1", [Self::new_id()?])?;
             transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
         }
+        let binding = discovery::bind(&transaction, &directory, id, expected)?;
         transaction.commit()?;
         configure(&connection)?;
         let temporary = directory.join("tmp");
@@ -208,6 +223,7 @@ impl Project {
         fs::create_dir_all(&temporary)?;
         let project = Self {
             inner: Arc::new(Inner {
+                binding,
                 id: id.to_owned(),
                 directory,
                 connection: Mutex::new(connection),
@@ -259,6 +275,18 @@ impl Project {
         action(&mut connection)
     }
 
+    pub(crate) fn check_store(&self, connection: &Connection) -> Result<()> {
+        let matches: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_info WHERE project_id=?1 AND store_id=?2)",
+            params![self.id(), self.inner.binding.store_id()],
+            |row| row.get(0),
+        )?;
+        if !matches {
+            return Err(Error::ForeignProject);
+        }
+        Ok(())
+    }
+
     pub(crate) fn transaction<T>(
         &self,
         action: impl FnOnce(&Transaction<'_>) -> Result<T>,
@@ -266,6 +294,7 @@ impl Project {
         self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            self.check_store(&transaction)?;
             let result = action(&transaction)?;
             transaction.commit()?;
             Ok(result)

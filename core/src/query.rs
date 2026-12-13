@@ -255,6 +255,7 @@ impl Project {
             rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
             2 * 1024 * 1024,
         )?;
+        self.check_store(&connection)?;
         Ok(connection)
     }
 
