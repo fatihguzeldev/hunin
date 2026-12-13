@@ -36,6 +36,7 @@ pub struct BrowserCapturePlan {
 
 pub(crate) enum Backend {
     Runtime(PreparedRuntime),
+    Probe(hunin_runtimes::sdk::Probe),
     Browser(PreparedBrowser),
     Native(Box<crate::native::Native>),
 }
@@ -132,6 +133,7 @@ impl Backend {
     pub fn launch(&self) -> &PreparedLaunch {
         match self {
             Self::Runtime(source) => &source.launch,
+            Self::Probe(source) => &source.launch,
             Self::Browser(source) => &source.launch,
             Self::Native(source) => &source.launch,
         }
@@ -139,6 +141,7 @@ impl Backend {
     pub fn profile_path(&self) -> Option<&Path> {
         match self {
             Self::Runtime(source) => Some(&source.profile_path),
+            Self::Probe(source) => Some(&source.report),
             Self::Browser(source) => Some(&source.profile_path),
             Self::Native(source) => source.recording(),
         }
@@ -151,6 +154,7 @@ impl Backend {
     ) -> Result<(SourceDefinition, Vec<Record>), Error> {
         let definition = match self {
             Self::Runtime(source) => source.definition(id, target),
+            Self::Probe(source) => source.definition(id, target),
             Self::Browser(source) => source.definition(id, target),
             Self::Native(source) => return source.arm(id, target, instance),
         };
@@ -159,6 +163,7 @@ impl Backend {
     pub fn extract(&mut self, subject: &str) -> Result<Extracted, Error> {
         Ok(match self {
             Self::Runtime(source) => source.extract(subject, Limits::default())?.into(),
+            Self::Probe(source) => source.extract(subject, Limits::default())?.into(),
             Self::Browser(source) => {
                 let extracted = source.extract(subject, Limits::default())?;
                 Extracted {

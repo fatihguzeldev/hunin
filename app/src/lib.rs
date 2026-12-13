@@ -14,6 +14,7 @@ mod backend;
 mod comparison;
 pub use comparison::{CaptureMetric, DeclaredInputs, RunComparison, compare_runs};
 mod native;
+pub mod probe;
 mod resources;
 use backend::Backend;
 pub use backend::BrowserCapturePlan;
