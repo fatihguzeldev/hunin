@@ -6,13 +6,14 @@ use hunin_core::{
         Controller, Investigation, NewRun, RequestOutcome, RunIntent, RunRequest, Submission,
     },
     project::{Project, ProjectBinding},
+    query::{Continuation, FieldFilter, Query, QueryLimits},
 };
 use hunin_runtimes::{
     browser::BrowserKind,
     sdk::{self, Runtime},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -160,4 +161,71 @@ impl ProbePlan {
         capture.release()?;
         Ok(capture.finish(Duration::from_secs(60))?.request)
     }
+}
+
+pub fn read(
+    project: &Project,
+    run: &str,
+    name: Option<&str>,
+    cursor: Option<&Continuation>,
+) -> Result<Value, Error> {
+    let reference = project.reference(run);
+    let launch = Controller::new(project.clone()).launch_for_run(&reference)?;
+    if launch.arguments["sdk"] != 1 {
+        return Err(Error::Invalid("expected an SDK run"));
+    }
+    let mut response = json!({"request_id":launch.request.id,"run":run,"state":launch.state});
+    let Some(result) = launch.result else {
+        return Ok(response);
+    };
+    let Some(source) = result["collection_source"].as_str() else {
+        response["failure"] = result;
+        return Ok(response);
+    };
+    let report = project
+        .record(
+            &serde_json::from_value(result["application_report"].clone())?,
+            None,
+        )?
+        .payload;
+    let mut query = Query::new(reference);
+    query.source = Some(source.to_owned());
+    query.schema = Some("sdk.event".into());
+    if let Some(name) = name {
+        query.fields.push(FieldFilter {
+            name: "name".into(),
+            value: json!(name),
+        });
+    }
+    let page = project.query(
+        &query,
+        QueryLimits {
+            max_rows: 64,
+            max_bytes: 64 * 1024,
+        },
+        cursor,
+    )?;
+    let mut events = vec![];
+    for entry in page.records {
+        let record = match entry.record {
+            Some(record) => record,
+            None => project.record(&entry.reference, Some(page.revision))?,
+        };
+        events.push(json!({"id":record.id,"measurement":record.payload}));
+    }
+    response["report"] = json!({
+        "outcome":report["outcome"],"output":report["output"],
+        "events":report["events"],"duration_ns":report["duration_ns"],
+        "dropped":report["dropped"],
+    });
+    response["profile"] = launch.arguments["plan"]["profile"].clone();
+    response["input"] = launch.arguments["input"].clone();
+    response["source"] = json!(source);
+    response["cpu_ns"] = result["cpu_ns"].clone();
+    response["capture_elapsed_ns"] = result["elapsed_ns"].clone();
+    response["collection_complete"] = result["collection_complete"].clone();
+    response["application_success"] = result["application_success"].clone();
+    response["events"] = json!(events);
+    response["next"] = json!(page.continuation);
+    Ok(response)
 }
