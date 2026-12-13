@@ -1,0 +1,245 @@
+#[path = "../common/mod.rs"]
+mod common;
+use hunin_app::probe::{ProbePlan, read};
+use hunin_core::{
+    control::Controller,
+    project::{Project, ProjectBinding},
+    query::{CatalogCursor, Continuation, Query, QueryLimits},
+};
+use hunin_runtimes::sdk;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{env, fs, path::PathBuf};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const USAGE: &str =
+    "hunin sdk LANGUAGE NEW_DIRECTORY | hunin mcp [CONFIG.json] | hunin run CONFIG.json INPUT";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    data_root: PathBuf,
+    project: String,
+    probe: ProbePlan,
+}
+struct Server {
+    project: Project,
+    plan: ProbePlan,
+}
+
+impl Server {
+    fn open(path: PathBuf) -> Result<Self> {
+        let config: Config = serde_json::from_slice(&fs::read(path)?)?;
+        if !config.data_root.is_absolute() {
+            return Err("expected an absolute data_root".into());
+        }
+        Ok(Self {
+            project: Project::create(config.data_root, &config.project)?,
+            plan: config.probe,
+        })
+    }
+
+    fn execute(&self, name: &str, args: Value) -> Result<Value> {
+        let tool: Tool = serde_json::from_value(json!({"name":name,"args":args}))?;
+        let project = &self.project;
+        Ok(match tool {
+            Tool::Prepare {} => {
+                json!({"project":project.binding(),"request_id":Project::new_id()?,"probe":self.plan})
+            }
+            Tool::Measure {
+                project: binding,
+                request_id,
+                input,
+            } => {
+                let outcome = self.plan.measure(project, binding, request_id, input)?;
+                read(project, &outcome.run.id, None, None)?
+            }
+            Tool::Request {
+                project: binding,
+                request_id,
+            } => {
+                project.check_binding(&binding)?;
+                let outcome = Controller::new(project.clone()).lookup_request(&request_id)?;
+                read(project, &outcome.run.id, None, None)?
+            }
+            Tool::Measurements { run, name, cursor } => {
+                read(project, &run, name.as_deref(), cursor.as_deref())?
+            }
+            Tool::Sources { run, cursor } => json!(project.sources(
+                &project.reference(run),
+                QueryLimits {
+                    max_rows: 12,
+                    max_bytes: 96 * 1024
+                },
+                cursor.as_ref()
+            )?),
+            Tool::Records {
+                run,
+                source,
+                schema,
+                cursor,
+            } => {
+                let mut query = Query::new(project.reference(run));
+                project.source(&query.run, &source)?;
+                query.source = Some(source);
+                query.schema = schema;
+                json!(project.query(
+                    &query,
+                    QueryLimits {
+                        max_rows: 32,
+                        max_bytes: 96 * 1024
+                    },
+                    cursor.as_deref()
+                )?)
+            }
+            Tool::Runs { cursor } => json!(project.all_runs(
+                QueryLimits {
+                    max_rows: 20,
+                    max_bytes: 64 * 1024
+                },
+                cursor.as_ref()
+            )?),
+        })
+    }
+}
+#[derive(Deserialize)]
+#[serde(
+    tag = "name",
+    content = "args",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+enum Tool {
+    Prepare {},
+    Measure {
+        project: ProjectBinding,
+        request_id: String,
+        input: String,
+    },
+    Request {
+        project: ProjectBinding,
+        request_id: String,
+    },
+    Measurements {
+        run: String,
+        name: Option<String>,
+        cursor: Option<Box<Continuation>>,
+    },
+    Sources {
+        run: String,
+        cursor: Option<CatalogCursor>,
+    },
+    Records {
+        run: String,
+        source: String,
+        schema: Option<String>,
+        cursor: Option<Box<Continuation>>,
+    },
+    Runs {
+        cursor: Option<CatalogCursor>,
+    },
+}
+impl common::Tools for Server {
+    fn list(&self) -> Vec<Value> {
+        let tool = |name: &str, description: &str, properties: Value, required: &[&str]| json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}});
+        let key = json!({"project":{"type":"object"},"request_id":{"type":"string","pattern":"^[0-9a-f]{32}$"}});
+        let mut start = key.clone();
+        start["input"] = json!({"type":"string","minLength":1,"maxLength":256});
+        vec![
+            tool(
+                "prepare",
+                "get the configured trusted probe, store binding and a fresh request_id. no execution.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "measure",
+                "run the configured probe. use prepare first. input labels the dataset. reuse the same arguments only to retry.",
+                start,
+                &["project", "request_id", "input"],
+            ),
+            tool(
+                "request",
+                "recover a prior measurement by its prepared identity.",
+                key,
+                &["project", "request_id"],
+            ),
+            tool(
+                "measurements",
+                "read project instrumentation for a run. optionally filter by exact name. pass next as cursor.",
+                json!({"run":{"type":"string"},"name":{"type":"string"},"cursor":{"type":"object"}}),
+                &["run"],
+            ),
+            tool(
+                "sources",
+                "list resource, instrumentation and enabled profile sources for a run. pass continuation as cursor.",
+                json!({"run":{"type":"string"},"cursor":{"type":"object"}}),
+                &["run"],
+            ),
+            tool(
+                "records",
+                "read records by source and optional schema from sources. pass continuation as cursor.",
+                json!({"run":{"type":"string"},"source":{"type":"string"},"schema":{"type":"string"},"cursor":{"type":"object"}}),
+                &["run", "source"],
+            ),
+            tool(
+                "runs",
+                "find runs after a restart. pass continuation as cursor.",
+                json!({"cursor":{"type":"object"}}),
+                &[],
+            ),
+        ]
+    }
+    fn call(&self, name: &str, args: Value) -> Value {
+        let request_id = args["request_id"].clone();
+        let mut body = self
+            .execute(name, args)
+            .unwrap_or_else(|e| json!({"error":e.to_string(),"request_id":request_id}));
+        if body.to_string().len() > 256 * 1024 {
+            body = json!({"error":"result exceeds 256 KiB","run":body["run"]});
+        }
+        let failed = body.get("error").is_some()
+            || body["collection_complete"] == false
+            || body["application_success"] == false
+            || matches!(
+                body["state"].as_str(),
+                Some("failed" | "uncertain" | "cancelled")
+            );
+        json!({"isError":failed,"structuredContent":body,"content":[{"type":"text","text":body.to_string()}]})
+    }
+}
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["sdk", language, dir] => sdk::scaffold(language, std::path::Path::new(dir))?,
+        ["mcp", path] => common::serve(Server::open(path.into())?)?,
+        ["mcp"] => {
+            let path = env::var_os("HUNIN_CONFIG")
+                .map(PathBuf::from)
+                .or_else(|| env::home_dir().map(|p| p.join(".config/hunin/config.json")))
+                .ok_or("set HUNIN_CONFIG to a trusted configuration path")?;
+            common::serve(Server::open(path)?)?;
+        }
+        ["run", path, input] => {
+            let server = Server::open(path.into())?;
+            let mut args = server.execute("prepare", json!({}))?;
+            args.as_object_mut().unwrap().remove("probe");
+            args["input"] = json!(input);
+            eprintln!("{args}");
+            let result = server.execute("measure", args)?;
+            println!("{result}");
+            if result["state"] != "succeeded" {
+                return Err("probe failed or collection incomplete".into());
+            }
+        }
+        ["--help"] | [] => print!("{}", include_str!("help.txt")),
+        ["--version"] => println!("hunin {}", env!("CARGO_PKG_VERSION")),
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
