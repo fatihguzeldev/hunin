@@ -6,6 +6,8 @@ use std::{
     env, fs,
     path::Path,
     process::Command,
+    sync::Barrier,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -60,7 +62,14 @@ fn repeated_captures() {
     let mut seen = HashSet::new();
     let mut first = None;
     report.write(json!({"initial":client.snapshot(),"store_bytes":store_bytes(root,"project")}));
-    for i in 0..=32 {
+    let iterations = match env::var("HUNIN_BENCH_ITERATIONS") {
+        Ok(value) => value.parse::<u32>().unwrap(),
+        Err(env::VarError::NotPresent) => 32,
+        Err(err) => panic!("{err}"),
+    };
+    assert!(iterations > 0);
+    report.write(json!({"measured_iterations": iterations}));
+    for i in 0..=iterations {
         let (mut metrics, key, reply) = client.capture();
         check(&reply);
         assert!(seen.insert(reply["run"].as_str().unwrap().to_owned()));
@@ -80,5 +89,59 @@ fn repeated_captures() {
     assert_eq!(reopened.tool("request", key), expected);
     report.write(json!({"reopened":reopened.snapshot(),"verified_runs":seen.len(),"store_bytes":store_bytes(root,"project")}));
     reopened.close();
+    report.complete();
+}
+
+#[test]
+#[ignore = "compare simultaneous measurements with shared and independent stores"]
+fn concurrent_captures() {
+    let mut report = Report::new("concurrent_captures");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let probe = rust_probe(root, &mut report);
+    let mut shared = [
+        Client::open(root, "one", "shared", probe.clone()),
+        Client::open(root, "two", "shared", probe.clone()),
+    ];
+    let mut separate = [
+        Client::open(root, "three", "left", probe.clone()),
+        Client::open(root, "four", "right", probe),
+    ];
+    for i in 0..=8 {
+        for same_store in [i % 2 == 0, i % 2 != 0] {
+            let [a, b] = if same_store {
+                &mut shared
+            } else {
+                &mut separate
+            };
+            let gate = Barrier::new(2);
+            let ((left, key1, r1), (right, key2, r2)) = thread::scope(|scope| {
+                let other = scope.spawn(|| {
+                    gate.wait();
+                    a.capture()
+                });
+                gate.wait();
+                let second = b.capture();
+                (other.join().unwrap(), second)
+            });
+            check(&r1);
+            check(&r2);
+            assert_eq!(key1["project"] == key2["project"], same_store);
+            if same_store {
+                assert_ne!(r1["run"], r2["run"]);
+                assert_eq!(a.tool("request", key2), r2);
+                assert_eq!(b.tool("request", key1), r1);
+            } else {
+                assert_eq!(a.tool("request", key1), r1);
+                assert_eq!(b.tool("request", key2), r2);
+            }
+            report.write(
+                json!({"iteration":i,"warmup":i==0,"shared":same_store,"clients":[left,right]}),
+            );
+        }
+    }
+    for client in shared.into_iter().chain(separate) {
+        client.close();
+    }
     report.complete();
 }
