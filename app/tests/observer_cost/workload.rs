@@ -94,14 +94,16 @@ fn observer_effect() {
             2_000_000_u32,
         ),
         "python" => ("python", "py", include_str!("work.py"), "#", 200_000),
+        "php" => ("php", "php", include_str!("work.php"), "//", 200_000),
+        "ruby" => ("ruby", "rb", include_str!("work.rb"), "#", 200_000),
         _ => panic!("unsupported benchmark runtime"),
     };
+    let version = execute(Command::new(&exe).arg("--version"), root);
     let schema = match runtime.as_str() {
         "node" => Some("v8.sample"),
-        "python" => Some("python.cprofile-function"),
+        "python" if !version.contains("PyPy") => Some("python.cprofile-function"),
         _ => None,
     };
-    let version = execute(Command::new(&exe).arg("--version"), root);
     let checksum = (0..steps).fold(11_u32, |v, _| (33 * v + 17) & 65535);
     report.write(json!({"runtime":runtime,"version":version.trim(),"executable_sha256":sha256(&exe).unwrap(),"steps":steps,"checksum":checksum}));
     let probes = root.join("probes");
