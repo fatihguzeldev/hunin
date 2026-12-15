@@ -125,3 +125,31 @@ pub struct Snapshot {
     pub cpu_ns: u64,
     memory: Vec<hunin_platforms::process::MemoryReading>,
 }
+
+impl Client {
+    pub fn capture(&mut self) -> (Value, Value, Value) {
+        let before = self.snapshot();
+        let start = Instant::now();
+        let key = self.tool("prepare", json!({}));
+        let lookup = json!({"project":key["project"],"request_id":key["request_id"]});
+        let mut args = lookup.clone();
+        args["input"] = json!("fixed");
+        let reply = self.tool("measure", args);
+        let elapsed = start.elapsed();
+        let after = self.snapshot();
+        assert_eq!(reply["request_id"], lookup["request_id"]);
+        assert_eq!(reply["state"], "succeeded");
+        assert_eq!(reply["collection_complete"], true);
+        assert_eq!(reply["application_success"], true);
+        assert_eq!(reply["report"]["dropped"], 0);
+        let metrics = json!({
+            "run":reply["run"],"rpc_ns":elapsed.as_nanos(),
+            "server_cpu_ns":after.cpu_ns.checked_sub(before.cpu_ns).unwrap(),
+            "server_memory_after":after.memory,
+            "target_cpu_ns":reply["cpu_ns"].as_str().unwrap().parse::<u64>().unwrap(),
+            "capture_ns":reply["capture_elapsed_ns"].as_str().unwrap().parse::<u64>().unwrap(),
+            "probe_ns":reply["report"]["duration_ns"].as_u64().unwrap(),
+        });
+        (metrics, lookup, reply)
+    }
+}

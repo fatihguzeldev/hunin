@@ -1,5 +1,6 @@
 //! External measurements of the release stdio server. Run with --ignored.
 mod client;
+mod session;
 
 use client::{BINARY, Client};
 use hunin_platforms::native::coverage::sha256;
