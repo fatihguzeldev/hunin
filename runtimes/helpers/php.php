@@ -19,6 +19,10 @@ $actualProfile = xdebug_get_profiler_filename();
 if (!is_string($actualProfile) || realpath($actualProfile) !== realpath($profile)) {
     throw new RuntimeException('active xdebug output differs from the prepared project path');
 }
+$sdkProbe = ($argv[4] ?? null) === '--sdk-v1';
+if ($sdkProbe) {
+    require __DIR__ . '/hunin.php';
+}
 $outcome = 'stopped_before_work';
 $output = null;
 $applicationError = null;
@@ -33,7 +37,12 @@ try {
         if (!function_exists('run')) {
             throw new RuntimeException('prepared php fixture must expose run()');
         }
-        $output = run();
+        if ($sdkProbe) {
+            $recorder = new Hunin();
+            $output = $recorder->finish(run($recorder));
+        } else {
+            $output = run();
+        }
         $outcome = 'completed';
     } elseif ($command !== 'HUNIN_STOP' && $command !== '') {
         throw new RuntimeException('invalid prepared-work gate command');

@@ -19,6 +19,7 @@ pub enum Runtime {
     Bun,
     Deno,
     Python,
+    Pypy,
     Ruby,
     Php,
     Executable,
@@ -26,6 +27,7 @@ pub enum Runtime {
     Dotnet,
 }
 
+pub mod exact;
 pub struct Probe {
     pub launch: PreparedLaunch,
     pub report: PathBuf,
@@ -129,6 +131,12 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
         ]
         .into(),
     };
+    if matches!(runtime, Runtime::Python | Runtime::Pypy) {
+        launch.environment.insert(
+            "HUNIN_PYTHON_IMPLEMENTATION".into(),
+            if runtime == Runtime::Pypy { "pypy" } else { "" }.into(),
+        );
+    }
     let args = &mut launch.args;
     match runtime {
         Runtime::Node | Runtime::Bun | Runtime::Deno => {
@@ -160,7 +168,7 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
             }
             args.push(as_string(&area.join("driver.mjs"))?);
         }
-        Runtime::Python => {
+        Runtime::Python | Runtime::Pypy => {
             write(&area.join("hunin.py"), include_str!("../sdk/hunin.py"))?;
             write(&area.join("driver.py"), include_str!("../sdk/driver.py"))?;
             args.extend(["-B".into(), as_string(&area.join("driver.py"))?]);
@@ -199,7 +207,7 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
     }
     if matches!(
         runtime,
-        Runtime::Node | Runtime::Bun | Runtime::Deno | Runtime::Python
+        Runtime::Node | Runtime::Bun | Runtime::Deno | Runtime::Python | Runtime::Pypy
     ) {
         args.extend([as_string(workload)?, as_string(&report)?]);
     }
@@ -216,30 +224,24 @@ pub fn prepare_profile(
     workload: &Path,
     area: &Path,
 ) -> Result<crate::PreparedRuntime> {
-    let (kind, entry) = match runtime {
-        Runtime::Node => {
-            write(&area.join("hunin.mjs"), include_str!("../sdk/hunin.mjs"))?;
-            write(
-                &area.join("profile.cjs"),
-                include_str!("../sdk/profile.cjs"),
-            )?;
-            (crate::RuntimeKind::Node, area.join("profile.cjs"))
-        }
-        Runtime::Python => {
-            write(&area.join("hunin.py"), include_str!("../sdk/hunin.py"))?;
-            write(
-                &area.join("probe_profile.py"),
-                include_str!("../sdk/profile.py"),
-            )?;
-            (crate::RuntimeKind::CPython, area.join("probe_profile.py"))
-        }
-        _ => return Err(Error("SDK profiling supports Node and CPython".into())),
-    };
-    let mut prepared = crate::prepare(kind, executable, &entry, area)?;
-    if runtime == Runtime::Node
-        && workload
-            .extension()
-            .is_some_and(|e| e == "mts" || e == "ts")
+    if matches!(runtime, Runtime::Python | Runtime::Pypy | Runtime::Ruby) {
+        let kind = match runtime {
+            Runtime::Python => crate::RuntimeKind::CPython,
+            Runtime::Pypy => crate::RuntimeKind::PyPy,
+            _ => crate::RuntimeKind::CRuby,
+        };
+        return exact::prepare(kind, executable, workload, area, None);
+    }
+    if runtime != Runtime::Node {
+        return Err(Error("unsupported SDK profile".into()));
+    }
+    write(&area.join("hunin.mjs"), include_str!("../sdk/hunin.mjs"))?;
+    let entry = area.join("profile.cjs");
+    write(&entry, include_str!("../sdk/profile.cjs"))?;
+    let mut prepared = crate::prepare(crate::RuntimeKind::Node, executable, &entry, area)?;
+    if workload
+        .extension()
+        .is_some_and(|e| e == "mts" || e == "ts")
     {
         prepared
             .launch

@@ -77,6 +77,9 @@ def main():
     workload, profile_path, report_path = [Path(p) for p in sys.argv[1:4]]
     if not all(p.is_absolute() for p in [workload, profile_path, report_path]):
         raise ValueError("helper paths must be absolute")
+    sdk_probe = sys.argv[4:5] == ["--sdk-v1"]
+    if sdk_probe:
+        from hunin import Hunin
     profiler = cProfile.Profile()
     start_before_ns = time.monotonic_ns()
     profiler.enable()
@@ -92,7 +95,11 @@ def main():
         if command == "HUNIN_GO":
             work_start_ns = time.monotonic_ns()
             sys.path.insert(0, str(workload.parent))
-            if sys.argv[4:5] == ["--script"]:
+            if sdk_probe:
+                probe = runpy.run_path(str(workload))["run"]
+                recorder = Hunin()
+                output = recorder.finish(probe(recorder))
+            elif sys.argv[4:5] == ["--script"]:
                 sys.argv = [str(workload), *sys.argv[5:]]
                 try:
                     runpy.run_path(str(workload), run_name="__main__")

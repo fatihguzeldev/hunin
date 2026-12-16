@@ -23,3 +23,83 @@ fn mismatched_python_rejects_readiness_before_work() {
         assert!(!dir.path().join("entered").exists());
     }
 }
+
+fn sdk_capture(kind: RuntimeKind, runtime: &str, file: &str, schema: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let workload = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("sdk")
+        .join(file);
+    let xdebug = (kind == RuntimeKind::PHP).then(|| selected("HUNIN_XDEBUG"));
+    let prepared = hunin_runtimes::sdk::exact::prepare(
+        kind,
+        &selected(runtime),
+        &workload,
+        dir.path(),
+        xdebug.as_deref(),
+    )
+    .unwrap();
+    let mut process = PreparedProcess::spawn(&prepared.launch).unwrap();
+    let timeout = Duration::from_secs(15);
+    process.await_ready(timeout).unwrap();
+    process.release().unwrap();
+    assert!(process.wait_for_work(timeout).unwrap());
+    process.finish().unwrap();
+    let outcome = process.wait(timeout).unwrap();
+    assert!(outcome.success, "{outcome:?}");
+    let result = prepared
+        .extract("probe", hunin_runtimes::Limits::default())
+        .unwrap();
+    assert!(result.capture_complete, "{:?}", result.warnings);
+    let entry = result
+        .records
+        .iter()
+        .find(|r| r.schema == schema && r.function.as_deref() == Some("run"))
+        .expect("profiled SDK entry point");
+    match kind {
+        RuntimeKind::CPython | RuntimeKind::PyPy => assert_eq!(entry.payload["calls"], 1),
+        RuntimeKind::CRuby => assert_eq!(entry.payload["event"], "call"),
+        RuntimeKind::PHP => assert!(entry.payload["time_10ns"].is_u64()),
+        _ => unreachable!(),
+    }
+    let event = result
+        .records
+        .iter()
+        .find(|r| r.schema == "sdk.event")
+        .unwrap();
+    assert_eq!(event.payload["name"], "image.bytes");
+    assert_eq!(event.payload["value"], 4096);
+    let report = result
+        .records
+        .iter()
+        .find(|r| r.schema == "prepared.report")
+        .unwrap();
+    assert_eq!(report.payload["events"], 1);
+    if matches!(kind, RuntimeKind::CPython | RuntimeKind::PyPy) {
+        assert_eq!(report.payload["output"]["ok"], true);
+    } else {
+        assert_eq!(report.payload["output"], true);
+    }
+}
+
+#[test]
+#[ignore = "requires HUNIN_PYTHON and HUNIN_PYPY"]
+fn sdk_probes_retain_python_call_counts() {
+    for (kind, key) in [
+        (RuntimeKind::CPython, "HUNIN_PYTHON"),
+        (RuntimeKind::PyPy, "HUNIN_PYPY"),
+    ] {
+        sdk_capture(kind, key, "probe.py", "python.cprofile-function");
+    }
+}
+
+#[test]
+#[ignore = "requires HUNIN_RUBY"]
+fn sdk_probes_retain_ruby_events() {
+    sdk_capture(RuntimeKind::CRuby, "HUNIN_RUBY", "probe.rb", "ruby.event");
+}
+
+#[test]
+#[ignore = "requires HUNIN_PHP and HUNIN_XDEBUG"]
+fn sdk_probes_retain_php_costs() {
+    sdk_capture(RuntimeKind::PHP, "HUNIN_PHP", "probe.php", "xdebug.cost");
+}

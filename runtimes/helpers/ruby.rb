@@ -10,6 +10,9 @@ control_line = ->(name) do
 end
 
 workload, profile_path, report_path = ARGV
+raise 'expected CRuby' unless RUBY_ENGINE == 'ruby'
+sdk_probe = ARGV[3] == '--sdk-v1'
+require_relative 'hunin' if sdk_probe
 unless [workload, profile_path, report_path].all? { |p| p && File.absolute_path?(p) }
   raise 'helper paths must be absolute'
 end
@@ -59,7 +62,12 @@ begin
   if command == "HUNIN_GO\n"
     work_start_ns = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
     load workload
-    output = HuninWorkload.run
+    if sdk_probe
+      recorder = Hunin.new
+      output = recorder.finish(run(recorder))
+    else
+      output = HuninWorkload.run
+    end
     outcome = 'completed'
   elsif command && command != "HUNIN_STOP\n"
     raise 'invalid prepared-work gate command'
