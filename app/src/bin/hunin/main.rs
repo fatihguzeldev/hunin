@@ -2,7 +2,7 @@
 mod common;
 use hunin_app::{
     direct::NativeCommand,
-    probe::{ProbePlan, read},
+    probe::{Collector, ProbePlan, read},
 };
 use hunin_core::{
     control::Controller,
@@ -99,14 +99,31 @@ impl Server {
                         "profile":true,"scope":"native command, root process only","timeout_ms":plan.timeout_ms})
                     }
                 };
-                json!({"project":project.binding(),"request_id":Project::new_id()?,"probe":probe})
+                let mut prepared = json!({"project":project.binding(),"request_id":Project::new_id()?,"probe":probe});
+                if let Plan::Sdk(plan) = &self.plan {
+                    prepared["default_collector"] = json!(plan.default_collector()?);
+                    prepared["collectors"] = json!(
+                        plan.collectors()
+                            .iter()
+                            .map(|c| c.describe())
+                            .collect::<Vec<_>>()
+                    );
+                }
+                prepared
             }
             Tool::Measure {
                 project: binding,
                 request_id,
                 input,
                 wait_for_profile,
+                collector,
+                function,
             } => {
+                if matches!(self.plan, Plan::Native(_))
+                    && (collector.is_some() || function.is_some())
+                {
+                    return Err("collector and function are SDK options".into());
+                }
                 if let Some(job) = self.finalizer.take() {
                     job.join()
                         .map_err(|_| "native finalizer interrupted, check the previous request")?;
@@ -118,7 +135,9 @@ impl Server {
                     return self.early_exit(plan.clone(), binding, request_id, input);
                 }
                 let outcome = match &self.plan {
-                    Plan::Sdk(plan) => plan.measure(project, binding, request_id, input)?,
+                    Plan::Sdk(plan) => {
+                        plan.measure_with(project, binding, request_id, input, collector, function)?
+                    }
                     Plan::Native(plan) => plan.measure(project, binding, request_id, input)?,
                 };
                 read(project, &outcome.run.id, None, None)?
@@ -185,6 +204,8 @@ enum Tool {
         request_id: String,
         input: String,
         wait_for_profile: Option<bool>,
+        collector: Option<Collector>,
+        function: Option<String>,
     },
     Request {
         project: ProjectBinding,
@@ -217,6 +238,12 @@ impl common::Tools for Server {
         start["input"] = json!({"type":"string","minLength":1,"maxLength":256});
         if matches!(self.plan, Plan::Native(_)) {
             start["wait_for_profile"] = json!({"type":"boolean","default":true,"description":"false returns application status before import. recover the finished profile with request."});
+        }
+        if let Plan::Sdk(plan) = &self.plan {
+            start["collector"] = json!({"type":"string","enum":plan.collectors(),"description":"Optional. Use prepare for scope and costs. Keep timing controls on metrics."});
+            if plan.collectors().len() > 1 {
+                start["function"] = json!({"type":"string","minLength":1,"maxLength":256,"description":"Exact observed name to check for presence. Required for monitor."});
+            }
         }
         vec![
             tool(

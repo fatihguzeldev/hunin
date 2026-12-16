@@ -1,0 +1,161 @@
+use super::{Error, ProbePlan, Runtime, sdk};
+use crate::Backend;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Collector {
+    Metrics,
+    Wall,
+    Cpu,
+    Calls,
+    Events,
+    Costs,
+    Monitor,
+    Browser,
+}
+
+impl Collector {
+    pub fn describe(self) -> Value {
+        let (use_for, limit) = match self {
+            Self::Metrics => (
+                "project measurements and process resources",
+                "no code attribution",
+            ),
+            Self::Wall => ("where interpreter threads spend time", sdk::wall::SCOPE),
+            Self::Cpu => (
+                "sampled JavaScript execution",
+                "short functions can be missed, samples are not counts",
+            ),
+            Self::Calls => (
+                "cProfile call counts and caller edges",
+                "profiled thread only, call hooks distort timing",
+            ),
+            Self::Events => (
+                "ordered Ruby TracePoint calls, exceptions and fiber events",
+                "expensive per event, bounded buffer",
+            ),
+            Self::Costs => (
+                "Xdebug time and allocation costs",
+                "instruments the entire request including setup",
+            ),
+            Self::Monitor => (
+                "one PHP function's observed call count",
+                "requires function, case sensitive, Xdebug buffers each match in memory. Use an SDK counter for high volume",
+            ),
+            Self::Browser => (
+                "configured browser recording",
+                "target and stream coverage vary, inspect sources",
+            ),
+        };
+        json!({"collector":self,"use_for":use_for,"limit":limit})
+    }
+}
+
+impl ProbePlan {
+    pub fn collectors(&self) -> &'static [Collector] {
+        use Collector::*;
+        if self.browser.is_some() {
+            return &[Browser];
+        }
+        match self.runtime {
+            Runtime::Python | Runtime::Pypy => &[Metrics, Wall, Calls],
+            Runtime::Ruby => &[Metrics, Wall, Events],
+            Runtime::Php if self.xdebug_extension.is_some() => &[Metrics, Monitor, Costs],
+            Runtime::Node => &[Metrics, Cpu],
+            _ => &[Metrics],
+        }
+    }
+
+    pub fn default_collector(&self) -> Result<Collector, Error> {
+        if self.browser.is_some() {
+            if !self.profile || self.runtime != Runtime::Node {
+                return Err(Error::Invalid(
+                    "browser capture requires the Node driver and profile=true",
+                ));
+            }
+            return Ok(Collector::Browser);
+        }
+        if !self.profile {
+            return Ok(Collector::Metrics);
+        }
+        match self.runtime {
+            Runtime::Node => Ok(Collector::Cpu),
+            Runtime::Python | Runtime::Pypy => Ok(Collector::Calls),
+            Runtime::Ruby => Ok(Collector::Events),
+            Runtime::Php if self.xdebug_extension.is_some() => Ok(Collector::Costs),
+            _ => Err(Error::Invalid(
+                "no configured code profiler for this runtime",
+            )),
+        }
+    }
+
+    pub(super) fn select(
+        &self,
+        requested: Option<Collector>,
+        function: Option<&str>,
+    ) -> Result<Collector, Error> {
+        if self
+            .xdebug_extension
+            .as_ref()
+            .is_some_and(|p| self.runtime != Runtime::Php || !p.is_absolute())
+        {
+            return Err(Error::Invalid(
+                "expected an absolute Xdebug extension path for PHP only",
+            ));
+        }
+        let mode = requested.unwrap_or(self.default_collector()?);
+        if !self.collectors().contains(&mode) {
+            return Err(Error::Invalid(
+                "collector is unavailable for this probe. Use prepare to list choices",
+            ));
+        }
+        if function.is_some() && matches!(mode, Collector::Metrics | Collector::Browser) {
+            return Err(Error::Invalid("function requires a runtime code collector"));
+        }
+        if mode == Collector::Monitor {
+            sdk::monitor::validate(function.ok_or(Error::Invalid("monitor requires function"))?)?;
+        }
+        if function.is_some_and(|f| f.trim().is_empty() || f.len() > 256) {
+            return Err(Error::Invalid("function requires 1..256 nonblank bytes"));
+        }
+        Ok(mode)
+    }
+
+    pub(super) fn prepare_runtime(
+        &self,
+        collector: Collector,
+        function: Option<&str>,
+        area: &Path,
+    ) -> Result<Backend, Error> {
+        use Collector::*;
+        let exe = &self.executable;
+        let work = &self.workload;
+        Ok(match collector {
+            Metrics => Backend::Probe(sdk::prepare(self.runtime, exe, work, area)?),
+            Wall => Backend::Probe(sdk::wall::prepare(self.runtime, exe, work, area)?),
+            Monitor => Backend::Probe(sdk::monitor::prepare(
+                exe,
+                work,
+                area,
+                self.xdebug_extension
+                    .as_deref()
+                    .ok_or(Error::Invalid("missing Xdebug extension"))?,
+                function.ok_or(Error::Invalid("missing function"))?,
+            )?),
+            Costs => Backend::Runtime(sdk::exact::prepare(
+                hunin_runtimes::RuntimeKind::PHP,
+                exe,
+                work,
+                area,
+                self.xdebug_extension.as_deref(),
+            )?),
+            Calls | Events | Cpu => {
+                Backend::Runtime(sdk::prepare_profile(self.runtime, exe, work, area)?)
+            }
+            Browser => return Err(Error::Invalid("missing browser configuration")),
+        })
+    }
+}

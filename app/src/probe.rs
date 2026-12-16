@@ -1,5 +1,8 @@
 //! The host binds a trusted workload. A request selects measurement inputs,
 //! never a command. Retries resolve before touching any runtime or probe files.
+mod collector;
+pub use collector::Collector;
+
 use crate::{Backend, Error, prepare_capture};
 use hunin_core::{
     control::{
@@ -33,6 +36,8 @@ pub struct Browser {
 pub struct ProbePlan {
     pub browser: Option<Browser>,
     pub runtime: Runtime,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xdebug_extension: Option<PathBuf>,
     #[serde(default)]
     pub profile: bool,
     pub executable: PathBuf,
@@ -47,6 +52,19 @@ impl ProbePlan {
         request_id: String,
         input: String,
     ) -> Result<RequestOutcome, Error> {
+        self.measure_with(project, binding, request_id, input, None, None)
+    }
+
+    pub fn measure_with(
+        &self,
+        project: &Project,
+        binding: ProjectBinding,
+        request_id: String,
+        input: String,
+        requested: Option<Collector>,
+        function: Option<String>,
+    ) -> Result<RequestOutcome, Error> {
+        let collector = self.select(requested, function.as_deref())?;
         if !self.executable.is_absolute()
             || !self.workload.is_absolute()
             || input.trim().is_empty()
@@ -59,15 +77,19 @@ impl ProbePlan {
         if self.runtime == Runtime::Executable && self.workload != self.executable {
             return Err(Error::Invalid("compiled probe must match its executable"));
         }
-        if self.browser.is_some() && (self.runtime != Runtime::Node || !self.profile) {
-            return Err(Error::Invalid(
-                "browser capture requires the Node driver and profile=true",
-            ));
-        }
-        if self.profile && !matches!(self.runtime, Runtime::Node | Runtime::Python) {
-            return Err(Error::Invalid(
-                "SDK profiling supports Node, CPython and browser drivers",
-            ));
+        // Keep the original request identity for clients which omit both options.
+        let mut arguments = json!({
+            "sdk":1,"plan":self,"input":input,
+            "scope":"one prepared process, resources and project instrumentation"
+        });
+        let mut conditions = json!({"input":input,"profile":collector!=Collector::Metrics});
+        if requested.is_some() || function.is_some() {
+            arguments["collector"] = json!(collector);
+            arguments["function"] = json!(function);
+            conditions["collector"] = json!(collector);
+            if collector == Collector::Monitor {
+                conditions["function"] = json!(function);
+            }
         }
         let controller = Controller::new(project.clone());
         let submission = controller.submit(RunRequest {
@@ -80,12 +102,9 @@ impl ProbePlan {
                         metadata: json!({}),
                     },
                     label: Some(input.clone()),
-                    conditions: json!({"input":input, "profile":self.profile}),
+                    conditions,
                 },
-                arguments: json!({
-                    "sdk":1,"plan":self,"input":input,
-                    "scope":"one prepared process, resources and project instrumentation"
-                }),
+                arguments,
             },
         })?;
         let Submission::Accepted(accepted) = submission else {
@@ -100,6 +119,11 @@ impl ProbePlan {
         let mut artifacts = vec![("workload", self.workload.clone())];
         if self.runtime != Runtime::Executable {
             artifacts.push(("executable", self.executable.clone()));
+        }
+        if matches!(collector, Collector::Monitor | Collector::Costs)
+            && let Some(path) = &self.xdebug_extension
+        {
+            artifacts.push(("xdebug", path.clone()));
         }
         if let Some(browser) = &self.browser {
             artifacts.push(("browser", browser.executable.clone()));
@@ -142,24 +166,13 @@ impl ProbePlan {
                     prepared.sdk_output = true;
                     return Ok(backend);
                 }
-                if self.profile {
-                    return Ok(Backend::Runtime(sdk::prepare_profile(
-                        self.runtime,
-                        &self.executable,
-                        &self.workload,
-                        area,
-                    )?));
-                }
-                Ok(Backend::Probe(sdk::prepare(
-                    self.runtime,
-                    &self.executable,
-                    &self.workload,
-                    area,
-                )?))
+                self.prepare_runtime(collector, function.as_deref(), area)
             },
         )?;
         capture.release()?;
-        Ok(capture.finish(Duration::from_secs(60))?.request)
+        Ok(capture
+            .finish_for(Duration::from_secs(60), function.as_deref())?
+            .request)
     }
 }
 
@@ -231,7 +244,14 @@ pub fn read(
         "events":report["events"],"duration_ns":report["duration_ns"],
         "dropped":report["dropped"],
     });
-    response["profile"] = launch.arguments["plan"]["profile"].clone();
+    response["profile"] = match launch.arguments["collector"].as_str() {
+        Some(mode) => json!(mode != "metrics"),
+        None => launch.arguments["plan"]["profile"].clone(),
+    };
+    if let Some(quality) = result.get("evidence_quality") {
+        response["collector"] = quality["collector"].clone();
+        response["evidence_quality"] = quality.clone();
+    }
     response["input"] = launch.arguments["input"].clone();
     response["source"] = json!(source);
     response["cpu_ns"] = result["cpu_ns"].clone();
