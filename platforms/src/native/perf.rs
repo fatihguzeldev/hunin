@@ -152,6 +152,9 @@ fn bind_sample_images(
 
 #[cfg(target_os = "linux")]
 mod linux {
+    #[cfg(test)]
+    mod replacement;
+
     use super::*;
     use crate::native::{Language, Profile};
     use crate::process::{ProcessInstance, inspect_process};
@@ -275,6 +278,23 @@ mod linux {
             frequency: u32,
             maximum_samples: usize,
             maximum_frames: usize,
+        ) -> Result<Self> {
+            Self::start_with_barrier(
+                target,
+                language,
+                frequency,
+                maximum_samples,
+                maximum_frames,
+                || {},
+            )
+        }
+        fn start_with_barrier(
+            target: &ProcessInstance,
+            language: Language,
+            frequency: u32,
+            maximum_samples: usize,
+            maximum_frames: usize,
+            before_enable: impl FnOnce(),
         ) -> Result<Self> {
             if frequency == 0
                 || frequency > 10_000
@@ -423,6 +443,7 @@ mod linux {
                     "target has no observable threads",
                 ));
             }
+            before_enable();
             let enabled_start = crate::os::monotonic_ns()?;
             for ring in &rings {
                 if unsafe { libc::ioctl(ring.fd.as_raw_fd(), 0x2400, 0) } < 0 {
