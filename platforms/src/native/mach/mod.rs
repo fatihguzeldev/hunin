@@ -184,6 +184,32 @@ mod tests {
         fs::write(&path, b"wrong").unwrap();
         assert!(cached(area.path()).is_err());
     }
+
+    #[test]
+    #[ignore = "build with HUNIN_MACOS_SIGN_IDENTITY=- for ad hoc release verification"]
+    fn published_helper_retains_hardened_signature() {
+        let area = tempfile::tempdir().unwrap();
+        let helper = cached(area.path()).unwrap();
+        let signature = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict", "--verbose=4"])
+            .arg(&helper)
+            .output()
+            .unwrap();
+        assert!(signature.status.success(), "{signature:?}");
+        let details = Command::new("/usr/bin/codesign")
+            .args(["--display", "--verbose=4"])
+            .arg(&helper)
+            .output()
+            .unwrap();
+        let description = String::from_utf8_lossy(&details.stderr);
+        assert!(
+            description
+                .lines()
+                .any(|line| line.starts_with("CodeDirectory ") && line.contains("runtime")),
+            "{description}"
+        );
+    }
+
     #[test]
     fn handshake_binds_the_launched_process() {
         let mut command = Command::new(std::env::current_exe().unwrap());

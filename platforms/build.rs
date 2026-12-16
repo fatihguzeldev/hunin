@@ -23,6 +23,18 @@ fn main() {
         .status()
         .expect("compile macOS launch helper");
     assert!(result.success(), "macOS launch helper build failed");
+    // The sidecar compares bundled and cached helpers with the embedded
+    // bytes. Sign the dylib before include_bytes!, then sign the final CLI.
+    println!("cargo:rerun-if-env-changed=HUNIN_MACOS_SIGN_IDENTITY");
+    if let Some(identity) = env::var_os("HUNIN_MACOS_SIGN_IDENTITY") {
+        let result = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--options", "runtime", "--sign"])
+            .arg(identity)
+            .arg(&helper)
+            .status()
+            .expect("sign macOS launch helper");
+        assert!(result.success(), "macOS launch helper signing failed");
+    }
     native
         .file("src/native/mach/observe.c")
         .compile("hunin_observe");
