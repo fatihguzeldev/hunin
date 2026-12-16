@@ -191,6 +191,32 @@ impl LaunchedProcess {
                     "owned process wait timed out",
                 ));
             }
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::{
+                    Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+                    System::Threading::{INFINITE, WaitForSingleObject},
+                };
+                // Keep the wait finite even for durations larger than a DWORD.
+                let ms = timeout
+                    .saturating_sub(start.elapsed())
+                    .as_nanos()
+                    .div_ceil(1_000_000)
+                    .min(u128::from(INFINITE - 1)) as u32;
+                // SAFETY: the child owns this process handle for the whole wait.
+                match unsafe { WaitForSingleObject(self.child.as_raw_handle(), ms) } {
+                    WAIT_OBJECT_0 | WAIT_TIMEOUT => (),
+                    WAIT_FAILED => return Err(std::io::Error::last_os_error().into()),
+                    _ => {
+                        return Err(Error::new(
+                            ErrorKind::CollectorFailure,
+                            "unexpected process wait state",
+                        ));
+                    }
+                }
+            }
+            #[cfg(unix)]
             std::thread::sleep(Duration::from_millis(5));
         }
     }

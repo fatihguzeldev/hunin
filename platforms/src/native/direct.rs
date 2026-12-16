@@ -92,8 +92,21 @@ pub fn run_with_exit(
     #[cfg(not(windows))]
     let mut collector = collector;
     let arm = start.elapsed();
+    // ETW collects independently. No sampler or ring needs periodic servicing.
+    #[cfg(windows)]
+    let (status, timed_out) = match child.wait(timeout.saturating_sub(arm)) {
+        Ok(status) => (status, false),
+        Err(e) if e.kind == crate::process::ErrorKind::Timeout => (
+            child.cancel(Duration::from_millis(100), Duration::from_secs(2))?,
+            true,
+        ),
+        Err(e) => return Err(e),
+    };
+    #[cfg(unix)]
     let period = Duration::from_millis(4);
+    #[cfg(unix)]
     let mut next = Instant::now() + period;
+    #[cfg(unix)]
     let (status, timed_out) = loop {
         if let Some(status) = child.poll()? {
             break (status, false);

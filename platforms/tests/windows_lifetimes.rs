@@ -81,6 +81,22 @@ fn windows_lifetime_fixture() {
     let _ = child.try_wait().unwrap();
 }
 #[test]
+fn finite_wait_preserves_ownership_and_reaped_status() {
+    let mut child = OwnedProcess::spawn(&mut fixture("child"), OwnedScope::ProcessGroup).unwrap();
+    let handle = ProcessHandle::open(child.instance().pid);
+    assert_eq!(
+        child.wait(Duration::from_millis(10)).unwrap_err().kind,
+        hunin_platforms::process::ErrorKind::Timeout
+    );
+    assert!(handle.running());
+    let status = child
+        .cancel(Duration::from_secs(1), Duration::from_secs(2))
+        .unwrap();
+    assert!(handle.stopped());
+    assert_eq!(child.wait(Duration::ZERO).unwrap(), status);
+}
+
+#[test]
 fn windows_discovery_retains_actual_parent_pid() {
     let mut child = OwnedProcess::spawn(&mut fixture("child"), OwnedScope::ProcessGroup).unwrap();
     assert_eq!(
