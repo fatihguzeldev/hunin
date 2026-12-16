@@ -131,6 +131,15 @@ pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
 
 pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path) -> Result<Probe> {
     let report = area.join("sdk.json");
+    let script_path = |path: &Path| {
+        let value = as_string(path)?;
+        // PHP fopen cannot create reports through verbatim Windows paths.
+        Ok::<_, Error>(if runtime == Runtime::Php {
+            crate::php::php_path(path)
+        } else {
+            value
+        })
+    };
     let mut launch = PreparedLaunch {
         program: executable.to_owned(),
         args: vec![],
@@ -138,7 +147,7 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
         stdout_limit: 64 * 1024,
         environment: [
             ("HUNIN_CONTROL_PROTOCOL".into(), "nonce-lines-v1".into()),
-            ("HUNIN_SDK_REPORT".into(), as_string(&report)?),
+            ("HUNIN_SDK_REPORT".into(), script_path(&report)?),
         ]
         .into(),
     };
@@ -211,7 +220,7 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
             let path = area.join(format!("driver.{filename}"));
             write(&area.join(format!("hunin.{filename}")), helper)?;
             write(&path, driver)?;
-            args.extend([as_string(&path)?, as_string(workload)?]);
+            args.extend([script_path(&path)?, script_path(workload)?]);
         }
         Runtime::Java => {
             let parent = workload

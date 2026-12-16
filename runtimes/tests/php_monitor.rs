@@ -44,7 +44,15 @@ function run(Hunin $h) {
 }"#,
         )
         .unwrap();
-        let probe = monitor::prepare(&php, &source, area.path(), &xdebug, target).unwrap();
+        let directory = area.path().canonicalize().unwrap();
+        let probe = monitor::prepare(
+            &php,
+            &directory.join("probe.php"),
+            &directory,
+            &xdebug,
+            target,
+        )
+        .unwrap();
         let mut process = PreparedProcess::spawn(&probe.launch).unwrap();
         let wait = Duration::from_secs(10);
         process.await_ready(wait).unwrap();
