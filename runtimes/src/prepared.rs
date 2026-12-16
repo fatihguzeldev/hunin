@@ -41,6 +41,7 @@ pub struct PreparedRuntime {
 #[derive(Default)]
 pub struct BuildCache {
     go: std::sync::OnceLock<Option<tempfile::TempDir>>,
+    jfr: std::sync::Mutex<Option<JfrHelper>>,
 }
 
 impl BuildCache {
@@ -216,7 +217,7 @@ pub fn prepare_with_cache(
             .write_all(&source_bytes)
             .map_err(|e| Error(e.to_string()))?;
         source.sync_all().map_err(|e| Error(e.to_string()))?;
-        compile_java(&compiler, &helper_path, &snapshot, &area)?;
+        compile_java(&compiler, &helper_path, &snapshot, &area, cache)?;
         let manifest = area.join("class-bindings.txt");
         let mut bindings = OpenOptions::new()
             .write(true)
@@ -671,13 +672,118 @@ impl PreparedRuntime {
     }
 }
 
-fn compile_java(compiler: &Path, helper: &Path, workload: &Path, area: &Path) -> Result<()> {
+#[derive(Debug, PartialEq)]
+struct Jdk {
+    compiler: PathBuf,
+    digest: [u8; 32],
+    module_size: u64,
+    module_modified: std::time::SystemTime,
+}
+
+impl Jdk {
+    fn identify(compiler: &Path) -> Option<Self> {
+        if [
+            "CLASSPATH",
+            "JDK_JAVAC_OPTIONS",
+            "JAVA_TOOL_OPTIONS",
+            "_JAVA_OPTIONS",
+        ]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
+        {
+            return None;
+        }
+        Self::installed(compiler)
+    }
+
+    fn installed(compiler: &Path) -> Option<Self> {
+        let home = compiler.parent()?.parent()?;
+        // The JDK release identifies the build. Check large module images by stamp within the session.
+        let modules = fs::metadata(home.join("lib/modules")).ok()?;
+        if !modules.is_file() {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        for file in [compiler, &home.join("release")] {
+            hash.update(Sha256::digest(bounded_file(file, 4 * 1024 * 1024).ok()?));
+        }
+        Some(Self {
+            compiler: compiler.to_owned(),
+            digest: hash.finalize().into(),
+            module_size: modules.len(),
+            module_modified: modules.modified().ok()?,
+        })
+    }
+}
+
+struct JfrHelper {
+    jdk: Jdk,
+    classes: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+fn compile_java(
+    compiler: &Path,
+    helper: &Path,
+    workload: &Path,
+    area: &Path,
+    cache: Option<&BuildCache>,
+) -> Result<()> {
+    let one_shot = || javac(compiler, &[helper, workload], area);
+    let Some(cache) = cache else {
+        return one_shot();
+    };
+    let Some(jdk) = Jdk::identify(compiler) else {
+        return one_shot();
+    };
+    // Only the embedded helper and fixed compiler options survive across workloads.
+    let mut entry = cache
+        .jfr
+        .lock()
+        .map_err(|_| Error("JFR helper cache poisoned".into()))?;
+    if entry.as_ref().is_none_or(|h| h.jdk != jdk) {
+        let output = area.join("jfr-helper");
+        fs::create_dir(&output).map_err(|e| Error(e.to_string()))?;
+        javac(compiler, &[helper], &output)?;
+        let mut classes = BTreeMap::new();
+        for file in fs::read_dir(&output).map_err(|e| Error(e.to_string()))? {
+            let file = file.map_err(|e| Error(e.to_string()))?;
+            let name = PathBuf::from(file.file_name());
+            if name.extension().is_some_and(|ext| ext == "class") {
+                if classes.len() >= 16 {
+                    return Err(Error("unexpected JFR helper class count".into()));
+                }
+                classes.insert(name, bounded_file(&file.path(), 1024 * 1024)?);
+            }
+        }
+        if !classes.contains_key(Path::new("HuninJfr.class"))
+            || Jdk::identify(compiler).as_ref() != Some(&jdk)
+        {
+            return Err(Error("JFR helper build changed during preparation".into()));
+        }
+        *entry = Some(JfrHelper { jdk, classes });
+    }
+    let classes = entry.as_ref().unwrap().classes.clone();
+    drop(entry);
+    for (name, bytes) in &classes {
+        fs::File::create_new(area.join(name))
+            .and_then(|mut file| file.write_all(bytes))
+            .map_err(|e| Error(e.to_string()))?;
+    }
+    javac(compiler, &[workload], area)?;
+    for (name, bytes) in classes {
+        if bounded_file(&area.join(name), 1024 * 1024)? != bytes {
+            return Err(Error("workload replaced a JFR helper class".into()));
+        }
+    }
+    Ok(())
+}
+
+fn javac(compiler: &Path, sources: &[&Path], area: &Path) -> Result<()> {
     let mut command = std::process::Command::new(compiler);
     command
         .args(["-g", "-proc:none", "-d"])
         .arg(area)
-        .arg(helper)
-        .arg(workload)
+        .args(sources)
         .current_dir(area);
     let output = hunin_platforms::tools::run(
         &mut command,
@@ -775,6 +881,25 @@ fn compile_go(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jfr_helper_key_tracks_the_selected_jdk_installation() {
+        let home = tempfile::tempdir().unwrap();
+        let compiler = home.path().join("bin/javac");
+        let release = home.path().join("release");
+        let modules = home.path().join("lib/modules");
+        fs::create_dir(home.path().join("bin")).unwrap();
+        fs::create_dir(home.path().join("lib")).unwrap();
+        fs::write(&compiler, "version a").unwrap();
+        fs::write(&release, "version a").unwrap();
+        assert!(Jdk::installed(&compiler).is_none());
+        fs::write(&modules, "image").unwrap();
+        for file in [compiler.as_path(), &release, &modules] {
+            let before = Jdk::installed(&compiler).unwrap();
+            fs::write(file, "version b").unwrap();
+            assert_ne!(before, Jdk::installed(&compiler).unwrap());
+        }
+    }
 
     #[test]
     fn go_builds_share_a_directory_only_for_the_session() {
