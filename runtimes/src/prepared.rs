@@ -290,6 +290,10 @@ pub fn prepare_with_cache(
     match kind {
         RuntimeKind::CPython | RuntimeKind::PyPy => {
             environment.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
+            environment.insert(
+                "HUNIN_PYTHON_IMPLEMENTATION".into(),
+                kind.python_name().into(),
+            );
         }
         RuntimeKind::Deno => {
             let cache = area.join("deno-cache");
@@ -318,6 +322,16 @@ pub fn prepare_with_cache(
         report_path,
         kind,
     })
+}
+
+impl RuntimeKind {
+    fn python_name(self) -> &'static str {
+        match self {
+            Self::CPython => "cpython",
+            Self::PyPy => "pypy",
+            _ => unreachable!(),
+        }
+    }
 }
 
 impl PreparedRuntime {
@@ -620,12 +634,7 @@ impl PreparedRuntime {
                     .iter()
                     .find(|r| r.id == "profile")
                     .unwrap();
-                let expected = if self.kind == RuntimeKind::CPython {
-                    "cpython"
-                } else {
-                    "pypy"
-                };
-                if python::profile_metadata(profile)?["runtime"] != expected {
+                if python::profile_metadata(profile)?["runtime"] != self.kind.python_name() {
                     return Err(Error(
                         "actual python implementation differs from request".into(),
                     ));

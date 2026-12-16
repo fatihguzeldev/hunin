@@ -62,6 +62,9 @@ def export(profiler):
 
 
 def main():
+    expected = os.environ.get("HUNIN_PYTHON_IMPLEMENTATION")
+    if expected and sys.implementation.name != expected:
+        raise RuntimeError(f"expected {expected}, got {sys.implementation.name}")
     control_token = os.environ.get("HUNIN_CONTROL_TOKEN")
     finalize_gate = os.environ.get("HUNIN_FINALIZE_GATE") == "1"
     control_write, control_flush = sys.stdout.write, sys.stdout.flush
