@@ -18,6 +18,9 @@ use windows_sys::{
     },
     core::GUID,
 };
+const PROCESS: GUID = GUID::from_u128(0x3d6fa8d0_fe05_11d0_9dda_00c04fd7ba7c);
+const THREAD: GUID = GUID::from_u128(0x3d6fa8d1_fe05_11d0_9dda_00c04fd7ba7c);
+const IMAGE: GUID = GUID::from_u128(0x2cb15d1d_5fc1_11d2_abe1_00a0c911f518);
 const PERF_INFO: GUID = GUID::from_u128(0xce1dbfb4_137e_4da6_87b0_3f59aa102cbc);
 const STACK_WALK: GUID = GUID::from_u128(0xdef2fe46_7bd6_4b80_bd94_f57fe20d0ce3);
 fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
@@ -97,7 +100,9 @@ impl EtwRecording {
             p.MaximumFileSize = 256;
             p.LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL | EVENT_TRACE_SYSTEM_LOGGER_MODE;
             p.FlushTimer = 1;
-            p.EnableFlags = EVENT_TRACE_FLAG_PROFILE
+            // System configuration rundown is unrelated to the requested process.
+            p.EnableFlags = EVENT_TRACE_FLAG_NO_SYSCONFIG
+                | EVENT_TRACE_FLAG_PROFILE
                 | EVENT_TRACE_FLAG_PROCESS
                 | EVENT_TRACE_FLAG_THREAD
                 | EVENT_TRACE_FLAG_IMAGE_LOAD;
@@ -178,7 +183,9 @@ impl EtwRecording {
         Ok(())
     }
     pub fn stop(mut self, language: Language) -> Result<Profile> {
+        let stopping = Instant::now();
         self.stop_session()?;
+        let stopped = Instant::now();
         let recording_elapsed = self.start.elapsed();
         let properties = unsafe { &*self.properties.as_ptr().cast::<EVENT_TRACE_PROPERTIES>() };
         let mut profile = import_etl(
@@ -188,6 +195,9 @@ impl EtwRecording {
             self.initial_images.clone(),
             Duration::from_secs(30),
         )?;
+        profile.metadata["etw_stop_ns"] =
+            (stopped.duration_since(stopping).as_nanos() as u64).into();
+        profile.metadata["etl_import_ns"] = (stopped.elapsed().as_nanos() as u64).into();
         profile.metadata["recording_elapsed_ns"] =
             serde_json::json!(recording_elapsed.as_nanos().min(u64::MAX as u128) as u64);
         profile.metadata["etw_events_lost"] = properties.EventsLost.into();
@@ -366,17 +376,25 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
         });
         return Ok(());
     }
-    // TDH owns version-specific lifetime and image field decoding; retain the decoded values.
-    let provider = guid(header.ProviderId);
-    if [
-        "3D6FA8D0-FE05-11D0-9DDA-00C04FD7BA7C",
-        "3D6FA8D1-FE05-11D0-9DDA-00C04FD7BA7C",
-        "2CB15D1D-5FC1-11D2-ABE1-00A0C911F518",
-    ]
-    .contains(&provider.as_str())
-    {
+    let thread = equal(header.ProviderId, THREAD);
+    let image = equal(header.ProviderId, IMAGE);
+    if thread || image || equal(header.ProviderId, PROCESS) {
+        // Kernel events can run in another process context. Ask TDH for payload
+        // ownership before decoding every field of a machine-wide rundown.
+        if let Some(pid) = tdh_u32(event, windows_sys::core::w!("ProcessId"))
+            && pid != state.target
+        {
+            if !thread {
+                return Ok(());
+            }
+            if let Some(tid) = tdh_u32(event, windows_sys::core::w!("TThreadId")) {
+                state.threads.remove(&tid);
+                return Ok(());
+            }
+        }
+        let provider = guid(header.ProviderId);
         let properties = tdh_fields(event)?;
-        if provider.starts_with("3D6FA8D1")
+        if thread
             && let (Some(tid), Some(pid)) = (
                 properties
                     .get("TThreadId")
@@ -396,7 +414,7 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
                 .as_array_mut()
                 .unwrap();
             events.push(serde_json::json!({"provider":provider,"opcode":opcode,"version":version,"timestamp":header.TimeStamp,"properties":properties}));
-            if provider.starts_with("2CB15D1D") && [2, 10].contains(&opcode) {
+            if image && [2, 10].contains(&opcode) {
                 let issue = "image lifetime changed; initial module snapshot is not used for subsequent name attribution";
                 if !state.profile.issues.iter().any(|s| s == issue) {
                     state.profile.issues.push(issue.into());
@@ -406,6 +424,18 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
     }
     Ok(())
 }
+fn tdh_u32(event: &EVENT_RECORD, name: windows_sys::core::PCWSTR) -> Option<u32> {
+    let descriptor = PROPERTY_DATA_DESCRIPTOR {
+        PropertyName: name as u64,
+        ArrayIndex: u32::MAX,
+        Reserved: 0,
+    };
+    let mut value = [0; 4];
+    let status =
+        unsafe { TdhGetProperty(event, 0, ptr::null(), 1, &descriptor, 4, value.as_mut_ptr()) };
+    (status == ERROR_SUCCESS).then(|| u32::from_le_bytes(value))
+}
+
 fn bounded_wide(bytes: &[u8], offset: usize) -> Result<Vec<u16>> {
     if !offset.is_multiple_of(2) || offset >= bytes.len() {
         return Err(Error::invalid("invalid tdh string offset"));
