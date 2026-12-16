@@ -78,7 +78,7 @@ pub(crate) fn inspect(pid: u32) -> Result<ProcessInstance> {
         .find_map(|(child, parent)| (*child == pid).then_some(*parent));
     inspect_handle(pid, &handle, parent)
 }
-pub(crate) fn inspect_for_resources(pid: u32) -> Result<ProcessInstance> {
+pub(crate) fn inspect_identity(pid: u32) -> Result<ProcessInstance> {
     let handle = open(pid)?;
     inspect_handle(pid, &handle, None)
 }

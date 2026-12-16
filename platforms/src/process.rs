@@ -176,7 +176,7 @@ pub fn discover_processes() -> Result<Discovery> {
 pub fn read_resources(expected: &ProcessInstance) -> Result<ResourceSnapshot> {
     validate_pid(expected.pid)?;
     let start_ns = crate::os::monotonic_ns()?;
-    let before = crate::os::inspect_for_resources(expected.pid)?;
+    let before = crate::os::inspect_identity(expected.pid)?;
     if !expected.same_instance(&before) {
         return Err(Error::new(
             ErrorKind::InstanceChanged,
@@ -184,7 +184,7 @@ pub fn read_resources(expected: &ProcessInstance) -> Result<ResourceSnapshot> {
         ));
     }
     let (user_cpu, system_cpu, memory) = crate::os::resources(expected.pid)?;
-    let after = crate::os::inspect_for_resources(expected.pid)?;
+    let after = crate::os::inspect_identity(expected.pid)?;
     if !expected.same_instance(&after) {
         return Err(Error::new(
             ErrorKind::InstanceChanged,

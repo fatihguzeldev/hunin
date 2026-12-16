@@ -15,7 +15,7 @@ pub(crate) use windows::*;
 compile_error!("hunin-platforms currently implements linux, macos, and windows");
 
 #[cfg(not(windows))]
-pub(crate) fn inspect_for_resources(
+pub(crate) fn inspect_identity(
     pid: u32,
 ) -> crate::process::Result<crate::process::ProcessInstance> {
     inspect(pid)

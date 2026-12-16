@@ -1,5 +1,5 @@
 use super::{Frame, Image, Language, Profile, SourceLocation};
-use crate::process::{Error, ErrorKind, ProcessInstance, Result, inspect_process};
+use crate::process::{Error, ErrorKind, ProcessInstance, Result, validate_pid};
 use std::{
     collections::BTreeMap,
     mem,
@@ -71,7 +71,9 @@ pub struct EtwRecording {
 }
 impl EtwRecording {
     pub fn start(target: &ProcessInstance, directory: &Path) -> Result<Self> {
-        let observed = inspect_process(target.pid)?;
+        validate_pid(target.pid)?;
+        // Parent discovery enumerates the machine and is not part of instance identity.
+        let observed = crate::os::inspect_identity(target.pid)?;
         if !target.same_instance(&observed) {
             return Err(Error::new(ErrorKind::InstanceChanged, "etw target changed"));
         }
@@ -166,7 +168,7 @@ impl EtwRecording {
             ));
         }
         recording.modules.after = qpc as u64;
-        if !target.same_instance(&inspect_process(target.pid)?) {
+        if !target.same_instance(&crate::os::inspect_identity(target.pid)?) {
             let _ = recording.stop_session();
             return Err(Error::new(
                 ErrorKind::InstanceChanged,
