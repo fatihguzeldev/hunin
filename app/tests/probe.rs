@@ -280,30 +280,33 @@ fn native_launch_persists_hot_frames_and_never_replays_after_exit() {
     );
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn early_exit_reply_survives_disconnect_and_finalizes_once() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config.json");
-    let file = tmp.path().join("command.c");
-    let binary = tmp.path().join("command");
+    let file = tmp.path().join("command.rs");
+    let binary = tmp
+        .path()
+        .join("command")
+        .with_extension(std::env::consts::EXE_EXTENSION);
     fs::write(
         &file,
         r#"
-      #include <stdio.h>
-      int main(void) {
-        FILE* f=fopen("executions", "a");
-        fputs("one\n", f);
-        fclose(f);
-        for (volatile int i=0;i<40000000;i++) {}
-        return 0;
-      }
+        use std::{fs::OpenOptions, io::Write};
+        fn main() {
+            let mut file = OpenOptions::new().create(true).append(true).open("executions").unwrap();
+            writeln!(file, "one").unwrap();
+            let start = std::time::Instant::now();
+            while start.elapsed().as_millis() < 150 {
+                std::hint::spin_loop();
+            }
+        }
     "#,
     )
     .unwrap();
     assert!(
-        Command::new("cc")
-            .arg("-g")
+        Command::new("rustc")
+            .arg("-O")
             .arg(&file)
             .arg("-o")
             .arg(&binary)
@@ -314,7 +317,7 @@ fn early_exit_reply_survives_disconnect_and_finalizes_once() {
     fs::write(
         &config,
         json!({"data_root":tmp.path(),"project":"async","probe":{
-            "language":"c","executable":binary,"directory":tmp.path()
+            "language":"rust","executable":binary,"directory":tmp.path()
         }})
         .to_string(),
     )
@@ -334,7 +337,12 @@ fn early_exit_reply_survives_disconnect_and_finalizes_once() {
     assert_eq!(report["run"], first["run"]);
     assert_eq!(report["exit_code"], 0);
     assert_eq!(report["profile_pending"], false);
-    assert!(report["source"].is_string(), "{report}");
+    // A denied perf or ETW session must still retain the same exit result.
+    assert!(
+        report["source"].is_string()
+            || report["warnings"].as_array().is_some_and(|v| !v.is_empty()),
+        "{report}"
+    );
     assert_eq!(completed, call(&config, "measure", args));
     assert_eq!(
         fs::read_to_string(tmp.path().join("executions")).unwrap(),
