@@ -198,3 +198,84 @@ fn profile_and_project_measurements_share_one_capture() {
         );
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_launch_persists_hot_frames_and_never_replays_after_exit() {
+    let area = tempfile::tempdir().unwrap();
+    let source = area.path().join("work.c");
+    let exe = area.path().join("existing binary");
+    let config = area.path().join("native.json");
+    fs::write(
+        &source,
+        r#"
+        #include <stdio.h>
+        #include <string.h>
+        __attribute__((noinline)) unsigned long calculate(unsigned long x) {
+          for (unsigned i=0;i<150000000;i++){
+            x=x*1664525+1013904223;
+            __asm__ volatile("" : "+r"(x));
+          }
+          return x;
+        }
+        int main(int argc,char** argv){
+          if(argc!=2 || strcmp(argv[1],"host argument"))return 3;
+          FILE *f=fopen("calls","a");
+          fprintf(f,"once\n");
+          fclose(f);
+          puts("not a protocol message");
+          return calculate(2)==0?2:17;
+        }
+    "#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("cc")
+            .args(["-g", "-O2"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(
+        &config,
+        json!({"data_root":area.path(),"project":"real","probe":{
+            "language":"c","executable":exe,"directory":area.path(),"arguments":["host argument"]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let prepared = call(&config, "prepare", json!({}))["structuredContent"].clone();
+    assert!(prepared["probe"].get("arguments").is_none());
+    let request = json!({"project":prepared["project"],"request_id":prepared["request_id"]});
+    let mut args = request.clone();
+    args["input"] = json!("label");
+    args["arguments"] = json!(["ignored"]);
+    assert_eq!(call(&config, "measure", args.clone())["isError"], true);
+    args.as_object_mut().unwrap().remove("arguments");
+    let measured = call(&config, "measure", args.clone());
+    let result = &measured["structuredContent"];
+    assert_eq!(result["exit_code"], 17, "{result}");
+    assert_eq!(result["application_success"], false);
+    assert_eq!(result["collection_complete"], true, "{result}");
+    assert_eq!(measured["isError"], true);
+    fs::remove_file(exe).unwrap();
+    assert_eq!(call(&config, "measure", args), measured);
+    assert_eq!(call(&config, "request", request), measured);
+    assert_eq!(
+        fs::read_to_string(area.path().join("calls")).unwrap(),
+        "once\n"
+    );
+    let frames = call(
+        &config,
+        "records",
+        json!({"run":result["run"],"source":result["source"],"schema":"native.frame"}),
+    );
+    assert!(
+        frames.to_string().contains("calculate"),
+        "{}",
+        frames.to_string().chars().take(400).collect::<String>()
+    );
+}

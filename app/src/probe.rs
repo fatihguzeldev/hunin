@@ -171,6 +171,18 @@ pub fn read(
 ) -> Result<Value, Error> {
     let reference = project.reference(run);
     let launch = Controller::new(project.clone()).launch_for_run(&reference)?;
+    if launch.arguments["native_command"] == 1 {
+        if name.is_some() || cursor.is_some() {
+            return Err(Error::Invalid("use records to query a native profile"));
+        }
+        let mut response = launch.result.unwrap_or_else(|| json!({}));
+        response["request_id"] = json!(launch.request.id);
+        response["run"] = json!(run);
+        response["state"] = json!(launch.state);
+        response["input"] = launch.arguments["input"].clone();
+        response["profile"] = json!(true);
+        return Ok(response);
+    }
     if launch.arguments["sdk"] != 1 {
         return Err(Error::Invalid("expected an SDK run"));
     }

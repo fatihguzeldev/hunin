@@ -1,6 +1,9 @@
 #[path = "../common/mod.rs"]
 mod common;
-use hunin_app::probe::{ProbePlan, read};
+use hunin_app::{
+    direct::NativeCommand,
+    probe::{ProbePlan, read},
+};
 use hunin_core::{
     control::Controller,
     project::{Project, ProjectBinding},
@@ -20,11 +23,18 @@ const USAGE: &str =
 struct Config {
     data_root: PathBuf,
     project: String,
-    probe: ProbePlan,
+    probe: Plan,
 }
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Plan {
+    Sdk(Box<ProbePlan>),
+    Native(NativeCommand),
+}
+
 struct Server {
     project: Project,
-    plan: ProbePlan,
+    plan: Plan,
 }
 
 impl Server {
@@ -44,14 +54,24 @@ impl Server {
         let project = &self.project;
         Ok(match tool {
             Tool::Prepare {} => {
-                json!({"project":project.binding(),"request_id":Project::new_id()?,"probe":self.plan})
+                let probe = match &self.plan {
+                    Plan::Sdk(plan) => json!(plan),
+                    Plan::Native(plan) => {
+                        json!({"language":plan.language,"executable":plan.executable,
+                        "profile":true,"scope":"native command, root process only","timeout_ms":plan.timeout_ms})
+                    }
+                };
+                json!({"project":project.binding(),"request_id":Project::new_id()?,"probe":probe})
             }
             Tool::Measure {
                 project: binding,
                 request_id,
                 input,
             } => {
-                let outcome = self.plan.measure(project, binding, request_id, input)?;
+                let outcome = match &self.plan {
+                    Plan::Sdk(plan) => plan.measure(project, binding, request_id, input)?,
+                    Plan::Native(plan) => plan.measure(project, binding, request_id, input)?,
+                };
                 read(project, &outcome.run.id, None, None)?
             }
             Tool::Request {
@@ -166,7 +186,7 @@ impl common::Tools for Server {
             ),
             tool(
                 "measurements",
-                "read project instrumentation for a run. optionally filter by exact name. pass next as cursor.",
+                "read a native launch result or SDK events. filter SDK events by name or pass next as cursor. use records for native samples.",
                 json!({"run":{"type":"string"},"name":{"type":"string"},"cursor":{"type":"object"}}),
                 &["run"],
             ),
