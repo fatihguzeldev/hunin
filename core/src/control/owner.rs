@@ -11,7 +11,27 @@ use std::{
 // Each independently opened project handle owns its dispatched work. The OS releases
 // the lock on process exit, including a crash. Slot files are reused, never unlinked.
 #[derive(Default)]
-pub(crate) struct OwnerSession(OnceLock<(i64, File)>);
+pub(crate) struct OwnerSession(OnceLock<OwnerSlot>);
+
+#[derive(Debug)]
+struct OwnerSlot {
+    number: i64,
+    #[cfg_attr(windows, allow(dead_code))]
+    file: File,
+    #[cfg(unix)]
+    pid: u32,
+}
+
+#[cfg(unix)]
+impl Drop for OwnerSlot {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the open file description alive until
+        // exec. Only the owning process may release the shared lock early.
+        if self.pid == std::process::id() {
+            let _ = self.file.unlock();
+        }
+    }
+}
 
 fn lock_slot(directory: &Path, slot: i64) -> Result<Option<File>> {
     let file = File::options()
@@ -32,8 +52,8 @@ impl Project {
     // durable ownership cannot be reused until recovery commits.
     pub(crate) fn owner_slot(&self, tx: &Transaction<'_>) -> Result<i64> {
         let session = &self.owner_session().0;
-        if let Some((slot, _)) = session.get() {
-            return Ok(*slot);
+        if let Some(slot) = session.get() {
+            return Ok(slot.number);
         }
         for slot in 0..i64::MAX {
             let used = tx.query_row(
@@ -43,7 +63,12 @@ impl Project {
             )?;
             if !used && let Some(lock) = lock_slot(self.directory(), slot)? {
                 session
-                    .set((slot, lock))
+                    .set(OwnerSlot {
+                        number: slot,
+                        file: lock,
+                        #[cfg(unix)]
+                        pid: std::process::id(),
+                    })
                     .expect("project writer serialized");
                 return Ok(slot);
             }
@@ -52,7 +77,7 @@ impl Project {
     }
 
     pub(crate) fn active_owner_slot(&self) -> Option<i64> {
-        self.owner_session().0.get().map(|(slot, _)| *slot)
+        self.owner_session().0.get().map(|slot| slot.number)
     }
 
     /// A fresh open and status reads both detect interrupted owners. Other project
@@ -180,3 +205,27 @@ CREATE INDEX IF NOT EXISTS control_owner_slot ON control_owners(slot);
 CREATE TABLE IF NOT EXISTS owned_sources(run TEXT NOT NULL,source TEXT NOT NULL,caller TEXT NOT NULL,request TEXT NOT NULL,PRIMARY KEY(run,source),FOREIGN KEY(run,source) REFERENCES sources(run,id),FOREIGN KEY(caller,request) REFERENCES control_owners(caller,id) ON DELETE CASCADE) STRICT;
 CREATE INDEX IF NOT EXISTS owned_source_request ON owned_sources(caller,request);
 ";
+
+#[cfg(unix)]
+#[test]
+fn a_duplicate_descriptor_does_not_extend_capture_ownership() {
+    let root = tempfile::tempdir().unwrap();
+    let project = Project::create(root.path(), "p").unwrap();
+    let slot = project.transaction(|tx| project.owner_slot(tx)).unwrap();
+    let dir = project.directory().to_owned();
+    // A concurrent fork holds another reference to the same open file description until exec.
+    let duplicate = project
+        .owner_session()
+        .0
+        .get()
+        .unwrap()
+        .file
+        .try_clone()
+        .unwrap();
+    let live = project.clone();
+    drop(project);
+    assert!(lock_slot(&dir, slot).unwrap().is_none());
+    drop(live);
+    assert!(lock_slot(&dir, slot).unwrap().is_some());
+    drop(duplicate);
+}
