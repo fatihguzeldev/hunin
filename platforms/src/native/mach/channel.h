@@ -40,6 +40,8 @@ static int receive_from(Message *msg, int kind, mach_port_t port, pid_t pid, uns
         return kr;
     if (msg->header.msgh_id != kind || msg->header.msgh_size != BODY ||
         (msg->header.msgh_bits & MACH_MSGH_BITS_COMPLEX) ||
+        (kind == READY ? msg->header.msgh_remote_port != MACH_PORT_NULL
+                       : !MACH_PORT_VALID(msg->header.msgh_remote_port)) ||
         msg->audit.msgh_trailer_size < sizeof(msg->audit) ||
         (pid_t)msg->audit.msgh_audit.val[5] != pid) {
         mach_msg_destroy(&msg->header);

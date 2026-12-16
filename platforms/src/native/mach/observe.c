@@ -61,7 +61,11 @@ int hunin_accept(mach_port_t server, pid_t child, unsigned budget, uint64_t *bas
         *base = msg.base;
         memcpy(uuid, msg.uuid, 16);
         *task = msg.header.msgh_remote_port;
-        kr = post(&msg, READY, reply, MACH_PORT_NULL, 0, remaining_ms(deadline, 50));
+        int owner = 0;
+        if (pid_for_task(*task, &owner) != KERN_SUCCESS || owner != child)
+            kr = KERN_INVALID_ARGUMENT;
+        else
+            kr = post(&msg, READY, reply, MACH_PORT_NULL, 0, remaining_ms(deadline, 50));
     }
     if (private)
         mach_port_mod_refs(mach_task_self(), private, MACH_PORT_RIGHT_RECEIVE, -1);
