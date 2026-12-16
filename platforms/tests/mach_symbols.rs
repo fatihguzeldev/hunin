@@ -182,3 +182,29 @@ fn mach_resolution_preserves_inline_sites_and_rejects_mismatched_artifacts() {
         ErrorKind::SymbolMismatch
     );
 }
+
+#[test]
+fn universal_executable_uses_batched_atos_with_a_matching_slice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    compile(dir, 3);
+    let binary = dir.join("test");
+    let mut p = profile(&binary);
+    assert!(
+        Command::new("xcrun")
+            .args(["lipo", "-create", "test", "-output", "universal"])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::rename(dir.join("universal"), &binary).unwrap();
+    resolve_mach_profile(&mut p, &binary, dir).unwrap();
+    assert_eq!(p.metadata["symbolizer"]["method"], "atos");
+    assert_eq!(p.samples[0].frames, p.samples[1].frames);
+    assert!(p.samples[0].frames.iter().any(|f| {
+        f.source
+            .as_ref()
+            .is_some_and(|s| s.file.ends_with("test.c") && s.line > 0)
+    }));
+}
