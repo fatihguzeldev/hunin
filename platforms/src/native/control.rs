@@ -290,6 +290,71 @@ impl Drop for LaunchedProcess {
     }
 }
 
+// std::process::Child does not expose its primary thread on stable Rust.
+// Inspect only the suspended child and keep its thread handle through arming.
+#[cfg(windows)]
+fn suspended_thread(child: &Child) -> Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS},
+        System::{Diagnostics::ProcessSnapshotting::*, Threading::*},
+    };
+
+    let mut snapshot = std::ptr::null_mut();
+    let status =
+        unsafe { PssCaptureSnapshot(child.as_raw_handle(), PSS_CAPTURE_THREADS, 0, &mut snapshot) };
+    if status != ERROR_SUCCESS {
+        return Err(std::io::Error::from_raw_os_error(status as i32).into());
+    }
+    let mut marker = std::ptr::null_mut();
+    let mut entry = PSS_THREAD_ENTRY::default();
+    let mut status = unsafe { PssWalkMarkerCreate(std::ptr::null(), &mut marker) };
+    if status == ERROR_SUCCESS {
+        let walk = |entry: &mut PSS_THREAD_ENTRY| unsafe {
+            PssWalkSnapshot(
+                snapshot,
+                PSS_WALK_THREADS,
+                marker,
+                std::ptr::from_mut(entry).cast(),
+                std::mem::size_of_val(entry) as u32,
+            )
+        };
+        status = walk(&mut entry);
+        if status == ERROR_SUCCESS && walk(&mut PSS_THREAD_ENTRY::default()) != ERROR_NO_MORE_ITEMS
+        {
+            status = windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
+        }
+        unsafe {
+            PssWalkMarkerFree(marker);
+        }
+    }
+    unsafe {
+        PssFreeSnapshot(GetCurrentProcess(), snapshot);
+    }
+    if status != ERROR_SUCCESS {
+        return Err(std::io::Error::from_raw_os_error(status as i32).into());
+    }
+    let raw = unsafe {
+        OpenThread(
+            THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION,
+            0,
+            entry.ThreadId,
+        )
+    };
+    if raw.is_null() {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: OpenThread returned a new owned handle.
+    let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if entry.ProcessId != child.id() || unsafe { GetProcessIdOfThread(raw) } != child.id() {
+        return Err(Error::new(
+            ErrorKind::InstanceChanged,
+            "suspended thread owner changed",
+        ));
+    }
+    Ok(thread)
+}
+
 #[cfg(windows)]
 pub(crate) struct WindowsJob(windows_sys::Win32::Foundation::HANDLE);
 #[cfg(windows)]
@@ -299,10 +364,7 @@ impl WindowsJob {
     }
     fn start<T>(child: &Child, arm: impl FnOnce() -> T) -> Result<(Self, T)> {
         use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::{
-            Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
-            System::{Diagnostics::ToolHelp::*, JobObjects::*, Threading::*},
-        };
+        use windows_sys::Win32::System::{JobObjects::*, Threading::ResumeThread};
         let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if raw.is_null() {
             return Err(std::io::Error::last_os_error().into());
@@ -322,42 +384,18 @@ impl WindowsJob {
         {
             return Err(std::io::Error::last_os_error().into());
         }
+        let primary = suspended_thread(child)?;
         let observation = arm();
-        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-        if snapshot == INVALID_HANDLE_VALUE {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let result = (|| {
-            let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
-            entry.dwSize = std::mem::size_of_val(&entry) as u32;
-            let mut available = unsafe { Thread32First(snapshot, &mut entry) };
-            while available != 0 {
-                if entry.th32OwnerProcessID == child.id() {
-                    let thread =
-                        unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
-                    if thread.is_null() {
-                        return Err(std::io::Error::last_os_error().into());
-                    }
-                    let resumed = unsafe { ResumeThread(thread) };
-                    unsafe {
-                        CloseHandle(thread);
-                    }
-                    if resumed == u32::MAX {
-                        return Err(std::io::Error::last_os_error().into());
-                    }
-                    return Ok(());
-                }
-                available = unsafe { Thread32Next(snapshot, &mut entry) };
+        match unsafe { ResumeThread(primary.as_raw_handle()) } {
+            1 => (),
+            u32::MAX => return Err(std::io::Error::last_os_error().into()),
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::CollectorFailure,
+                    "unexpected primary suspend count",
+                ));
             }
-            Err(Error::new(
-                ErrorKind::CollectorFailure,
-                "suspended primary thread was not found",
-            ))
-        })();
-        unsafe {
-            CloseHandle(snapshot);
         }
-        result?;
         Ok((job, observation))
     }
     pub(crate) fn terminate(&self) -> Result<()> {
