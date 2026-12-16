@@ -236,23 +236,32 @@ impl SourceHandle {
                 crate::project::ensure_run_active(transaction,&self.run)?;
             }
             let mut outcome=IngestOutcome{inserted:0,replayed:0,revision:crate::project::revision(transaction)?};
+            let mut lookup = transaction.prepare("SELECT body FROM records WHERE run=?1 AND source=?2 AND id=?3")?;
+            let mut insert_record = transaction.prepare("INSERT INTO records(run,source,id,schema_name,schema_version,subject,clock,start,end,uncertainty,function,location,operation,body,body_bytes,revision) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)")?;
+            let mut insert_field = transaction.prepare("INSERT INTO record_fields(record,name,value) VALUES (?1,?2,?3)")?;
             for (record,body) in records.iter().zip(&encoded) {
-                let old:Option<String>=transaction.query_row("SELECT body FROM records WHERE run=?1 AND source=?2 AND id=?3",params![self.run,self.id,record.id],|row|row.get(0)).optional()?;
+                let old:Option<String>=lookup.query_row(params![self.run,self.id,record.id],|row|row.get(0)).optional()?;
                 if let Some(old)=old {
                     if old!=*body { return Err(Error::Conflict(format!("observation {}",record.id))); }
                     outcome.replayed+=1;continue;
                 }
-                if closed { return Err(Error::Closed); }
-                crate::project::ensure_run_active(transaction,&self.run)?;
-                if outcome.inserted==0 { outcome.revision=crate::project::bump_revision(transaction)?; }
+                if outcome.inserted == 0 {
+                    // Plain append can replay after close or finalization. The immediate
+                    // transaction keeps run state stable once the first new row is admitted.
+                    if delivery.is_none() {
+                        if closed { return Err(Error::Closed); }
+                        crate::project::ensure_run_active(transaction, &self.run)?;
+                    }
+                    outcome.revision = crate::project::bump_revision(transaction)?;
+                }
                 let time=record.time.as_ref();
-                transaction.execute("INSERT INTO records(run,source,id,schema_name,schema_version,subject,clock,start,end,uncertainty,function,location,operation,body,body_bytes,revision) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",params![self.run,self.id,record.id,record.schema,record.schema_version,record.subject,time.map(|t|&t.clock),time.map(|t|t.start),time.and_then(|t|t.end),time.map(|t|t.uncertainty.to_string()),record.function,record.location,record.operation,body,body.len(),outcome.revision])?;
+                insert_record.execute(params![self.run,self.id,record.id,record.schema,record.schema_version,record.subject,time.map(|t|&t.clock),time.map(|t|t.start),time.and_then(|t|t.end),time.map(|t|t.uncertainty.to_string()),record.function,record.location,record.operation,body,body.len(),outcome.revision])?;
                 let seq=transaction.last_insert_rowid();
                 let schema=definition.schemas.iter().find(|schema|schema.name==record.schema && schema.version==record.schema_version).expect("validated schema");
                 for (name,value) in record.payload.as_object().expect("validated object") {
                     if !schema.fields.get(name).is_some_and(|field|field.kind.supports_equality()) {continue;}
                     let value=crate::project::encode_bounded(value)?;
-                    transaction.execute("INSERT INTO record_fields(record,name,value) VALUES (?1,?2,?3)",params![seq,name,value])?;
+                    insert_field.execute(params![seq,name,value])?;
                 }
                 outcome.inserted+=1;
             }
