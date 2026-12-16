@@ -22,6 +22,7 @@ pub(super) fn list(runtime: RuntimeKind) -> Vec<Value> {
     };
     let mut tools = Vec::new();
     let mut fields = json!({"input":{"type":"string","minLength":1,"maxLength":256},"expected":{}});
+    fields["function"] = json!({"type":"string","minLength":1,"maxLength":256,"description":"Check the exact profiled name. Sampled collectors count leaf matches only."});
     let description = if runtime == RuntimeKind::CPython {
         "run the trusted cpython workload and retain its cProfile aggregates. input identifies the dataset and is not passed to run(). expected checks the entire json result."
     } else if runtime == RuntimeKind::HotSpot {
@@ -84,6 +85,7 @@ pub(super) fn list(runtime: RuntimeKind) -> Vec<Value> {
 enum Tool {
     Capture {
         input: String,
+        function: Option<String>,
         #[serde(default)]
         expected: Option<Value>,
         #[serde(default)]
@@ -171,6 +173,7 @@ fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
     match tool {
         Tool::Capture {
             input,
+            function,
             expected,
             http,
         } => capture(
@@ -178,6 +181,7 @@ fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
             input,
             has_expected.then(|| expected.unwrap_or(Value::Null)),
             http,
+            function.as_deref(),
         ),
         Tool::Requests {
             run,
@@ -233,7 +237,16 @@ fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
     }
 }
 
-fn capture(server: &Server, input: String, expected: Option<Value>, http: bool) -> Result<Value> {
+fn capture(
+    server: &Server,
+    input: String,
+    expected: Option<Value>,
+    http: bool,
+    function: Option<&str>,
+) -> Result<Value> {
+    if function.is_some_and(|f| f.trim().is_empty() || f.len() > 256) {
+        return Err("expected a nonblank function up to 256 bytes".into());
+    }
     if input.trim().is_empty() || input.len() > 256 {
         return Err("input requires 1..=256 nonblank bytes".into());
     }
@@ -274,7 +287,7 @@ fn capture(server: &Server, input: String, expected: Option<Value>, http: bool) 
         return Err("run already exists".into());
     };
     session.release()?;
-    let report = session.finish(Duration::from_secs(60))?;
+    let report = session.finish_for(Duration::from_secs(60), function)?;
     let output = report.application.get("output");
     let check = if let Some(expected) = expected {
         let outcome = if report.application_success && output == Some(&expected) {
@@ -295,6 +308,6 @@ fn capture(server: &Server, input: String, expected: Option<Value>, http: bool) 
         json!({"run":id,"cpu_ns":report.cpu_ns,"capture_elapsed_ns":report.elapsed_ns,
         "output":output,"output_present":output.is_some(),"output_check":check,"application_success":report.application_success,
         "application_error":report.application[error_field],"collection_complete":report.collection_complete,
-        "http":report.application["http"],"warnings":report.warnings}),
+        "http":report.application["http"],"warnings":report.warnings,"evidence_quality":report.request.result.as_ref().and_then(|r|r.get("evidence_quality"))}),
     )
 }

@@ -32,7 +32,7 @@ pub mod monitor;
 pub mod wall;
 
 #[derive(Clone, Copy)]
-enum Observation {
+pub enum Observation {
     Metrics,
     Wall,
     Monitor,
@@ -312,6 +312,10 @@ pub(crate) fn event_schema() -> RecordSchema {
 }
 
 impl Probe {
+    pub fn observation(&self) -> Observation {
+        self.observation
+    }
+
     pub fn definition(&self, id: &str, target: &TargetRef) -> SourceDefinition {
         let mut source = SourceDefinition {
             id: id.into(),

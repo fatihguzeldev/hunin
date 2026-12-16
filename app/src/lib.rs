@@ -13,6 +13,7 @@ use hunin_runtimes::RuntimeKind;
 mod backend;
 mod comparison;
 pub mod direct;
+mod evidence;
 pub use comparison::{CaptureMetric, DeclaredInputs, RunComparison, compare_runs};
 mod native;
 pub mod probe;
@@ -537,8 +538,15 @@ impl Capture {
         }
         Ok(())
     }
-    pub fn finish(mut self, timeout: Duration) -> Result<CaptureReport, Error> {
-        let result = self.finish_inner(timeout);
+    pub fn finish(self, timeout: Duration) -> Result<CaptureReport, Error> {
+        self.finish_for(timeout, None)
+    }
+    pub fn finish_for(
+        mut self,
+        timeout: Duration,
+        function: Option<&str>,
+    ) -> Result<CaptureReport, Error> {
+        let result = self.finish_inner(timeout, function);
         if let Err(error) = &result {
             self.backend.disarm();
             let sources = self.owned_sources();
@@ -634,7 +642,11 @@ impl Capture {
         }
         result
     }
-    fn finish_inner(&mut self, timeout: Duration) -> Result<CaptureReport, Error> {
+    fn finish_inner(
+        &mut self,
+        timeout: Duration,
+        function: Option<&str>,
+    ) -> Result<CaptureReport, Error> {
         if !self.released {
             return Err(Error::Invalid("capture has not released the workload"));
         }
@@ -700,6 +712,7 @@ impl Capture {
             }
             (self.backend.extract(&subject)?, execution)
         };
+        let quality = evidence::summarize(&self.backend, &collection, function);
         let application_record = collection
             .records
             .iter()
@@ -804,7 +817,16 @@ impl Capture {
                 "controller release to helper completion acknowledgment, including producer drain/export and excluding final held exit",
             )
         };
-        let outcome=self.controller.complete(&self.request,self.generation,application_success&&collection_complete,json!({"application_success":application_success,"application_report":application_reference,"collection_complete":collection_complete,"target":self.target,"targets":targets,"collection_source":self.code.id(),"resource_sources":resource_sources,"code_sources":code_sources,"cpu_ns":cpu_ns.to_string(),"cpu_scope":cpu_scope,"elapsed_ns":elapsed,"elapsed_scope":elapsed_scope,"cleanup_pending":execution.cleanup_pending,"temporary_area":self.retained_area,"source_inputs_retained_for_retry":false}))?;
+        let mut result = json!({"application_success":application_success,"application_report":application_reference,"collection_complete":collection_complete,"target":self.target,"targets":targets,"collection_source":self.code.id(),"resource_sources":resource_sources,"code_sources":code_sources,"cpu_ns":cpu_ns.to_string(),"cpu_scope":cpu_scope,"elapsed_ns":elapsed,"elapsed_scope":elapsed_scope,"cleanup_pending":execution.cleanup_pending,"temporary_area":self.retained_area,"source_inputs_retained_for_retry":false});
+        if let Some(quality) = quality {
+            result["evidence_quality"] = quality;
+        }
+        let outcome = self.controller.complete(
+            &self.request,
+            self.generation,
+            application_success && collection_complete,
+            result,
+        )?;
         self.finalized = true;
         Ok(CaptureReport {
             request: outcome,
