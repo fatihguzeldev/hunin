@@ -79,7 +79,7 @@ pub fn run_with_exit(
         }
         #[cfg(windows)]
         {
-            super::windows::EtwRecording::start(target, area)
+            super::windows::EtwRecording::start_suspended(target, area)
         }
     });
     #[cfg(target_os = "macos")]

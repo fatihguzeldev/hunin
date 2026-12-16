@@ -324,6 +324,27 @@ pub(super) mod images {
         Some((low, low.checked_add(size.checked_sub(1)?)?))
     }
 
+    // Only the first load can establish the suspended executable's identity.
+    // Never recover a missed launch by borrowing a later mapping of that path.
+    pub(crate) fn launch(
+        events: &[Value],
+        provider: &str,
+        name: &str,
+        after: u64,
+    ) -> Option<(usize, u64, u64, u64)> {
+        let (i, event) = events
+            .iter()
+            .enumerate()
+            .find(|(_, e)| e["provider"] == provider && e["id"] == 5)?;
+        let time = event["timestamp"].as_u64()?;
+        let properties = &event["properties"];
+        if time <= after || properties["ImageName"] != name {
+            return None;
+        }
+        let (base, end) = range(properties)?;
+        Some((i, time, base, end))
+    }
+
     impl Snapshot {
         pub(crate) fn new(images: &[Image], after: u64) -> Self {
             let mut mappings: Vec<_> = images
@@ -385,6 +406,27 @@ pub(super) mod images {
                 file_offset: 0,
                 mapped_virtual_address: None,
             }
+        }
+
+        #[test]
+        fn launch_requires_the_first_live_image_to_match_the_suspended_executable() {
+            let load = |name: &str| serde_json::json!({"provider":"kernel","id":5,"timestamp":12,"properties":{"ImageName":name,"ImageBase":100,"ImageSize":20}});
+            let main = load("app");
+            assert_eq!(
+                launch(&[load("other"), main.clone()], "kernel", "app", 10),
+                None
+            );
+            assert_eq!(
+                launch(std::slice::from_ref(&main), "kernel", "app", 12),
+                None
+            );
+            let mut unload = main.clone();
+            unload["id"] = 6.into();
+            assert_eq!(launch(&[unload], "kernel", "app", 10), None);
+            assert_eq!(
+                launch(&[main], "kernel", "app", 10),
+                Some((0, 12, 100, 119))
+            );
         }
 
         #[test]

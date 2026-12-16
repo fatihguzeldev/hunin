@@ -20,6 +20,9 @@ use windows_sys::{
 };
 const PROCESS: GUID = GUID::from_u128(0x3d6fa8d0_fe05_11d0_9dda_00c04fd7ba7c);
 const THREAD: GUID = GUID::from_u128(0x3d6fa8d1_fe05_11d0_9dda_00c04fd7ba7c);
+// Microsoft-Windows-Kernel-Process, ImageLoad (5) and ImageUnload (6).
+const KERNEL_PROCESS: GUID = GUID::from_u128(0x22fb2cd6_0e7b_422b_a0c7_2fad1fd0e716);
+const IMAGE_KEYWORD: u64 = 0x40;
 const IMAGE: GUID = GUID::from_u128(0x2cb15d1d_5fc1_11d2_abe1_00a0c911f518);
 const PERF_INFO: GUID = GUID::from_u128(0xce1dbfb4_137e_4da6_87b0_3f59aa102cbc);
 const STACK_WALK: GUID = GUID::from_u128(0xdef2fe46_7bd6_4b80_bd94_f57fe20d0ce3);
@@ -71,6 +74,12 @@ pub struct EtwRecording {
 }
 impl EtwRecording {
     pub fn start(target: &ProcessInstance, directory: &Path) -> Result<Self> {
+        Self::arm(target, directory, false)
+    }
+    pub(super) fn start_suspended(target: &ProcessInstance, directory: &Path) -> Result<Self> {
+        Self::arm(target, directory, true)
+    }
+    fn arm(target: &ProcessInstance, directory: &Path, suspended: bool) -> Result<Self> {
         validate_pid(target.pid)?;
         // Parent discovery enumerates the machine and is not part of instance identity.
         let observed = crate::os::inspect_identity(target.pid)?;
@@ -107,8 +116,10 @@ impl EtwRecording {
             p.EnableFlags = EVENT_TRACE_FLAG_NO_SYSCONFIG
                 | EVENT_TRACE_FLAG_PROFILE
                 | EVENT_TRACE_FLAG_PROCESS
-                | EVENT_TRACE_FLAG_THREAD
-                | EVENT_TRACE_FLAG_IMAGE_LOAD;
+                | EVENT_TRACE_FLAG_THREAD;
+            if !suspended {
+                p.EnableFlags |= EVENT_TRACE_FLAG_IMAGE_LOAD;
+            }
             p.LoggerNameOffset = base as u32;
             p.LogFileNameOffset = (base + name.len() * 2) as u32;
             ptr::copy_nonoverlapping(
@@ -140,6 +151,25 @@ impl EtwRecording {
             closed: false,
             modules: Modules::default(),
         };
+        if suspended {
+            // A new child has not run its loader. Observe its live image events
+            // before resume, avoiding a system-wide image rundown at both ends.
+            let status = unsafe {
+                EnableTraceEx2(
+                    handle,
+                    &KERNEL_PROCESS,
+                    EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                    TRACE_LEVEL_INFORMATION as u8,
+                    IMAGE_KEYWORD,
+                    0,
+                    2000,
+                    ptr::null(),
+                )
+            };
+            if status != ERROR_SUCCESS {
+                return Err(win_error(status, "enable image lifetime events"));
+            }
+        }
         let mut event = CLASSIC_EVENT_ID {
             EventGuid: PERF_INFO,
             Type: 46,
@@ -159,7 +189,11 @@ impl EtwRecording {
         }
         // Enable lifetime events before enumerating modules to close the
         // snapshot-to-trace gap. Do not bind samples taken during enumeration.
-        recording.modules = modules(&observed)?;
+        recording.modules = if suspended {
+            pending_main(&observed, true)?
+        } else {
+            modules(&observed)?
+        };
         let mut qpc = 0;
         if unsafe { QueryPerformanceCounter(&mut qpc) } == 0 || qpc <= 0 {
             return Err(Error::new(
@@ -235,6 +269,7 @@ struct Modules {
     images: Vec<Image>,
     after: u64,
     pending: Option<(String, Image)>,
+    suspended: bool,
 }
 
 fn pe_image(path: PathBuf, load_address: u64, end_address: Option<u64>) -> Image {
@@ -255,7 +290,7 @@ fn pe_image(path: PathBuf, load_address: u64, end_address: Option<u64>) -> Image
 
 // A suspended process does not yet have an initialized loader list. Capture
 // the executable identity from the verified process, never from a trace path.
-fn pending_main(target: &ProcessInstance) -> Result<Modules> {
+fn pending_main(target: &ProcessInstance, suspended: bool) -> Result<Modules> {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_NATIVE, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
@@ -289,6 +324,7 @@ fn pending_main(target: &ProcessInstance) -> Result<Modules> {
         .map_err(|_| Error::invalid("invalid native image name"))?;
     Ok(Modules {
         pending: Some((name, pe_image(path, 0, None))),
+        suspended,
         ..Modules::default()
     })
 }
@@ -300,7 +336,7 @@ fn modules(target: &ProcessInstance) -> Result<Modules> {
     if snapshot == INVALID_HANDLE_VALUE {
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() == Some(ERROR_PARTIAL_COPY as i32) {
-            return pending_main(target);
+            return pending_main(target, false);
         }
         return Err(error.into());
     }
@@ -337,7 +373,7 @@ fn modules(target: &ProcessInstance) -> Result<Modules> {
             return Err(win_error(code, "module discovery"));
         }
         if images.is_empty() {
-            return pending_main(target);
+            return pending_main(target, false);
         }
         Ok(Modules {
             images,
@@ -458,10 +494,17 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
     }
     let thread = equal(header.ProviderId, THREAD);
     let image = equal(header.ProviderId, IMAGE);
-    if thread || image || equal(header.ProviderId, PROCESS) {
+    let id = header.EventDescriptor.Id;
+    let manifest_image = equal(header.ProviderId, KERNEL_PROCESS) && matches!(id, 5 | 6);
+    if thread || image || manifest_image || equal(header.ProviderId, PROCESS) {
         // Kernel events can run in another process context. Ask TDH for payload
         // ownership before decoding every field of a machine-wide rundown.
-        if let Some(pid) = tdh_u32(event, windows_sys::core::w!("ProcessId"))
+        let pid_name = if manifest_image {
+            windows_sys::core::w!("ProcessID")
+        } else {
+            windows_sys::core::w!("ProcessId")
+        };
+        if let Some(pid) = tdh_u32(event, pid_name)
             && pid != state.target
         {
             if !thread {
@@ -489,11 +532,21 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
                 state.threads.insert(tid as u32, pid as u32);
             }
         }
-        if properties.get("ProcessId").and_then(|v| v.as_u64()) == Some(state.target as u64) {
+        let pid = properties
+            .get(if manifest_image {
+                "ProcessID"
+            } else {
+                "ProcessId"
+            })
+            .and_then(|v| v.as_u64());
+        if manifest_image && pid.is_none() {
+            return Err(Error::invalid("missing image lifetime process id"));
+        }
+        if pid == Some(state.target as u64) {
             let events = state.profile.metadata["lifetime_events"]
                 .as_array_mut()
                 .unwrap();
-            events.push(serde_json::json!({"provider":provider,"opcode":opcode,"version":version,"timestamp":header.TimeStamp,"properties":properties}));
+            events.push(serde_json::json!({"provider":provider,"id":id,"opcode":opcode,"version":version,"timestamp":header.TimeStamp,"properties":properties}));
         }
     }
     Ok(())
@@ -701,6 +754,7 @@ fn extract(
         images,
         after: snapshot_qpc,
         pending,
+        suspended,
     } = modules;
     if std::fs::metadata(path)?.len() > 256 * 1024 * 1024 {
         return Err(Error::new(ErrorKind::LimitExceeded, "etl exceeds 256 mib"));
@@ -782,39 +836,59 @@ fn extract(
     let events = consumer.profile.metadata["lifetime_events"]
         .as_array()
         .unwrap();
+    let manifest = guid(KERNEL_PROCESS);
     let mut launch_load = None;
     let mut after = snapshot_qpc;
     if let Some((name, mut main)) = pending {
-        // DCStart identifies what was mapped at arm time. Windows reports
-        // the same range as a Load when the primary thread starts running.
-        let matching = |event: &&serde_json::Value| {
-            event["provider"] == image && event["properties"]["FileName"] == name
-        };
-        let armed = events.iter().filter(matching).find(|e| {
-            e["opcode"] == 3 && e["timestamp"].as_u64().is_some_and(|t| t <= snapshot_qpc)
-        });
-        if let Some((base, end)) = armed.and_then(|e| super::etw::images::range(&e["properties"])) {
-            main.load_address = base;
-            main.end_address = Some(end);
-            consumer.profile.images.push(main);
-            launch_load = events.iter().enumerate().find_map(|(index, event)| {
-                let time = event["timestamp"].as_u64()?;
-                if matching(&event)
-                    && event["opcode"] == 10
-                    && time > snapshot_qpc
-                    && super::etw::images::range(&event["properties"]) == Some((base, end))
-                {
-                    after = time;
-                    Some(index)
-                } else {
-                    None
-                }
-            });
+        if suspended {
+            if let Some((index, time, base, end)) =
+                super::etw::images::launch(events, &manifest, &name, snapshot_qpc)
+            {
+                main.load_address = base;
+                main.end_address = Some(end);
+                consumer.profile.images.push(main);
+                launch_load = Some(index);
+                after = time;
+            } else {
+                consumer
+                    .profile
+                    .issues
+                    .push("missing or mismatched main executable load event".into());
+            }
         } else {
-            consumer
-                .profile
-                .issues
-                .push("no matching main image in etw startup rundown".into());
+            // DCStart identifies what was mapped at arm time. Windows reports
+            // the same range as a Load when the primary thread starts running.
+            let matching = |event: &&serde_json::Value| {
+                event["provider"] == image && event["properties"]["FileName"] == name
+            };
+            let armed = events.iter().filter(matching).find(|e| {
+                e["opcode"] == 3 && e["timestamp"].as_u64().is_some_and(|t| t <= snapshot_qpc)
+            });
+            if let Some((base, end)) =
+                armed.and_then(|e| super::etw::images::range(&e["properties"]))
+            {
+                main.load_address = base;
+                main.end_address = Some(end);
+                consumer.profile.images.push(main);
+                launch_load = events.iter().enumerate().find_map(|(index, event)| {
+                    let time = event["timestamp"].as_u64()?;
+                    if matching(&event)
+                        && event["opcode"] == 10
+                        && time > snapshot_qpc
+                        && super::etw::images::range(&event["properties"]) == Some((base, end))
+                    {
+                        after = time;
+                        Some(index)
+                    } else {
+                        None
+                    }
+                });
+            } else {
+                consumer
+                    .profile
+                    .issues
+                    .push("no matching main image in etw startup rundown".into());
+            }
         }
     }
     let mut snapshot = super::etw::images::Snapshot::new(&consumer.profile.images, after);
@@ -826,7 +900,9 @@ fn extract(
             .as_u64()
             .ok_or_else(|| Error::invalid("invalid lifetime qpc"))?;
         let opcode = event["opcode"].as_u64();
-        if event["provider"] == image && matches!(opcode, Some(2 | 10)) {
+        if (event["provider"] == image && matches!(opcode, Some(2 | 10)))
+            || (event["provider"] == manifest && matches!(event["id"].as_u64(), Some(5 | 6)))
+        {
             snapshot.change(time, super::etw::images::range(&event["properties"]));
         }
         if event["provider"] == process && matches!(opcode, Some(1 | 2)) {
@@ -843,6 +919,9 @@ fn extract(
             .profile
             .issues
             .push("samples at or after process exit or pid reuse excluded".into());
+    }
+    if suspended {
+        consumer.profile.metadata["image_provider"] = "Microsoft-Windows-Kernel-Process".into();
     }
     consumer.profile.metadata["module_snapshot_qpc"] = snapshot_qpc.into();
     consumer.profile.metadata["image_bindings_after_qpc"] = after.into();
