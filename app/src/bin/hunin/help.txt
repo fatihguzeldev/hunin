@@ -55,3 +55,23 @@ INPUT identifies the dataset. the probe supplies the actual input. over MCP,
 call prepare, then measure with its project and request_id plus input. retry
 with those same arguments or recover with request. use runs, measurements,
 sources and records to read retained evidence.
+
+to sample an existing native executable, replace the probe object with
+  {
+    "language": "rust",
+    "executable": "/path/to/exporter",
+    "arguments": ["--input", "image-set-1"],
+    "directory": "/path/to/work",
+    "timeout_ms": 60000
+  }
+
+choose c, cpp, rust or go. arguments are fixed by this file. INPUT is a label.
+the command runs with empty stdin and discarded stdout and stderr. check
+application_success and exit_code separately from collection_complete and
+warnings. hunin never repeats a command to recover a missing profile.
+
+macOS uses a bundled launch library for compatible executables. Linux needs
+perf access and Windows needs ETW access. on Windows add an absolute "pdb"
+path for function names. with MCP, pass wait_for_profile=false to measure to
+get the exit status early. call request with the same project and request_id
+until profile_pending is false. the next measure waits for finalization.
