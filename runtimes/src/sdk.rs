@@ -28,7 +28,16 @@ pub enum Runtime {
 }
 
 pub mod exact;
+pub mod wall;
+
+#[derive(Clone, Copy)]
+enum Observation {
+    Metrics,
+    Wall,
+}
+
 pub struct Probe {
+    observation: Observation,
     pub launch: PreparedLaunch,
     pub report: PathBuf,
     runtime: Runtime,
@@ -131,6 +140,11 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
         ]
         .into(),
     };
+    if matches!(runtime, Runtime::Python | Runtime::Pypy | Runtime::Ruby) {
+        launch
+            .environment
+            .insert("HUNIN_STACK_SAMPLING".into(), "0".into());
+    }
     if matches!(runtime, Runtime::Python | Runtime::Pypy) {
         launch.environment.insert(
             "HUNIN_PYTHON_IMPLEMENTATION".into(),
@@ -212,6 +226,7 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
         args.extend([as_string(workload)?, as_string(&report)?]);
     }
     Ok(Probe {
+        observation: Observation::Metrics,
         launch,
         report,
         runtime,
@@ -291,7 +306,7 @@ pub(crate) fn event_schema() -> RecordSchema {
 
 impl Probe {
     pub fn definition(&self, id: &str, target: &TargetRef) -> SourceDefinition {
-        SourceDefinition {
+        let mut source = SourceDefinition {
             id: id.into(),
             target: Some(target.clone()),
             clocks: vec![],
@@ -319,11 +334,29 @@ impl Probe {
                     ],
                 ),
             ],
+        };
+        match self.observation {
+            Observation::Metrics => {}
+            Observation::Wall => {
+                source.schemas.push(wall::schema());
+                source.metadata["scope"] = json!(wall::SCOPE);
+            }
         }
+        source
     }
     pub fn extract(&self, subject: &str, limits: Limits) -> Result<Extraction> {
         let bytes = bounded_file(&self.report, limits.max_input_bytes.min(1024 * 1024))?;
-        decode(&bytes, subject, limits)
+        let mut result = decode(&bytes, subject, limits)?;
+        match self.observation {
+            Observation::Metrics => {}
+            Observation::Wall => wall::extract(
+                &self.report.with_file_name("stacks.json"),
+                self.runtime,
+                subject,
+                &mut result,
+            )?,
+        }
+        Ok(result)
     }
 }
 

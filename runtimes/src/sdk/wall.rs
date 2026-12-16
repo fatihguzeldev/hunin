@@ -1,0 +1,136 @@
+//! Periodic wall-time snapshots. A blocked thread can occur in every round.
+use super::{Observation, Probe, Runtime, as_string, write};
+use crate::{Error, Extraction, Result, prepared::bounded_file, record};
+use hunin_core::records::{FieldType, RecordSchema};
+use serde::Deserialize;
+use serde_json::json;
+use std::path::Path;
+
+pub const SCOPE: &str = "wall stacks in run(), including waiting interpreter threads; 10 ms requested between rounds, scheduling and interpreter locks can delay or prevent observations; not CPU time or calls";
+
+fn implementation(runtime: Runtime) -> Result<&'static str> {
+    match runtime {
+        Runtime::Python => Ok("cpython"),
+        Runtime::Pypy => Ok("pypy"),
+        Runtime::Ruby => Ok("ruby"),
+        _ => Err(Error("wall sampling requires Python, PyPy or Ruby".into())),
+    }
+}
+
+pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path) -> Result<Probe> {
+    let implementation = implementation(runtime)?;
+    let mut probe = super::prepare(runtime, executable, workload, area)?;
+    if runtime == Runtime::Ruby {
+        write(&area.join("sample.rb"), include_str!("../../sdk/sample.rb"))?;
+    } else {
+        write(&area.join("sample.py"), include_str!("../../sdk/sample.py"))?;
+    }
+    probe.observation = Observation::Wall;
+    probe.launch.environment.extend([
+        ("HUNIN_STACK_SAMPLING".into(), "1".into()),
+        ("HUNIN_STACK_RUNTIME".into(), implementation.into()),
+        (
+            "HUNIN_STACK_REPORT".into(),
+            as_string(&area.join("stacks.json"))?,
+        ),
+    ]);
+    Ok(probe)
+}
+
+pub(super) fn schema() -> RecordSchema {
+    crate::schema(
+        "wall.stack",
+        SCOPE,
+        &[
+            (
+                "count",
+                FieldType::Unsigned,
+                Some("observations"),
+                "thread snapshots with this stack",
+            ),
+            (
+                "frames",
+                FieldType::Array,
+                None,
+                "leaf first, up to 32 frames, no locals",
+            ),
+        ],
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Samples {
+    runtime: String,
+    ticks: u64,
+    lost: u64,
+    truncated: u64,
+    stacks: Vec<Stack>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stack {
+    count: u64,
+    frames: Vec<Frame>,
+}
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Frame {
+    function: String,
+    file: String,
+    line: u64,
+}
+
+pub(super) fn extract(
+    path: &Path,
+    runtime: Runtime,
+    subject: &str,
+    result: &mut Extraction,
+) -> Result<()> {
+    let bytes = bounded_file(path, result.limits.max_input_bytes.min(4 * 1024 * 1024))?;
+    let samples: Samples =
+        serde_json::from_slice(&bytes).map_err(|e| Error(format!("invalid wall profile: {e}")))?;
+    if samples.runtime != implementation(runtime)? || samples.stacks.len() > 4096 {
+        return Err(Error("wall profile runtime or stack limit mismatch".into()));
+    }
+    let mut observations = 0u64;
+    for (i, stack) in samples.stacks.into_iter().enumerate() {
+        if stack.count == 0
+            || stack.frames.is_empty()
+            || stack.frames.len() > 32
+            || stack.frames.iter().any(|f| {
+                f.line == 0
+                    || !(1..=4096).contains(&f.file.len())
+                    || !(1..=4096).contains(&f.function.len())
+            })
+        {
+            return Err(Error("invalid wall stack".into()));
+        }
+        observations = observations
+            .checked_add(stack.count)
+            .ok_or_else(|| Error("wall count overflow".into()))?;
+        let leaf = &stack.frames[0];
+        let mut row = record(
+            format!("wall-{i}"),
+            "wall.stack",
+            subject,
+            json!({"count":stack.count,"frames":stack.frames}),
+        );
+        row.function = Some(leaf.function.clone());
+        row.location = Some(format!("{}:{}", leaf.file, leaf.line));
+        result.push(row)?;
+    }
+    if samples.truncated > observations || (samples.ticks == 0 && observations != 0) {
+        return Err(Error("inconsistent wall profile counts".into()));
+    }
+    if samples.lost != 0 || samples.truncated != 0 {
+        result.capture_complete = false;
+        result.warnings.push(format!(
+            "wall sampler lost {} observations or rounds and truncated {} stacks",
+            samples.lost, samples.truncated
+        ));
+    }
+    let summary = json!({"runtime":samples.runtime,"rounds":samples.ticks,"observations":observations,"lost":samples.lost,"truncated":samples.truncated});
+    result.metadata["wall"] = summary;
+    Ok(())
+}
