@@ -12,11 +12,19 @@ def gate(label, expected):
 
 
 probe, report = sys.argv[1:]
+implementation = os.environ.get("HUNIN_PYTHON_IMPLEMENTATION")
+if implementation and implementation != sys.implementation.name:
+    raise RuntimeError("selected Python runtime does not match interpreter")
+sampler = None
+if os.environ.get("HUNIN_STACK_SAMPLING") == "1":
+    sampler = runpy.run_path(os.path.join(os.path.dirname(__file__), "sample.py"))["Sampler"]()
 gate("HUNIN_READY", "HUNIN_GO")
 sys.path.insert(0, os.path.dirname(probe))
 run = runpy.run_path(probe)["run"]
 recorder = Hunin()
-result = recorder.finish(run(recorder))
+result = recorder.finish(sampler.invoke(run, recorder) if sampler else run(recorder))
+if sampler:
+    sampler.export()
 with open(report, "x") as stream:
     json.dump(result, stream, allow_nan=False)
 gate("HUNIN_WORK_COMPLETE", "HUNIN_EXIT")
