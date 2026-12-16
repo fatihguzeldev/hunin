@@ -6,7 +6,10 @@ use serde::Deserialize;
 use serde_json::json;
 use std::path::Path;
 
-pub const SCOPE: &str = "wall stacks in run(), including waiting interpreter threads; 10 ms requested between rounds, scheduling and interpreter locks can delay or prevent observations; not CPU time or calls";
+pub const SCOPE: &str = "wall snapshots in run(), including waiting threads. the sampler thread \
+    requests a round every 10 ms. interpreter locks can delay or prevent sampling. \
+    starting a thread can substantially slow PyPy even before the first sample. \
+    snapshots measure neither CPU time nor call counts";
 
 fn implementation(runtime: Runtime) -> Result<&'static str> {
     match runtime {

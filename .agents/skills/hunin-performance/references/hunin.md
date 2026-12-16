@@ -7,7 +7,7 @@ use hunin when a repeatable local workload fits its capture boundary and you nee
 on `hunin mcp`, call `prepare` without running anything. read `default_collector` and `collectors`. for an SDK probe, pass its `project` and `request_id` to `measure` with `input`. select one offered `collector` for the question.
 
 - use `metrics` for project counters and timing controls. keep the input, work and output check fixed. a profile can change the timing.
-- use `wall` for Python or Ruby stacks, including blocked threads. check rounds, losses and truncation. interpreter locks can delay the first 10 ms poll. a snapshot counts once per thread, even if a name recurs. use Node `cpu` for sampled JavaScript leaves.
+- use `wall` for Python or Ruby stacks, including blocked threads. check rounds, losses and truncation. interpreter locks can delay the first 10 ms poll. on PyPy, the extra thread alone can slow a tight loop. a snapshot counts once per thread, even if a name recurs. use Node `cpu` for sampled JavaScript leaves.
 - use `calls` for cProfile counts, `events` for Ruby ordering or `costs` for Xdebug cost rows. PHP `monitor` requires one case-sensitive `function` and buffers every match. use an SDK counter for high volume. both PHP profilers ignore php.ini.
 - for `browser`, check the recorded target, process and window before attributing a name to the page.
 
