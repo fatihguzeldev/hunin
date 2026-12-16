@@ -200,6 +200,48 @@ fn real_ruby_vm_events_record_calls_independently_of_operation_markers() {
 }
 
 #[test]
+#[ignore = "requires HUNIN_RUBY absolute runtime"]
+fn ruby_keeps_vm_labels_and_rechecks_relative_helper_aliases_after_chdir() {
+    let exe = PathBuf::from(std::env::var("HUNIN_RUBY").unwrap());
+    let area = tempfile::tempdir().unwrap();
+    let path = area.path().join("work.rb");
+    fs::write(
+        &path,
+        r#"module HuninWorkload
+  def self.run
+    Dir.mkdir('child')
+    files = ['./tracepoint.rb', '<internal:numeric>', $0]
+    ['.', 'child', '.'].flat_map do |dir|
+      Dir.chdir(dir) do
+        files.each do |file|
+          module_eval('def self.tagged; end', file)
+          tagged
+        end
+        files.reject { |file| File.expand_path(file) == File.expand_path($0) }
+      end
+    end
+  end
+end"#,
+    )
+    .unwrap();
+    let prepared = prepare(RuntimeKind::CRuby, &exe, &path, area.path()).unwrap();
+    let mut process = PreparedProcess::spawn(&prepared.launch).unwrap();
+    process.await_ready(Duration::from_secs(10)).unwrap();
+    process.release().unwrap();
+    let outcome = process.wait(Duration::from_secs(10)).unwrap();
+    assert!(outcome.success, "{outcome:?}");
+    let extraction = prepared.extract("ruby", Limits::default()).unwrap();
+    let report: Value = serde_json::from_slice(&fs::read(prepared.report_path).unwrap()).unwrap();
+    let calls: Vec<_> = extraction
+        .records
+        .iter()
+        .filter(|r| r.payload["event"] == "call" && r.function.as_deref() == Some("tagged"))
+        .map(|r| r.payload["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(json!(calls), report["output"]);
+}
+
+#[test]
 #[ignore = "requires HUNIN_PYTHON absolute selected runtime"]
 fn real_python_profile_keeps_the_complete_caller_graph() {
     let (bytes, _) = run("HUNIN_PYTHON", "preview.py");

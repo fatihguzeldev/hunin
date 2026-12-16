@@ -20,9 +20,14 @@ fibers = {}
 lost = 0
 bytes = 0
 helper = File.expand_path(__FILE__)
+workload_file = File.expand_path(workload)
 selected = [:call, :return, :raise, :thread_begin, :thread_end, :fiber_switch]
 trace = TracePoint.new(*selected) do |point|
-  next if File.expand_path(point.path || '') == helper
+  path = point.path
+  # Simple VM labels cannot name the helper. Resolve relative aliases after each chdir.
+  unless path == workload_file || path&.match?(/\A<internal:\w+>\z/)
+    next if File.expand_path(path || '') == helper
+  end
   if events.length >= 100_000 || bytes >= 8 * 1024 * 1024
     lost += 1
     next
@@ -35,7 +40,7 @@ trace = TracePoint.new(*selected) do |point|
     'event' => point.event.to_s,
     'timestamp_ns' => Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond),
     'thread' => threads[thread], 'fiber' => fibers[fiber],
-    'file' => point.path, 'line' => point.lineno,
+    'file' => path, 'line' => point.lineno,
     'method' => point.method_id && point.method_id.to_s,
   }
   bytes += JSON.generate(event).bytesize
