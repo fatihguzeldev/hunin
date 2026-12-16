@@ -45,18 +45,76 @@ pub enum OwnedScope {
 }
 
 pub struct OwnedProcess {
-    child: Child,
+    launched: LaunchedProcess,
     instance: ProcessInstance,
-    #[cfg_attr(windows, allow(dead_code))]
-    scope: OwnedScope,
-    exited: Option<ExitStatus>,
     gate_released: bool,
-    #[cfg(windows)]
-    job: Option<WindowsJob>,
 }
+
 impl OwnedProcess {
     pub fn spawn(command: &mut Command, scope: OwnedScope) -> Result<Self> {
         command.stdin(Stdio::piped());
+        let (launched, ()) = LaunchedProcess::spawn(command, scope, |_| ())?;
+        let instance = inspect_process(launched.id())?;
+        Ok(Self {
+            launched,
+            instance,
+            gate_released: false,
+        })
+    }
+    pub fn instance(&self) -> &ProcessInstance {
+        &self.instance
+    }
+    pub fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
+        self.launched.child.stdout.take()
+    }
+    pub fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.launched.child.stderr.take()
+    }
+    pub fn release(&mut self, bytes: &[u8]) -> Result<()> {
+        if self.gate_released || bytes.is_empty() || bytes.len() > 512 {
+            return Err(Error::invalid(
+                "one gate release of 1..512 bytes is permitted",
+            ));
+        }
+        self.gate_released = true;
+        self.launched
+            .child
+            .stdin
+            .as_mut()
+            .ok_or_else(|| Error::invalid("owned target has no input gate"))?
+            .write_all(bytes)?;
+        self.launched.child.stdin.as_mut().unwrap().flush()?;
+        Ok(())
+    }
+    pub fn poll(&mut self) -> Result<Option<ExitStatus>> {
+        self.launched.poll()
+    }
+    pub fn wait(&mut self, timeout: Duration) -> Result<ExitStatus> {
+        self.launched.wait(timeout)
+    }
+    pub fn cancel(&mut self, graceful: Duration, forced: Duration) -> Result<ExitStatus> {
+        self.launched.cancel(graceful, forced)
+    }
+}
+
+/// Keeps ownership of an unmodified command even when observation fails or the
+/// process exits before its identity can be read. The callback never owns reaping.
+pub struct LaunchedProcess {
+    child: Child,
+    #[cfg_attr(windows, allow(dead_code))]
+    scope: OwnedScope,
+    exited: Option<ExitStatus>,
+    #[cfg(windows)]
+    job: Option<WindowsJob>,
+}
+impl LaunchedProcess {
+    /// Preserve caller-selected stdio. For a Windows job, arm before primary
+    /// thread resume. On Unix arm as soon as spawn returns.
+    pub fn spawn<T>(
+        command: &mut Command,
+        scope: OwnedScope,
+        arm: impl FnOnce(u32) -> T,
+    ) -> Result<(Self, T)> {
         #[cfg(unix)]
         if scope == OwnedScope::ProcessGroup {
             use std::os::unix::process::CommandExt;
@@ -67,61 +125,26 @@ impl OwnedProcess {
             use std::os::windows::process::CommandExt;
             command.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
         }
-        let mut child = command.spawn()?;
-        #[cfg(windows)]
-        let job = if scope == OwnedScope::ProcessGroup {
-            match WindowsJob::assign_and_resume(&child) {
-                Ok(job) => Some(job),
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(error);
-                }
-            }
-        } else {
-            None
-        };
-        let instance = match inspect_process(child.id()) {
-            Ok(instance) => instance,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        };
-        Ok(Self {
+        let child = command.spawn()?;
+        let pid = child.id();
+        let launched = Self {
             child,
-            instance,
             scope,
             exited: None,
-            gate_released: false,
             #[cfg(windows)]
-            job,
-        })
-    }
-    pub fn instance(&self) -> &ProcessInstance {
-        &self.instance
-    }
-    pub fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
-        self.child.stdout.take()
-    }
-    pub fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
-        self.child.stderr.take()
-    }
-    pub fn release(&mut self, bytes: &[u8]) -> Result<()> {
-        if self.gate_released || bytes.is_empty() || bytes.len() > 512 {
-            return Err(Error::invalid(
-                "one gate release of 1..512 bytes is permitted",
-            ));
+            job: None,
+        };
+        #[cfg(windows)]
+        if scope == OwnedScope::ProcessGroup {
+            let (job, result) = WindowsJob::start(&launched.child, || arm(pid))?;
+            let mut launched = launched;
+            launched.job = Some(job);
+            return Ok((launched, result));
         }
-        self.gate_released = true;
-        self.child
-            .stdin
-            .as_mut()
-            .ok_or_else(|| Error::invalid("owned target has no input gate"))?
-            .write_all(bytes)?;
-        self.child.stdin.as_mut().unwrap().flush()?;
-        Ok(())
+        Ok((launched, arm(pid)))
+    }
+    pub fn id(&self) -> u32 {
+        self.child.id()
     }
     pub fn poll(&mut self) -> Result<Option<ExitStatus>> {
         if self.exited.is_none() {
@@ -226,7 +249,7 @@ impl OwnedProcess {
         }
     }
 }
-impl Drop for OwnedProcess {
+impl Drop for LaunchedProcess {
     fn drop(&mut self) {
         if self.exited.is_none() {
             #[cfg(unix)]
@@ -246,6 +269,9 @@ pub(crate) struct WindowsJob(windows_sys::Win32::Foundation::HANDLE);
 #[cfg(windows)]
 impl WindowsJob {
     pub(crate) fn assign_and_resume(child: &Child) -> Result<Self> {
+        Self::start(child, || ()).map(|(job, ())| job)
+    }
+    fn start<T>(child: &Child, arm: impl FnOnce() -> T) -> Result<(Self, T)> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::{
             Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
@@ -270,6 +296,7 @@ impl WindowsJob {
         {
             return Err(std::io::Error::last_os_error().into());
         }
+        let observation = arm();
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
         if snapshot == INVALID_HANDLE_VALUE {
             return Err(std::io::Error::last_os_error().into());
@@ -305,7 +332,7 @@ impl WindowsJob {
             CloseHandle(snapshot);
         }
         result?;
-        Ok(job)
+        Ok((job, observation))
     }
     pub(crate) fn terminate(&self) -> Result<()> {
         if unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) } == 0 {
@@ -349,35 +376,35 @@ impl hunin_core::execution::ExecutionChild for OwnedProcess {
         self.instance.pid
     }
     fn take_stdin(&mut self) -> Option<std::process::ChildStdin> {
-        self.child.stdin.take()
+        self.launched.child.stdin.take()
     }
     fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
-        self.child.stdout.take()
+        self.launched.child.stdout.take()
     }
     fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
-        self.child.stderr.take()
+        self.launched.child.stderr.take()
     }
     fn poll(&mut self) -> std::io::Result<Option<ExitStatus>> {
         OwnedProcess::poll(self).map_err(std::io::Error::other)
     }
     fn terminate(&mut self) -> std::io::Result<()> {
-        if self.exited.is_some() {
+        if self.launched.exited.is_some() {
             return Ok(());
         }
         #[cfg(unix)]
         {
-            if self.scope == OwnedScope::ProcessGroup {
+            if self.launched.scope == OwnedScope::ProcessGroup {
                 stop_group(self.instance.pid).map_err(std::io::Error::other)?;
             } else {
-                self.child.kill()?;
+                self.launched.child.kill()?;
             }
         }
         #[cfg(windows)]
         {
-            if let Some(job) = &self.job {
+            if let Some(job) = &self.launched.job {
                 job.terminate().map_err(std::io::Error::other)?;
             } else {
-                self.child.kill()?;
+                self.launched.child.kill()?;
             }
         }
         Ok(())
