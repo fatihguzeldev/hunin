@@ -105,17 +105,44 @@ impl Program {
         if bytes.len() > 64 << 20 {
             return Err(unsupported("Mach-O exceeds 64 MiB launch limit"));
         }
-        let file = object::File::parse(bytes.as_slice()).map_err(unsupported)?;
+        use object::read::macho::{FatArch, MachOFatFile32, MachOFatFile64};
         let expected = if cfg!(target_arch = "aarch64") {
             object::Architecture::Aarch64
         } else {
             object::Architecture::X86_64
         };
+        let bytes = bytes.as_slice();
+        fn slice<'a>(
+            bytes: &'a [u8],
+            arches: &[impl FatArch],
+            expected: object::Architecture,
+        ) -> Result<&'a [u8]> {
+            arches
+                .iter()
+                .find(|arch| arch.architecture() == expected)
+                .ok_or_else(|| unsupported("missing native Mach-O slice"))?
+                .data(bytes)
+                .map_err(unsupported)
+        }
+        let image = match object::FileKind::parse(bytes).map_err(unsupported)? {
+            object::FileKind::MachOFat32 => slice(
+                bytes,
+                MachOFatFile32::parse(bytes).map_err(unsupported)?.arches(),
+                expected,
+            )?,
+            object::FileKind::MachOFat64 => slice(
+                bytes,
+                MachOFatFile64::parse(bytes).map_err(unsupported)?.arches(),
+                expected,
+            )?,
+            _ => bytes,
+        };
+        let file = object::File::parse(image).map_err(unsupported)?;
         if file.architecture() != expected
             || file.kind() != object::ObjectKind::Executable
             || file.sub_architecture().is_some()
         {
-            return Err(unsupported("expected native thin Mach-O executable"));
+            return Err(unsupported("expected native Mach-O executable"));
         }
         let uuid = file
             .mach_uuid()

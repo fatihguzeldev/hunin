@@ -3,7 +3,7 @@
 use hunin_platforms::native::{Language, direct};
 use std::{fs, os::unix::process::ExitStatusExt, path::Path, process::Command, time::Duration};
 
-fn fixture(dir: &Path) -> std::path::PathBuf {
+fn fixture(dir: &Path, flags: &[&str]) -> std::path::PathBuf {
     let source = dir.join("busy.c");
     fs::write(
         &source,
@@ -35,6 +35,7 @@ int main(int argc,char** argv){
     assert!(
         Command::new("cc")
             .args(["-O2", "-g", "-fno-omit-frame-pointer"])
+            .args(flags)
             .arg(&source)
             .arg("-o")
             .arg(&binary)
@@ -47,7 +48,7 @@ int main(int argc,char** argv){
 #[test]
 fn unmodified_command_has_separate_status_and_build_matched_samples() {
     let tmp = tempfile::tempdir().unwrap();
-    let exe = fixture(tmp.path());
+    let exe = fixture(tmp.path(), &[]);
     let before = fs::read(&exe).unwrap();
     let out = tmp.path().join("out");
     let mut command = Command::new(&exe);
@@ -97,7 +98,7 @@ fn unmodified_command_has_separate_status_and_build_matched_samples() {
 #[test]
 fn rejected_helper_does_not_replay_or_replace_exit() {
     let tmp = tempfile::tempdir().unwrap();
-    let exe = fixture(tmp.path());
+    let exe = fixture(tmp.path(), &[]);
     assert!(
         Command::new("codesign")
             .args(["-f", "-s", "-", "--options", "runtime"])
@@ -120,4 +121,31 @@ fn rejected_helper_does_not_replay_or_replace_exit() {
     assert_eq!(result.status.code(), Some(17));
     assert!(result.profile.is_err());
     assert_eq!(fs::read_to_string(out).unwrap(), "once\n");
+}
+
+#[test]
+fn universal_executable_samples_the_running_slice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = fixture(tmp.path(), &["-arch", "x86_64", "-arch", "arm64"]);
+    let mut command = Command::new(exe);
+    command.arg("test").stdout(std::process::Stdio::null());
+    let result = direct::run(
+        &mut command,
+        Language::C,
+        Duration::from_secs(5),
+        tmp.path(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.status.code(), Some(17));
+    let profile = result.profile.unwrap();
+    assert!(
+        profile
+            .samples
+            .iter()
+            .flat_map(|s| &s.frames)
+            .any(|f| f.function.as_deref() == Some("hot_loop")),
+        "{:?}",
+        profile.samples.first()
+    );
 }
