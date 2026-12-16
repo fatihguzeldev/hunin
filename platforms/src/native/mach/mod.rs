@@ -1,11 +1,13 @@
 //! Cooperative launch only. The helper runs before main, transfers no data on
 //! application streams, and has no attach or arbitrary PID entry point.
+mod sample;
 use crate::process::{Error, ErrorKind, Result};
 use mach2::{
     mach_port::{mach_port_deallocate, mach_port_mod_refs},
     port::MACH_PORT_RIGHT_RECEIVE,
     traps::mach_task_self,
 };
+pub(super) use sample::Program;
 use sha2::{Digest, Sha256};
 use std::{
     ffi::CString,
@@ -21,7 +23,14 @@ const NAME: &str = "libhunin_launch.dylib";
 
 unsafe extern "C" {
     fn hunin_listen(name: *const libc::c_char) -> u32;
-    fn hunin_accept(server: u32, child: i32, base: *mut u64, uuid: *mut u8, task: *mut u32) -> i32;
+    fn hunin_accept(
+        server: u32,
+        child: i32,
+        budget: u32,
+        base: *mut u64,
+        uuid: *mut u8,
+        task: *mut u32,
+    ) -> i32;
 }
 
 fn verified(path: &Path) -> Result<()> {
@@ -89,7 +98,7 @@ pub(super) struct Task {
 }
 impl Launch {
     pub(super) fn prepare(command: &mut Command) -> Result<Self> {
-        for key in ["DYLD_INSERT_LIBRARIES", "HUNIN_MACH_LAUNCH"] {
+        for key in ["DYLD_INSERT_LIBRARIES", "DYLD_HUNIN_LAUNCH"] {
             if std::env::var_os(key).is_some()
                 || command.get_envs().any(|(k, v)| k == key && v.is_some())
             {
@@ -114,10 +123,10 @@ impl Launch {
         }
         command
             .env("DYLD_INSERT_LIBRARIES", helper)
-            .env("HUNIN_MACH_LAUNCH", service);
+            .env("DYLD_HUNIN_LAUNCH", service);
         Ok(Self(port))
     }
-    pub(super) fn accept(self, pid: u32) -> Result<Task> {
+    pub(super) fn accept(self, pid: u32, budget: std::time::Duration) -> Result<Task> {
         let mut task = Task {
             port: 0,
             base: 0,
@@ -128,6 +137,7 @@ impl Launch {
             hunin_accept(
                 self.0,
                 pid as i32,
+                budget.as_millis().min(3000) as u32,
                 &mut task.base,
                 task.uuid.as_mut_ptr(),
                 &mut task.port,
@@ -182,7 +192,7 @@ mod tests {
             .stdout(std::process::Stdio::null());
         let launch = Launch::prepare(&mut command).unwrap();
         let mut child = command.spawn().unwrap();
-        let task = launch.accept(child.id());
+        let task = launch.accept(child.id(), std::time::Duration::from_secs(3));
         assert!(child.wait().unwrap().success());
         assert_ne!(task.unwrap().uuid, [0; 16]);
     }

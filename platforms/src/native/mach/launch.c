@@ -6,11 +6,11 @@
 #include <string.h>
 
 __attribute__((constructor)) static void announce(void) {
-    const char *name = getenv("HUNIN_MACH_LAUNCH");
+    const char *name = getenv("DYLD_HUNIN_LAUNCH");
     if (!name || strncmp(name, "hunin.", 6) || strlen(name) != 38) return;
     char service[BOOTSTRAP_MAX_NAME_LEN] = {0};
     memcpy(service, name, 38);
-    unsetenv("HUNIN_MACH_LAUNCH");
+    unsetenv("DYLD_HUNIN_LAUNCH");
     unsetenv("DYLD_INSERT_LIBRARIES");
     const pid_t owner = getppid();
     if (owner <= 1) return;
@@ -23,7 +23,14 @@ __attribute__((constructor)) static void announce(void) {
     // The public rendezvous only receives a reply address. The kernel
     // authenticated our parent on a fresh channel before this transfer.
     mach_port_t observer = msg.header.msgh_remote_port;
-    const struct mach_header_64 *header = (const void *)_dyld_get_image_header(0);
+    const struct mach_header_64 *header = NULL;
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const struct mach_header *image = _dyld_get_image_header(i);
+        if (image && image->filetype == MH_EXECUTE) {
+            header = (const void *)image;
+            break;
+        }
+    }
     if (observer && header && header->magic == MH_MAGIC_64 && owner == getppid()) {
         const struct load_command *cmd = (const void *)(header + 1);
         for (unsigned i = 0; i < header->ncmds; i++) {
