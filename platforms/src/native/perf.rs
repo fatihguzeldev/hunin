@@ -163,6 +163,33 @@ fn data_pages(cpu_count: usize, page: usize) -> Result<usize> {
         .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "perf rings exceed 128 mib"))
 }
 
+// A full ring can only report dropped records when a later write succeeds.
+// PERF_FORMAT_LOST also counts that unreported tail. Publish only the
+// difference, so summing lifetime events never counts it twice.
+#[cfg(any(target_os = "linux", test))]
+fn reconcile_loss(metadata: &mut serde_json::Value, total: u64) -> Result<u64> {
+    let events = metadata["lifetime_events"]
+        .as_array_mut()
+        .ok_or_else(|| Error::invalid("missing perf event list"))?;
+    let inline = events
+        .iter()
+        .filter(|e| e["provider"] == "linux.perf.record.2")
+        .try_fold(0u64, |sum, e| {
+            sum.checked_add(e["properties"]["lost"].as_u64()?)
+        })
+        .ok_or_else(|| Error::invalid("invalid perf loss count"))?;
+    let missing = total.saturating_sub(inline);
+    if missing > 0 {
+        events.push(serde_json::json!({
+            "provider":"linux.perf.read.lost",
+            "timestamp":null,
+            "properties":{"lost":missing}
+        }));
+    }
+    metadata["lost_records"] = inline.max(total).into();
+    Ok(missing)
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     #[cfg(test)]
@@ -172,8 +199,10 @@ mod linux {
     use crate::native::{Language, Profile};
     use crate::process::{ProcessInstance, inspect_process};
     use std::{
-        fs, mem,
-        os::fd::{AsRawFd, FromRawFd, OwnedFd},
+        fs,
+        io::Read,
+        mem,
+        os::fd::{AsRawFd, FromRawFd},
         ptr,
         sync::atomic::{AtomicU64, Ordering},
     };
@@ -255,6 +284,44 @@ mod linux {
         reserved_3: u32,
         sig_data: u64,
     }
+    const PERF_FORMAT_LOST: u64 = 1 << 4;
+
+    impl Attr {
+        fn open(&mut self, tid: i32, cpu: i32, first: bool) -> Result<fs::File> {
+            let raw = loop {
+                let raw = unsafe {
+                    libc::syscall(
+                        libc::SYS_perf_event_open,
+                        self as *mut Attr,
+                        tid,
+                        cpu,
+                        -1,
+                        8,
+                    )
+                };
+                if raw >= 0 {
+                    break raw;
+                }
+                let error = std::io::Error::last_os_error();
+                // PERF_FORMAT_LOST was added in Linux 6.0. Older kernels
+                // support inline loss notifications but no final count.
+                if first && self.read_format != 0 && error.raw_os_error() == Some(libc::EINVAL) {
+                    self.read_format = 0;
+                    continue;
+                }
+                return Err(Error::new(
+                    if error.kind() == std::io::ErrorKind::PermissionDenied {
+                        ErrorKind::AccessDenied
+                    } else {
+                        ErrorKind::CollectorFailure
+                    },
+                    format!("perf_event_open for tid {tid}: {error}"),
+                ));
+            };
+            Ok(unsafe { fs::File::from_raw_fd(raw as i32) })
+        }
+    }
+
     struct Ring {
         memory: *mut u8,
         length: usize,
@@ -273,12 +340,13 @@ mod linux {
 
     pub struct PerfCollector {
         target: ProcessInstance,
-        events: Vec<OwnedFd>,
+        events: Vec<fs::File>,
         rings: Vec<Ring>,
         profile: Profile,
         maximum_samples: usize,
         maximum_frames: usize,
         enabled: bool,
+        read_format: u64,
         extracted_bytes: usize,
         captured_bytes: u64,
         invalid_images: std::collections::BTreeSet<usize>,
@@ -363,7 +431,28 @@ mod linux {
             let data_size = page * data_pages(cpus.len(), page)?;
             let length = page + data_size;
             let mut rings = Vec::with_capacity(cpus.len());
-            let mut events: Vec<OwnedFd> = Vec::new();
+            let mut events: Vec<fs::File> = Vec::new();
+            let mut attr = Attr {
+                kind: 1,
+                size: mem::size_of::<Attr>() as u32,
+                config: 0,
+                period: 1_000_000_000 / frequency as u64,
+                sample_type: SAMPLE_TYPE,
+                read_format: PERF_FORMAT_LOST,
+                flags: 1
+                    | (1 << 1)
+                    | (1 << 5)
+                    | (1 << 6)
+                    | (1 << 8)
+                    | (1 << 9)
+                    | (1 << 13)
+                    | (1 << 25)
+                    | (1 << 35),
+                wakeup_events: 1,
+                clockid: libc::CLOCK_MONOTONIC,
+                sample_max_stack: requested_stack,
+                ..Attr::default()
+            };
             for entry in fs::read_dir(format!("/proc/{}/task", target.pid))? {
                 let entry = entry?;
                 let tid: i32 = entry
@@ -378,52 +467,7 @@ mod linux {
                     ));
                 }
                 for (index, &cpu) in cpus.iter().enumerate() {
-                    let mut attr = Attr {
-                        kind: 1,
-                        size: mem::size_of::<Attr>() as u32,
-                        config: 0,
-                        period: 1_000_000_000 / frequency as u64,
-                        sample_type: SAMPLE_TYPE,
-                        flags: 1
-                            | (1 << 1)
-                            | (1 << 5)
-                            | (1 << 6)
-                            | (1 << 8)
-                            | (1 << 9)
-                            | (1 << 13)
-                            | (1 << 25)
-                            | (1 << 35),
-                        wakeup_events: 1,
-                        clockid: libc::CLOCK_MONOTONIC,
-                        sample_max_stack: requested_stack,
-                        ..Attr::default()
-                    };
-                    let raw = unsafe {
-                        libc::syscall(
-                            libc::SYS_perf_event_open,
-                            &mut attr as *mut Attr,
-                            tid,
-                            cpu as i32,
-                            -1,
-                            8,
-                        )
-                    };
-                    if raw < 0 {
-                        return Err(Error::new(
-                            if std::io::Error::last_os_error().kind()
-                                == std::io::ErrorKind::PermissionDenied
-                            {
-                                ErrorKind::AccessDenied
-                            } else {
-                                ErrorKind::CollectorFailure
-                            },
-                            format!(
-                                "perf_event_open for tid {tid}: {}",
-                                std::io::Error::last_os_error()
-                            ),
-                        ));
-                    }
-                    let fd = unsafe { OwnedFd::from_raw_fd(raw as i32) };
+                    let fd = attr.open(tid, cpu as i32, events.is_empty())?;
                     // The first thread owns the mappings in CPU order. Redirect
                     // subsequent threads before enabling any producer.
                     if let Some(owner) = events.get(index) {
@@ -495,6 +539,7 @@ mod linux {
             }
             let images_valid_after = crate::os::monotonic_ns()?;
             let event_count = events.len();
+            let read_format = attr.read_format;
             Ok(Self {
                 target: target.clone(),
                 events,
@@ -515,6 +560,8 @@ mod linux {
                     metadata: serde_json::json!({
                         "sample_type": SAMPLE_TYPE, "lifetime_events": [], "frequency": frequency,
                         "inherit": true, "inherit_thread": true, "exclude_kernel": true,
+                        "read_format": read_format,
+                        "loss_accounting": if read_format == 0 { "inline records only, final losses may be unreported" } else { "inline records and final event counters" },
                         "ring_count": cpus.len(), "event_count": event_count,
                         "ring_data_bytes_per_cpu": data_size, "cpus": cpus,
                         "callchain": "frame_pointer", "sample_max_stack": requested_stack,
@@ -528,6 +575,7 @@ mod linux {
                 maximum_samples,
                 maximum_frames,
                 enabled: true,
+                read_format,
                 extracted_bytes: 0,
                 captured_bytes: 0,
                 invalid_images: std::collections::BTreeSet::new(),
@@ -611,7 +659,7 @@ mod linux {
                             }
                             self.profile.samples.push(sample);
                         }
-                        1 | 2 | 3 | 4 | 7 | 10 => {
+                        1 | 2 | 3 | 4 | 7 | 10 | 13 => {
                             let event = decode_lifetime(kind, &data)?;
                             if kind == 1 || kind == 10 {
                                 let address = event["properties"]["address"].as_u64().unwrap();
@@ -648,7 +696,7 @@ mod linux {
                                     self.profile.issues.push("mapping changed; overlapping initial mappings remain unresolved because event timestamps were not requested".into());
                                 }
                             }
-                            if kind == 2 {
+                            if kind == 2 || kind == 13 {
                                 self.profile
                                     .issues
                                     .push(format!("perf_lost:{}", event["properties"]["lost"]));
@@ -680,6 +728,29 @@ mod linux {
             self.enabled = false;
             self.drain()?;
             self.profile.end = Some(crate::os::monotonic_ns()?);
+            let mut total = 0u64;
+            if self.read_format == PERF_FORMAT_LOST {
+                for event in &mut self.events {
+                    let mut counters = [0; 16]; // value, lost
+                    event.read_exact(&mut counters)?;
+                    total = total
+                        .checked_add(u64::from_ne_bytes(counters[8..].try_into().unwrap()))
+                        .ok_or_else(|| Error::invalid("perf loss count overflow"))?;
+                }
+            }
+            let missing = reconcile_loss(&mut self.profile.metadata, total)?;
+            if missing > 0 {
+                self.profile.issues.push(format!("perf_lost:{missing}"));
+            }
+            if self.profile.metadata["lost_records"] != 0 {
+                // Mapping events share the ring. Loss can hide executable replacements.
+                for frame in self.profile.samples.iter_mut().flat_map(|s| &mut s.frames) {
+                    if frame.image.take().is_some() {
+                        frame.resolution =
+                            "perf record loss prevents verifying mapping lifetime".into();
+                    }
+                }
+            }
             self.profile.metadata["captured_recording_bytes"] = self.captured_bytes.into();
             self.profile.metadata["kernel_ring_capacity_bytes"] =
                 self.recording_buffer_bytes().into();
@@ -780,6 +851,10 @@ pub fn decode_lifetime(kind: u32, payload: &[u8]) -> Result<serde_json::Value> {
             serde_json::Value::Null,
             serde_json::json!({"event_id":u64_at(0)?,"lost":u64_at(8)?}),
         ),
+        13 => (
+            serde_json::Value::Null,
+            serde_json::json!({"lost":u64_at(0)?}),
+        ),
         3 => (
             serde_json::Value::Null,
             serde_json::json!({"pid":u32_at(0)?,"tid":u32_at(4)?,"comm":name(8)?}),
@@ -804,6 +879,29 @@ pub fn decode_lifetime(kind: u32, payload: &[u8]) -> Result<serde_json::Value> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn terminal_loss_counts_only_records_missing_from_inline_notifications() {
+        let inline =
+            decode_lifetime(2, &[42u64.to_ne_bytes(), 5u64.to_ne_bytes()].concat()).unwrap();
+        let samples = decode_lifetime(13, &3u64.to_ne_bytes()).unwrap();
+        assert_eq!(samples["properties"]["lost"], 3);
+        assert!(decode_lifetime(13, &[0; 7]).is_err());
+        for (counter, missing) in [(0, 0), (5, 0), (11, 6)] {
+            let mut metadata = serde_json::json!({"lifetime_events":[inline,samples]});
+            assert_eq!(reconcile_loss(&mut metadata, counter).unwrap(), missing);
+            assert_eq!(metadata["lost_records"], 5 + missing);
+            let events = metadata["lifetime_events"].as_array().unwrap();
+            assert_eq!(events.len(), 2 + usize::from(missing > 0));
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|e| e["properties"]["lost"].as_u64().unwrap())
+                    .sum::<u64>(),
+                8 + missing
+            );
+        }
+    }
 
     #[test]
     fn ring_budget_includes_one_metadata_page_per_cpu() {
