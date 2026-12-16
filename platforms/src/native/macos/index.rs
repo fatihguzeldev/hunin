@@ -8,7 +8,15 @@ use crate::{
 use addr2line::Context;
 use gimli::{Dwarf, EndianArcSlice, LittleEndian};
 use object::{Architecture, Object, ObjectSection, ObjectSegment, ObjectSymbol};
-use std::{io::Read, ops::Range, path::Path, sync::Arc};
+use std::{
+    collections::VecDeque,
+    fs::{File, Metadata, OpenOptions},
+    io::Read,
+    ops::Range,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 const MAX_INPUT: u64 = 64 * 1024 * 1024;
 
@@ -23,28 +31,127 @@ fn unsupported(e: impl std::fmt::Display) -> Error {
     Error::new(ErrorKind::UnsupportedFormat, e.to_string())
 }
 
-fn load(path: &Path) -> Result<Vec<u8>> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    let info = file.metadata()?;
-    if !info.is_file() {
-        return Err(Error::invalid("expected a regular Mach-O file"));
+#[derive(PartialEq, Eq)]
+struct Generation {
+    device: u64,
+    inode: u64,
+    len: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+impl Generation {
+    fn of(info: Metadata) -> Self {
+        Self {
+            device: info.dev(),
+            inode: info.ino(),
+            len: info.len(),
+            modified: (info.mtime(), info.mtime_nsec()),
+            changed: (info.ctime(), info.ctime_nsec()),
+        }
     }
-    if info.len() > MAX_INPUT {
-        return Err(unsupported("Mach-O exceeds in-process lookup limit"));
+}
+
+struct Artifact {
+    file: File,
+    generation: Generation,
+}
+
+impl Artifact {
+    fn open(path: &Path) -> Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?;
+        let info = file.metadata()?;
+        if !info.is_file() {
+            return Err(Error::invalid("expected a regular Mach-O file"));
+        }
+        if info.len() > MAX_INPUT {
+            return Err(unsupported("Mach-O exceeds in-process lookup limit"));
+        }
+        Ok(Self {
+            file,
+            generation: Generation::of(info),
+        })
     }
-    let mut bytes = Vec::with_capacity(info.len() as usize);
-    file.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 != info.len() {
-        return Err(Error::new(
-            ErrorKind::SymbolMismatch,
-            "Mach-O size changed during lookup",
-        ));
+
+    fn load(&self) -> Result<Vec<u8>> {
+        let mut bytes = Vec::with_capacity(self.generation.len as usize);
+        (&self.file)
+            .take(self.generation.len + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != self.generation.len
+            || Generation::of(self.file.metadata()?) != self.generation
+        {
+            return Err(Error::new(
+                ErrorKind::SymbolMismatch,
+                "Mach-O changed during lookup",
+            ));
+        }
+        Ok(bytes)
     }
-    Ok(bytes)
+}
+
+struct Entry {
+    identity: String,
+    architecture: String,
+    binary: Generation,
+    debug: Option<Generation>,
+    index: Arc<Mutex<Index>>,
+}
+
+impl Entry {
+    fn input_size(&self) -> u64 {
+        self.binary.len + self.debug.as_ref().map_or(0, |d| d.len)
+    }
+}
+
+// Bound the number and total input size of retained indexes. addr2line
+// materializes additional tables lazily, so this is not a heap-size bound.
+const MAX_INDEXES: usize = 4;
+static CACHE: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
+
+pub(super) fn index_for(
+    binary: &Path,
+    debug: Option<&Path>,
+    image: &Image,
+) -> Result<Arc<Mutex<Index>>> {
+    let binary = Artifact::open(binary)?;
+    let debug = debug.map(Artifact::open).transpose()?;
+    {
+        let mut cache = CACHE.lock().unwrap();
+        if let Some(position) = cache.iter().position(|entry| {
+            entry.identity.eq_ignore_ascii_case(&image.identity)
+                && entry.architecture.eq_ignore_ascii_case(&image.architecture)
+                && entry.binary == binary.generation
+                && entry.debug.as_ref() == debug.as_ref().map(|d| &d.generation)
+        }) {
+            let entry = cache.remove(position).unwrap();
+            let index = Arc::clone(&entry.index);
+            cache.push_front(entry);
+            return Ok(index);
+        }
+    }
+    // Never wait for filesystem reads or DWARF parsing under the cache lock.
+    let index = Arc::new(Mutex::new(Index::open(&binary, debug.as_ref(), image)?));
+    let entry = Entry {
+        identity: image.identity.clone(),
+        architecture: image.architecture.clone(),
+        binary: binary.generation,
+        debug: debug.map(|d| d.generation),
+        index: Arc::clone(&index),
+    };
+    if entry.input_size() <= MAX_INPUT {
+        let mut cache = CACHE.lock().unwrap();
+        cache.retain(|e| e.binary != entry.binary);
+        while cache.len() >= MAX_INDEXES
+            || cache.iter().map(Entry::input_size).sum::<u64>() + entry.input_size() > MAX_INPUT
+        {
+            cache.pop_back();
+        }
+        cache.push_front(entry);
+    }
+    Ok(index)
 }
 
 fn verified<'a>(bytes: &'a [u8], image: &Image) -> Result<object::File<'a>> {
@@ -72,8 +179,8 @@ fn verified<'a>(bytes: &'a [u8], image: &Image) -> Result<object::File<'a>> {
 }
 
 impl Index {
-    pub(super) fn open(binary: &Path, debug: Option<&Path>, image: &Image) -> Result<Self> {
-        let executable = load(binary)?;
+    fn open(binary: &Artifact, debug: Option<&Artifact>, image: &Image) -> Result<Self> {
+        let executable = binary.load()?;
         let file = verified(&executable, image)?;
         let base = file
             .segments()
@@ -88,7 +195,7 @@ impl Index {
                 .address()
                 .checked_add(code.size())
                 .ok_or_else(|| Error::invalid("invalid Mach-O text range"))?;
-        let extra = debug.map(load).transpose()?;
+        let extra = debug.map(Artifact::load).transpose()?;
         let debug_file = extra
             .as_deref()
             .map(|bytes| verified(bytes, image))
@@ -191,5 +298,65 @@ impl Index {
         } else {
             "mach-o nlist nearest"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, process::Command};
+
+    #[test]
+    fn relocation_reuses_the_index_but_replacement_and_eviction_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("test");
+        fs::write(dir.path().join("main.c"), "int main(void){return 0;}").unwrap();
+        assert!(
+            Command::new("clang")
+                .current_dir(dir.path())
+                .args(["main.c", "-o", "test"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let dump = Command::new("xcrun")
+            .args(["dwarfdump", "--uuid"])
+            .arg(&binary)
+            .output()
+            .unwrap();
+        let (identity, architecture) =
+            super::super::parse_uuids(&String::from_utf8(dump.stdout).unwrap())
+                .unwrap()
+                .remove(0);
+        let mut image = Image {
+            identity_kind: "mach_uuid".into(),
+            identity,
+            architecture,
+            path: binary.clone(),
+            load_address: 0x100000000,
+            end_address: None,
+            file_offset: 0,
+            mapped_virtual_address: None,
+        };
+        let first = index_for(&binary, None, &image).unwrap();
+        image.load_address += 0x4000;
+        assert!(Arc::ptr_eq(
+            &first,
+            &index_for(&binary, None, &image).unwrap()
+        ));
+        let replacement = dir.path().join("replacement");
+        fs::copy(&binary, &replacement).unwrap();
+        fs::rename(&replacement, &binary).unwrap();
+        let second = index_for(&binary, None, &image).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        for i in 0..MAX_INDEXES {
+            let copy = dir.path().join(i.to_string());
+            fs::copy(&binary, &copy).unwrap();
+            index_for(&copy, None, &image).unwrap();
+        }
+        assert!(!Arc::ptr_eq(
+            &second,
+            &index_for(&binary, None, &image).unwrap()
+        ));
     }
 }

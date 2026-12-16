@@ -1,4 +1,4 @@
-use super::{Image, Profile, index::Index, resolve_atos};
+use super::{Image, Profile, index::index_for, resolve_atos};
 use crate::{
     native::{
         InlineSite,
@@ -118,8 +118,11 @@ pub fn resolve_mach_profile(profile: &mut Profile, binary: &Path, temporary: &Pa
         ));
     }
     let debug = debug_file(binary)?;
-    let method = match Index::open(binary, debug.as_deref(), image) {
+    let method = match index_for(binary, debug.as_deref(), image) {
         Ok(index) => {
+            let index = index
+                .lock()
+                .map_err(|_| Error::new(ErrorKind::CollectorFailure, "Mach-O resolver failed"))?;
             for (pc, row) in &mut rows {
                 row.resolve(
                     index.lookup(*pc - image.load_address)?,
