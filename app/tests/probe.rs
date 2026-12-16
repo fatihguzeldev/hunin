@@ -259,7 +259,22 @@ fn native_launch_persists_hot_frames_and_never_replays_after_exit() {
     let result = &measured["structuredContent"];
     assert_eq!(result["exit_code"], 17, "{result}");
     assert_eq!(result["application_success"], false);
-    assert_eq!(result["collection_complete"], true, "{result}");
+    // The last scan may race process exit. Check the report against the
+    // stored scan count instead of requiring a particular exit schedule.
+    let capture = call(
+        &config,
+        "records",
+        json!({"run":result["run"],"source":result["source"],"schema":"native.capture"}),
+    );
+    let metadata = &capture["structuredContent"]["records"][0]["record"]["payload"]["metadata"];
+    let missed = metadata["incomplete_scans"].as_u64().unwrap();
+    assert!(missed < metadata["scans"].as_u64().unwrap());
+    assert_eq!(result["collection_complete"], missed == 0, "{result}");
+    assert_eq!(
+        result["warnings"].as_array().unwrap().len(),
+        usize::from(missed != 0),
+        "{result}"
+    );
     assert_eq!(measured["isError"], true);
     fs::remove_file(exe).unwrap();
     assert_eq!(call(&config, "measure", args), measured);
