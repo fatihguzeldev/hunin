@@ -198,12 +198,18 @@ impl NativeCommand {
         for warning in &mut report.warnings {
             warning.truncate(warning.floor_char_boundary(2048));
         }
-        Ok(controller.complete(
-            key,
-            dispatched.generation,
-            report.application_success == Some(true) && report.collection_complete,
-            serde_json::to_value(report)?,
-        )?)
+        Ok(controller
+            .complete(
+                key,
+                dispatched.generation,
+                report.application_success == Some(true) && report.collection_complete,
+                serde_json::to_value(report)?,
+            )
+            .inspect_err(|_| {
+                // A client may already have received an exit status. Leave an
+                // explicit interruption if the final result cannot be published.
+                let _ = controller.interrupted(key);
+            })?)
     }
 }
 
