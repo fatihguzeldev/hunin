@@ -23,8 +23,7 @@ fn failed_observation_preserves_stdio_exit_and_single_execution() {
     cmd.stdout(std::fs::File::create(&output).unwrap())
         .stdin(Stdio::null());
     let (mut child, observation) =
-        LaunchedProcess::spawn(&mut cmd, OwnedScope::ProcessGroup, Err::<(), _>)
-            .unwrap();
+        LaunchedProcess::spawn(&mut cmd, OwnedScope::ProcessGroup, Err::<(), _>).unwrap();
     assert_eq!(observation, Err(child.id()));
     assert_eq!(child.wait(Duration::from_secs(5)).unwrap().code(), Some(17));
     assert_eq!(child.poll().unwrap().unwrap().code(), Some(17));
