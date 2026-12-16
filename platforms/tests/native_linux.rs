@@ -217,3 +217,40 @@ fn perf_is_armed_before_work_and_resolves_real_matched_code() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires perf_event_open for existing threads and inherited workers"]
+fn perf_shares_one_ring_per_cpu_without_dropping_workers() {
+    fn busy() -> u64 {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(150) {
+            std::hint::spin_loop();
+        }
+        unsafe { libc::gettid() as u64 }
+    }
+
+    let (go, wait) = std::sync::mpsc::channel();
+    let existing = std::thread::spawn(move || {
+        wait.recv().unwrap();
+        busy()
+    });
+    let current = hunin_platforms::inspect_process(std::process::id()).unwrap();
+    let collector = PerfCollector::start(&current, Language::Rust, 250, 100000, 128).unwrap();
+    let allocated = collector.recording_buffer_bytes();
+    go.send(()).unwrap();
+    let late = std::thread::spawn(busy);
+    let workers = [existing.join().unwrap(), late.join().unwrap()];
+    let profile = collector.stop().unwrap();
+    let cpus = profile.metadata["cpus"].as_array().unwrap().len() as u64;
+    let page = profile.metadata["mapping_page_size"].as_u64().unwrap();
+    let data = profile.metadata["ring_data_bytes_per_cpu"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(profile.metadata["ring_count"], cpus);
+    assert!(profile.metadata["event_count"].as_u64().unwrap() >= 2 * cpus);
+    assert_eq!(allocated, cpus * (page + data));
+    assert!(allocated <= 128 * 1024 * 1024);
+    for tid in workers {
+        assert!(profile.samples.iter().any(|s| s.thread_id == tid));
+    }
+}

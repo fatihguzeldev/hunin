@@ -150,6 +150,19 @@ fn bind_sample_images(
     true
 }
 
+// perf requires one metadata page followed by a power of two data pages.
+// A CPU can have at most one running task, so all its producers share one ring.
+#[cfg(any(target_os = "linux", test))]
+fn data_pages(cpu_count: usize, page: usize) -> Result<usize> {
+    const MAX_MAPPED_BYTES: usize = 128 * 1024 * 1024;
+    let pages = MAX_MAPPED_BYTES / page / cpu_count;
+    (0..=6)
+        .rev()
+        .map(|shift| 1 << shift)
+        .find(|&data| data < pages)
+        .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "perf rings exceed 128 mib"))
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     #[cfg(test)]
@@ -243,7 +256,6 @@ mod linux {
         sig_data: u64,
     }
     struct Ring {
-        fd: OwnedFd,
         memory: *mut u8,
         length: usize,
         data_offset: usize,
@@ -261,6 +273,7 @@ mod linux {
 
     pub struct PerfCollector {
         target: ProcessInstance,
+        events: Vec<OwnedFd>,
         rings: Vec<Ring>,
         profile: Profile,
         maximum_samples: usize,
@@ -326,7 +339,6 @@ mod linux {
                     "unsupported perf page size",
                 ));
             }
-            let mut rings = Vec::new();
             let mut affinity: libc::cpu_set_t = unsafe { mem::zeroed() };
             if unsafe {
                 libc::sched_getaffinity(
@@ -347,7 +359,11 @@ mod linux {
                     "target has no schedulable cpu",
                 ));
             }
-            let ring_limit = (128 * 1024 * 1024 / (page as usize * 65)).min(4096);
+            let page = page as usize;
+            let data_size = page * data_pages(cpus.len(), page)?;
+            let length = page + data_size;
+            let mut rings = Vec::with_capacity(cpus.len());
+            let mut events: Vec<OwnedFd> = Vec::new();
             for entry in fs::read_dir(format!("/proc/{}/task", target.pid))? {
                 let entry = entry?;
                 let tid: i32 = entry
@@ -355,13 +371,13 @@ mod linux {
                     .to_str()
                     .and_then(|s| s.parse().ok())
                     .ok_or_else(|| Error::invalid("invalid task id"))?;
-                for &cpu in &cpus {
-                    if rings.len() >= ring_limit {
-                        return Err(Error::new(
-                            ErrorKind::LimitExceeded,
-                            "perf ring budget exceeds 128 mib",
-                        ));
-                    }
+                if events.len() + cpus.len() > 4096 {
+                    return Err(Error::new(
+                        ErrorKind::LimitExceeded,
+                        "perf collection exceeds 4096 thread/cpu events",
+                    ));
+                }
+                for (index, &cpu) in cpus.iter().enumerate() {
                     let mut attr = Attr {
                         kind: 1,
                         size: mem::size_of::<Attr>() as u32,
@@ -408,7 +424,17 @@ mod linux {
                         ));
                     }
                     let fd = unsafe { OwnedFd::from_raw_fd(raw as i32) };
-                    let length = page as usize * 65;
+                    // The first thread owns the mappings in CPU order. Redirect
+                    // subsequent threads before enabling any producer.
+                    if let Some(owner) = events.get(index) {
+                        let set_output = libc::_IO(b'$' as u32, 5);
+                        if unsafe { libc::ioctl(fd.as_raw_fd(), set_output, owner.as_raw_fd()) } < 0
+                        {
+                            return Err(std::io::Error::last_os_error().into());
+                        }
+                        events.push(fd);
+                        continue;
+                    }
                     let memory = unsafe {
                         libc::mmap(
                             ptr::null_mut(),
@@ -422,19 +448,13 @@ mod linux {
                     if memory == libc::MAP_FAILED {
                         return Err(std::io::Error::last_os_error().into());
                     }
+                    events.push(fd);
                     rings.push(Ring {
-                        fd,
                         memory: memory.cast(),
                         length,
-                        data_offset: page as usize,
-                        data_size: page as usize * 64,
+                        data_offset: page,
+                        data_size,
                     });
-                    if rings.len() > 4096 {
-                        return Err(Error::new(
-                            ErrorKind::LimitExceeded,
-                            "too many threads for perf collection",
-                        ));
-                    }
                 }
             }
             if rings.is_empty() {
@@ -445,8 +465,8 @@ mod linux {
             }
             before_enable();
             let enabled_start = crate::os::monotonic_ns()?;
-            for ring in &rings {
-                if unsafe { libc::ioctl(ring.fd.as_raw_fd(), 0x2400, 0) } < 0 {
+            for fd in &events {
+                if unsafe { libc::ioctl(fd.as_raw_fd(), libc::_IO(b'$' as u32, 0), 0) } < 0 {
                     return Err(std::io::Error::last_os_error().into());
                 }
             }
@@ -474,8 +494,10 @@ mod linux {
                 ));
             }
             let images_valid_after = crate::os::monotonic_ns()?;
+            let event_count = events.len();
             Ok(Self {
                 target: target.clone(),
+                events,
                 rings,
                 profile: Profile {
                     schema: "linux.perf.cpu-clock.callchain.v1".into(),
@@ -490,7 +512,18 @@ mod linux {
                     start: Some(enabled_start),
                     end: None,
                     issues,
-                    metadata: serde_json::json!({"sample_type":SAMPLE_TYPE,"lifetime_events":[],"frequency":frequency,"inherit":true,"inherit_thread":true,"cpus":cpus,"exclude_kernel":true,"callchain":"frame_pointer","sample_max_stack":requested_stack,"kernel_perf_event_max_stack":kernel_stack_limit,"mapping_page_size":page,"pid":target.pid,"armed_image_snapshot_start_ns":image_snapshot_start,"images_valid_after_ns":images_valid_after,"image_binding_scope":"initial snapshot acquired after all rings enabled; earlier sample addresses remain unbound; later overlapping mapping events invalidate bindings"}),
+                    metadata: serde_json::json!({
+                        "sample_type": SAMPLE_TYPE, "lifetime_events": [], "frequency": frequency,
+                        "inherit": true, "inherit_thread": true, "exclude_kernel": true,
+                        "ring_count": cpus.len(), "event_count": event_count,
+                        "ring_data_bytes_per_cpu": data_size, "cpus": cpus,
+                        "callchain": "frame_pointer", "sample_max_stack": requested_stack,
+                        "kernel_perf_event_max_stack": kernel_stack_limit,
+                        "mapping_page_size": page, "pid": target.pid,
+                        "armed_image_snapshot_start_ns": image_snapshot_start,
+                        "images_valid_after_ns": images_valid_after,
+                        "image_binding_scope": "initial snapshot acquired after all rings enabled; earlier sample addresses remain unbound; later overlapping mapping events invalidate bindings"
+                    }),
                 },
                 maximum_samples,
                 maximum_frames,
@@ -639,8 +672,8 @@ mod linux {
             Ok(self.profile.samples.len() - before)
         }
         pub fn stop(mut self) -> Result<Profile> {
-            for ring in &self.rings {
-                if unsafe { libc::ioctl(ring.fd.as_raw_fd(), 0x2401, 0) } < 0 {
+            for fd in &self.events {
+                if unsafe { libc::ioctl(fd.as_raw_fd(), libc::_IO(b'$' as u32, 1), 0) } < 0 {
                     return Err(std::io::Error::last_os_error().into());
                 }
             }
@@ -687,9 +720,9 @@ mod linux {
     impl Drop for PerfCollector {
         fn drop(&mut self) {
             if self.enabled {
-                for ring in &self.rings {
+                for fd in &self.events {
                     unsafe {
-                        libc::ioctl(ring.fd.as_raw_fd(), 0x2401, 0);
+                        libc::ioctl(fd.as_raw_fd(), libc::_IO(b'$' as u32, 1), 0);
                     }
                 }
             }
@@ -771,6 +804,17 @@ pub fn decode_lifetime(kind: u32, payload: &[u8]) -> Result<serde_json::Value> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn ring_budget_includes_one_metadata_page_per_cpu() {
+        assert_eq!(data_pages(14, 4096).unwrap(), 64);
+        assert_eq!(data_pages(512, 4096).unwrap(), 32);
+        assert_eq!(data_pages(1024, 65536).unwrap(), 1);
+        assert_eq!(
+            data_pages(1025, 65536).unwrap_err().kind,
+            ErrorKind::LimitExceeded
+        );
+    }
 
     #[test]
     fn foreign_process_samples_never_borrow_target_image_addresses() {
