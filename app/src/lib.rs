@@ -12,6 +12,7 @@ use hunin_runtimes::RuntimeKind;
 
 mod backend;
 mod comparison;
+pub mod direct;
 pub use comparison::{CaptureMetric, DeclaredInputs, RunComparison, compare_runs};
 mod native;
 pub mod probe;
