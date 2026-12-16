@@ -345,6 +345,23 @@ fn suspended_main_stays_bound_after_exit() {
     assert_eq!(profile.metadata["direct_launch"]["timed_out"], false);
     assert!(profile.metadata["etw_stop_ns"].is_u64());
     assert!(profile.metadata["etl_import_ns"].is_u64());
+    let mut joined = 0;
+    let mut kernel_only = 0;
+    for sample in &profile.samples {
+        if let Some(start) = sample.producer_fields["user_fragment_start"].as_u64() {
+            joined += 1;
+            let (kernel, user) = sample.frames.split_at(start as usize);
+            assert!(!kernel.is_empty() && !user.is_empty());
+            assert_eq!(kernel[0].address, sample.instruction_pointer);
+            assert!(kernel.iter().all(|f| f.address >> 63 == 1));
+            assert!(user.iter().all(|f| f.address >> 63 == 0));
+        } else if sample.producer_fields["kernel_fragment_only"] == true {
+            kernel_only += 1;
+            assert!(sample.frames.iter().all(|f| f.address >> 63 == 1));
+        }
+    }
+    assert_eq!(profile.metadata["joined_stackwalk_count"], joined);
+    assert_eq!(profile.metadata["kernel_only_stackwalk_count"], kernel_only);
     let image = profile
         .images
         .iter()
