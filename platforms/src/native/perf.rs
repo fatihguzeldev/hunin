@@ -2,6 +2,7 @@ use super::{Frame, Image, Sample};
 use crate::process::{Error, ErrorKind, Result};
 
 pub const SAMPLE_TYPE: u64 = 1 | 2 | 4 | 32 | 128 | 256;
+const PERF_CONTEXT_MAX: u64 = u64::MAX - 4095;
 
 pub fn decode_sample(payload: &[u8], maximum_frames: usize) -> Result<Sample> {
     if payload.len() < 48 {
@@ -33,7 +34,7 @@ pub fn decode_sample(payload: &[u8], maximum_frames: usize) -> Result<Sample> {
                 reported_function: None,
                 inline_sites: Vec::new(),
                 source: None,
-                resolution: if address >= u64::MAX - 4095 {
+                resolution: if address >= PERF_CONTEXT_MAX {
                     "perf_context_marker".into()
                 } else {
                     "unresolved".into()
@@ -161,6 +162,30 @@ fn data_pages(cpu_count: usize, page: usize) -> Result<usize> {
         .map(|shift| 1 << shift)
         .find(|&data| data < pages)
         .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "perf rings exceed 128 mib"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn callchain_coverage(samples: &[Sample], stack_limit: usize) -> serde_json::Value {
+    let mut empty = 0usize;
+    let mut single = 0usize;
+    let mut at_limit = 0usize;
+    for sample in samples {
+        let addresses = sample
+            .frames
+            .iter()
+            .filter(|frame| frame.address < PERF_CONTEXT_MAX)
+            .count();
+        empty += usize::from(addresses == 0);
+        single += usize::from(addresses == 1);
+        at_limit += usize::from(addresses >= stack_limit);
+    }
+    serde_json::json!({
+        "samples_without_addresses":empty,
+        "samples_with_one_address":single,
+        "samples_at_stack_limit":at_limit,
+        "direct_callers_verified":false,
+        "scope":"frame-pointer chains can omit callers even below the stack limit. adjacent addresses need not be direct calls."
+    })
 }
 
 // A full ring can only report dropped records when a later write succeeds.
@@ -751,6 +776,10 @@ mod linux {
                     }
                 }
             }
+            self.profile.metadata["callchain_coverage"] = callchain_coverage(
+                &self.profile.samples,
+                self.profile.metadata["sample_max_stack"].as_u64().unwrap() as usize,
+            );
             self.profile.metadata["captured_recording_bytes"] = self.captured_bytes.into();
             self.profile.metadata["kernel_ring_capacity_bytes"] =
                 self.recording_buffer_bytes().into();
@@ -879,6 +908,24 @@ pub fn decode_lifetime(kind: u32, payload: &[u8]) -> Result<serde_json::Value> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn callchain_coverage_excludes_context_markers_and_keeps_caller_uncertainty() {
+        let samples = [0, 1, 2].map(|count| {
+            let mut payload = vec![0; 40];
+            payload.extend_from_slice(&(count + 1u64).to_ne_bytes());
+            payload.extend_from_slice(&(u64::MAX - 511).to_ne_bytes());
+            for address in 1..=count {
+                payload.extend_from_slice(&address.to_ne_bytes());
+            }
+            decode_sample(&payload, 3).unwrap()
+        });
+        let report = callchain_coverage(&samples, 2);
+        assert_eq!(report["samples_without_addresses"], 1);
+        assert_eq!(report["samples_with_one_address"], 1);
+        assert_eq!(report["samples_at_stack_limit"], 1);
+        assert_eq!(report["direct_callers_verified"], false);
+    }
 
     #[test]
     fn terminal_loss_counts_only_records_missing_from_inline_notifications() {
