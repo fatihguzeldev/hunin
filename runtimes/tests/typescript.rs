@@ -169,3 +169,45 @@ fn real_typescript_maps_only_the_executed_generated_build_on_all_three_runtimes(
     let reopened = BoundMap::from_records(&retained.records).unwrap();
     assert_eq!(bound.lookup(3, 0), reopened.lookup(3, 0));
 }
+
+#[test]
+#[ignore = "requires HUNIN_BUN 1.4.4"]
+fn bun_fetches_the_executed_script_after_profiling_even_if_the_build_was_removed() {
+    let area = tempfile::tempdir().unwrap();
+    let workload = area.path().join("ephemeral.cjs");
+    let source = r#"exports.run = () => {
+  const output = {};
+  const send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (message) {
+    if (JSON.parse(message).method === 'Debugger.enable') {
+      output.enableNs = process.hrtime.bigint().toString();
+    }
+    return send.call(this, message);
+  };
+  require('node:fs').unlinkSync(__filename);
+  return output;
+};"#;
+    fs::write(&workload, source).unwrap();
+    let exe = PathBuf::from(std::env::var("HUNIN_BUN").unwrap());
+    let mut prepared = prepare(RuntimeKind::Bun, &exe, &workload, area.path()).unwrap();
+    prepared
+        .launch
+        .environment
+        .insert("HUNIN_SCRIPT_SOURCES".into(), "1".into());
+    let mut process = PreparedProcess::spawn(&prepared.launch).unwrap();
+    process.await_ready(Duration::from_secs(10)).unwrap();
+    process.release().unwrap();
+    let exit = process.wait(Duration::from_secs(10)).unwrap();
+    assert!(exit.success, "{}", String::from_utf8_lossy(&exit.stderr));
+    assert!(!workload.exists());
+    let report: Value = serde_json::from_slice(&fs::read(&prepared.report_path).unwrap()).unwrap();
+    let ns = |v: &Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    assert!(ns(&report["output"]["enableNs"]) >= ns(&report["stopAfterNs"]));
+    let map = br#"{"version":3,"sources":["ephemeral.cts"],"names":[],"mappings":"AAAA"}"#;
+    let binding = Binding {
+        generated_sha256: digest(source.as_bytes()),
+        map_sha256: digest(map),
+    };
+    let bound = BoundMap::parse(source.as_bytes(), map, &binding, Limits::default()).unwrap();
+    bound.project_bun(&report, &[], "process").unwrap();
+}

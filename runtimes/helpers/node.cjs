@@ -48,16 +48,17 @@ async function main() {
   }
   // Bun's loader and debugger URLs use conventional Windows paths, not Rust's verbatim spelling.
   const workload = fs.realpathSync.native(workloadPath);
+  const captureScripts = process.env.HUNIN_SCRIPT_SOURCES === '1';
+  const bunInspector = captureScripts && process.versions.bun;
   const isWorkload = filename => {
+    // A build can disappear between loading and Bun's script enumeration.
+    if (bunInspector && filename === workload) return true;
     try { return fs.realpathSync.native(filename) === workload; } catch { return false; }
   };
-  const captureScripts = process.env.HUNIN_SCRIPT_SOURCES === '1';
-  let ownedInspector = false;
-  if (captureScripts && process.versions.bun) {
+  if (bunInspector) {
     if (inspector.url()) throw new Error('prepared helper does not own an existing inspector');
     inspector.open(0, '127.0.0.1', false);
     if (!inspector.url()) throw new Error('Bun inspector did not publish an endpoint');
-    ownedInspector = true;
     cleanup.inspector = true;
   }
   const session = new inspector.Session();
@@ -73,9 +74,13 @@ async function main() {
       try { if (filename.startsWith('file:')) filename = fileURLToPath(filename); } catch { return; }
       if (isWorkload(filename)) workloadScripts.push({ scriptId: params.scriptId, url: params.url });
     };
-    if (process.versions.bun) debugPost = await connectDebugger(inspector.url(), onScript);
-    else session.on('Debugger.scriptParsed', ({ params }) => onScript(params));
-    await debugPost('Debugger.enable');
+    if (bunInspector) {
+      // Bun can enumerate loaded scripts after stop. Debugging during work distorts CPU profiles.
+      debugPost = await connectDebugger(inspector.url(), onScript);
+    } else {
+      session.on('Debugger.scriptParsed', ({ params }) => onScript(params));
+      await debugPost('Debugger.enable');
+    }
   }
   await post('Profiler.enable');
   await post('Profiler.setSamplingInterval', { interval: 1000 });
@@ -118,6 +123,7 @@ async function main() {
   const { profile } = await post('Profiler.stop');
   const stopAfterNs = process.hrtime.bigint().toString();
   if (captureScripts) {
+    if (bunInspector) await debugPost('Debugger.enable');
     for (const node of profile.nodes) {
       const identity = node.callFrame;
       let filename = identity.url;
@@ -137,7 +143,7 @@ async function main() {
   if (captureScripts && command === 'HUNIN_GO' && !scripts.length) throw new Error('runtime exposed no matching executed workload script');
   session.disconnect();
   if (cleanup.socket) { cleanup.socket.close(); cleanup.socket = null; }
-  if (ownedInspector) { inspector.close(); cleanup.inspector = false; }
+  if (bunInspector) { inspector.close(); cleanup.inspector = false; }
   writeDurable(profilePath, profile);
   writeDurable(reportPath, {
     outcome, output, applicationError, http, pid: process.pid, runtime: process.versions, scripts,
