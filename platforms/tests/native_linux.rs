@@ -254,3 +254,85 @@ fn perf_shares_one_ring_per_cpu_without_dropping_workers() {
         assert!(profile.samples.iter().any(|s| s.thread_id == tid));
     }
 }
+
+#[test]
+#[ignore = "requires clang, perf_event_open and llvm-symbolizer"]
+fn direct_launch_retains_profile_and_nonzero_status_after_exit() {
+    let area = tempfile::tempdir().unwrap();
+    let dir = area.path();
+    let source = dir.join("existing.c");
+    let binary = dir.join("existing program");
+    let stdout = dir.join("stdout");
+    std::fs::write(
+        &source,
+        r#"#include <stdio.h>
+#include <time.h>
+__attribute__((noinline)) static unsigned work(unsigned value) {
+    for (unsigned i=0; i<1000000; i++)
+        value = (value * 1664525u + 1013904223u) ^ i;
+    return value;
+}
+int main(void) {
+    puts("once");
+    clock_t start = clock();
+    volatile unsigned value = 42;
+    do { value = work(value); } while (clock() - start < CLOCKS_PER_SEC / 3);
+    return 17;
+}
+"#,
+    )
+    .unwrap();
+    tools::require_success(
+        tools::run(
+            Command::new("clang")
+                .args([
+                    "-O1",
+                    "-g",
+                    "-fno-omit-frame-pointer",
+                    "-Wl,--build-id=sha1",
+                ])
+                .arg(source)
+                .arg("-o")
+                .arg(&binary),
+            dir,
+            Duration::from_secs(20),
+            65536,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let bytes = std::fs::read(&binary).unwrap();
+    let result = hunin_platforms::native::direct::run(
+        Command::new(&binary)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(&stdout).unwrap()),
+        Language::C,
+        Duration::from_secs(10),
+        dir,
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.status.code(), Some(17));
+    assert!(!result.timed_out);
+    assert_eq!(std::fs::read_to_string(stdout).unwrap(), "once\n");
+    assert_eq!(std::fs::read(&binary).unwrap(), bytes);
+    let profile = result.profile.unwrap();
+    let pid = result.instance.unwrap().pid;
+    assert_eq!(profile.metadata["lost_records"], 0);
+    let mut frames = profile
+        .samples
+        .iter()
+        .filter(|sample| sample.process_id == pid)
+        .flat_map(|sample| &sample.frames);
+    assert!(
+        frames.any(|frame| {
+            frame.function.as_deref() == Some("work")
+                && frame.source.as_ref().is_some_and(|location| {
+                    location.file.ends_with("existing.c") && location.line > 0
+                })
+        }),
+        "{:?}",
+        profile.issues
+    );
+}
