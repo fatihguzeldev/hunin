@@ -268,7 +268,9 @@ fn capture(server: &Server, input: String, expected: Option<Value>, http: bool) 
         write_paths: vec![],
         xdebug_extension: None,
     };
-    let BeginCapture::Started(mut session) = hunin_app::begin(project.clone(), plan)? else {
+    let BeginCapture::Started(mut session) =
+        hunin_app::begin_with_cache(project.clone(), plan, &server.cache)?
+    else {
         return Err("run already exists".into());
     };
     session.release()?;

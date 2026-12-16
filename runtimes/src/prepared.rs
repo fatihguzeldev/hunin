@@ -37,11 +37,49 @@ pub struct PreparedRuntime {
     pub kind: RuntimeKind,
 }
 
+/// Reuse compiler outputs only within one project session. Drop ends reuse.
+#[derive(Default)]
+pub struct BuildCache {
+    go: std::sync::OnceLock<Option<tempfile::TempDir>>,
+}
+
+impl BuildCache {
+    fn go_cache(&self) -> Option<&Path> {
+        let dir = self
+            .go
+            .get_or_init(|| {
+                let mut builder = tempfile::Builder::new();
+                builder.prefix("hunin-go-");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    builder.permissions(fs::Permissions::from_mode(0o700));
+                }
+                builder.tempdir().ok()
+            })
+            .as_ref()?;
+        fs::symlink_metadata(dir.path())
+            .ok()?
+            .is_dir()
+            .then_some(dir.path())
+    }
+}
+
 pub fn prepare(
     kind: RuntimeKind,
     executable: &Path,
     workload: &Path,
     area: &Path,
+) -> Result<PreparedRuntime> {
+    prepare_with_cache(kind, executable, workload, area, None)
+}
+
+pub fn prepare_with_cache(
+    kind: RuntimeKind,
+    executable: &Path,
+    workload: &Path,
+    area: &Path,
+    cache: Option<&BuildCache>,
 ) -> Result<PreparedRuntime> {
     if kind == RuntimeKind::CoreCLR {
         return clr::prepare(executable, workload, area);
@@ -150,7 +188,7 @@ pub fn prepare(
         } else {
             "hunin-go"
         });
-        compile_go(&executable, &helper_path, &source, &output, &area)?;
+        compile_go(&executable, &helper_path, &source, &output, &area, cache)?;
         args.extend([
             profile_path.to_string_lossy().into_owned(),
             report_path.to_string_lossy().into_owned(),
@@ -695,8 +733,18 @@ fn compile_go(
     workload: &Path,
     output: &Path,
     area: &Path,
+    cache: Option<&BuildCache>,
 ) -> Result<()> {
-    for name in ["go-cache", "go-mod-cache", "go-tmp"] {
+    // Go owns the content keys, concurrent writers and trimming. Never share modules or scratch.
+    let local = area.join("go-cache");
+    let build_cache = match cache.and_then(BuildCache::go_cache) {
+        Some(path) => path,
+        None => {
+            fs::create_dir(&local).map_err(|e| Error(e.to_string()))?;
+            &local
+        }
+    };
+    for name in ["go-mod-cache", "go-tmp"] {
         fs::create_dir(area.join(name)).map_err(|e| Error(e.to_string()))?;
     }
     let mut command = std::process::Command::new(compiler);
@@ -705,7 +753,7 @@ fn compile_go(
         .arg(output)
         .arg(helper)
         .arg(workload)
-        .env("GOCACHE", area.join("go-cache"))
+        .env("GOCACHE", build_cache)
         .env("GOMODCACHE", area.join("go-mod-cache"))
         .env("GOTMPDIR", area.join("go-tmp"))
         .env("GOENV", "off")
@@ -722,4 +770,26 @@ fn compile_go(
     hunin_platforms::tools::require_success(output)
         .map_err(|e| Error(format!("Go preparation failed: {e}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_builds_share_a_directory_only_for_the_session() {
+        let first = BuildCache::default();
+        let second = BuildCache::default();
+        let path = first.go_cache().unwrap().to_owned();
+        std::thread::scope(|s| {
+            s.spawn(|| assert_eq!(first.go_cache().unwrap(), path));
+        });
+        let other = second.go_cache().unwrap();
+        assert_ne!(other, path);
+        drop(first);
+        assert!(!path.exists());
+        assert!(other.is_dir());
+        fs::remove_dir(other).unwrap();
+        assert!(second.go_cache().is_none());
+    }
 }

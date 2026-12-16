@@ -64,6 +64,7 @@ impl Backend {
         plan: &CapturePlan,
         area: &Path,
         python_script: Option<(&Path, &[String])>,
+        cache: Option<&hunin_runtimes::prepared::BuildCache>,
     ) -> Result<Self, Error> {
         let mut runtime = if plan.runtime == RuntimeKind::PHP {
             hunin_runtimes::php::prepare(
@@ -78,7 +79,13 @@ impl Backend {
             if plan.xdebug_extension.is_some() {
                 return Err(Error::Invalid("Xdebug configuration only applies to PHP"));
             }
-            hunin_runtimes::prepare(plan.runtime, &plan.executable, &plan.workload, area)?
+            hunin_runtimes::prepared::prepare_with_cache(
+                plan.runtime,
+                &plan.executable,
+                &plan.workload,
+                area,
+                cache,
+            )?
         };
         runtime.configure(&plan.environment, &plan.read_paths, &plan.write_paths)?;
         if let Some((directory, arguments)) = python_script {

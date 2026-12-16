@@ -9,6 +9,7 @@ use std::path::PathBuf;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Server {
     project: Project,
+    cache: hunin_runtimes::prepared::BuildCache,
     runtime: RuntimeKind,
     executable: PathBuf,
     workload: PathBuf,
@@ -48,6 +49,7 @@ fn main() -> Result<()> {
         return Err("provide an existing executable and workload file".into());
     }
     let server = Server {
+        cache: Default::default(),
         runtime,
         // Resolving a python symlink would bypass its virtual environment.
         executable: if runtime == RuntimeKind::CPython {

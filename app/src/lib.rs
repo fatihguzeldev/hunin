@@ -113,7 +113,15 @@ fn file_digest(path: &Path) -> Result<String, Error> {
 }
 
 pub fn begin(project: Project, plan: CapturePlan) -> Result<BeginCapture, Error> {
-    begin_runtime(project, plan, None)
+    begin_runtime(project, plan, None, None)
+}
+
+pub fn begin_with_cache(
+    project: Project,
+    plan: CapturePlan,
+    cache: &hunin_runtimes::prepared::BuildCache,
+) -> Result<BeginCapture, Error> {
+    begin_runtime(project, plan, None, Some(cache))
 }
 
 /// Run an existing Python file as `__main__` with its normal arguments and project directory.
@@ -130,13 +138,14 @@ pub fn begin_python_script(
             "Python script capture needs a Python runtime and an absolute working directory",
         ));
     }
-    begin_runtime(project, plan, Some((working_directory, arguments)))
+    begin_runtime(project, plan, Some((working_directory, arguments)), None)
 }
 
 fn begin_runtime(
     project: Project,
     plan: CapturePlan,
     python_script: Option<(&Path, &[String])>,
+    cache: Option<&hunin_runtimes::prepared::BuildCache>,
 ) -> Result<BeginCapture, Error> {
     if !plan.executable.is_absolute() || !plan.workload.is_absolute() {
         return Err(Error::Invalid(
@@ -160,7 +169,7 @@ fn begin_runtime(
         &plan.run,
         intent,
         artifacts,
-        |area| Backend::runtime(&plan, area, python_script),
+        |area| Backend::runtime(&plan, area, python_script, cache),
     )
 }
 
