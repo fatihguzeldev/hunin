@@ -555,7 +555,14 @@ fn sampled_capture(flag: &str, env: &str, file: &str, source: &str) {
         assert_eq!(reply["result"]["isError"], false, "{reply}");
         reply["result"]["structuredContent"].clone()
     };
-    let capture = call("capture", json!({"input":"cpu","expected":true}));
+    let capture = call(
+        "capture",
+        json!({"input":"cpu","expected":true,"function":"absent_from_workload"}),
+    );
+    let quality = &capture["evidence_quality"];
+    assert_eq!(quality["status"], "target_not_observed", "{capture}");
+    assert_eq!(quality["matches"], 0);
+    assert!(quality["observed"].as_u64().unwrap() > 0);
     assert_eq!(capture["output_check"], "passed");
     let run = &capture["run"];
     std::fs::write(&workload, "not a valid program").unwrap();

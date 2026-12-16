@@ -171,11 +171,16 @@ fn profile_and_project_measurements_share_one_capture() {
         let result = call(
             &path,
             "measure",
-            json!({"project":key["project"],"request_id":key["request_id"],"input":"image"}),
+            json!({"project":key["project"],"request_id":key["request_id"],"input":"image","function":"never_called_by_probe"}),
         );
         assert_eq!(result["isError"], false, "{result}");
         let data = &result["structuredContent"];
         assert_eq!(data["events"][0]["measurement"]["value"], 4096);
+        assert_eq!(data["collection_complete"], true);
+        let quality = &data["evidence_quality"];
+        assert_eq!(quality["schema"], schema);
+        assert_eq!(quality["status"], "target_not_observed", "{data}");
+        assert_eq!(quality["matches"], 0);
         let sources = call(&path, "sources", json!({"run":data["run"]}));
         assert!(
             sources["structuredContent"]["items"]
