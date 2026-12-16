@@ -320,3 +320,53 @@ fn etw_privilege_disabled_child() {
     );
     println!("etw-denied-without-profile-privileges: {error}");
 }
+
+#[test]
+#[ignore = "requires sampled-profile ETW permission"]
+fn suspended_main_stays_bound_after_exit() {
+    use hunin_platforms::native::control::LaunchedProcess;
+    let directory = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let mut command = Command::new(&exe);
+    command
+        .args(["--ignored", "--exact", "etw_busy_child"])
+        .env("HUNIN_ETW_BUSY_CHILD", "1")
+        .stdout(Stdio::null());
+    let (mut child, recording) =
+        LaunchedProcess::spawn(&mut command, OwnedScope::ProcessGroup, |pid| {
+            let target = hunin_platforms::inspect_process(pid)?;
+            EtwRecording::start(&target, directory.path())
+        })
+        .unwrap();
+    assert!(child.wait(Duration::from_secs(15)).unwrap().success());
+    let profile = recording.unwrap().stop(Language::Rust).unwrap();
+    let image = profile
+        .images
+        .iter()
+        .position(|i| i.path.file_name() == exe.file_name())
+        .expect("missing executable");
+    assert!(
+        profile
+            .samples
+            .iter()
+            .flat_map(|s| &s.frames)
+            .any(|f| f.image == Some(image)),
+        "{:?}",
+        profile.issues
+    );
+}
+
+#[test]
+#[ignore = "invoked by suspended_main_stays_bound_after_exit"]
+fn etw_busy_child() {
+    if std::env::var("HUNIN_ETW_BUSY_CHILD").as_deref() != Ok("1") {
+        return;
+    }
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(250) {
+        let mut value = 1u64;
+        for _ in 0..50_000 {
+            value = std::hint::black_box(value.wrapping_mul(1664525).wrapping_add(1013904223));
+        }
+    }
+}

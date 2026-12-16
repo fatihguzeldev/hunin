@@ -67,12 +67,12 @@ pub struct EtwRecording {
     pub target: ProcessInstance,
     start: Instant,
     closed: bool,
-    initial_images: Vec<Image>,
-    snapshot_qpc: u64,
+    modules: Modules,
 }
 impl EtwRecording {
     pub fn start(target: &ProcessInstance, directory: &Path) -> Result<Self> {
-        if !target.same_instance(&inspect_process(target.pid)?) {
+        let observed = inspect_process(target.pid)?;
+        if !target.same_instance(&observed) {
             return Err(Error::new(ErrorKind::InstanceChanged, "etw target changed"));
         }
         let id =
@@ -136,8 +136,7 @@ impl EtwRecording {
             target: target.clone(),
             start: Instant::now(),
             closed: false,
-            initial_images: vec![],
-            snapshot_qpc: 0,
+            modules: Modules::default(),
         };
         let mut event = CLASSIC_EVENT_ID {
             EventGuid: PERF_INFO,
@@ -158,7 +157,7 @@ impl EtwRecording {
         }
         // Enable lifetime events before enumerating modules to close the
         // snapshot-to-trace gap. Do not bind samples taken during enumeration.
-        recording.initial_images = modules(target.pid)?;
+        recording.modules = modules(&observed)?;
         let mut qpc = 0;
         if unsafe { QueryPerformanceCounter(&mut qpc) } == 0 || qpc <= 0 {
             return Err(Error::new(
@@ -166,7 +165,7 @@ impl EtwRecording {
                 "module snapshot clock unavailable",
             ));
         }
-        recording.snapshot_qpc = qpc as u64;
+        recording.modules.after = qpc as u64;
         if !target.same_instance(&inspect_process(target.pid)?) {
             let _ = recording.stop_session();
             return Err(Error::new(
@@ -204,9 +203,8 @@ impl EtwRecording {
             &self.path,
             &self.target,
             language,
-            mem::take(&mut self.initial_images),
+            mem::take(&mut self.modules),
             Duration::from_secs(30),
-            self.snapshot_qpc,
             properties.EventsLost > 0 || properties.LogBuffersLost > 0,
         )?;
         profile.metadata["etw_stop_ns"] =
@@ -230,11 +228,79 @@ impl Drop for EtwRecording {
     }
 }
 
-fn modules(pid: u32) -> Result<Vec<Image>> {
+#[derive(Default)]
+struct Modules {
+    images: Vec<Image>,
+    after: u64,
+    pending: Option<(String, Image)>,
+}
+
+fn pe_image(path: PathBuf, load_address: u64, end_address: Option<u64>) -> Image {
+    let identity = super::symbols::pe_pdb_identity(&path)
+        .map(|v| v.0)
+        .unwrap_or_default();
+    Image {
+        path,
+        architecture: "x86_64".into(),
+        identity_kind: "pe_codeview_guid_age".into(),
+        identity,
+        load_address,
+        file_offset: 0,
+        mapped_virtual_address: None,
+        end_address,
+    }
+}
+
+// A suspended process does not yet have an initialized loader list. Capture
+// the executable identity from the verified process, never from a trace path.
+fn pending_main(target: &ProcessInstance) -> Result<Modules> {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_NATIVE, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    let path = target
+        .executable
+        .clone()
+        .ok_or_else(|| Error::invalid("missing main image path"))?;
+    let mut buffer = vec![0u16; 32768];
+    let mut length = buffer.len() as u32;
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, target.pid) };
+    if handle.is_null() {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_NATIVE,
+            buffer.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    let error = std::io::Error::last_os_error();
+    unsafe {
+        CloseHandle(handle);
+    }
+    if ok == 0 {
+        return Err(error.into());
+    }
+    let name = String::from_utf16(&buffer[..length as usize])
+        .map_err(|_| Error::invalid("invalid native image name"))?;
+    Ok(Modules {
+        pending: Some((name, pe_image(path, 0, None))),
+        ..Modules::default()
+    })
+}
+
+fn modules(target: &ProcessInstance) -> Result<Modules> {
+    let pid = target.pid;
     let snapshot =
         unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
     if snapshot == INVALID_HANDLE_VALUE {
-        return Err(std::io::Error::last_os_error().into());
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_PARTIAL_COPY as i32) {
+            return pending_main(target);
+        }
+        return Err(error.into());
     }
     let result = (|| {
         let mut entry: MODULEENTRY32W = unsafe { mem::zeroed() };
@@ -249,21 +315,13 @@ fn modules(pid: u32) -> Result<Vec<Image>> {
                     .position(|&n| n == 0)
                     .unwrap_or(entry.szExePath.len())],
             ));
-            let identity = super::symbols::pe_pdb_identity(&path)
-                .map(|v| v.0)
-                .unwrap_or_default();
-            images.push(Image {
+            let base = entry.modBaseAddr as u64;
+            images.push(pe_image(
                 path,
-                architecture: "x86_64".into(),
-                identity_kind: "pe_codeview_guid_age".into(),
-                identity,
-                load_address: entry.modBaseAddr as u64,
-                file_offset: 0,
-                mapped_virtual_address: None,
-                end_address: (entry.modBaseAddr as u64)
-                    .checked_add(entry.modBaseSize as u64)
+                base,
+                base.checked_add(entry.modBaseSize as u64)
                     .and_then(|v| v.checked_sub(1)),
-            });
+            ));
             if images.len() > 100000 {
                 return Err(Error::new(
                     ErrorKind::LimitExceeded,
@@ -276,7 +334,13 @@ fn modules(pid: u32) -> Result<Vec<Image>> {
         if code != ERROR_NO_MORE_FILES {
             return Err(win_error(code, "module discovery"));
         }
-        Ok(images)
+        if images.is_empty() {
+            return pending_main(target);
+        }
+        Ok(Modules {
+            images,
+            ..Modules::default()
+        })
     })();
     unsafe {
         CloseHandle(snapshot);
@@ -610,18 +674,32 @@ pub fn import_etl(
     images: Vec<Image>,
     timeout: Duration,
 ) -> Result<Profile> {
-    extract(path, target, language, images, timeout, 0, false)
+    extract(
+        path,
+        target,
+        language,
+        Modules {
+            images,
+            ..Modules::default()
+        },
+        timeout,
+        false,
+    )
 }
 
 fn extract(
     path: &Path,
     target: &ProcessInstance,
     language: Language,
-    images: Vec<Image>,
+    modules: Modules,
     timeout: Duration,
-    snapshot_qpc: u64,
     loss: bool,
 ) -> Result<Profile> {
+    let Modules {
+        images,
+        after: snapshot_qpc,
+        pending,
+    } = modules;
     if std::fs::metadata(path)?.len() > 256 * 1024 * 1024 {
         return Err(Error::new(ErrorKind::LimitExceeded, "etl exceeds 256 mib"));
     }
@@ -697,13 +775,51 @@ fn extract(
         || header["finalized"] != true
         || header["events_lost"] != 0
         || header["buffers_lost"] != 0;
-    let mut snapshot = super::etw::images::Snapshot::new(&consumer.profile.images, snapshot_qpc);
     let process = guid(PROCESS);
     let image = guid(IMAGE);
-    for event in consumer.profile.metadata["lifetime_events"]
+    let events = consumer.profile.metadata["lifetime_events"]
         .as_array()
-        .unwrap()
-    {
+        .unwrap();
+    let mut launch_load = None;
+    let mut after = snapshot_qpc;
+    if let Some((name, mut main)) = pending {
+        // DCStart identifies what was mapped at arm time. Windows reports
+        // the same range as a Load when the primary thread starts running.
+        let matching = |event: &&serde_json::Value| {
+            event["provider"] == image && event["properties"]["FileName"] == name
+        };
+        let armed = events.iter().filter(matching).find(|e| {
+            e["opcode"] == 3 && e["timestamp"].as_u64().is_some_and(|t| t <= snapshot_qpc)
+        });
+        if let Some((base, end)) = armed.and_then(|e| super::etw::images::range(&e["properties"])) {
+            main.load_address = base;
+            main.end_address = Some(end);
+            consumer.profile.images.push(main);
+            launch_load = events.iter().enumerate().find_map(|(index, event)| {
+                let time = event["timestamp"].as_u64()?;
+                if matching(&event)
+                    && event["opcode"] == 10
+                    && time > snapshot_qpc
+                    && super::etw::images::range(&event["properties"]) == Some((base, end))
+                {
+                    after = time;
+                    Some(index)
+                } else {
+                    None
+                }
+            });
+        } else {
+            consumer
+                .profile
+                .issues
+                .push("no matching main image in etw startup rundown".into());
+        }
+    }
+    let mut snapshot = super::etw::images::Snapshot::new(&consumer.profile.images, after);
+    for (index, event) in events.iter().enumerate() {
+        if launch_load == Some(index) {
+            continue;
+        }
         let time = event["timestamp"]
             .as_u64()
             .ok_or_else(|| Error::invalid("invalid lifetime qpc"))?;
@@ -727,6 +843,7 @@ fn extract(
             .push("samples at or after process exit or pid reuse excluded".into());
     }
     consumer.profile.metadata["module_snapshot_qpc"] = snapshot_qpc.into();
+    consumer.profile.metadata["image_bindings_after_qpc"] = after.into();
     consumer.profile.metadata["image_binding"]=if loss{
         "unbound after session-wide loss or incomplete recording"
     }else{
@@ -961,7 +1078,7 @@ impl EtwRecording {
             schema: "windows.etw.sampled-profile.stackwalk.v2".into(),
             producer: "etw".into(),
             language: Language::C,
-            images: self.initial_images.clone(),
+            images: self.modules.images.clone(),
             samples: Vec::new(),
             aggregates: Vec::new(),
             clock: Some(format!("windows.etl.qpc:{}", self.path.display())),
