@@ -57,7 +57,13 @@ fn unsupported(e: impl std::fmt::Display) -> Error {
 impl Program {
     pub(crate) fn read(path: &Path) -> Result<Self> {
         let mut bytes = vec![];
-        let input = std::fs::File::open(path)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        // This validation runs before the timed launch. Opening a FIFO must
+        // not wait for an unrelated writer to appear.
+        let input = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?;
         if !input.metadata()?.is_file() {
             return Err(unsupported("expected regular executable"));
         }
@@ -352,5 +358,31 @@ impl Recorder {
         m["failed_acquisitions"] = self.errors.into();
         m["incomplete_walks"] = self.partial.into();
         self.profile
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preflight_rejects_a_fifo_without_a_writer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = tmp.path().join("fifo");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Program::read(&pipe).err().map(|e| e.kind));
+        });
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+            Some(ErrorKind::UnsupportedFormat)
+        );
     }
 }
