@@ -134,3 +134,61 @@ pub(super) fn extract(
     result.metadata["wall"] = summary;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Limits;
+
+    fn decode(samples: serde_json::Value) -> Result<Extraction> {
+        let area = tempfile::tempdir().unwrap();
+        let path = area.path().join("stacks.json");
+        std::fs::write(&path, samples.to_string()).unwrap();
+        let mut data = Extraction::new(Limits::default(), json!({}));
+        extract(&path, Runtime::Python, "probe", &mut data)?;
+        Ok(data)
+    }
+
+    #[test]
+    fn no_rounds_and_partial_observations_are_distinct() {
+        let empty =
+            decode(json!({"runtime":"cpython","ticks":0,"lost":0,"truncated":0,"stacks":[]}))
+                .unwrap();
+        assert!(empty.capture_complete);
+        assert_eq!(empty.metadata["wall"]["observations"], 0);
+        assert!(empty.records.is_empty());
+
+        let partial = decode(json!({"runtime":"cpython","ticks":1,"lost":1,"truncated":1,
+            "stacks":[{"count":2,"frames":[{"function":"fold","file":"a.py","line":2}]}]}))
+        .unwrap();
+        assert!(!partial.capture_complete);
+        assert_eq!(partial.metadata["wall"]["observations"], 2);
+        assert_eq!(partial.records[0].location.as_deref(), Some("a.py:2"));
+        assert_eq!(partial.warnings.len(), 1);
+    }
+
+    #[test]
+    fn reject_mismatched_or_impossible_wall_reports() {
+        let frame = json!({"function":"fold","file":"a.py","line":2});
+        let samples = json!({"runtime":"cpython","ticks":1,"lost":0,"truncated":0,
+            "stacks":[{"count":1,"frames":[frame]}]});
+        for (field, value) in [
+            ("runtime", json!("pypy")),
+            ("ticks", json!(0)),
+            ("truncated", json!(2)),
+        ] {
+            let mut invalid = samples.clone();
+            invalid[field] = value;
+            assert!(decode(invalid).is_err());
+        }
+        for (field, value) in [
+            ("count", json!(0)),
+            ("frames", json!([])),
+            ("frames", json!(vec![frame; 33])),
+        ] {
+            let mut invalid = samples.clone();
+            invalid["stacks"][0][field] = value;
+            assert!(decode(invalid).is_err());
+        }
+    }
+}
