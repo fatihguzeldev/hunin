@@ -279,3 +279,65 @@ fn native_launch_persists_hot_frames_and_never_replays_after_exit() {
         frames.to_string().chars().take(400).collect::<String>()
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn early_exit_reply_survives_disconnect_and_finalizes_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config.json");
+    let file = tmp.path().join("command.c");
+    let binary = tmp.path().join("command");
+    fs::write(
+        &file,
+        r#"
+      #include <stdio.h>
+      int main(void) {
+        FILE* f=fopen("executions", "a");
+        fputs("one\n", f);
+        fclose(f);
+        for (volatile int i=0;i<40000000;i++) {}
+        return 0;
+      }
+    "#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("cc")
+            .arg("-g")
+            .arg(&file)
+            .arg("-o")
+            .arg(&binary)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(
+        &config,
+        json!({"data_root":tmp.path(),"project":"async","probe":{
+            "language":"c","executable":binary,"directory":tmp.path()
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let prepared = call(&config, "prepare", json!({}))["structuredContent"].clone();
+    let request = json!({"project":prepared["project"],"request_id":prepared["request_id"]});
+    let mut args = request.clone();
+    args["wait_for_profile"] = json!(false);
+    args["input"] = json!("one");
+    let first = call(&config, "measure", args.clone())["structuredContent"].clone();
+    assert_eq!(first["exit_code"], 0, "{first}");
+    assert_eq!(first["profile_pending"], true);
+    assert_eq!(first["state"], "dispatched");
+    // Each call creates a new host. Shutdown must join the previous import.
+    let completed = call(&config, "request", request);
+    let report = &completed["structuredContent"];
+    assert_eq!(report["run"], first["run"]);
+    assert_eq!(report["exit_code"], 0);
+    assert_eq!(report["profile_pending"], false);
+    assert!(report["source"].is_string(), "{report}");
+    assert_eq!(completed, call(&config, "measure", args));
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("executions")).unwrap(),
+        "one\n"
+    );
+}

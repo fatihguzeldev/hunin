@@ -181,6 +181,7 @@ pub fn read(
         response["state"] = json!(launch.state);
         response["input"] = launch.arguments["input"].clone();
         response["profile"] = json!(true);
+        response["profile_pending"] = json!(launch.state == "dispatched");
         return Ok(response);
     }
     if launch.arguments["sdk"] != 1 {

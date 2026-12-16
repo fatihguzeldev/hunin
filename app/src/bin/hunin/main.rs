@@ -12,7 +12,7 @@ use hunin_core::{
 use hunin_runtimes::sdk;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{env, fs, path::PathBuf};
+use std::{cell::RefCell, env, fs, path::PathBuf, sync::mpsc, thread};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const USAGE: &str =
@@ -35,6 +35,15 @@ enum Plan {
 struct Server {
     project: Project,
     plan: Plan,
+    finalizer: RefCell<Option<thread::JoinHandle<()>>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(job) = self.finalizer.take() {
+            let _ = job.join();
+        }
+    }
 }
 
 impl Server {
@@ -46,7 +55,36 @@ impl Server {
         Ok(Self {
             project: Project::create(config.data_root, &config.project)?,
             plan: config.probe,
+            finalizer: RefCell::default(),
         })
+    }
+
+    // One worker per host. Reads stay available during import. A subsequent
+    // measurement waits for the previous owner to publish and clean up.
+    fn early_exit(
+        &self,
+        plan: NativeCommand,
+        binding: ProjectBinding,
+        id: String,
+        input: String,
+    ) -> Result<Value> {
+        let project = self.project.clone();
+        let (send, receive) = mpsc::channel::<std::result::Result<Value, String>>();
+        let job = thread::Builder::new()
+            .name("native-command".into())
+            .spawn(move || {
+                let mut notified = false;
+                let result = plan.measure_with_exit(&project, binding, id, input, |status| {
+                    notified = true;
+                    let _ = send.send(Ok(status));
+                });
+                if !notified {
+                    let reply = result.and_then(|o| read(&project, &o.run.id, None, None));
+                    let _ = send.send(reply.map_err(|e| e.to_string()));
+                }
+            })?;
+        self.finalizer.replace(Some(job));
+        Ok(receive.recv()??)
     }
 
     fn execute(&self, name: &str, args: Value) -> Result<Value> {
@@ -67,7 +105,18 @@ impl Server {
                 project: binding,
                 request_id,
                 input,
+                wait_for_profile,
             } => {
+                if let Some(job) = self.finalizer.take() {
+                    job.join()
+                        .map_err(|_| "native finalizer interrupted, check the previous request")?;
+                }
+                if wait_for_profile == Some(false) {
+                    let Plan::Native(plan) = &self.plan else {
+                        return Err("early exit requires a native command".into());
+                    };
+                    return self.early_exit(plan.clone(), binding, request_id, input);
+                }
                 let outcome = match &self.plan {
                     Plan::Sdk(plan) => plan.measure(project, binding, request_id, input)?,
                     Plan::Native(plan) => plan.measure(project, binding, request_id, input)?,
@@ -135,6 +184,7 @@ enum Tool {
         project: ProjectBinding,
         request_id: String,
         input: String,
+        wait_for_profile: Option<bool>,
     },
     Request {
         project: ProjectBinding,
@@ -165,6 +215,9 @@ impl common::Tools for Server {
         let key = json!({"project":{"type":"object"},"request_id":{"type":"string","pattern":"^[0-9a-f]{32}$"}});
         let mut start = key.clone();
         start["input"] = json!({"type":"string","minLength":1,"maxLength":256});
+        if matches!(self.plan, Plan::Native(_)) {
+            start["wait_for_profile"] = json!({"type":"boolean","default":true,"description":"false returns application status before import. recover the finished profile with request."});
+        }
         vec![
             tool(
                 "prepare",
