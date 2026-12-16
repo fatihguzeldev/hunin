@@ -117,12 +117,14 @@ pub fn run_with_exit(
                 collector = Err(error)
             }
             next += period;
-            if next <= Instant::now() {
+            let finished = Instant::now();
+            if next <= finished {
                 #[cfg(target_os = "macos")]
                 if let Ok(recorder) = &mut collector {
-                    recorder.missed_interval();
+                    let overdue = finished.duration_since(next);
+                    recorder.missed_intervals(1 + (overdue.as_nanos() / period.as_nanos()) as u64);
                 }
-                next = Instant::now() + period;
+                next = finished + period;
             }
         }
         std::thread::sleep(

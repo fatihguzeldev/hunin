@@ -292,8 +292,8 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    pub(crate) fn missed_interval(&mut self) {
-        self.missed += 1;
+    pub(crate) fn missed_intervals(&mut self, count: u64) {
+        self.missed += count;
     }
     pub(crate) fn scan(&mut self) {
         if self.frames >= 60000 || self.profile.samples.len() >= 16000 {
@@ -425,6 +425,13 @@ impl Recorder {
                 "{} of {} Mach scans missed thread data",
                 self.incomplete_scans, self.scans
             ))
+        }
+        if self.partial != 0 {
+            self.profile.issues.push(format!(
+                "{} of {} Mach stack walks were incomplete",
+                self.partial,
+                self.profile.samples.len()
+            ));
         }
         let m = &mut self.profile.metadata;
         m["scans"] = self.scans.into();
