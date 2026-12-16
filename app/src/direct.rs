@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeCommand {
     pub language: Language,
@@ -58,6 +58,19 @@ impl NativeCommand {
         binding: ProjectBinding,
         request_id: String,
         input: String,
+    ) -> Result<RequestOutcome, Error> {
+        self.measure_with_exit(project, binding, request_id, input, |_| {})
+    }
+
+    /// Notify a connected client of application exit before finalization. Replays
+    /// return the stored outcome and never emit a second application exit.
+    pub fn measure_with_exit(
+        &self,
+        project: &Project,
+        binding: ProjectBinding,
+        request_id: String,
+        input: String,
+        on_exit: impl FnOnce(serde_json::Value),
     ) -> Result<RequestOutcome, Error> {
         if !self.executable.is_absolute()
             || !self.directory.is_absolute()
@@ -126,12 +139,30 @@ impl NativeCommand {
             let pdb = self.pdb.as_deref();
             #[cfg(not(windows))]
             let pdb = None;
-            let outcome = direct::run(
+            let outcome = direct::run_with_exit(
                 &mut command,
                 self.language,
                 Duration::from_millis(self.timeout_ms),
                 path,
                 pdb,
+                |status, timed_out, elapsed| {
+                    // Capture the wait result before any fallible profile or storage work.
+                    report.application_success = Some(status.success() && !timed_out);
+                    report.timed_out = Some(timed_out);
+                    report.exit_code = status.code();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::process::ExitStatusExt;
+                        report.signal = status.signal();
+                    }
+                    report.elapsed_ns = Some(elapsed.as_nanos().to_string());
+                    on_exit(
+                        json!({"request_id":key.id,"run":dispatched.run.id,"state":dispatched.state,
+                        "profile_pending":true,"application_success":report.application_success,
+                        "exit_code":report.exit_code,"signal":report.signal,"timed_out":report.timed_out,
+                        "elapsed_ns":report.elapsed_ns}),
+                    );
+                },
             )?;
             report.import(project, &dispatched, outcome, &mut source)
         })();
@@ -184,16 +215,6 @@ impl Report {
         outcome: direct::Outcome,
         source: &mut Option<SourceHandle>,
     ) -> Result<(), Error> {
-        // Capture the wait result before any fallible profile or storage work.
-        self.application_success = Some(outcome.status.success() && !outcome.timed_out);
-        self.timed_out = Some(outcome.timed_out);
-        self.exit_code = outcome.status.code();
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::ExitStatusExt;
-            self.signal = outcome.status.signal();
-        }
-        self.elapsed_ns = Some(outcome.elapsed.as_nanos().to_string());
         let run = &dispatched.run;
         let key = &dispatched.request;
         let profile = outcome.profile?;

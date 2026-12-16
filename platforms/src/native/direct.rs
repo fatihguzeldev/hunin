@@ -33,6 +33,19 @@ pub fn run(
     area: &Path,
     pdb: Option<&Path>,
 ) -> Result<Outcome> {
+    run_with_exit(command, language, timeout, area, pdb, |_, _, _| {})
+}
+
+/// Notify the owner after reaping the command, before importing the profile.
+/// The callback must not block. The owner still finalizes the same capture.
+pub fn run_with_exit(
+    command: &mut Command,
+    language: Language,
+    timeout: Duration,
+    area: &Path,
+    pdb: Option<&Path>,
+    exit: impl FnOnce(ExitStatus, bool, Duration),
+) -> Result<Outcome> {
     let executable = Path::new(command.get_program()).to_owned();
     if !executable.is_absolute()
         || !area.is_absolute()
@@ -118,6 +131,7 @@ pub fn run(
         );
     };
     let elapsed = start.elapsed();
+    exit(status, timed_out, elapsed);
     let after = Instant::now();
     #[cfg(target_os = "macos")]
     let profile = collector.map(|c| c.stop());
