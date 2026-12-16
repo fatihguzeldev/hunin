@@ -21,18 +21,23 @@ static mach_port_t inbox(void) {
         return MACH_PORT_NULL;
     return port;
 }
-static int post(Message *msg, int kind, mach_port_t to, mach_port_t reply, int disposition) {
-    msg->header = (mach_msg_header_t){
-        .msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, disposition),
-        .msgh_size = BODY, .msgh_remote_port = to, .msgh_local_port = reply, .msgh_id = kind
-    };
-    return mach_msg(&msg->header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, BODY, 0, 0, 50, 0);
+static int post(Message *msg, int kind, mach_port_t to, mach_port_t reply, int disposition,
+                unsigned timeout) {
+    msg->header =
+        (mach_msg_header_t){.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, disposition),
+                            .msgh_size = BODY,
+                            .msgh_remote_port = to,
+                            .msgh_local_port = reply,
+                            .msgh_id = kind};
+    return mach_msg(&msg->header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, BODY, 0, 0, timeout, 0);
 }
 static int receive_from(Message *msg, int kind, mach_port_t port, pid_t pid, unsigned timeout) {
     int options = MACH_RCV_MSG | MACH_RCV_TIMEOUT |
-        MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) | MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
+                  MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
+                  MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
     int kr = mach_msg(&msg->header, options, 0, sizeof(*msg), port, timeout, 0);
-    if (kr != KERN_SUCCESS) return kr;
+    if (kr != KERN_SUCCESS)
+        return kr;
     if (msg->header.msgh_id != kind || msg->header.msgh_size != BODY ||
         (msg->header.msgh_bits & MACH_MSGH_BITS_COMPLEX) ||
         msg->audit.msgh_trailer_size < sizeof(msg->audit) ||

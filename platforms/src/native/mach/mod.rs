@@ -137,7 +137,7 @@ impl Launch {
             hunin_accept(
                 self.0,
                 pid as i32,
-                budget.as_millis().min(3000) as u32,
+                budget.as_nanos().div_ceil(1_000_000).min(3000) as u32,
                 &mut task.base,
                 task.uuid.as_mut_ptr(),
                 &mut task.port,
