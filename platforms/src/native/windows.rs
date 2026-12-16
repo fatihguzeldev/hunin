@@ -1162,12 +1162,15 @@ pub fn resolve_pdb_profile(profile: &mut Profile, binary: &Path, pdb: &Path) -> 
             "no samples have an unambiguous mapping for this executable",
         ));
     }
-    let mut issues = profile.issues.clone();
-    issues.push(
-        "dbghelp resolves physical instruction pointers; inline call chains are not expanded"
-            .into(),
-    );
-    budget.replace(&profile.issues, &issues)?;
+    let mut metadata = profile.metadata.clone();
+    if !metadata.is_object() {
+        return Err(Error::invalid("expected capture metadata object"));
+    }
+    metadata["symbolizer"] = serde_json::json!({
+        "method": "DbgHelp",
+        "inline_call_chains": false
+    });
+    budget.replace(&profile.metadata, &metadata)?;
     for sample in &mut profile.samples {
         for frame in &mut sample.frames {
             if let Some(symbol) = frame
@@ -1181,7 +1184,7 @@ pub fn resolve_pdb_profile(profile: &mut Profile, binary: &Path, pdb: &Path) -> 
             }
         }
     }
-    profile.issues = issues;
+    profile.metadata = metadata;
     Ok(())
 }
 
