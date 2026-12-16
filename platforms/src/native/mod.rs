@@ -5,6 +5,8 @@ pub mod control;
 pub mod coverage;
 pub mod etw;
 pub mod macos;
+#[cfg(target_os = "macos")]
+mod mach;
 pub mod perf;
 mod recording;
 mod symbol_budget;
