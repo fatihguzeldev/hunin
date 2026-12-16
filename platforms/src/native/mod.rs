@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 pub mod control;
 pub mod coverage;
+pub mod direct;
 pub mod etw;
 pub mod macos;
 #[cfg(target_os = "macos")]
