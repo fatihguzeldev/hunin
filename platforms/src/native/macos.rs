@@ -403,3 +403,10 @@ pub fn resolve_profile(
     }
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+mod index;
+#[cfg(target_os = "macos")]
+mod profile;
+#[cfg(target_os = "macos")]
+pub use profile::resolve_mach_profile;
