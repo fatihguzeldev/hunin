@@ -241,7 +241,7 @@ impl common::Tools for Server {
         }
         if let Plan::Sdk(plan) = &self.plan {
             start["collector"] = json!({"type":"string","enum":plan.collectors(),"description":"Optional. Use prepare for scope and costs. Keep timing controls on metrics."});
-            if plan.collectors().len() > 1 {
+            if plan.collectors().iter().any(|c| *c != Collector::Metrics) {
                 start["function"] = json!({"type":"string","minLength":1,"maxLength":256,"description":"Exact observed name to check for presence. Required for monitor."});
             }
         }

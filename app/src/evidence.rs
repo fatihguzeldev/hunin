@@ -1,7 +1,7 @@
 //! Count observations before publication, never by scanning a live store on retry.
 use crate::backend::{Backend, Extracted};
 use hunin_core::records::Record;
-use hunin_runtimes::{RuntimeKind, sdk};
+use hunin_runtimes::{RuntimeKind, browser::BrowserKind, sdk};
 use serde_json::{Value, json};
 
 pub(crate) fn summarize(
@@ -22,7 +22,7 @@ pub(crate) fn summarize(
                 "calls",
                 "python.cprofile-function",
                 "calls",
-                "cProfile, profiled thread only, includes helper calls",
+                "cProfile, thread coverage unknown, includes helper calls",
             ),
             CRuby => (
                 "events",
@@ -43,7 +43,12 @@ pub(crate) fn summarize(
                 "aggregate_rows",
                 "pprof leaf rows, not sample weights or invocation counts",
             ),
-            CoreCLR => return None,
+            CoreCLR => (
+                "eventpipe",
+                "eventpipe.event",
+                "events",
+                "EventPipe samples and runtime events, event stack leaf when available",
+            ),
         },
         Backend::Probe(probe) => match probe.observation() {
             sdk::Observation::Wall => ("wall", "wall.stack", "thread_snapshots", sdk::wall::SCOPE),
@@ -57,14 +62,39 @@ pub(crate) fn summarize(
                 return Some(json!({"collector":"metrics","status":"not_profiled"}));
             }
         },
-        Backend::Browser(_) => {
-            return Some(
-                json!({"collector":"browser","status":"inspect_streams","streams":data.streams.len()}),
-            );
-        }
+        Backend::Browser(browser) => match browser.kind {
+            BrowserKind::Chromium => (
+                "browser",
+                "v8.sample",
+                "samples",
+                "sampled leaves across recorded Chromium targets, including setup",
+            ),
+            BrowserKind::Firefox => (
+                "browser",
+                "gecko.table-row",
+                "samples",
+                "first named frame per Firefox sample across recorded processes, including other windows",
+            ),
+            BrowserKind::Safari => (
+                "browser",
+                "safari.call",
+                "events",
+                "entry and exit events in transformed Safari scripts",
+            ),
+        },
         Backend::Native(_) => return None,
     };
-    let mut summary = count(&data.records, schema, function);
+    let mut summary = if method == "browser" {
+        let records = data
+            .streams
+            .iter()
+            .flat_map(|stream| &stream.extraction.records);
+        let mut summary = count(records, schema, function);
+        summary["streams"] = json!(data.streams.len());
+        summary
+    } else {
+        count(&data.records, schema, function)
+    };
     summary["collector"] = json!(method);
     summary["unit"] = json!(unit);
     summary["scope"] = json!(scope);
@@ -72,26 +102,45 @@ pub(crate) fn summarize(
     if let Some(wall) = data.metadata.get("wall") {
         summary["wall"] = wall.clone();
     }
-    if schema == "ruby.event"
-        && let Some(trace) = data.records.iter().rev().find(|r| r.schema == "ruby.trace")
-    {
-        summary["lost"] = trace.payload["lost_events"].clone();
+    if let Some(resolution) = data.metadata.get("callee_resolution") {
+        summary["callee_resolution"] = resolution.clone();
     }
-    if !data.capture_complete {
+    let loss = match schema {
+        "ruby.event" => Some(("ruby.trace", "lost_events")),
+        "jfr.sample" => Some(("jfr.recording", "lost_samples")),
+        "eventpipe.event" => Some(("eventpipe.profile", "events_lost")),
+        _ => None,
+    };
+    if let Some((header, field)) = loss
+        && let Some(trace) = data.records.iter().rev().find(|r| r.schema == header)
+    {
+        summary["lost"] = trace.payload[field].clone();
+    }
+    if !data.capture_complete || data.streams.iter().any(|s| !s.extraction.capture_complete) {
         summary["status"] = json!("partial");
     }
     Some(summary)
 }
 
-fn count(records: &[Record], schema: &str, function: Option<&str>) -> Value {
+fn count<'a>(
+    records: impl IntoIterator<Item = &'a Record>,
+    schema: &str,
+    function: Option<&str>,
+) -> Value {
     let mut observed = 0u128;
     let mut hits = 0u128;
     let mut unresolved = 0u128;
-    for row in records.iter().filter(|r| r.schema == schema) {
+    let mut truncated = 0usize;
+    for row in records.into_iter().filter(|r| r.schema == schema) {
         let n = match schema {
             "wall.stack" => row.payload["count"].as_u64().unwrap_or_default(),
             "python.cprofile-function" | "php.monitor" => {
                 row.payload["calls"].as_u64().unwrap_or_default()
+            }
+            "gecko.table-row" if row.payload["table"] != "samples" => continue,
+            "jfr.sample" if row.payload["truncated"] == true => {
+                truncated += 1;
+                1
             }
             "ruby.event" if row.payload["event"] != "call" => continue,
             _ => 1,
@@ -127,6 +176,9 @@ fn count(records: &[Record], schema: &str, function: Option<&str>) -> Value {
     let number = |n: u128| u64::try_from(n).map_or_else(|_| json!(n.to_string()), |v| json!(v));
     let mut result =
         json!({"status":status,"observed":number(observed),"unnamed":number(unresolved)});
+    if schema == "jfr.sample" {
+        result["truncated"] = json!(truncated);
+    }
     if let Some(function) = function {
         result["function"] = json!(function);
         result["matches"] = number(hits);
@@ -174,6 +226,23 @@ mod tests {
         let result = count(&rows, "wall.stack", Some("fold"));
         assert_eq!(result["matches"], 3);
         assert_eq!(result["observed"], 3);
+    }
+
+    #[test]
+    fn firefox_only_counts_sample_rows_across_streams() {
+        let tables = [item(
+            "gecko.table-row",
+            "fold",
+            json!({"table":"frameTable"}),
+        )];
+        let samples = [item("gecko.table-row", "other", json!({"table":"samples"}))];
+        let result = count(
+            tables.iter().chain(&samples),
+            "gecko.table-row",
+            Some("fold"),
+        );
+        assert_eq!(result["observed"], 1);
+        assert_eq!(result["matches"], 0);
     }
 
     #[test]

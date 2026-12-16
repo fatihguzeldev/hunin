@@ -31,7 +31,7 @@ impl Collector {
             ),
             Self::Calls => (
                 "cProfile call counts and caller edges",
-                "profiled thread only, call hooks distort timing",
+                "thread coverage unknown, call hooks distort timing",
             ),
             Self::Events => (
                 "ordered Ruby TracePoint calls, exceptions and fiber events",
@@ -43,7 +43,7 @@ impl Collector {
             ),
             Self::Monitor => (
                 "one PHP function's observed call count",
-                "requires function, case sensitive, Xdebug buffers each match in memory. Use an SDK counter for high volume",
+                "requires function, case sensitive, Xdebug buffers each match in memory. use an SDK counter for high volume",
             ),
             Self::Browser => (
                 "configured browser recording",
@@ -109,10 +109,10 @@ impl ProbePlan {
         let mode = requested.unwrap_or(self.default_collector()?);
         if !self.collectors().contains(&mode) {
             return Err(Error::Invalid(
-                "collector is unavailable for this probe. Use prepare to list choices",
+                "collector is unavailable for this probe. use prepare to list choices",
             ));
         }
-        if function.is_some() && matches!(mode, Collector::Metrics | Collector::Browser) {
+        if function.is_some() && mode == Collector::Metrics {
             return Err(Error::Invalid("function requires a runtime code collector"));
         }
         if mode == Collector::Monitor {

@@ -134,7 +134,14 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
             assert!(capture.resource_sources().count() >= minimum_targets);
             project.add_context(&run,Context{id:"caller-operation".into(),subject:"preview-operation".into(),origin:Origin::Contributed,value:json!({"assets":["asset-0.ppm","asset-1.ppm"],"resource_attribution":"none; selected process resources include other activity"}),corrects:None}).unwrap();
             capture.release().unwrap();
-            let report = capture.finish(Duration::from_secs(90)).unwrap();
+            let report = capture
+                .finish_for(Duration::from_secs(90), Some("resizePreview"))
+                .unwrap();
+            let summary = &report.request.result.as_ref().unwrap()["evidence_quality"];
+            assert_eq!(summary["collector"], "browser");
+            assert_eq!(summary["streams"], report.code_sources.len());
+            assert!(summary["observed"].as_u64().unwrap() > 0, "{summary}");
+            assert_eq!(summary["function"], "resizePreview");
             assert!(report.application_success, "{}", report.application);
             assert!(!report.code_sources.is_empty());
             assert!(report.targets.len() >= minimum_targets);

@@ -113,6 +113,9 @@ fn asset_investigation(kind: RuntimeKind, variable: &str, fixture: &str, repetit
             project.add_context(&run,Context{id:"operation".into(),subject:"preview-operation".into(),origin:Origin::Contributed,value:json!({"input":input_identity,"assets":["asset-0.ppm","asset-1.ppm"],"meaning":"caller selected asset batch; no process CPU ownership inferred"}),corrects:None}).unwrap();
             capture.release().unwrap();
             let report = capture.finish(Duration::from_secs(90)).unwrap();
+            let summary = &report.request.result.as_ref().unwrap()["evidence_quality"];
+            assert_eq!(summary["status"], "unassessed", "{summary}");
+            assert!(summary["observed"].as_u64().unwrap() > 0, "{summary}");
             assert_eq!(report.application["outcome"], "completed");
             assert_eq!(report.request.state, "succeeded", "{:?}", report.warnings);
             let manifest: Value =
