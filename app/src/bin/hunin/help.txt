@@ -28,7 +28,8 @@ runs locally with your permissions. use a private data directory.
 
 runtime         executable                  workload
 node, bun, deno selected runtime            probe.mjs or probe.mts
-python          CPython or PyPy             probe.py
+python          CPython                     probe.py
+pypy            PyPy                        probe.py (use hunin sdk python)
 ruby, php       selected runtime            probe.rb or probe.php
 executable      compiled C/C++/Rust/Go      same path as executable
 java            java                        Probe.class
@@ -40,7 +41,12 @@ with "go build -o probe probe.go hunin.go", "rustc --edition=2024 probe.rs",
 "cc probe.c -o probe", "c++ probe.cpp -o probe", "javac Hunin.java Probe.java"
 or "dotnet build -c Release". regenerate and rebuild after SDK changes.
 
-profile defaults to false. set it to true for Node or CPython code profiling.
+profile defaults to false (metrics only). true selects cpu for Node, calls
+for CPython or PyPy, events for Ruby or costs for PHP. for PHP profiling
+set xdebug_extension inside probe to the absolute path of a matching Xdebug
+extension. hunin runs PHP with -n for these collectors, ignoring php.ini.
+existing python probes using PyPy can still collect metrics. select pypy
+for code attribution.
 for a browser use node, profile=true, probe.html and a browser field inside
 probe, e.g. {"kind":"chromium","executable":"/path/to/chrome"}.
 
@@ -55,6 +61,17 @@ INPUT identifies the dataset. the probe supplies the actual input. over MCP,
 call prepare, then measure with its project and request_id plus input. retry
 with those same arguments or recover with request. use runs, measurements,
 sources and records to read retained evidence.
+
+prepare lists collectors and their limits. measure can override the default
+with collector and check an exact reported function name with function.
+for example, add "collector":"wall","function":"fold" for Python or Ruby.
+wall requests snapshots every 10 ms, including waiting threads. short runs
+can yield none. PHP monitor requires one case-sensitive function name and
+buffers every match. use an SDK counter for frequent calls.
+
+check evidence_quality alongside application_success and collection_complete.
+a missing name can mean a missed sample. check the reported scope and unit.
+use a separate matched metrics run for timing when safe to repeat.
 
 to sample an existing native executable, replace the probe object with
   {
