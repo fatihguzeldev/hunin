@@ -28,12 +28,14 @@ pub enum Runtime {
 }
 
 pub mod exact;
+pub mod monitor;
 pub mod wall;
 
 #[derive(Clone, Copy)]
 enum Observation {
     Metrics,
     Wall,
+    Monitor,
 }
 
 pub struct Probe {
@@ -150,6 +152,11 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
             "HUNIN_PYTHON_IMPLEMENTATION".into(),
             if runtime == Runtime::Pypy { "pypy" } else { "" }.into(),
         );
+    }
+    if runtime == Runtime::Php {
+        launch
+            .environment
+            .insert("HUNIN_PHP_MONITOR".into(), String::new());
     }
     let args = &mut launch.args;
     match runtime {
@@ -337,6 +344,11 @@ impl Probe {
         };
         match self.observation {
             Observation::Metrics => {}
+            Observation::Monitor => {
+                source.schemas.push(monitor::schema());
+                source.metadata["scope"] =
+                    json!("Xdebug function monitor during run(), named calls only");
+            }
             Observation::Wall => {
                 source.schemas.push(wall::schema());
                 source.metadata["scope"] = json!(wall::SCOPE);
@@ -349,6 +361,15 @@ impl Probe {
         let mut result = decode(&bytes, subject, limits)?;
         match self.observation {
             Observation::Metrics => {}
+            Observation::Monitor => monitor::extract(
+                &self.report.with_file_name("monitor.json"),
+                subject,
+                &mut result,
+                self.launch
+                    .environment
+                    .get("HUNIN_PHP_MONITOR")
+                    .ok_or_else(|| Error("missing monitor function".into()))?,
+            )?,
             Observation::Wall => wall::extract(
                 &self.report.with_file_name("stacks.json"),
                 self.runtime,

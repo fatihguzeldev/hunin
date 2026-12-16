@@ -589,7 +589,7 @@ pub fn prepare(
     })
 }
 
-fn php_path(path: &Path) -> String {
+pub(crate) fn php_path(path: &Path) -> String {
     let value = path.to_string_lossy().into_owned();
     #[cfg(windows)]
     {
