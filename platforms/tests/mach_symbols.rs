@@ -145,6 +145,13 @@ fn mach_resolution_preserves_inline_sites_and_rejects_mismatched_artifacts() {
         p.samples[0].frames
     );
 
+    let link = dir.join("linked");
+    std::os::unix::fs::symlink(&binary, &link).unwrap();
+    let mut linked = captured.clone();
+    linked.images[0].path = link.clone();
+    resolve_mach_profile(&mut linked, &link, dir).unwrap();
+    assert_eq!(linked.samples[0].frames, p.samples[0].frames);
+
     let mut wrong = captured.clone();
     wrong.images[0].architecture = "wrong".into();
     assert_eq!(

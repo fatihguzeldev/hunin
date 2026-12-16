@@ -69,8 +69,11 @@ impl Lookup {
     }
 }
 
-fn executable<'a>(images: &'a [Image], binary: &Path) -> Result<(usize, &'a Image)> {
-    let canonical = binary.canonicalize()?;
+fn executable<'a>(
+    images: &'a [Image],
+    binary: &Path,
+    canonical: &Path,
+) -> Result<(usize, &'a Image)> {
     images
         .iter()
         .enumerate()
@@ -88,7 +91,8 @@ fn executable<'a>(images: &'a [Image], binary: &Path) -> Result<(usize, &'a Imag
 /// Resolve sampled PCs in the main executable only. Validate the entire
 /// expansion before replacing any frame in the recorded profile.
 pub fn resolve_mach_profile(profile: &mut Profile, binary: &Path, temporary: &Path) -> Result<()> {
-    let (id, image) = executable(&profile.images, binary)?;
+    let canonical = binary.canonicalize()?;
+    let (id, image) = executable(&profile.images, binary, &canonical)?;
     let mut budget = SymbolBudget::new(profile)?;
     let mut rows = BTreeMap::<u64, Lookup>::new();
     for frame in profile
@@ -117,7 +121,10 @@ pub fn resolve_mach_profile(profile: &mut Profile, binary: &Path, temporary: &Pa
             "no samples in the expected Mach-O image",
         ));
     }
-    let debug = debug_file(binary)?;
+    let debug = match debug_file(binary)? {
+        None if binary != canonical => debug_file(&canonical)?,
+        adjacent => adjacent,
+    };
     let method = match index_for(binary, debug.as_deref(), image) {
         Ok(index) => {
             let index = index
