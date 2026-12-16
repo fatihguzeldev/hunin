@@ -77,15 +77,20 @@ typedef struct {
 } Worker;
 static uint64_t micros(time_value_t t) { return (uint64_t)t.seconds * 1000000 + t.microseconds; }
 
+typedef struct {
+    unsigned count, unavailable, over_capacity;
+} Scan;
+
 // The caller owns the returned thread send rights. Cap work per scan even if
 // the process rapidly creates and retires threads.
-int hunin_threads(task_t task, Worker *out, unsigned capacity, unsigned *len) {
+int hunin_threads(task_t task, Worker *out, unsigned capacity, Scan *scan) {
     thread_act_array_t list = NULL;
     mach_msg_type_number_t count = 0;
+    *scan = (Scan){0};
     int kr = task_threads(task, &list, &count);
     if (kr)
         return kr;
-    *len = 0;
+    scan->over_capacity = count > capacity ? count - capacity : 0;
     for (unsigned i = 0; i < count; i++) {
         thread_identifier_info_data_t id;
         thread_basic_info_data_t info;
@@ -93,15 +98,18 @@ int hunin_threads(task_t task, Worker *out, unsigned capacity, unsigned *len) {
         if (i < capacity &&
             thread_info(list[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &a) == KERN_SUCCESS &&
             thread_info(list[i], THREAD_BASIC_INFO, (thread_info_t)&info, &b) == KERN_SUCCESS) {
-            out[(*len)++] =
+            out[scan->count++] =
                 (Worker){id.thread_id, micros(info.user_time) + micros(info.system_time), list[i],
                          info.run_state == TH_STATE_RUNNING};
         } else {
+            // A thread may exit between task_threads and thread_info.
+            if (i < capacity)
+                scan->unavailable++;
             mach_port_deallocate(mach_task_self(), list[i]);
         }
     }
     mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)list, count * sizeof(*list));
-    return count > capacity ? KERN_RESOURCE_SHORTAGE : KERN_SUCCESS;
+    return KERN_SUCCESS;
 }
 
 typedef struct {

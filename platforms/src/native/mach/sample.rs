@@ -26,21 +26,55 @@ struct Snapshot {
     lr: u64,
     bytes: u64,
 }
+#[derive(Default)]
+#[repr(C)]
+struct Scan {
+    count: u32,
+    unavailable: u32,
+    over_capacity: u32,
+}
 unsafe extern "C" {
-    fn hunin_threads(task: u32, out: *mut Worker, capacity: u32, count: *mut u32) -> i32;
+    fn hunin_threads(task: u32, out: *mut Worker, capacity: u32, scan: *mut Scan) -> i32;
     fn hunin_snapshot(task: u32, port: u32, out: *mut Snapshot, stack: *mut u8, size: usize)
     -> i32;
 }
-struct Workers(Vec<Worker>);
-impl Drop for Workers {
-    fn drop(&mut self) {
-        for worker in &self.0 {
-            if worker.port != 0 {
-                unsafe {
-                    mach_port_deallocate(mach_task_self(), worker.port);
-                }
+struct Workers {
+    slots: Vec<Worker>,
+    active: usize,
+}
+
+impl Workers {
+    fn read(&mut self, task: u32) -> (i32, Scan) {
+        debug_assert_eq!(self.active, 0);
+        let mut scan = Scan::default();
+        // SAFETY: C writes at most the slot count. Only the returned prefix
+        // owns thread send rights, including on partial scans.
+        let kr = unsafe {
+            hunin_threads(
+                task,
+                self.slots.as_mut_ptr(),
+                self.slots.len() as u32,
+                &mut scan,
+            )
+        };
+        self.active = scan.count as usize;
+        (kr, scan)
+    }
+
+    fn release(&mut self) {
+        for w in &self.slots[..self.active] {
+            // SAFETY: each successful acquisition owns one send right.
+            unsafe {
+                mach_port_deallocate(mach_task_self(), w.port);
             }
         }
+        self.active = 0;
+    }
+}
+
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -190,9 +224,18 @@ impl Program {
             cache: CacheNative::default(),
             pid,
             start: Instant::now(),
+            workers: Workers {
+                slots: vec![Worker::default(); 1024],
+                active: 0,
+            },
             previous: HashMap::new(),
+            next: HashMap::new(),
             frames: 0,
-            errors: 0,
+            incomplete_scans: 0,
+            list_failures: 0,
+            unavailable: 0,
+            over_capacity: 0,
+            snapshot_failures: 0,
             partial: 0,
             scans: 0,
             missed: 0,
@@ -207,9 +250,15 @@ pub(crate) struct Recorder {
     cache: CacheNative,
     pid: u32,
     start: Instant,
+    workers: Workers,
     previous: HashMap<u64, u64>,
+    next: HashMap<u64, u64>,
     frames: usize,
-    errors: u64,
+    incomplete_scans: u64,
+    list_failures: u64,
+    unavailable: u64,
+    over_capacity: u64,
+    snapshot_failures: u64,
     partial: u64,
     scans: u64,
     missed: u64,
@@ -223,37 +272,35 @@ impl Recorder {
         if self.frames >= 60000 || self.profile.samples.len() >= 16000 {
             return;
         }
-        let mut workers = Workers(vec![Worker::default(); 1024]);
-        let mut count = 0;
-        // SAFETY: C fills at most the supplied capacity. Workers releases the
-        // acquired thread rights even when a scan is incomplete.
-        let kr = unsafe {
-            hunin_threads(
-                self.task.port,
-                workers.0.as_mut_ptr(),
-                workers.0.len() as u32,
-                &mut count,
-            )
-        };
-        workers.0.truncate(count as usize);
-        if kr != 0 {
-            self.errors += 1;
-        }
         self.scans += 1;
-        let mut next = HashMap::with_capacity(workers.0.len());
-        for w in &workers.0 {
-            next.insert(w.id, w.cpu_us);
+        let (kr, scan) = self.workers.read(self.task.port);
+        if kr != 0 {
+            self.list_failures += 1;
+            self.incomplete_scans += 1;
+            return;
+        }
+        self.unavailable += u64::from(scan.unavailable);
+        self.over_capacity += u64::from(scan.over_capacity);
+        let failures = self.snapshot_failures;
+        self.next.clear();
+        for i in 0..self.workers.active {
+            let w = self.workers.slots[i];
+            self.next.insert(w.id, w.cpu_us);
             let delta = w
                 .cpu_us
                 .saturating_sub(self.previous.get(&w.id).copied().unwrap_or(0));
             if delta > 0 && w.running != 0 {
-                self.record(w, delta)
+                self.record(&w, delta)
             }
             if self.frames >= 60000 || self.profile.samples.len() >= 16000 {
                 break;
             }
         }
-        self.previous = next;
+        self.workers.release();
+        std::mem::swap(&mut self.previous, &mut self.next);
+        if scan.unavailable != 0 || scan.over_capacity != 0 || failures != self.snapshot_failures {
+            self.incomplete_scans += 1;
+        }
     }
     fn record(&mut self, w: &Worker, delta: u64) {
         let mut registers = Snapshot::default();
@@ -271,7 +318,7 @@ impl Recorder {
             )
         };
         if kr != 0 || registers.pc == 0 {
-            self.errors += 1;
+            self.snapshot_failures += 1;
             return;
         }
         let bytes = &stack[..registers.bytes as usize];
@@ -346,16 +393,23 @@ impl Recorder {
                 .issues
                 .push("Mach sample or frame budget reached".into())
         }
-        if self.errors != 0 {
+        if self.incomplete_scans != 0 {
             self.profile.issues.push(format!(
-                "{} incomplete Mach thread acquisitions",
-                self.errors
+                "{} of {} Mach scans missed thread data",
+                self.incomplete_scans, self.scans
             ))
         }
         let m = &mut self.profile.metadata;
         m["scans"] = self.scans.into();
         m["missed_intervals"] = self.missed.into();
-        m["failed_acquisitions"] = self.errors.into();
+        m["incomplete_scans"] = self.incomplete_scans.into();
+        m["failed_thread_lists"] = self.list_failures.into();
+        m["unavailable_threads"] = self.unavailable.into();
+        m["threads_over_capacity"] = self.over_capacity.into();
+        m["failed_snapshots"] = self.snapshot_failures.into();
+        m["failed_acquisitions"] =
+            (self.list_failures + self.unavailable + self.over_capacity + self.snapshot_failures)
+                .into();
         m["incomplete_walks"] = self.partial.into();
         self.profile
     }
@@ -364,6 +418,29 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_reports_capacity_loss_and_reuses_only_released_slots() {
+        let mut workers = Workers {
+            slots: vec![],
+            active: 0,
+        };
+        // SAFETY: the test enumerates only the calling process.
+        let task = unsafe { mach_task_self() };
+        let (kr, scan) = workers.read(task);
+        assert_eq!(kr, 0);
+        assert_eq!(scan.count, 0);
+        assert!(scan.over_capacity > 0);
+        assert_eq!(scan.unavailable, 0);
+        workers.slots.resize(1024, Worker::default());
+        for _ in 0..2 {
+            let (kr, scan) = workers.read(task);
+            assert_eq!(kr, 0);
+            assert!(scan.count > 0);
+            workers.release();
+            assert_eq!(workers.active, 0);
+        }
+    }
 
     #[test]
     fn preflight_rejects_a_fifo_without_a_writer() {
