@@ -423,7 +423,7 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
     }
     if equal(header.ProviderId, STACK_WALK) && opcode == 32 {
         if let Some(stack) = super::etw::target_stack_event(data, width, version, state.target)? {
-            state.stacks.insert(stack);
+            state.stacks.insert(stack, width);
         }
         return Ok(());
     }
@@ -856,16 +856,27 @@ fn extract(
             .or_insert(0usize) += 1;
     }
     let mut missing = 0;
+    let mut kernel_only = 0;
     for sample in &mut consumer.profile.samples {
         let key = (sample.timestamp, sample.thread_id as u32);
-        let addresses = consumer
+        let unique = multiplicity[&key] == 1;
+        let allow_split = unique && !loss && sample.producer_fields["pointer_width"] == 8;
+        let walk = consumer
             .stacks
-            .take(key)
-            .filter(|_| multiplicity[&key] == 1)
-            .unwrap_or_else(|| {
-                missing += 1;
-                vec![sample.instruction_pointer]
-            });
+            .take(key, sample.instruction_pointer, allow_split)
+            .filter(|_| unique);
+        let addresses = if let Some((addresses, boundary)) = walk {
+            if boundary != 0 {
+                sample.producer_fields["user_fragment_start"] = boundary.into();
+            } else if super::etw::stacks::kernel_only(&addresses) {
+                kernel_only += 1;
+                sample.producer_fields["kernel_fragment_only"] = true.into();
+            }
+            addresses
+        } else {
+            missing += 1;
+            vec![sample.instruction_pointer]
+        };
         for address in addresses {
             sample.frames.push(Frame {
                 address,
@@ -889,6 +900,8 @@ fn extract(
     let ambiguous_samples = multiplicity.values().filter(|&&count| count > 1).count();
     consumer.profile.metadata["ambiguous_sample_keys"] = ambiguous_samples.into();
     consumer.profile.metadata["ambiguous_stackwalk_count"] = consumer.stacks.ambiguous.into();
+    consumer.profile.metadata["kernel_only_stackwalk_count"] = kernel_only.into();
+    consumer.profile.metadata["joined_stackwalk_count"] = consumer.stacks.joined.into();
     consumer.profile.metadata["unmatched_stackwalk_count"] = consumer.stacks.unmatched().into();
     consumer.profile.metadata["missing_stackwalk_count"] = missing.into();
     if missing > 0 {
