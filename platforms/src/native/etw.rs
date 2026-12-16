@@ -93,3 +93,59 @@ pub fn target_stack_event(
     }
     stack_event(bytes, pointer_width, version, 192).map(Some)
 }
+
+// A stackwalk carries the original sample timestamp. Neither stream guarantees
+// a unique (timestamp, thread) pair. Once ambiguous, a key stays ambiguous.
+#[cfg(any(windows, test))]
+pub(super) mod stacks {
+    use super::StackEvent;
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    pub(crate) struct Index {
+        walks: BTreeMap<(u64, u32), Option<StackEvent>>,
+        pub(crate) ambiguous: usize,
+    }
+
+    impl Index {
+        pub(crate) fn insert(&mut self, event: StackEvent) {
+            self.walks
+                .entry((event.timestamp, event.thread_id))
+                .and_modify(|slot| {
+                    if slot.take().is_some() {
+                        self.ambiguous += 1;
+                    }
+                })
+                .or_insert(Some(event));
+        }
+
+        pub(crate) fn take(&mut self, key: (u64, u32)) -> Option<Vec<u64>> {
+            self.walks
+                .remove(&key)
+                .flatten()
+                .map(|walk| walk.addresses)
+                .filter(|frames| !frames.is_empty())
+        }
+
+        pub(crate) fn unmatched(&self) -> usize {
+            self.walks.values().flatten().count()
+        }
+    }
+
+    #[test]
+    fn a_third_stack_cannot_reclaim_an_ambiguous_key() {
+        let mut index = Index::default();
+        for thread_id in [7, 8, 7, 7, 9] {
+            index.insert(StackEvent {
+                timestamp: 12,
+                process_id: 1,
+                thread_id,
+                addresses: vec![224],
+            });
+        }
+        assert_eq!(index.ambiguous, 1);
+        assert_eq!(index.take((12, 7)), None);
+        assert_eq!(index.take((12, 8)), Some(vec![224]));
+        assert_eq!(index.unmatched(), 1);
+    }
+}

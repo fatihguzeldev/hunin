@@ -264,7 +264,7 @@ struct Consumer {
     target: u32,
     frequency: u64,
     profile: Profile,
-    stacks: BTreeMap<(u64, u32), super::etw::StackEvent>,
+    stacks: super::etw::stacks::Index,
     threads: BTreeMap<u32, u32>,
     error: Option<Error>,
     deadline: Instant,
@@ -335,11 +335,7 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
     }
     if equal(header.ProviderId, STACK_WALK) && opcode == 32 {
         if let Some(stack) = super::etw::target_stack_event(data, width, version, state.target)? {
-            let key = (stack.timestamp, stack.thread_id);
-            if state.stacks.insert(key, stack).is_some() {
-                state.profile.issues.push("multiple stackwalk records share original timestamp/thread; ambiguous stack rejected".into());
-                state.stacks.remove(&key);
-            }
+            state.stacks.insert(stack);
         }
         return Ok(());
     }
@@ -612,7 +608,7 @@ pub fn import_etl(
         target: target.pid,
         frequency: frequency as u64,
         profile,
-        stacks: BTreeMap::new(),
+        stacks: Default::default(),
         threads: BTreeMap::new(),
         error: None,
         deadline: Instant::now() + timeout,
@@ -651,19 +647,23 @@ pub fn import_etl(
         .issues
         .iter()
         .any(|s| s.starts_with("image lifetime changed"));
+    let mut multiplicity = BTreeMap::new();
+    for sample in &consumer.profile.samples {
+        *multiplicity
+            .entry((sample.timestamp, sample.thread_id as u32))
+            .or_insert(0usize) += 1;
+    }
+    let mut missing = 0;
     for sample in &mut consumer.profile.samples {
         let key = (sample.timestamp, sample.thread_id as u32);
-        let stack = consumer.stacks.remove(&key);
-        let addresses = stack
-            .as_ref()
-            .map(|s| s.addresses.clone())
-            .unwrap_or_else(|| vec![sample.instruction_pointer]);
-        if stack.is_none() {
-            consumer.profile.issues.push(format!(
-                "missing stackwalk for tid {} at {}",
-                sample.thread_id, sample.timestamp
-            ));
-        }
+        let addresses = consumer
+            .stacks
+            .take(key)
+            .filter(|_| multiplicity[&key] == 1)
+            .unwrap_or_else(|| {
+                missing += 1;
+                vec![sample.instruction_pointer]
+            });
         for address in addresses {
             sample.frames.push(Frame {
                 address,
@@ -687,7 +687,14 @@ pub fn import_etl(
     }
     consumer.profile.start = consumer.profile.samples.iter().map(|s| s.timestamp).min();
     consumer.profile.end = consumer.profile.samples.iter().map(|s| s.timestamp).max();
-    consumer.profile.metadata["unmatched_stackwalk_count"] = consumer.stacks.len().into();
+    let ambiguous_samples = multiplicity.values().filter(|&&count| count > 1).count();
+    consumer.profile.metadata["ambiguous_sample_keys"] = ambiguous_samples.into();
+    consumer.profile.metadata["ambiguous_stackwalk_count"] = consumer.stacks.ambiguous.into();
+    consumer.profile.metadata["unmatched_stackwalk_count"] = consumer.stacks.unmatched().into();
+    consumer.profile.metadata["missing_stackwalk_count"] = missing.into();
+    if missing > 0 {
+        consumer.profile.issues.push(format!("{missing} samples have missing or ambiguous stackwalks and retain only the sampled instruction"));
+    }
     if consumer.profile.samples.is_empty() {
         return Err(Error::new(
             ErrorKind::CollectorFailure,
