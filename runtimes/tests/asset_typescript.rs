@@ -177,7 +177,18 @@ fn asset_typescript_locations_remain_queryable_after_all_generated_inputs_are_re
                 .ends_with("asset-preview.cts")
         );
         let mapped_id = format!("{key}-original");
-        checks.push((mapped_id.clone(), resize.location.clone().unwrap()));
+        // Distinct CPU profile nodes can map to the same original function location.
+        let expected = projected
+            .records
+            .iter()
+            .filter(|r| r.function == resize.function && r.location == resize.location)
+            .cloned()
+            .collect::<Vec<_>>();
+        checks.push((
+            mapped_id.clone(),
+            resize.location.clone().unwrap(),
+            expected,
+        ));
         let mapped = project
             .register_source(
                 &run,
@@ -222,7 +233,7 @@ fn asset_typescript_locations_remain_queryable_after_all_generated_inputs_are_re
     drop(map_source);
     drop(project);
     let reopened = Project::open(directory.path(), "ts-assets").unwrap();
-    for (source, location) in checks {
+    for (source, location, expected) in checks {
         let mut query = Query::new(run.clone());
         query.source = Some(source);
         query.function = Some("resize".into());
@@ -230,7 +241,8 @@ fn asset_typescript_locations_remain_queryable_after_all_generated_inputs_are_re
         let page = reopened
             .query(&query, QueryLimits::default(), None)
             .unwrap();
-        assert_eq!(page.records.len(), 1);
-        assert_eq!(page.records[0].record.as_ref().unwrap().payload["line"], 28);
+        let actual = page.records.into_iter().map(|r| r.record.unwrap());
+        assert!(page.continuation.is_none());
+        assert_eq!(actual.collect::<Vec<_>>(), expected, "{:?}", query.source);
     }
 }
