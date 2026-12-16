@@ -672,7 +672,7 @@ impl PreparedRuntime {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Jdk {
     compiler: PathBuf,
     digest: [u8; 32],
@@ -685,6 +685,7 @@ impl Jdk {
         if [
             "CLASSPATH",
             "JDK_JAVAC_OPTIONS",
+            "JDK_JAVA_OPTIONS",
             "JAVA_TOOL_OPTIONS",
             "_JAVA_OPTIONS",
         ]
@@ -760,7 +761,10 @@ fn compile_java(
         {
             return Err(Error("JFR helper build changed during preparation".into()));
         }
-        *entry = Some(JfrHelper { jdk, classes });
+        *entry = Some(JfrHelper {
+            jdk: jdk.clone(),
+            classes,
+        });
     }
     let classes = entry.as_ref().unwrap().classes.clone();
     drop(entry);
@@ -770,6 +774,9 @@ fn compile_java(
             .map_err(|e| Error(e.to_string()))?;
     }
     javac(compiler, &[workload], area)?;
+    if Jdk::identify(compiler).as_ref() != Some(&jdk) {
+        return Err(Error("JDK changed during workload preparation".into()));
+    }
     for (name, bytes) in classes {
         if bounded_file(&area.join(name), 1024 * 1024)? != bytes {
             return Err(Error("workload replaced a JFR helper class".into()));
