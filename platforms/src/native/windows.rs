@@ -13,7 +13,7 @@ use windows_sys::{
         Foundation::*,
         System::{
             Diagnostics::{Debug::*, Etw::*, ToolHelp::*},
-            Performance::QueryPerformanceFrequency,
+            Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         },
     },
     core::GUID,
@@ -68,6 +68,7 @@ pub struct EtwRecording {
     start: Instant,
     closed: bool,
     initial_images: Vec<Image>,
+    snapshot_qpc: u64,
 }
 impl EtwRecording {
     pub fn start(target: &ProcessInstance, directory: &Path) -> Result<Self> {
@@ -123,7 +124,6 @@ impl EtwRecording {
                 filename.len(),
             );
         }
-        let initial_images = modules(target.pid)?;
         let mut handle: CONTROLTRACE_HANDLE = unsafe { mem::zeroed() };
         let status = unsafe { StartTraceW(&mut handle, name.as_ptr(), properties) };
         if status != 0 {
@@ -136,7 +136,8 @@ impl EtwRecording {
             target: target.clone(),
             start: Instant::now(),
             closed: false,
-            initial_images,
+            initial_images: vec![],
+            snapshot_qpc: 0,
         };
         let mut event = CLASSIC_EVENT_ID {
             EventGuid: PERF_INFO,
@@ -155,6 +156,17 @@ impl EtwRecording {
             let _ = recording.stop_session();
             return Err(win_error(status, "enable sampled-profile stacks"));
         }
+        // Enable lifetime events before enumerating modules to close the
+        // snapshot-to-trace gap. Do not bind samples taken during enumeration.
+        recording.initial_images = modules(target.pid)?;
+        let mut qpc = 0;
+        if unsafe { QueryPerformanceCounter(&mut qpc) } == 0 || qpc <= 0 {
+            return Err(Error::new(
+                ErrorKind::CollectorFailure,
+                "module snapshot clock unavailable",
+            ));
+        }
+        recording.snapshot_qpc = qpc as u64;
         if !target.same_instance(&inspect_process(target.pid)?) {
             let _ = recording.stop_session();
             return Err(Error::new(
@@ -188,12 +200,14 @@ impl EtwRecording {
         let stopped = Instant::now();
         let recording_elapsed = self.start.elapsed();
         let properties = unsafe { &*self.properties.as_ptr().cast::<EVENT_TRACE_PROPERTIES>() };
-        let mut profile = import_etl(
+        let mut profile = extract(
             &self.path,
             &self.target,
             language,
-            self.initial_images.clone(),
+            mem::take(&mut self.initial_images),
             Duration::from_secs(30),
+            self.snapshot_qpc,
+            properties.EventsLost > 0 || properties.LogBuffersLost > 0,
         )?;
         profile.metadata["etw_stop_ns"] =
             (stopped.duration_since(stopping).as_nanos() as u64).into();
@@ -414,12 +428,6 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
                 .as_array_mut()
                 .unwrap();
             events.push(serde_json::json!({"provider":provider,"opcode":opcode,"version":version,"timestamp":header.TimeStamp,"properties":properties}));
-            if image && [2, 10].contains(&opcode) {
-                let issue = "image lifetime changed; initial module snapshot is not used for subsequent name attribution";
-                if !state.profile.issues.iter().any(|s| s == issue) {
-                    state.profile.issues.push(issue.into());
-                }
-            }
         }
     }
     Ok(())
@@ -602,6 +610,18 @@ pub fn import_etl(
     images: Vec<Image>,
     timeout: Duration,
 ) -> Result<Profile> {
+    extract(path, target, language, images, timeout, 0, false)
+}
+
+fn extract(
+    path: &Path,
+    target: &ProcessInstance,
+    language: Language,
+    images: Vec<Image>,
+    timeout: Duration,
+    snapshot_qpc: u64,
+    loss: bool,
+) -> Result<Profile> {
     if std::fs::metadata(path)?.len() > 256 * 1024 * 1024 {
         return Err(Error::new(ErrorKind::LimitExceeded, "etl exceeds 256 mib"));
     }
@@ -672,11 +692,46 @@ pub fn import_etl(
     }
     consumer.profile.metadata["qpc_frequency"] = consumer.frequency.into();
     consumer.profile.ticks_per_second = consumer.frequency;
-    let mapping_stable = !consumer
+    let header = &consumer.profile.metadata["etl_header"];
+    let loss = loss
+        || header["finalized"] != true
+        || header["events_lost"] != 0
+        || header["buffers_lost"] != 0;
+    let mut snapshot = super::etw::images::Snapshot::new(&consumer.profile.images, snapshot_qpc);
+    let process = guid(PROCESS);
+    let image = guid(IMAGE);
+    for event in consumer.profile.metadata["lifetime_events"]
+        .as_array()
+        .unwrap()
+    {
+        let time = event["timestamp"]
+            .as_u64()
+            .ok_or_else(|| Error::invalid("invalid lifetime qpc"))?;
+        let opcode = event["opcode"].as_u64();
+        if event["provider"] == image && matches!(opcode, Some(2 | 10)) {
+            snapshot.change(time, super::etw::images::range(&event["properties"]));
+        }
+        if event["provider"] == process && matches!(opcode, Some(1 | 2)) {
+            snapshot.process_end = snapshot.process_end.min(time);
+        }
+    }
+    let before = consumer.profile.samples.len();
+    consumer
         .profile
-        .issues
-        .iter()
-        .any(|s| s.starts_with("image lifetime changed"));
+        .samples
+        .retain(|s| s.timestamp < snapshot.process_end);
+    if before != consumer.profile.samples.len() {
+        consumer
+            .profile
+            .issues
+            .push("samples at or after process exit or pid reuse excluded".into());
+    }
+    consumer.profile.metadata["module_snapshot_qpc"] = snapshot_qpc.into();
+    consumer.profile.metadata["image_binding"]=if loss{
+        "unbound after session-wide loss or incomplete recording"
+    }else{
+        "initial mapping after snapshot until first overlapping image load or unload, excluding equal QPC ticks"
+    }.into();
     let mut multiplicity = BTreeMap::new();
     for sample in &consumer.profile.samples {
         *multiplicity
@@ -699,13 +754,10 @@ pub fn import_etl(
                 address,
                 alternate_addresses: Vec::new(),
                 addresses_truncated: false,
-                image: if mapping_stable {
-                    consumer.profile.images.iter().position(|image| {
-                        image.load_address <= address
-                            && image.end_address.is_some_and(|end| address <= end)
-                    })
-                } else {
+                image: if loss {
                     None
+                } else {
+                    snapshot.at(address, sample.timestamp)
                 },
                 function: None,
                 reported_function: None,
