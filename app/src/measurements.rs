@@ -1,6 +1,7 @@
 //! Portable measurement definitions. Executable plans are separate host grants.
 use crate::probe::Collector;
 use hunin_core::project::{Error, Result};
+use hunin_core::records::{CustomSchemas, FieldType};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -157,13 +158,18 @@ fn named_map<'a>(v: &'a Value, field: &str) -> Result<&'a serde_json::Map<String
         .ok_or_else(|| Error::Invalid(format!("measurement {field}")))
 }
 
-fn selection(q: &Value, count: bool) -> Result<()> {
+fn selection(q: &Value, count: bool, schemas: &CustomSchemas) -> Result<()> {
     text(q, "source", 256)?;
-    text(q, "schema", 256)?;
+    let schema = text(q, "schema", 256)?;
+    let custom = schemas.get(schema);
     require(
-        q["version"]
-            .as_u64()
-            .is_some_and(|n| n > 0 && n <= u32::MAX as u64),
+        if custom.is_some() {
+            q.get("version").is_none()
+        } else {
+            q["version"]
+                .as_u64()
+                .is_some_and(|n| n > 0 && n <= u32::MAX as u64)
+        },
         "schema version",
     )?;
     if !count {
@@ -171,11 +177,58 @@ fn selection(q: &Value, count: bool) -> Result<()> {
     }
     require(
         q["where"].as_object().is_some_and(|m| {
-            m.iter()
-                .all(|(k, v)| name(k, 256) && !v.is_object() && !v.is_array())
+            m.len() <= 16
+                && m.iter()
+                    .all(|(k, v)| name(k, 256) && !v.is_object() && !v.is_array())
         }),
         "where",
-    )
+    )?;
+    if let Some(contract) = custom {
+        let projected = contract.projection(schema);
+        for (field, value) in q["where"].as_object().unwrap() {
+            require(
+                projected
+                    .fields
+                    .get(field)
+                    .is_some_and(|f| f.kind.supports_equality()),
+                "scalar predicate",
+            )?;
+            contract.validate_field(field, value)?;
+        }
+        if let Some(field) = q["field"].as_str() {
+            if let Some(expected) = q.get("expected") {
+                contract.validate_field(field, expected)?;
+            } else {
+                let spec = projected
+                    .fields
+                    .get(field)
+                    .ok_or_else(|| Error::Invalid(format!("unknown field {field}")))?;
+                let kind = if let FieldType::Nullable(inner) = &spec.kind {
+                    inner.as_ref()
+                } else {
+                    &spec.kind
+                };
+                require(
+                    matches!(
+                        kind,
+                        FieldType::Signed | FieldType::Unsigned | FieldType::Float
+                    ) && spec.unit.as_deref() == q["unit"].as_str(),
+                    "numeric field with explicit unit",
+                )?;
+                if q.get("evidence").is_some() {
+                    require(*kind != FieldType::Float, "integer total")?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn custom_schemas(v: &Value) -> Result<CustomSchemas> {
+    Ok(v.get("schemas")
+        .map(CustomSchemas::parse)
+        .transpose()?
+        .unwrap_or_default())
 }
 
 /// Validate a portable definition before constructing a capability revision.
@@ -197,7 +250,7 @@ pub fn validate(v: &Value) -> Result<()> {
             "quantities",
             "checks",
         ],
-        &["selectors"],
+        &["selectors", "schemas"],
     )?;
     require(v["format"] == "measurement/1", "format")?;
     text(v, "key", 256)?;
@@ -212,8 +265,16 @@ pub fn validate(v: &Value) -> Result<()> {
     }
     driver(&v["driver"])?;
     conditions(v)?;
-    for (key, q) in named_map(v, "quantities")? {
-        validate_quantity(key, q)?;
+    validate_outputs(v, &custom_schemas(v)?)
+}
+
+pub fn validate_outputs(v: &Value, schemas: &CustomSchemas) -> Result<()> {
+    let quantities = v["quantities"]
+        .as_object()
+        .filter(|m| m.len() <= 64 && (!m.is_empty() || !schemas.is_empty()))
+        .ok_or_else(|| Error::Invalid("measurement quantities".into()))?;
+    for (key, q) in quantities {
+        validate_quantity_with_schemas(key, q, schemas)?;
     }
     let checks = array(v, "checks")?;
     require(checks.len() <= 64, "check limit")?;
@@ -229,12 +290,11 @@ pub fn validate(v: &Value) -> Result<()> {
                 fields(
                     check,
                     &[
-                        "mode", "scope", "expected", "source", "schema", "version", "where",
-                        "field",
+                        "mode", "scope", "expected", "source", "schema", "where", "field",
                     ],
-                    &[],
+                    &["version"],
                 )?;
-                selection(check, false)?;
+                selection(check, false, schemas)?;
             }
             _ => return Err(Error::Invalid("measurement check mode".into())),
         }
@@ -243,6 +303,9 @@ pub fn validate(v: &Value) -> Result<()> {
 }
 
 pub fn validate_quantity(key: &str, q: &Value) -> Result<()> {
+    validate_quantity_with_schemas(key, q, &CustomSchemas::default())
+}
+pub fn validate_quantity_with_schemas(key: &str, q: &Value, schemas: &CustomSchemas) -> Result<()> {
     require(name(key, 512), "metric name")?;
     fields(
         q,
@@ -251,12 +314,11 @@ pub fn validate_quantity(key: &str, q: &Value) -> Result<()> {
             "boundary",
             "source",
             "schema",
-            "version",
             "where",
             "unit",
             "derive",
         ],
-        &["field"],
+        &["field", "version", "evidence"],
     )?;
     text(q, "population", 4096)?;
     text(q, "boundary", 4096)?;
@@ -271,7 +333,64 @@ pub fn validate_quantity(key: &str, q: &Value) -> Result<()> {
         !count || (unit == "count" && q.get("field").is_none()),
         "count",
     )?;
-    selection(q, count)?;
+    selection(q, count, schemas)?;
+    if let Some(e) = q.get("evidence") {
+        fields(e, &["kind", "coverage", "scope", "zero"], &[])?;
+        let scope = e["scope"].as_str().unwrap_or_default();
+        require(
+            !scope.trim().is_empty()
+                && scope.len() <= 4096
+                && unit == "count"
+                && matches!(
+                    e["coverage"].as_str(),
+                    Some("exhaustive" | "partial" | "unknown")
+                ),
+            "occurrence coverage or scope",
+        )?;
+        let schema = q["schema"].as_str().unwrap();
+        match e["kind"].as_str() {
+            Some("occurrence_total") => {
+                require(
+                    method == "value" && e["zero"] == "explicit",
+                    "explicit occurrence total",
+                )?;
+                if schema == "sdk.event" {
+                    require(
+                        q["where"]["kind"] == "counter"
+                            && q["where"]["name"].as_str().is_some_and(|s| name(s, 256)),
+                        "exact SDK counter",
+                    )?;
+                }
+            }
+            Some("one_per_occurrence") => {
+                require(
+                    count
+                        && e["zero"] == "empty_stream"
+                        && schemas.get(schema).is_none_or(|c| c.many())
+                        && !matches!(
+                            schema,
+                            "v8.sample"
+                                | "jfr.sample"
+                                | "native.sample"
+                                | "native.aggregate"
+                                | "pprof.sample"
+                                | "wall.stack"
+                                | "python.cprofile"
+                                | "python.cprofile-function"
+                                | "python.cprofile-edge"
+                                | "php.monitor"
+                        )
+                        && (schema != "sdk.event"
+                            || matches!(
+                                q["where"]["kind"].as_str(),
+                                Some("measure" | "span" | "mark")
+                            )),
+                    "individual occurrence stream",
+                )?;
+            }
+            _ => return Err(Error::Invalid("occurrence evidence kind".into())),
+        }
+    }
     if !count && q["schema"] == "sdk.event" {
         require(
             q["where"]["unit"] == unit && q["field"] == "value",
@@ -296,7 +415,7 @@ pub struct Registry<'a> {
 }
 
 mod host;
-pub use host::{Binding, Decoder, Grant, Host, Invocation, Plan};
+pub use host::{Binding, Decoder, Grant, Host, Invocation, Plan, validate_probe_outputs};
 
 mod owner;
 pub(crate) use owner::finish_launch;

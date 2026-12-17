@@ -172,6 +172,10 @@ fn contract(def: &Value, schemas: &[RecordSchema]) -> Result<Vec<RecordSchema>> 
         .iter()
         .filter(|c| c["mode"] == "record_equals");
     for q in quantities.chain(checks) {
+        if q.get("version").is_none() {
+            // The full declaration has already checked predicates, units and expectations.
+            continue;
+        }
         let mut matched = schemas
             .iter()
             .filter(|s| q["schema"] == s.name && q["version"] == s.version);
@@ -216,6 +220,29 @@ fn contract(def: &Value, schemas: &[RecordSchema]) -> Result<Vec<RecordSchema>> 
         }
     }
     Ok(selected)
+}
+
+pub fn validate_probe_outputs(
+    plan: &ProbePlan,
+    collector: Collector,
+    intent: &Value,
+) -> Result<()> {
+    let custom = super::custom_schemas(intent)?;
+    let outputs = json!({"quantities":intent.get("quantities").cloned().unwrap_or(json!({})), "checks":intent.get("checks").cloned().unwrap_or(json!([]))});
+    super::validate_outputs(&outputs, &custom)?;
+    for spec in outputs["quantities"]
+        .as_object()
+        .unwrap()
+        .values()
+        .chain(outputs["checks"].as_array().unwrap())
+    {
+        ensure(
+            spec.get("source").is_none_or(|v| v == "probe"),
+            "unbound source role",
+        )?;
+    }
+    contract(&outputs, &plan.schemas(collector, true))?;
+    Ok(())
 }
 
 impl Grant {
@@ -312,7 +339,41 @@ impl Binding {
                 && name(&grant.effects, 4096),
             "host, case or effects",
         )?;
-        let schemas = contract(def, &schemas(&grant.plan, &def["driver"])?)?;
+        let mut available = schemas(&grant.plan, &def["driver"])?;
+        let custom = super::custom_schemas(def)?;
+        if !custom.is_empty() {
+            ensure(name(&grant.source_role, 256), "source role")?;
+            match &grant.plan {
+                Plan::Probe(plan) if def["driver"]["kind"] == "probe" => {
+                    plan.validate_schemas(
+                        serde_json::from_value(def["driver"]["collector"].clone())?,
+                        &def["schemas"],
+                    )?;
+                }
+                Plan::Import(_) => {
+                    for (name, contract) in custom.iter() {
+                        ensure(
+                            available.iter().filter(|s| &s.name == name).count() == 1
+                                && available.contains(&contract.projection(name)),
+                            "decoder projection",
+                        )?;
+                    }
+                    available.retain(|s| custom.get(&s.name).is_none());
+                    SourceDefinition {
+                        id: "import".into(),
+                        target: None,
+                        schemas: available.clone(),
+                        clocks: vec![],
+                        interpretation: "measurement.import".into(),
+                        metadata: json!({}),
+                    }
+                    .with_custom_schemas(custom.clone())?;
+                }
+                _ => return Err(Error::Invalid("unsupported custom recorder")),
+            }
+        }
+        let mut schemas = contract(def, &available)?;
+        schemas.extend(custom.iter().map(|(name, c)| c.projection(name)));
         for root in &mut grant.protected_roots {
             ensure(root.is_absolute() && root.is_dir(), "approved root")?;
             *root = root.canonicalize()?;
@@ -356,6 +417,13 @@ impl Binding {
             )?;
         }
         let mut roles = json!({});
+        if !custom.is_empty() {
+            roles[&grant.source_role] = json!(if matches!(grant.plan, Plan::Probe(_)) {
+                "collection"
+            } else {
+                "source"
+            });
+        }
         for q in def["quantities"]
             .as_object()
             .unwrap()
@@ -391,10 +459,16 @@ impl Binding {
             );
             effects["writes"] = json!("project evidence");
         }
-        let digest = fingerprint(
-            &json!({"plan":plan,"files":pinned,"effects":effects,"conditions":conditions,"schemas":schemas}),
-        )?;
-        let descriptor = json!({"version":1,"operation":def["operation"],"host":host,"driver":def["driver"],"binding_revision":Project::new_id()?,"plan_sha256":digest,"roles":roles,"schemas":schemas,"conditions":conditions,"verified":verified,"effects":effects,"checks":def["checks"],"case":case});
+        let mut frozen = json!({"plan":plan,"files":pinned,"effects":effects,"conditions":conditions,"schemas":schemas});
+        if !custom.is_empty() {
+            frozen["custom_schemas"] = custom.declarations();
+            frozen["roles"] = roles.clone();
+        }
+        let digest = fingerprint(&frozen)?;
+        let mut descriptor = json!({"version":1,"operation":def["operation"],"host":host,"driver":def["driver"],"binding_revision":Project::new_id()?,"plan_sha256":digest,"roles":roles,"schemas":schemas,"conditions":conditions,"verified":verified,"effects":effects,"checks":def["checks"],"case":case});
+        if !custom.is_empty() {
+            descriptor["custom_schemas"] = custom.declarations();
+        }
         Ok(Self {
             project: store.project().binding(),
             host: host.to_owned(),
@@ -404,6 +478,20 @@ impl Binding {
             pinned,
             descriptor,
         })
+    }
+
+    pub fn plan_sha256(&self) -> &str {
+        self.descriptor["plan_sha256"].as_str().unwrap()
+    }
+
+    /// Restore only from the host's own durable approval for this exact case and plan.
+    pub fn restore_revision(mut self, revision: &str, plan_sha256: &str) -> Result<Self> {
+        ensure(
+            name(revision, 256) && self.plan_sha256() == plan_sha256,
+            "stale binding",
+        )?;
+        self.descriptor["binding_revision"] = json!(revision);
+        Ok(self)
     }
 
     pub fn revision(&self) -> &str {
@@ -809,14 +897,19 @@ impl Decoder {
                 return Err(Error::Invalid("decoder deadline exceeded"));
             };
             check_cancelled(stop)?;
+            let custom = descriptor
+                .get("custom_schemas")
+                .map(hunin_core::records::CustomSchemas::parse)
+                .transpose()?
+                .unwrap_or_default();
             let definition = SourceDefinition {
                 id: format!("import-{}", launch.request.id),
                 target: None,
                 clocks: vec![],
-                schemas: self.schemas.clone(),
+                schemas: self.schemas.iter().filter(|s|custom.get(&s.name).is_none()).cloned().collect(),
                 interpretation: "measurement.import".into(),
                 metadata: json!({"artifact":descriptor["intent"]["artifact"],"parser":descriptor["driver"],"format":self.format}),
-            };
+            }.with_custom_schemas(custom.clone())?;
             let handle = source.insert(project.register_capture_source(
                 &launch.run,
                 definition,
@@ -824,11 +917,20 @@ impl Decoder {
             )?);
             report["source"] = json!(handle.id());
             handle.ready(json!({"validated":true}))?;
-            if !rows.is_empty() {
+            if !rows.is_empty() || !custom.is_empty() {
                 handle.append_batch("decoded", &rows)?;
             }
             check_cancelled(stop)?;
-            handle.close(json!({"complete":full,"exhaustive":full,"rows":rows.len(),"empty":rows.is_empty()}))?;
+            let mut outcome = json!({"complete":full,"exhaustive":full,"rows":rows.len(),"empty":rows.is_empty()});
+            if !custom.is_empty() {
+                let mut status = json!({});
+                for (name, c) in custom.iter() {
+                    let retained = rows.iter().filter(|r| &r.schema == name).count();
+                    status[name] = json!({"complete":full && (c.many()||retained==1),"retained":retained,"dropped":0});
+                }
+                outcome["custom"] = json!({"delivery":"decoded","status":status});
+            }
+            handle.close(outcome)?;
             report["parser_success"] = json!(true);
             report["collection_complete"] = json!(full);
             Ok(())

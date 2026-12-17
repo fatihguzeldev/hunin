@@ -198,6 +198,7 @@ fn three_sessions() {
     assert_eq!(original["result"]["value"], 13);
     let registry = registry(&store, &project);
     let mut from = FromRun {
+        sources: Default::default(),
         key: "image.export".into(),
         run: json!({"kind":"run","id":a.id,"view":v}),
         request: None,
@@ -1109,4 +1110,33 @@ fn registered_artifact_and_worker_respect_the_selected_scope() {
             .items
             .is_empty()
     );
+}
+
+fn custom_manifest() -> Value {
+    let mut v = manifest();
+    v["schemas"] = json!({"summary":{"trials":[["string"]]},"release":{"$many":{"bytes":{"$type":"unsigned","unit":"bytes"}}}});
+    v["quantities"]["released"] = json!({"population":"all releases","boundary":"invocation","source":"probe","schema":"release","where":{},"field":"bytes","unit":"bytes","derive":"sum"});
+    v["quantities"]["encodes"]["evidence"] = json!({"kind":"occurrence_total","coverage":"exhaustive","zero":"explicit","scope":"encoder entries"});
+    v["checks"] = json!([{"scope":"reported","mode":"record_equals","source":"probe","schema":"summary","where":{},"field":"trials","expected":[["first","first"],[]]}]);
+    v
+}
+
+#[test]
+fn validates_custom_quantity_check_and_occurrence_semantics() {
+    let mut v = custom_manifest();
+    validate(&v).unwrap();
+    for (pointer, bad) in [
+        ("/quantities/released/unit", json!("ms")),
+        ("/quantities/encodes/evidence/zero", json!("empty_stream")),
+        ("/checks/0/expected", json!([[false]])),
+        ("/checks/0/where", json!({"trials":0})),
+    ] {
+        let mut bad_definition = v.clone();
+        *bad_definition.pointer_mut(pointer).unwrap() = bad;
+        assert!(validate(&bad_definition).is_err(), "{pointer}");
+    }
+    v["quantities"]["released"]["version"] = json!(1);
+    assert!(validate(&v).is_err());
+    v["quantities"] = json!({});
+    validate(&v).unwrap();
 }

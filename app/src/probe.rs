@@ -160,6 +160,12 @@ impl ProbePlan {
             "sdk":1,"plan":self,"input":input,
             "scope":"one prepared process, resources and project instrumentation"
         });
+        if ["schemas", "quantities", "checks"]
+            .iter()
+            .any(|k| intent.get(k).is_some())
+        {
+            crate::measurements::validate_probe_outputs(self, collector, &intent)?;
+        }
         if let Some(declarations) = intent.get("schemas") {
             let schemas = self.validate_schemas(collector, declarations)?;
             arguments["schemas"] = schemas.declarations();

@@ -13,6 +13,8 @@ pub struct FromRun {
     pub key: String,
     pub run: Value,
     pub request: Option<Value>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sources: std::collections::BTreeMap<String, Value>,
     /// Quantity name to one pinned exemplar. Its reading is never an expectation.
     pub records: std::collections::BTreeMap<String, Value>,
     pub additions: Value,
@@ -30,6 +32,13 @@ pub enum Origin<'a> {
 }
 
 fn merge(to: &mut Value, additions: &Value, path: &str) -> Result<()> {
+    if path == "/schemas" {
+        require(
+            *to == hunin_core::records::CustomSchemas::parse(additions)?.declarations(),
+            "inherited schemas",
+        )?;
+        return Ok(());
+    }
     if let (Some(dst), Some(src)) = (to.as_object_mut(), additions.as_object()) {
         for (key, value) in src {
             match dst.get_mut(key) {
@@ -113,8 +122,30 @@ impl Registry<'_> {
             }
             launch
         };
+        let mut sources = spec.sources.clone();
+        let mut planned = None;
         if let Some(launch) = launch {
             let args = &launch["arguments"];
+            planned = args
+                .get("schemas")
+                .or_else(|| args["measurement"].get("custom_schemas"))
+                .cloned();
+            if planned.is_some() && sources.is_empty() {
+                let role = args["measurement"]["roles"]
+                    .as_object()
+                    .and_then(|m| m.keys().next())
+                    .map(String::as_str)
+                    .unwrap_or("probe");
+                if let Some(source) = launch["result"]["collection_source"]
+                    .as_str()
+                    .or_else(|| launch["result"]["source"].as_str())
+                {
+                    sources.insert(
+                        role.into(),
+                        json!({"kind":"source","view":view,"run":id,"id":source}),
+                    );
+                }
+            }
             if let Some(reference) = args["measurement"].get("definition") {
                 self.store.authorize(reference)?;
                 let entry = self.store.resolve(reference)?;
@@ -127,6 +158,18 @@ impl Registry<'_> {
                 )?;
             } else if args["sdk"] == 1 {
                 portable["driver"] = json!({"kind":"probe"});
+                for key in [
+                    "quantities",
+                    "checks",
+                    "operation",
+                    "variables",
+                    "controls",
+                    "cases",
+                ] {
+                    if let Some(value) = args["intent"].get(key) {
+                        portable[key] = value.clone();
+                    }
+                }
                 if let Some(mode) = args.get("collector") {
                     portable["driver"]["collector"] = mode.clone();
                 } else if args["plan"]["profile"] == false {
@@ -141,6 +184,38 @@ impl Registry<'_> {
                 portable["driver"] = json!({"kind":"capture"});
             }
         }
+        for (role, source) in &sources {
+            require(
+                super::name(role, 256)
+                    && source["kind"] == "source"
+                    && source["view"] == view
+                    && source["run"] == id,
+                "selected source",
+            )?;
+            self.store.authorize(source)?;
+            let definition: hunin_core::records::SourceDefinition =
+                serde_json::from_value(self.store.resolve(source)?["definition"].take())?;
+            let custom = definition.custom_schemas()?;
+            if !custom.is_empty() {
+                let declarations = custom.declarations();
+                require(
+                    planned.as_ref().is_none_or(|v| *v == declarations)
+                        && portable.get("schemas").is_none_or(|v| *v == declarations),
+                    "source contract differs from plan",
+                )?;
+                portable["schemas"] = declarations;
+            }
+            provenance["sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(source.clone());
+        }
+        if let Some(expected) = planned {
+            require(
+                portable["schemas"] == expected,
+                "source missing declared schemas",
+            )?;
+        }
         for (quantity, reference) in &spec.records {
             require(
                 reference["kind"] == "record"
@@ -154,19 +229,48 @@ impl Registry<'_> {
             let source = json!({"kind":"source","view":view,"run":id,"id":reference["source"]});
             self.store.authorize(&source)?;
             let mut q = json!({"schema":record.schema,"version":record.schema_version});
+            if let Some((role, _)) = sources.iter().find(|(_, s)| **s == source) {
+                q["source"] = json!(role);
+            }
+            let definition: hunin_core::records::SourceDefinition =
+                serde_json::from_value(self.store.resolve(&source)?["definition"].take())?;
+            let schemas = definition.custom_schemas()?;
+            if schemas.get(&record.schema).is_some() {
+                require(
+                    portable
+                        .get("schemas")
+                        .is_none_or(|v| *v == schemas.declarations()),
+                    "selected schema mismatch",
+                )?;
+                portable["schemas"] = schemas.declarations();
+                q.as_object_mut().unwrap().remove("version");
+            }
             if record.schema == "sdk.event" {
                 let p = &record.payload;
                 q["where"] = json!({"name":p["name"],"kind":p["kind"],"unit":p["unit"]});
                 q["unit"] = p["unit"].clone();
                 q["field"] = json!("value");
             }
-            portable["quantities"][quantity] = q;
+            if let Some(existing) = portable["quantities"].get(quantity) {
+                require(
+                    q.as_object()
+                        .unwrap()
+                        .iter()
+                        .all(|(k, v)| existing.get(k) == Some(v)),
+                    "exemplar",
+                )?;
+            } else {
+                portable["quantities"][quantity] = q;
+            }
             for (key, value) in [("sources", source), ("records", reference.clone())] {
                 let list = provenance[key].as_array_mut().unwrap();
                 if !list.contains(&value) {
                     list.push(value);
                 }
             }
+        }
+        if portable.get("schemas").is_some() && portable.get("quantities").is_none() {
+            portable["quantities"] = json!({});
         }
         let mut paths = vec![];
         inherited(&portable, &mut vec![], &mut paths);
@@ -179,6 +283,16 @@ impl Registry<'_> {
     pub fn register(&self, id: &str, previous: Value, origin: Origin<'_>) -> Result<Value> {
         self.check()?;
         require(self.register, "registration grant")?;
+        let mut origin = origin;
+        if let Origin::Direct(v) = &mut origin
+            && v.get("schemas").is_some()
+        {
+            require(
+                serde_json::to_vec(v)?.len() <= 65536,
+                "portable definition size",
+            )?;
+            v["schemas"] = super::custom_schemas(v)?.declarations();
+        }
         let source = match &origin {
             Origin::Direct(v) => json!({"kind":"direct","portable":v}),
             Origin::Manifest { length, sha256, .. } => {
@@ -227,6 +341,9 @@ impl Registry<'_> {
                 }
             };
             validate(&portable)?;
+            if portable.get("schemas").is_some() {
+                portable["schemas"] = super::custom_schemas(&portable)?.declarations();
+            }
             let selectors = portable
                 .as_object_mut()
                 .unwrap()
