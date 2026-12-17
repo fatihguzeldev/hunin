@@ -15,6 +15,8 @@ mod comparison;
 pub mod direct;
 mod evidence;
 pub use comparison::{CaptureMetric, DeclaredInputs, RunComparison, compare_runs};
+pub mod knowledge;
+pub mod measurements;
 mod native;
 pub mod probe;
 mod resources;
