@@ -384,7 +384,7 @@ pub fn guide(args: &Value) -> Result<Value> {
                 out["limits"]["bytes_per_batch"] = json!(4194304);
             }
             "hunin_open" => match action {
-                "storage" | "export" => {}
+                "storage" | "export" | "ratio" | "series" => {}
                 "stack" | "value" | "links" | "mapping" => {
                     example["ref"] =
                         json!({"kind":"record","run":"R","source":"S","id":"1","view":"7"})
