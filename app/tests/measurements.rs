@@ -133,45 +133,64 @@ fn host<'a>(store: &'a Store, project: &'a ProjectBinding, bindings: &'a [Bindin
 
 #[test]
 fn three_sessions() {
+    if let Some(dir) = std::env::var_os("HUNIN_EXPORT_FIRST_CLIENT") {
+        let root = Path::new(&dir);
+        let first = Project::create(root, "images").unwrap();
+        let project = first.binding();
+        let a = probe_plan(root)
+            .measure_input(
+                &first,
+                project.clone(),
+                id(),
+                ProbeInput {
+                    input: "canvas".into(),
+                    collector: None,
+                    function: None,
+                    selectors: vec![json!({"kind":"operation","key":"export"})],
+                    verified: [
+                        ("build".into(), json!({"sha256":digest(b"A")})),
+                        ("input".into(), json!({"sha256":digest(b"12")})),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(a.state, "succeeded", "{a:?}");
+
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     files(root);
-    let first = Project::create(root, "images").unwrap();
-    let project = first.binding();
-    let a = probe_plan(root)
-        .measure_input(
-            &first,
-            project.clone(),
-            id(),
-            ProbeInput {
-                input: "canvas".into(),
-                collector: None,
-                function: None,
-                selectors: vec![json!({"kind":"operation","key":"export"})],
-                verified: [
-                    ("build".into(), json!({"sha256":digest(b"A")})),
-                    ("input".into(), json!({"sha256":digest(b"12")})),
-                ]
-                .into(),
-            },
-        )
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "three_sessions"])
+        .env("HUNIN_EXPORT_FIRST_CLIENT", root)
+        .current_dir(root)
+        .output()
         .unwrap();
-    assert_eq!(a.state, "succeeded", "{a:?}");
-    drop(first);
-    let store = Store::new(Project::open_bound(root, &project).unwrap());
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+    let store = Store::new(Project::open(root, "images").unwrap());
+    let project = store.project().binding();
+    let runs = store.project().all_runs(Default::default(), None).unwrap();
+    assert_eq!(runs.items.len(), 1);
+    let a = &runs.items[0].reference;
     let v = store.project().revision().unwrap();
-    let ad_hoc = probe::read(store.project(), &a.run.id, None, None).unwrap();
+    let ad_hoc = probe::read(store.project(), &a.id, None, None).unwrap();
     assert_eq!(ad_hoc["events"].as_array().unwrap().len(), 1);
     assert_eq!(ad_hoc["events"][0]["measurement"]["value"], 13);
     let mut q = manifest()["quantities"]["encodes"].clone();
     q["source"] = ad_hoc["source"].clone();
-    let original = select_ad_hoc(store.project(), &a.run, "encodes", &q, v).unwrap();
+    let original = select_ad_hoc(store.project(), a, "encodes", &q, v).unwrap();
     assert_eq!(original["checks"], json!([]));
     assert_eq!(original["result"]["value"], 13);
     let registry = registry(&store, &project);
     let mut from = FromRun {
         key: "image.export".into(),
-        run: json!({"kind":"run","id":a.run.id,"view":v}),
+        run: json!({"kind":"run","id":a.id,"view":v}),
         request: None,
         records: [("encodes".into(), original["inputs"][0]["record"].clone())].into(),
         additions: json!({}),
@@ -822,4 +841,59 @@ fn distinguish_two_hosts_and_reopen_on_a_third() {
             .count(),
         2
     );
+}
+
+#[test]
+fn a_successful_capture_without_an_output_is_not_json_null() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let executable = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join(if cfg!(windows) { "node.exe" } else { "node" }))
+        .find(|p| p.is_file())
+        .expect("Node is required for prepared capture acceptance")
+        .canonicalize()
+        .unwrap();
+    let workload = root.join("export.cjs");
+    fs::write(&workload, "exports.run = () => {};").unwrap();
+    let store = Store::new(Project::create(root, "exports").unwrap());
+    let project = store.project().binding();
+    let mut m = manifest();
+    m["driver"] = json!({"kind":"capture","name":"export-script","version":"1"});
+    m["variables"] = json!([]);
+    m["quantities"] = json!({"reports":{"schema":"prepared.report","population":"reports","boundary":"one execution","version":1,"where":{},"source":"script","derive":"count","unit":"count"}});
+    m["checks"][0]["expected"] = Value::Null;
+    let def = register(&store, Origin::Direct(m));
+    let b = Binding::approve(
+        &store,
+        "host-a",
+        &def,
+        "canvas",
+        Grant {
+            protected_roots: vec![root.to_owned(), executable.parent().unwrap().to_owned()],
+            plan: Plan::Capture {
+                runtime: hunin_runtimes::RuntimeKind::Node,
+                executable,
+                workload,
+                xdebug_extension: None,
+            },
+            inputs: Default::default(),
+            conditions: Default::default(),
+            effects: "Node script with CPU samples".into(),
+        },
+    )
+    .unwrap();
+    let launch = host(&store, &project, std::slice::from_ref(&b))
+        .invoke(&id(), &invocation(&def, &b))
+        .unwrap();
+    assert_eq!(launch.result.as_ref().unwrap()["application_success"], true);
+    let reopened = Project::open_bound(root, &project).unwrap();
+    let result = select(
+        &reopened,
+        &launch.run,
+        "reports",
+        reopened.revision().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result["checks"][0]["outcome"], "missing");
+    assert_eq!(result["checks"][0]["reason"], "missing output");
 }
