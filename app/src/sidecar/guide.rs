@@ -188,6 +188,19 @@ pub fn guide(a: &Value) -> Result<Value> {
     } else {
         binding_entry
     };
+    // Use the same explicit name for compilers that add .exe and those that don't.
+    let (build, binding_entry) = if cfg!(windows) && binding_entry == "probe" {
+        let command = match lang {
+            "go" => "go build -o probe.exe probe.go hunin.go",
+            "rust" => "rustc --edition=2024 probe.rs -o probe.exe",
+            "c" => "cc probe.c -o probe.exe",
+            "cpp" => "c++ probe.cpp -o probe.exe",
+            _ => unreachable!(),
+        };
+        (command, "probe.exe")
+    } else {
+        (build, binding_entry)
+    };
     let bundle = digest(lang)?;
     let mut details = json!({"language":lang,"bundle":bundle});
     let mut missing = vec!["project", "request_id"];
@@ -286,6 +299,14 @@ mod tests {
         );
         assert!(guide(&json!({"language":"python","runtime":"node"})).is_err());
         assert!(guide(&json!({"language":"javascript","browser":"safari"})).is_err());
+        for lang in ["c", "cpp", "go", "rust"] {
+            let g = guide(&json!({"language":lang,"topic":"build"})).unwrap();
+            let output = format!("probe{}", std::env::consts::EXE_SUFFIX);
+            assert_eq!(g["binding_entry"], output);
+            if cfg!(windows) {
+                assert!(g["build"].as_str().unwrap().contains("-o probe.exe"));
+            }
+        }
         for lang in LANGUAGES {
             for topic in ["api", "build", "records", "verify", "troubleshoot"] {
                 let r = guide(&json!({"language":lang,"topic":topic})).unwrap();
@@ -338,7 +359,9 @@ mod tests {
                         .map(PathBuf::from)
                         .or_else(|| {
                             std::env::split_paths(&std::env::var_os("PATH")?)
-                                .map(|dir| dir.join(&loader))
+                                .map(|dir| {
+                                    dir.join(format!("{loader}{}", std::env::consts::EXE_SUFFIX))
+                                })
                                 .find(|exe| exe.is_file())
                         })
                         .unwrap()
