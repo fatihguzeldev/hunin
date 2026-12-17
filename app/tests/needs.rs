@@ -125,3 +125,124 @@ fn runtime_catalog_cannot_substitute_for_a_bound_collector() {
         .is_ok()
     );
 }
+
+fn candidate(q: &Value, source: &str) -> Value {
+    let reply = plan(&proposal(q).unwrap(), &[]).unwrap();
+    reply["data"]["observations"]["result"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["source"] == source)
+        .unwrap_or_else(|| panic!("missing {source} in {reply}"))
+        .clone()
+}
+
+#[test]
+fn all_eight_needs_keep_scope_separate_from_semantic_fit_and_host_readiness() {
+    let declared = one_off();
+    for need in ["value", "exact_count"] {
+        let mut q = declared.clone();
+        q["need"] = json!(need);
+        assert_eq!(candidate(&q, "probe")["match"], "eligible");
+        q["population"] = json!("different subject");
+        assert_eq!(candidate(&q, "probe")["match"], "unknown");
+        if need == "value" {
+            q["requirements"] = json!({"unit":"ns"});
+        } else {
+            q["details"]["quantities"]["encodes"]["evidence"]["coverage"] = json!("partial");
+        }
+        assert_eq!(candidate(&q, "probe")["match"], "incompatible");
+    }
+    for (need, runtime, source, good, bad) in [
+        (
+            "snapshot",
+            "node",
+            "platform.process_resources",
+            json!({"unit":"bytes"}),
+            json!({"unit":"count"}),
+        ),
+        (
+            "delta",
+            "node",
+            "platform.process_resources",
+            json!({"unit":"ns","kind":"counter"}),
+            json!({"kind":"gauge"}),
+        ),
+        (
+            "elapsed",
+            "node",
+            "launch.timer",
+            json!({"unit":"ns"}),
+            json!({"unit":"ticks"}),
+        ),
+        (
+            "profile",
+            "python",
+            "wall.stack",
+            json!({"basis":"wall_samples","group_by":"function"}),
+            json!({"basis":"cpu_samples"}),
+        ),
+        (
+            "events",
+            "ruby",
+            "ruby.event",
+            json!({"fields":["thread"],"order":"time"}),
+            json!({"fields":["misspelled"]}),
+        ),
+        (
+            "intervals",
+            "node",
+            "node.http.request",
+            json!({"fields":["id","driver","at_ms","end_ms"],"order":"time"}),
+            json!({"fields":["bytes"]}),
+        ),
+    ] {
+        let mut q = json!({"runtime":runtime,"need":need,"requirements":good});
+        let c = candidate(&q, source);
+        assert_eq!(c["match"], "eligible", "{c}");
+        assert_eq!(c["readiness"], "unchecked");
+        q["population"] = json!("all requests");
+        let c = candidate(&q, source);
+        assert_eq!(c["match"], "unknown", "{c}");
+        assert!(
+            c["missing"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("population"))
+        );
+        q["requirements"] = bad;
+        let c = candidate(&q, source);
+        assert_eq!(c["match"], "incompatible", "{c}");
+        assert!(c["reason"].is_string());
+    }
+}
+
+#[test]
+fn totals_are_not_events_and_an_sdk_span_has_no_position() {
+    let mut i = one_off()["details"].clone();
+    i["quantity"] = json!("encodes");
+    for need in [
+        "events",
+        "snapshot",
+        "delta",
+        "profile",
+        "intervals",
+        "elapsed",
+    ] {
+        i["need"] = json!(need);
+        assert!(check(&i, None).is_err(), "{need}");
+    }
+    i["quantities"]["encodes"] = json!({"source":"probe","schema":"sdk.event","version":1,"where":{"kind":"span","unit":"ns","name":"encode"},"field":"value","derive":"value","unit":"ns","population":"exports","boundary":"one launch"});
+    check(&i, None).unwrap();
+    i["need"] = json!("intervals");
+    assert!(check(&i, None).is_err());
+    i["need"] = json!("events");
+    i["requirements"] = json!({"fields":["kind","value"],"order":"source"});
+    i["quantities"]["encodes"] = json!({"source":"probe","schema":"sdk.event","version":1,"where":{"kind":"span","name":"encode"},"derive":"count","unit":"count","population":"exports","boundary":"one launch","evidence":{"kind":"one_per_occurrence","coverage":"partial","scope":"all exports","zero":"empty_stream"}});
+    check(&i, None).unwrap();
+    i["requirements"]["order"] = json!("time");
+    assert!(check(&i, None).is_err());
+    i["requirements"]["order"] = json!("source");
+    i["requirements"]["coverage"] = json!("exhaustive");
+    assert!(check(&i, None).is_err());
+}

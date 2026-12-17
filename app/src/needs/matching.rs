@@ -73,14 +73,22 @@ fn project(o: &Value, d: &Value, mut c: Value) -> Value {
                 if r["order"] == "source" && q["source"] != "probe" {
                     missing.push("source_sequence")
                 }
-                let schema = &d["schemas"][q["schema"].as_str().unwrap_or_default()];
-                for f in r["fields"].as_array().into_iter().flatten() {
-                    let field = f.as_str().unwrap();
-                    if !schema.is_null() && schema["$many"].get(field).is_none() {
-                        reason = Some("missing_event_field")
-                    } else if schema.is_null() {
-                        missing.push("typed_fields");
-                        break;
+                if let Some(fields) = r["fields"].as_array() {
+                    let schema = &d["schemas"][q["schema"].as_str().unwrap_or_default()];
+                    let sdk = (q["schema"] == "sdk.event").then(hunin_runtimes::sdk::event_schema);
+                    for f in fields {
+                        let field = f.as_str().unwrap();
+                        let declared = if let Some(sdk) = &sdk {
+                            sdk.fields.contains_key(field)
+                        } else if !schema.is_null() {
+                            schema["$many"].get(field).is_some()
+                        } else {
+                            missing.push("typed_fields");
+                            break;
+                        };
+                        if !declared {
+                            reason = Some("missing_event_field")
+                        }
                     }
                 }
             } else if q["unit"] != "count" {
@@ -99,6 +107,7 @@ fn project(o: &Value, d: &Value, mut c: Value) -> Value {
         Some("elapsed")
             if q["schema"] == "sdk.event"
                 && q["where"]["kind"] == "span"
+                && q["unit"] == "ns"
                 && q["derive"] == "value" => {}
         Some("elapsed" | "intervals") => missing.push("timing_contract"),
         Some("profile") => missing.push("attribution_contract"),
@@ -135,25 +144,51 @@ fn builtins(p: &Value, o: &Value) -> Vec<Value> {
         let mut reason = None;
         let mut missing = vec![];
         let mut candidate = json!({"source":source,"basis":"adapter","need":signal,"mode":mode,"readiness":"unchecked","binding":"unchecked","limit":limit,"unit":unit});
-        if source == "ruby.event" {
-            let fields = hunin_runtimes::ruby::schemas()
-                .into_iter()
-                .find(|s| s.name == source)
-                .unwrap()
-                .fields;
+        if matches!(signal, "events" | "intervals") {
+            let (fields, clock) = if source == "node.http.request" {
+                // requests.cjs supplies one local clock per request and a
+                // unique dispatch id. Only closed calls supply intervals.
+                candidate["path"] = json!(["calls"]);
+                candidate["identity"] = json!(["request.id", "call.id"]);
+                (
+                    json!([
+                        "id",
+                        "at_ms",
+                        "driver",
+                        "operation",
+                        "end_ms",
+                        "completion",
+                        "site",
+                        "continued_from",
+                        "resumed_via"
+                    ]),
+                    "request-relative performance.now()",
+                )
+            } else {
+                let (schemas, clock) = if source == "ruby.event" {
+                    (hunin_runtimes::ruby::schemas(), "ruby-monotonic")
+                } else {
+                    (hunin_runtimes::clr::schemas(), "eventpipe.relative-ns")
+                };
+                let Some(s) = schemas.into_iter().find(|s| s.name == source) else {
+                    return;
+                };
+                (json!(s.fields.keys().collect::<Vec<_>>()), clock)
+            };
             if req["fields"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .any(|v| !fields.contains_key(v.as_str().unwrap_or_default()))
+                .any(|v| !fields.as_array().unwrap().contains(v))
             {
                 reason = Some("missing_event_field")
             }
             if req["coverage"] == "exhaustive" {
                 missing.push("occurrence_coverage")
             }
-            candidate["fields"] = json!(fields.keys().collect::<Vec<_>>());
-            candidate["clock"] = json!("ruby-monotonic");
+            candidate["fields"] = fields;
+            candidate["clock"] = json!(clock);
+            candidate["coverage"] = json!("observed");
         }
         if source == "php.monitor" && p.get("function").is_none() {
             missing.push("function")
@@ -219,6 +254,28 @@ fn builtins(p: &Value, o: &Value) -> Vec<Value> {
             &[],
             "release through completion acknowledgment, includes producer drain",
         );
+        if p["runtime"] == "node" {
+            for signal in ["events", "intervals"] {
+                add(
+                    signal,
+                    "node.http.request",
+                    "ms",
+                    "",
+                    &[],
+                    "requires prepared request instrumentation. pg and ioredis dispatches within one request, overlapping times unresolved. inspect dropped calls and missing completions",
+                )
+            }
+        }
+        if p["runtime"] == "dotnet" {
+            add(
+                "events",
+                "eventpipe.event",
+                "events",
+                "",
+                &[],
+                "recorded EventPipe events and thread ids, inspect loss and disabled providers",
+            );
+        }
         let functions = &["function", "stack", "location"];
         match p["runtime"].as_str() {
             Some("node" | "deno" | "bun") => add(
