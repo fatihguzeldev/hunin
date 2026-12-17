@@ -715,3 +715,31 @@ fn read_grants_apply_to_transitive_premises_and_launch_definitions() {
     );
     assert!(reader.open(&json!({"kind":"run","id":"run"})).is_err());
 }
+
+#[test]
+fn a_host_indexer_wakes_for_commits_from_reopened_execution_owners() {
+    let (root, store, _source) = setup();
+    let store = store.with_indexer().unwrap();
+    let owner = store
+        .reopen(Project::open_bound(root.path(), &store.project().binding()).unwrap())
+        .unwrap();
+    let run = owner.project().reference("run");
+    let source = owner.project().source(&run, "source").unwrap();
+    let access = Grant::default();
+    let reader = store.reader([5; 32], &access);
+    for id in 0..2 {
+        source.append(&[record(id, 10 * id as i64)]).unwrap();
+        let view = owner.project().revision().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let result = reader.search(&query()).unwrap();
+            if result["cutoff"] == view && result["search"] == "complete" {
+                assert_eq!(result["items"].as_array().unwrap().len(), id + 1);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{result}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(store.project().revision().unwrap(), view);
+    }
+}

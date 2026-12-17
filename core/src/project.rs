@@ -57,6 +57,7 @@ pub struct TargetRef {
 #[derive(Clone)]
 pub struct Project {
     inner: Arc<Inner>,
+    pub(crate) publications: Option<std::sync::mpsc::SyncSender<()>>,
 }
 
 struct Inner {
@@ -228,6 +229,7 @@ impl Project {
         }
         fs::create_dir_all(&temporary)?;
         let project = Self {
+            publications: None,
             inner: Arc::new(Inner {
                 binding,
                 id: id.to_owned(),
@@ -301,9 +303,22 @@ impl Project {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             self.check_store(&transaction)?;
+            let before = self
+                .publications
+                .as_ref()
+                .map(|_| revision(&transaction))
+                .transpose()?;
             let result = action(&transaction)?;
             crate::knowledge::schema::checkpoint(&transaction)?;
+            let published = match before {
+                Some(start) => start != revision(&transaction)?,
+                None => false,
+            };
             transaction.commit()?;
+            // A full channel already has a wake-up pending. Never wait for the index.
+            if published && let Some(wake) = &self.publications {
+                let _ = wake.try_send(());
+            }
             Ok(result)
         })
     }

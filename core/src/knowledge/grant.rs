@@ -155,9 +155,10 @@ impl Grant {
 
 impl Store {
     /// An execution owner must use its own connection and retain the same selection.
-    pub fn reopen(&self, project: Project) -> Result<Self> {
+    pub fn reopen(&self, mut project: Project) -> Result<Self> {
         self.authorized()?;
         project.check_binding(&self.project.binding())?;
+        project.publications = self.project.publications.clone();
         Ok(Self {
             project,
             grant: self.grant.clone(),

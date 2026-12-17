@@ -81,6 +81,7 @@ impl Project {
         let selected = bind(&tx, &directory, id, Some(binding))?;
         tx.commit()?;
         Ok(Self {
+            publications: None,
             inner: Arc::new(super::Inner {
                 binding: selected,
                 id: id.into(),

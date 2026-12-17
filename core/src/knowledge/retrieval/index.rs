@@ -172,3 +172,37 @@ fn advance(tx: &Connection, rebuild: bool) -> Result<Progress> {
         complete: building == 0 && cutoff == now,
     })
 }
+
+impl Store {
+    /// Enable indexing for this host session and its reopened execution owners.
+    /// The worker sleeps between publications, never performs recovery and
+    /// exits when the last publishing handle goes away. Failed slices leave
+    /// the previous cutoff intact for an explicit retry or the next wake-up.
+    pub fn with_indexer(mut self) -> Result<Self> {
+        self.require(super::super::Permission::Maintain)?;
+        if self.project.publications.is_some() {
+            return Ok(self);
+        }
+        let (wake, pending) = std::sync::mpsc::sync_channel(1);
+        let worker = self.clone();
+        std::thread::Builder::new()
+            .name("hunin-index".into())
+            .spawn(move || {
+                while pending.recv().is_ok() {
+                    while let Ok(progress) = worker.maintain(false) {
+                        if progress.complete {
+                            break;
+                        }
+                        if let Err(std::sync::mpsc::TryRecvError::Disconnected) = pending.try_recv()
+                        {
+                            return;
+                        }
+                        std::thread::yield_now();
+                    }
+                }
+            })?;
+        let _ = wake.try_send(());
+        self.project.publications = Some(wake);
+        Ok(self)
+    }
+}
