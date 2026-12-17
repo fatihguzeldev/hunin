@@ -1,8 +1,8 @@
 mod owner;
 pub(crate) use owner::verify_stopped;
 mod submission;
-pub(crate) use submission::CALLER;
 pub(crate) use owner::{OwnerSession, SCHEMA as OWNER_SCHEMA};
+pub(crate) use submission::CALLER;
 pub use submission::{Investigation, NewRun, RunIntent, RunRequest, Submission};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -354,37 +354,45 @@ impl Controller {
         self.check(key)?;
         self.project.recover_request_owner(key)?;
         self.project.transaction(|tx| {
-            let request =
-                load(tx, key)?.ok_or_else(|| Error::NotFound("control request".into()))?;
-            if request.state != "uncertain" {
-                return Err(Error::Conflict(
-                    "only uncertain effects can be reconciled".into(),
-                ));
-            }
-            let mut result = interruption_details(&request);
-            result["reconciliation"] = evidence;
-            result["cleanup_pending"] = json!(!cleanup_complete);
-            if cleanup_complete && result.get("temporary_area").is_some() {
-                result["temporary_area"] = Value::Null;
-            }
-            let body = encode_bounded(&result)?;
-            tx.execute(
-                "UPDATE control_requests SET state=?3,result=?4 WHERE caller=?1 AND id=?2",
-                params![
-                    key.caller,
-                    key.id,
-                    if cleanup_complete {
-                        "reconciled"
-                    } else {
-                        "uncertain"
-                    },
-                    body
-                ],
-            )?;
-            release_control_owner(tx, key)?;
             bump_revision(tx)?;
-            load(tx, key)?.ok_or_else(|| Error::NotFound("reconciled request".into()))
+            Self::reconcile_in(tx, key, evidence, cleanup_complete)
         })
+    }
+    fn reconcile_in(
+        tx: &Transaction<'_>,
+        key: &RequestId,
+        evidence: Value,
+        cleanup_complete: bool,
+    ) -> Result<RequestOutcome> {
+        let request = load(tx, key)?.ok_or_else(|| Error::NotFound("control request".into()))?;
+        if request.state != "uncertain" {
+            return Err(Error::Conflict(
+                "only uncertain effects can be reconciled".into(),
+            ));
+        }
+        let mut result = interruption_details(&request);
+        result["reconciliation"] = evidence;
+        result["cleanup_pending"] = json!(!cleanup_complete);
+        if cleanup_complete && result.get("temporary_area").is_some() {
+            result["temporary_area"] = Value::Null;
+        }
+        let body = encode_bounded(&result)?;
+        tx.execute(
+            "UPDATE control_requests SET state=?3,result=?4 WHERE caller=?1 AND id=?2",
+            params![
+                key.caller,
+                key.id,
+                if cleanup_complete {
+                    "reconciled"
+                } else {
+                    "uncertain"
+                },
+                body
+            ],
+        )?;
+        release_control_owner(tx, key)?;
+
+        load(tx, key)?.ok_or_else(|| Error::NotFound("reconciled request".into()))
     }
 
     pub fn run_state(&self, run: &Reference) -> Result<Value> {

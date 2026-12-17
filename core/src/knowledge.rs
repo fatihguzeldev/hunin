@@ -175,7 +175,9 @@ impl Store {
         self.project.check_reference(run)?;
         self.read(|db|{
         check_view(db,view)?;
-        let mut item=one(db,"SELECT body FROM knowledge_controls WHERE json_extract(body,'$.run_id')=?1 AND revision<=?2 AND json_extract(body,'$.action')='launch' ORDER BY revision DESC LIMIT 1",params![run.id,view])?;
+        let mut launches=many(db,"SELECT body FROM knowledge_controls c WHERE json_extract(body,'$.run_id')=?1 AND revision<=?2 AND json_extract(body,'$.action')='launch' AND revision=(SELECT max(revision) FROM knowledge_controls WHERE caller=c.caller AND id=c.id AND revision<=?2) LIMIT 2",params![run.id,view])?;
+        if launches.len()>1{return Err(Error::Conflict("multiple launches require an explicit request".into()))}
+        let mut item=launches.pop();
         if let Some(ref mut v)=item{
             v["request"]=json!({"kind":"request","caller":v["caller"],"id":v["id"],"view":view});
         }

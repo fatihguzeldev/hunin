@@ -1,0 +1,304 @@
+use hunin_core::{
+    control::{Controller, Investigation, NewRun, RunIntent, RunRequest, Submission},
+    knowledge::{Store, parse},
+    project::{Error, Project},
+};
+use serde_json::{Value, json};
+use std::sync::Barrier;
+
+fn key() -> String {
+    Project::new_id().unwrap()
+}
+fn fresh() -> (tempfile::TempDir, Store) {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(Project::create(root.path(), "project").unwrap());
+    (root, store)
+}
+fn inquiry() -> Value {
+    json!({"new_investigation":{"name":"export","metadata":{}},"entries":[
+        {"version":1,"kind":"question","investigation":{"new":true},"body":{"text":"encode?","state":"open"}},
+        {"version":1,"kind":"claim","investigation":{"new":true},"body":{"text":"only on save","basis":"hypothesis","requires":["consumer"]},"links":[{"role":"on","ref":{"kind":"local","slot":0}}]}
+    ]})
+}
+fn reference(receipt: &Value, slot: usize) -> Value {
+    json!({"kind":"entry","id":receipt["entries"][slot]["id"],"view":receipt["revision"]})
+}
+fn launch(p: &Project, id: &str) -> RunRequest {
+    RunRequest {
+        project: p.binding(),
+        request_id: Some(id.into()),
+        intent: RunIntent::Capture {
+            run: NewRun {
+                investigation: Investigation::New {
+                    name: "export".into(),
+                    metadata: json!({}),
+                },
+                label: Some("duplicate".into()),
+                conditions: json!({}),
+            },
+            arguments: json!({}),
+        },
+    }
+}
+
+#[test]
+fn one_request_namespace_across_two_writers() {
+    let (root, store) = fresh();
+    let p = store.project();
+    let binding = p.binding();
+    let peer = Controller::new(Project::open_bound(root.path(), &binding).unwrap());
+    let id = key();
+    let request = launch(p, &id);
+    let gate = Barrier::new(2);
+    let (receipt, control) = std::thread::scope(|scope| {
+        let write = scope.spawn(|| {
+            gate.wait();
+            store.write(&binding, &id, inquiry())
+        });
+        gate.wait();
+        let result = peer.submit(request.clone());
+        (write.join().unwrap(), result)
+    });
+    assert_ne!(receipt.is_ok(), control.is_ok());
+    assert_eq!(p.revision().unwrap(), 1);
+    assert_eq!(store.receipt(&id).unwrap().is_some(), receipt.is_ok());
+    if receipt.is_ok() {
+        assert!(matches!(peer.submit(request), Err(Error::Conflict(_))));
+    } else {
+        assert!(matches!(
+            store.write(&binding, &id, inquiry()),
+            Err(Error::Conflict(_))
+        ));
+    }
+    let db = rusqlite::Connection::open(p.directory().join("project.sqlite")).unwrap();
+    let counts:(usize,usize,usize,usize)=db.query_row("SELECT (SELECT count(*) FROM investigations),(SELECT count(*) FROM runs),(SELECT count(*) FROM knowledge_entries),(SELECT count(*) FROM control_requests)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(
+        counts,
+        if receipt.is_ok() {
+            (1, 0, 2, 0)
+        } else {
+            (1, 1, 0, 1)
+        }
+    );
+    let (_other, foreign) = fresh();
+    assert!(foreign.write(&binding, &id, inquiry()).is_err());
+    assert!(foreign.receipt(&id).unwrap().is_none());
+}
+
+#[test]
+fn local_slots_rollback_and_replay_after_restart() {
+    let (root, store) = fresh();
+    let binding = store.project().binding();
+    let id = key();
+    let (_other, foreign) = fresh();
+    for bad in [
+        json!({"kind":"local","slot":1}),
+        json!({"kind":"entry","id":"missing","view":42}),
+        json!({"kind":"entry","id":"x","view":0,"project":foreign.project().binding()}),
+    ] {
+        let mut batch = inquiry();
+        batch["entries"][1]["links"][0]["ref"] = bad;
+        assert!(store.write(&binding, &id, batch).is_err());
+    }
+    for (field, value) in [
+        ("origin", json!("observed")),
+        ("entry_id", json!("forged")),
+        ("body", json!({"text":"check","passed":true})),
+        (
+            "replaces",
+            json!([{"kind":"context","run":"r","id":"check","view":0}]),
+        ),
+        ("attributes", json!({"data":"a".repeat(1024*1024)})),
+    ] {
+        let mut batch = inquiry();
+        batch["entries"][1][field] = value;
+        assert!(store.write(&binding, &id, batch).is_err(), "{field}");
+    }
+    assert_eq!(store.project().revision().unwrap(), 0);
+    assert_eq!(store.receipt(&id).unwrap(), None);
+    let first = store.write(&binding, &id, inquiry()).unwrap();
+    drop(store);
+    let store = Store::new(Project::open_bound(root.path(), &binding).unwrap());
+    let mut replay = inquiry();
+    replay["entries"][0]["selectors"] = json!([]);
+    replay["entries"][0]["body"] = parse(br#"{"state":"open","text":"encode?"}"#).unwrap();
+    assert_eq!(store.write(&binding, &id, replay.clone()).unwrap(), first);
+    replay["entries"].as_array_mut().unwrap().reverse();
+    assert!(matches!(
+        store.write(&binding, &id, replay),
+        Err(Error::Conflict(_))
+    ));
+    let question = reference(&first, 0);
+    let claim = store.resolve(&reference(&first, 1)).unwrap();
+    assert_eq!(claim["links"][0]["ref"], question);
+    assert_eq!(claim["origin"], "inferred");
+    assert_eq!(
+        store
+            .receipts(
+                first["investigation"].as_str(),
+                question["id"].as_str(),
+                None,
+                1
+            )
+            .unwrap(),
+        [first]
+    );
+    let empty = store
+        .write(
+            &binding,
+            &key(),
+            json!({"new_investigation":{"name":"empty","metadata":{}},"entries":[]}),
+        )
+        .unwrap();
+    assert_eq!(store.receipts(None, None, None, 1).unwrap(), [empty]);
+    let ro = Store::new(Project::open_read_only(root.path(), &binding).unwrap());
+    assert!(ro.write(&binding, &key(), inquiry()).is_err());
+    assert_eq!(ro.resolve(&question).unwrap()["body"]["text"], "encode?");
+}
+
+#[test]
+fn branches_merge_only_the_current_frontier_and_allow_reopening() {
+    let (root, store) = fresh();
+    let binding = store.project().binding();
+    let peer = Store::new(Project::open_bound(root.path(), &binding).unwrap());
+    let start = store.write(&binding, &key(), inquiry()).unwrap();
+    let initial = reference(&start, 1);
+    let id = initial["id"].as_str().unwrap();
+    let revise = |s: &Store, parents: Value, t: &str, withdraw: bool| {
+        let mut entry = inquiry()["entries"][1].take();
+        entry["investigation"] = start["investigation"].clone();
+        entry["links"] = json!([]);
+        entry["body"]["text"] = json!(t);
+        entry["replaces"] = parents;
+        entry["revision_reason"] = json!("different consumer");
+        entry["withdrawn"] = json!(withdraw);
+        s.write(&binding, &key(), json!({"entries":[entry]}))
+            .map(|receipt| reference(&receipt, 0))
+    };
+    let (a, b) = std::thread::scope(|s| {
+        let first = s.spawn(|| revise(&store, json!([initial]), "a", false).unwrap());
+        let b = revise(&peer, json!([initial]), "b", false).unwrap();
+        (first.join().unwrap(), b)
+    });
+    assert_eq!(store.leaves(id, 3).unwrap().len(), 2);
+    let c = revise(&peer, json!([initial]), "c", false).unwrap();
+    assert!(matches!(
+        revise(&store, json!([a, b]), "d", false),
+        Err(Error::Conflict(_))
+    ));
+    let merged = revise(&store, json!([a, b, c]), "merged", false).unwrap();
+    assert_eq!(peer.leaves(id, 5).unwrap().len(), 1);
+    assert!(revise(&store, json!([merged]), "altered", true).is_err());
+    let withdrawn = revise(&store, json!([merged]), "merged", true).unwrap();
+    assert_eq!(peer.leaves(id, 6).unwrap()[0]["withdrawn"], true);
+    revise(&peer, json!([withdrawn]), "again", false).unwrap();
+    assert_eq!(store.leaves(id, 7).unwrap()[0]["body"]["text"], "again");
+    assert_eq!(
+        store.leaves(id, 1).unwrap()[0],
+        peer.resolve(&initial).unwrap()
+    );
+}
+
+#[test]
+fn strict_json_and_byte_limits() {
+    for bytes in [
+        &b"{\"a\":0,\"\\u0061\":1}"[..],
+        b"18446744073709551616",
+        b"-9223372036854775809",
+        b"1e400",
+        b"\"\xff\"",
+        b"NaN",
+    ] {
+        assert!(parse(bytes).is_err())
+    }
+    assert_eq!(parse(b"-0.0").unwrap().to_string(), "0.0");
+    assert_ne!(parse(b"1").unwrap(), parse(b"1.0").unwrap());
+    for n in [32, 33] {
+        let s = format!("{}0{}", "[".repeat(n), "]".repeat(n));
+        assert_eq!(parse(s.as_bytes()).is_ok(), n == 32)
+    }
+    let (_root, s) = fresh();
+    let binding = s.project().binding();
+    for count in [32, 33] {
+        let mut item = inquiry()["entries"][0].take();
+        item["body"]["text"] = json!("é".repeat(2048));
+        let list = vec![item; count];
+        let mut batch = inquiry();
+        batch["entries"] = json!(list);
+        assert_eq!(s.write(&binding, &key(), batch).is_ok(), count == 32)
+    }
+    for (n, m, ok) in [(16, 512, true), (17, 512, false), (16, 513, false)] {
+        let mut batch = inquiry();
+        batch["entries"][0]["selectors"] = json!(
+            (0..n)
+                .map(|i| json!({"kind":"test","key":format!("{i:0m$}")}))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(s.write(&binding, &key(), batch).is_ok(), ok);
+    }
+    let mut item = inquiry();
+    item["entries"][1]["body"]["text"] = json!("é".repeat(2049));
+    assert!(s.write(&binding, &key(), item).is_err());
+}
+
+#[test]
+fn exact_control_history_and_keyed_reconciliation() {
+    let (root, s) = fresh();
+    let p = s.project();
+    let binding = p.binding();
+    let owner = Controller::new(Project::open_bound(root.path(), &binding).unwrap());
+    let id = key();
+    let Submission::Accepted(first) = owner.submit(launch(p, &id)).unwrap() else {
+        panic!()
+    };
+    let request = first.outcome.request;
+    let status = |v| {
+        s.resolve(&json!({"kind":"request","id":id,"view":v}))
+            .unwrap()
+    };
+    assert_eq!(status(1)["state"], "accepted");
+    let generation = owner.dispatch(&request).unwrap().generation;
+    drop(owner);
+    let ro = Store::new(Project::open_read_only(root.path(), &binding).unwrap());
+    assert_eq!(
+        ro.launch(&first.outcome.run, 2).unwrap().unwrap()["state"],
+        "dispatched"
+    );
+    assert_eq!(p.revision().unwrap(), 2);
+    let peer = Controller::new(Project::open_bound(root.path(), &binding).unwrap());
+    assert_eq!(status(3)["state"], "uncertain");
+    let mut resolve = RunRequest {
+        project: binding.clone(),
+        request_id: Some(key()),
+        intent: RunIntent::Reconcile {
+            request: request.clone(),
+            generation,
+            view: 3,
+            evidence: json!({"process":"absent","files":"removed"}),
+            cleanup_complete: true,
+        },
+    };
+    let Submission::Accepted(result) = peer.submit(resolve.clone()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        result.outcome.result.as_ref().unwrap()["cleanup_pending"],
+        false
+    );
+    assert_eq!(status(4)["state"], "reconciled");
+    assert_eq!(status(1)["state"], "accepted");
+    assert_eq!(status(2)["state"], "dispatched");
+    assert_eq!(status(3)["result"]["cleanup_pending"], true);
+    let Submission::Accepted(replay) = peer.submit(resolve.clone()).unwrap() else {
+        panic!()
+    };
+    assert!(!replay.newly_accepted);
+    assert_eq!(replay.outcome.result, result.outcome.result);
+    resolve.request_id = Some(key());
+    assert!(matches!(peer.submit(resolve), Err(Error::Conflict(_))));
+    assert!(
+        peer.complete(&request, generation, true, json!({}))
+            .is_err()
+    );
+    assert_eq!(p.revision().unwrap(), 4);
+}

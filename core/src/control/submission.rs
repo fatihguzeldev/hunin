@@ -23,10 +23,28 @@ pub struct RunRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunIntent {
-    Create { run: NewRun },
-    Capture { run: NewRun, arguments: Value },
-    Launch { run: Reference, arguments: Value },
-    Cancel { run: Reference, launch: RequestId },
+    Create {
+        run: NewRun,
+    },
+    Capture {
+        run: NewRun,
+        arguments: Value,
+    },
+    Launch {
+        run: Reference,
+        arguments: Value,
+    },
+    Cancel {
+        run: Reference,
+        launch: RequestId,
+    },
+    Reconcile {
+        request: RequestId,
+        generation: i64,
+        view: u64,
+        evidence: Value,
+        cleanup_complete: bool,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -160,6 +178,32 @@ impl Controller {
                     Action::Launch,
                     &encode_bounded(arguments)?,
                 )
+            }
+            RunIntent::Reconcile {
+                request,
+                generation,
+                view,
+                evidence,
+                cleanup_complete,
+            } => {
+                self.check(request)?;
+                if !evidence.as_object().is_some_and(|m| !m.is_empty()) {
+                    return Err(Error::Invalid("reconciliation requires evidence".into()));
+                }
+                let target = load(tx, request)?.ok_or_else(|| Error::NotFound("request".into()))?;
+                let (current,last):(i64,u64)=tx.query_row("SELECT generation,(SELECT max(revision) FROM knowledge_controls WHERE caller=?1 AND id=?2) FROM control_scopes WHERE run_id=?3",params![request.caller,request.id,target.run.id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+                if current != *generation || *view < last || *view >= revision {
+                    return Err(Error::Conflict("stale reconciliation".into()));
+                }
+                let resolved =
+                    Self::reconcile_in(tx, request, evidence.clone(), *cleanup_complete)?;
+                tx.execute("INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,result,created_revision,intent_hash)
+                 VALUES(?1,?2,?3,'reconcile',?4,?5,'succeeded',?6,?7,?8)",params![key.caller,key.id,target.run.id,encode_bounded(intent)?,generation,encode_bounded(&resolved.result)?,revision,digest])?;
+                Ok(AcceptedRequest {
+                    outcome: load(tx, key)?
+                        .ok_or_else(|| Error::NotFound("reconciliation".into()))?,
+                    newly_accepted: true,
+                })
             }
             RunIntent::Cancel { run, launch } => {
                 self.project.check_reference(run)?;
