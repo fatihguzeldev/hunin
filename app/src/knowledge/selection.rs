@@ -1,0 +1,220 @@
+use super::{Calculation, arithmetic::aggregate};
+use hunin_core::{
+    project::{Error, Reference, Result},
+    records::{FieldType, RecordSchema, SourceStatus},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+fn schema_check(schema: &RecordSchema, spec: &Value) -> Result<()> {
+    for (name, expected) in spec["where"].as_object().unwrap() {
+        if !schema
+            .fields
+            .get(name)
+            .is_some_and(|f| f.kind.supports_equality() && f.kind.accepts(expected))
+        {
+            return Err(Error::Invalid(format!(
+                "undeclared or mistyped predicate {name}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn complete(status: &SourceStatus, launch: &Value, spec: &Value) -> bool {
+    if !status.closed || !status.ready || status.gap_count != 0 {
+        return false;
+    }
+    let Some(outcome) = &status.outcome else {
+        return false;
+    };
+    if launch["result"]["collection_complete"] == false {
+        return false;
+    }
+    if spec["schema"] == "sdk.event"
+        && launch["result"]["collection_source"] == status.definition.id
+    {
+        return launch["result"]["collection_complete"] == true
+            && outcome["supported_retention_complete"] == true;
+    }
+    outcome["complete"] == true && outcome["exhaustive"] == true
+}
+
+pub(super) struct Slice {
+    pub input: Value,
+    pub result: Value,
+}
+
+impl Calculation<'_> {
+    pub(super) fn slice(
+        &mut self,
+        run: &Reference,
+        launch: &Value,
+        spec: &Value,
+        view: u64,
+        check: bool,
+    ) -> Result<Slice> {
+        let role = spec["source"].as_str().unwrap();
+        let schema = spec["schema"].as_str().unwrap();
+        let binding = &launch["arguments"]["measurement"]["roles"][role];
+        let source = match binding.as_str() {
+            Some("collection") => launch["result"]["collection_source"].as_str(),
+            Some("source") => launch["result"]["source"].as_str(),
+            Some(other) => Some(other),
+            None => Some(role),
+        };
+        let mut input = json!({"run":{"kind":"run","id":run.id,"view":view},"spec":spec});
+        let unobserved = |input| Slice {
+            input,
+            result: json!({"coverage":"unobserved","reason":"missing producer","value":null,"included":0,"attempted":0}),
+        };
+        let Some(source) = source else {
+            return Ok(unobserved(input));
+        };
+        let method = spec["derive"].as_str().unwrap_or("value");
+        let field = spec["field"].as_str().unwrap_or("");
+        let predicates = spec["where"].as_object().unwrap();
+        let dynamic = schema == "sdk.event" && field == "value";
+        let mut members = Sha256::new();
+        let mut count = 0usize;
+        let mut first = Value::Null;
+        let mut values = Vec::new();
+        let mut problem = None;
+        let mut attempted = 0;
+        let control = self.remaining()?;
+        let project = self.store.project().clone();
+        self.authorize(&json!({"kind":"source","run":run.id,"id":source,"view":view}))?;
+        let status = project.visit_source(run, source, schema, view, &control, |row, bytes| {
+            if self.authorization.is_some() {
+                self.authorize(
+                    &json!({"kind":"record","run":run.id,"source":source,"id":row.id,"view":view}),
+                )?;
+            }
+            self.charge_record(bytes)?;
+            if predicates
+                .iter()
+                .any(|(name, v)| !(dynamic && name == "unit") && row.payload.get(name) != Some(v))
+            {
+                return Ok(());
+            }
+            attempted += 1;
+            if spec["version"] != row.schema_version {
+                problem = Some("schema mismatch");
+                return Ok(());
+            }
+            if dynamic && predicates.get("unit") != row.payload.get("unit") {
+                problem = Some("unit mismatch");
+                return Ok(());
+            }
+            let reference =
+                json!({"kind":"record","run":run.id,"source":source,"id":row.id,"view":view});
+            let encoded = serde_json::to_vec(&reference)?;
+            members.update((encoded.len() as u64).to_be_bytes());
+            members.update(encoded);
+            if count == 0 {
+                first = reference;
+            }
+            count += 1;
+            if method == "count" {
+                values.push(Value::Null)
+            } else if let Some(value) = row.payload.get(field).filter(|v| check || v.is_number()) {
+                values.push(value.clone());
+            } else {
+                problem = Some("missing field")
+            }
+            Ok(())
+        });
+        let status = match status {
+            Err(Error::NotFound(_)) => return Ok(unobserved(input)),
+            s => s?,
+        };
+        self.charge(serde_json::to_vec(&status)?.len())?;
+        let mut exact = complete(&status, launch, spec);
+        let mut signed = false;
+        if let Some(contract) = status
+            .definition
+            .schemas
+            .iter()
+            .find(|s| s.name == schema && spec["version"] == s.version)
+        {
+            schema_check(contract, spec)?;
+            if method != "count" {
+                if let Some(declared) = contract.fields.get(field) {
+                    let kind = match &declared.kind {
+                        FieldType::Nullable(t) => t.as_ref(),
+                        t => t,
+                    };
+                    signed = *kind == FieldType::Signed;
+                    if !check
+                        && !matches!(
+                            kind,
+                            FieldType::Unsigned | FieldType::Signed | FieldType::Float
+                        )
+                    {
+                        problem = Some("non-numeric field");
+                    } else if !check
+                        && !dynamic
+                        && declared.unit.as_deref() != spec["unit"].as_str()
+                    {
+                        problem = Some("unit mismatch")
+                    }
+                    input["field"] = json!({"kind":declared.kind,"meaning":declared.meaning,"unit":declared.unit});
+                } else {
+                    problem = Some("undeclared field")
+                }
+            }
+        } else {
+            problem = Some("schema mismatch")
+        }
+        if spec["schema"] == "sdk.event"
+            && matches!(method, "sum" | "p95" | "mean")
+            && !matches!(spec["where"]["kind"].as_str(), Some("measure" | "span"))
+        {
+            problem = Some("individual measurements required");
+        }
+        if status.definition.metadata["aggregation"] == "cumulative"
+            && matches!(method, "sum" | "mean" | "p95")
+        {
+            problem = Some("cumulative snapshots")
+        }
+        input["source"] = json!({"kind":"source","run":run.id,"id":source,"view":view});
+        input["target"] = json!(
+            status
+                .definition
+                .target
+                .as_ref()
+                .map(|t| json!({"kind":"target","run":run.id,"id":t.id,"view":view}))
+        );
+        input["cutoff"] = json!(status.cutoff.unwrap_or(view));
+        input["ready"] = json!(status.ready);
+        input["closed"] = json!(status.closed);
+        input["gaps"] = json!(status.gap_count);
+        input["count"] = json!(count);
+        input["sha256"] = json!(format!("{:x}", members.finalize()));
+        if count == 1 {
+            input["record"] = first;
+        }
+        let included = values.len();
+        if problem.is_some() {
+            exact = false;
+        }
+        if problem.is_none() {
+            if included == 0 && (method != "count" || !exact) {
+                problem = Some("missing")
+            }
+            if method == "value" && included > 1 {
+                problem = Some("ambiguous")
+            }
+        }
+        let value = if problem.is_none() {
+            aggregate(method, values, signed)?
+        } else {
+            Value::Null
+        };
+        let coverage = if exact { "complete" } else { "partial" };
+        let result = json!({"value":value,"coverage":coverage,"attempted":attempted,"included":included,
+            "reason":problem,"unit":spec["unit"]});
+        self.remaining()?;
+        Ok(Slice { input, result })
+    }
+}

@@ -1,0 +1,137 @@
+use super::{Calculation, invalid, limit};
+use hunin_core::{
+    project::{Reference, Result},
+    query::{Origin, QueryLimits},
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+impl Calculation<'_> {
+    pub(super) fn checks(
+        &mut self,
+        run: &Reference,
+        launch: &Value,
+        definition: &Value,
+        view: u64,
+    ) -> Result<Vec<Value>> {
+        let mut checks = Vec::new();
+        let report = &launch["result"]["application_report"];
+        for check in definition["checks"].as_array().into_iter().flatten() {
+            let (input, actual, reason) = if check["mode"] == "record_equals" {
+                let slice = self.slice(run, launch, check, view, true)?;
+                let reason =
+                    if slice.result["coverage"] != "complete" && slice.result["reason"].is_null() {
+                        json!("incomplete")
+                    } else {
+                        slice.result["reason"].clone()
+                    };
+                (slice.input, Some(slice.result["value"].clone()), reason)
+            } else if report["run"] == run.id && launch["result"].get("parser_success").is_none() {
+                let r = json!({"kind":"record","run":run.id,"source":report["source"],"id":report["id"],"view":view});
+                let record = self.read(&r)?;
+                let output = record["payload"].get("output").cloned();
+                (r, output, Value::Null)
+            } else {
+                (Value::Null, None, json!("missing report"))
+            };
+            let reason = if actual.is_none() {
+                json!("missing output")
+            } else {
+                reason
+            };
+            let outcome = if !reason.is_null() {
+                "missing"
+            } else if actual.as_ref() == Some(&check["expected"]) {
+                "passed"
+            } else {
+                "failed"
+            };
+            checks.push(json!({"scope":check["scope"],"outcome":outcome,"reason":reason,"input":input,
+                "expectation":launch["arguments"]["measurement"]["definition"],"mechanism":"computed"}));
+        }
+        checks.extend(self.independent(run, view)?);
+        let mut scopes = BTreeMap::new();
+        for check in &checks {
+            let scope = check["scope"]
+                .as_str()
+                .ok_or_else(|| invalid("check scope"))?
+                .to_owned();
+            let (outcomes, count) = scopes.entry(scope).or_insert((BTreeSet::new(), 0));
+            outcomes.insert(check["outcome"].clone().to_string());
+            if check["mechanism"] == "reported" {
+                *count += 1;
+            }
+        }
+        for check in &mut checks {
+            let (outcomes, count) = &scopes[check["scope"].as_str().unwrap()];
+            check["conflict"] = json!(outcomes.len() > 1 || *count > 1);
+        }
+        Ok(checks)
+    }
+
+    fn independent(&mut self, run: &Reference, view: u64) -> Result<Vec<Value>> {
+        let mut roots = BTreeMap::new();
+        let mut leaves = BTreeMap::new();
+        let mut cursor = None;
+        loop {
+            let page = self.store.project().contexts(
+                run,
+                Some(view),
+                QueryLimits {
+                    max_rows: 256,
+                    max_bytes: 4 * 1024 * 1024,
+                },
+                cursor.as_ref(),
+            )?;
+            for row in page.contexts {
+                self.authorize(
+                    &json!({"kind":"context","run":run.id,"id":row.value.id,"view":view}),
+                )?;
+                self.charge(row.value.bytes)?;
+                let ctx = row.context.ok_or_else(|| limit("check size"))?;
+                let scope = if let Some(parent) = ctx.corrects.as_ref() {
+                    let Some(scope) = roots.get(parent).cloned() else {
+                        continue;
+                    };
+                    leaves.remove(parent);
+                    scope
+                } else if ctx.subject == "hunin.output-check"
+                    || (ctx.id == "output-check"
+                        && ctx.origin == Origin::Contributed
+                        && ctx.value.get("scope").is_some())
+                {
+                    ctx.value["scope"]
+                        .as_str()
+                        .unwrap_or("invalid check")
+                        .to_owned()
+                } else {
+                    continue;
+                };
+                let outcome = if ctx.origin == Origin::Contributed
+                    && ctx.value["scope"] == scope
+                    && matches!(
+                        ctx.value["outcome"].as_str(),
+                        Some("passed" | "failed" | "missing")
+                    ) {
+                    ctx.value["outcome"].clone()
+                } else {
+                    json!("missing")
+                };
+                roots.insert(ctx.id.clone(), scope.clone());
+                leaves.insert(
+                    ctx.id.clone(),
+                    json!({"scope":scope,"outcome":outcome,"mechanism":"reported",
+                    "input":{"kind":"context","run":run.id,"id":ctx.id,"view":view}}),
+                );
+                if leaves.len() > 256 {
+                    return Err(limit("checks"));
+                }
+            }
+            cursor = page.continuation;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(leaves.into_values().collect())
+    }
+}

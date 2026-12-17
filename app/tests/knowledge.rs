@@ -80,3 +80,193 @@ fn facts_are_typed_and_no_client_can_attest_a_host_observation() {
         condition_identity(&[("build".into(), json!("1"))].into()).unwrap()
     );
 }
+
+use hunin_app::knowledge::{Calculation, select_ad_hoc};
+use hunin_core::{
+    compare::CheckOutcome,
+    project::{Project, Reference},
+    query::QueryControl,
+    records::{FieldSchema, FieldType, Record, RecordSchema, SourceDefinition, SourceHandle},
+};
+use std::collections::BTreeMap;
+
+fn project() -> (tempfile::TempDir, Project, Reference) {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "performance").unwrap();
+    let i = p
+        .create_investigation("i", "measurement", json!({}))
+        .unwrap();
+    (dir, p, i)
+}
+
+fn source(p: &Project, run: &Reference, id: &str) -> SourceHandle {
+    let source = p
+        .register_source(
+            run,
+            SourceDefinition {
+                id: id.into(),
+                target: None,
+                schemas: vec![RecordSchema {
+                    name: "event".into(),
+                    version: 1,
+                    fields: BTreeMap::from([(
+                        "n".into(),
+                        FieldSchema {
+                            kind: FieldType::Unsigned,
+                            required: true,
+                            unit: Some("ns".into()),
+                            meaning: "duration".into(),
+                        },
+                    )]),
+                    description: "one row per event".into(),
+                }],
+                clocks: vec![],
+                interpretation: "trace/1".into(),
+                metadata: json!({}),
+            },
+        )
+        .unwrap();
+    source.ready(json!({})).unwrap();
+    source
+}
+
+fn record(n: u64) -> Record {
+    Record {
+        id: n.to_string(),
+        schema: "event".into(),
+        schema_version: 1,
+        subject: "event".into(),
+        time: None,
+        function: None,
+        location: None,
+        operation: None,
+        payload: json!({"n":n}),
+    }
+}
+
+fn spec(method: &str) -> Value {
+    let mut q = json!({"derive":method,"source":"trace","schema":"event","version":1,"where":{},
+        "population":"one observed interval","boundary":"start to end","unit":"count"});
+    if method != "count" {
+        q["field"] = json!("n");
+        q["unit"] = json!("ns");
+    }
+    q
+}
+
+fn close(s: &SourceHandle) -> u64 {
+    s.close(json!({"complete":true,"exhaustive":true})).unwrap()
+}
+
+#[test]
+fn historical_membership_and_calculations_are_independent_of_later_sources() {
+    let (_dir, p, i) = project();
+    let run = p.create_run(&i, "a", json!({})).unwrap();
+    let a = source(&p, &run, "trace");
+    let b = source(&p, &run, "late");
+    a.append(&(1..=20).map(record).collect::<Vec<_>>()).unwrap();
+    let view = close(&a);
+    b.append(&[record(41)]).unwrap();
+    let end = close(&b);
+    for (method, expected) in [
+        ("count", json!(20)),
+        ("sum", json!(210)),
+        ("mean", json!(10.5)),
+        ("p95", json!(19)),
+        ("value", Value::Null),
+    ] {
+        let answer = select_ad_hoc(&p, &run, "duration", &spec(method), view).unwrap();
+        assert_eq!(answer["result"]["value"], expected);
+        assert_eq!(answer["result"]["coverage"], "complete");
+        assert_eq!(answer["inputs"][0]["count"], 20);
+        assert_eq!(answer["inputs"][0]["cutoff"], view);
+    }
+    let mut q = spec("count");
+    q["source"] = json!("late");
+    let old = select_ad_hoc(&p, &run, "events", &q, view).unwrap();
+    assert!(old["result"]["value"].is_null());
+    assert_eq!(
+        old["inputs"][0]["sha256"],
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        select_ad_hoc(&p, &run, "events", &q, end).unwrap()["result"]["value"],
+        1
+    );
+    q["where"] = json!({"n":"41"});
+    assert!(select_ad_hoc(&p, &run, "events", &q, end).is_err());
+    assert_eq!(p.revision().unwrap(), end);
+}
+
+#[test]
+fn audio_deadlines_require_observed_coverage_even_at_zero() {
+    let (_dir, p, i) = project();
+    for (id, buffer, misses, gap) in [
+        ("a", 128, 3, false),
+        ("b", 256, 0, false),
+        ("lost", 256, 0, true),
+    ] {
+        let run = p
+            .create_run(
+                &i,
+                id,
+                json!({"project.rate":48000,"project.seconds":60,"project.buffer":buffer}),
+            )
+            .unwrap();
+        let s = source(&p, &run, "trace");
+        if misses != 0 {
+            s.append(&(1..=misses).map(record).collect::<Vec<_>>())
+                .unwrap();
+        }
+        if gap {
+            s.report_gap("gap", json!({"start":22,"end":25})).unwrap();
+        }
+        let view = close(&s);
+        let selection = select_ad_hoc(&p, &run, "missed deadlines", &spec("count"), view).unwrap();
+        assert_eq!(
+            selection["result"]["value"],
+            if gap { Value::Null } else { json!(misses) }
+        );
+        assert_eq!(
+            selection["result"]["coverage"],
+            if gap { "partial" } else { "complete" }
+        );
+    }
+}
+
+#[test]
+fn competing_output_checks_and_cancellation_never_certify_a_prefix() {
+    let (_dir, p, i) = project();
+    let run = p.create_run(&i, "r", json!({})).unwrap();
+    let s = source(&p, &run, "trace");
+    close(&s);
+    p.record_output_check(&run, "one", "pixels", CheckOutcome::Passed)
+        .unwrap();
+    let view = p
+        .record_output_check(&run, "two", "pixels", CheckOutcome::Failed)
+        .unwrap();
+    let answer = select_ad_hoc(&p, &run, "events", &spec("count"), view).unwrap();
+    assert_eq!(answer["checks"].as_array().unwrap().len(), 2);
+    assert!(
+        answer["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["conflict"] == true)
+    );
+    for elapsed in [false, true] {
+        let mut control = QueryControl::default();
+        if elapsed {
+            control.timeout = std::time::Duration::ZERO
+        } else {
+            control
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        assert!(
+            Calculation::with_control(&p, control)
+                .select(&run, "events", Some(&spec("count")), view)
+                .is_err()
+        );
+    }
+}

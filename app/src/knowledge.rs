@@ -1,4 +1,214 @@
 //! Calculations and decisions over authorized, revision-pinned project evidence.
+pub mod access;
+mod arithmetic;
+pub mod artifact;
 mod validity;
 
 pub use validity::{assess, condition_identity, validate_snapshot};
+mod checks;
+mod selection;
+
+use crate::measurements::validate_quantity;
+use hunin_core::{
+    knowledge::Store,
+    project::{Error, Project, Reference, Result},
+    query::QueryControl,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
+
+type Authorization<'a> = dyn Fn(&Value) -> Result<()> + 'a;
+
+/// A budget spans every cell and every dependency of one calculation.
+pub struct Calculation<'a> {
+    authorization: Option<&'a Authorization<'a>>,
+    store: Store,
+    control: QueryControl,
+    deadline: Instant,
+    cells: usize,
+    runs: BTreeSet<String>,
+    records: usize,
+    bytes: usize,
+}
+
+fn limit(dimension: &str) -> Error {
+    Error::Limit(format!(
+        "calculation {dimension} limit; narrow the selection"
+    ))
+}
+fn invalid(field: &str) -> Error {
+    Error::Invalid(format!("invalid selection {field}"))
+}
+
+impl Calculation<'_> {
+    fn authorize(&self, reference: &Value) -> Result<()> {
+        if let Some(grant) = self.authorization {
+            grant(reference)?;
+        }
+        Ok(())
+    }
+    pub fn new(project: &Project) -> Self {
+        Self::with_control(
+            project,
+            QueryControl {
+                timeout: Duration::from_secs(5),
+                ..Default::default()
+            },
+        )
+    }
+    pub fn with_control(project: &Project, control: QueryControl) -> Self {
+        let deadline = Instant::now() + control.timeout.min(Duration::from_secs(5));
+        Self {
+            store: Store::new(project.clone()),
+            authorization: None,
+            control,
+            deadline,
+            cells: 0,
+            runs: BTreeSet::new(),
+            records: 0,
+            bytes: 0,
+        }
+    }
+    fn remaining(&self) -> Result<QueryControl> {
+        if self
+            .control
+            .cancel
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(Error::Interrupted("calculation cancelled".into()));
+        }
+        let timeout = self
+            .deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(|| limit("elapsed time"))?;
+        Ok(QueryControl {
+            timeout,
+            cancel: self.control.cancel.clone(),
+        })
+    }
+    fn charge(&mut self, bytes: usize) -> Result<()> {
+        self.bytes += bytes;
+        if self.bytes > 64 * 1024 * 1024 {
+            return Err(limit("input bytes"));
+        }
+        self.remaining().map(|_| ())
+    }
+    fn charge_record(&mut self, bytes: usize) -> Result<()> {
+        self.records += 1;
+        if self.records > 100_000 {
+            return Err(limit("records"));
+        }
+        self.charge(bytes)
+    }
+    fn read(&mut self, reference: &Value) -> Result<Value> {
+        self.authorize(reference)?;
+        let value = self.store.resolve(reference)?;
+        self.charge(serde_json::to_vec(&value)?.len())?;
+        Ok(value)
+    }
+    fn launch(&mut self, run: &Reference, view: u64) -> Result<Value> {
+        let launch = self.store.launch(run, view)?.unwrap_or(Value::Null);
+        if let Some(request) = launch.get("request") {
+            self.authorize(request)?;
+        }
+        self.charge(serde_json::to_vec(&launch)?.len())?;
+        Ok(launch)
+    }
+    /// Supplying a quantity descriptor selects a concrete source on an ad hoc run.
+    /// Otherwise the accepted capability definition owns source and quantity.
+    pub fn select(
+        &mut self,
+        run: &Reference,
+        quantity: &str,
+        adhoc: Option<&Value>,
+        view: u64,
+    ) -> Result<Value> {
+        self.remaining()?;
+        self.runs.insert(run.id.clone());
+        if self.runs.len() > 256 {
+            return Err(limit("runs"));
+        }
+        self.cells += 1;
+        if self.cells > 256 {
+            return Err(limit("cells"));
+        }
+        let run_body = self.read(&json!({"kind":"run","id":run.id,"view":view}))?;
+        let launch = self.launch(run, view)?;
+        let measurement = &launch["arguments"]["measurement"];
+        let reference = &measurement["definition"];
+        let definition = if reference.is_null() {
+            Value::Null
+        } else {
+            self.read(reference)?["body"]["definition"].take()
+        };
+        let spec = adhoc.unwrap_or(&definition["quantities"][quantity]);
+        validate_quantity(quantity, spec)?;
+        self.charge(serde_json::to_vec(spec)?.len())?;
+        let mut slice = self.slice(run, &launch, spec, view, false)?;
+        let checks = self.checks(run, &launch, &definition, view)?;
+        let snapshots = self.store.snapshots(run, view)?;
+        self.charge(serde_json::to_vec(&snapshots)?.len())?;
+        let snapshots = snapshots
+            .iter()
+            .filter(|s| s["origin"] == "observed" && s["body"]["run"]["id"] == run.id)
+            .map(|s| json!({"kind":"entry","id":s["entry_id"],"view":view}))
+            .collect::<Vec<_>>();
+        for snapshot in &snapshots {
+            self.authorize(snapshot)?;
+        }
+        let conditions = json!({"declared":run_body["conditions"],"snapshots":snapshots,
+            "expected":measurement["conditions"],"controls":definition["controls"],"variables":definition["variables"],
+            "application_success":launch["result"]["application_success"],"parser_success":launch["result"]["parser_success"]});
+        let meaning = json!({"quantity":quantity,"unit":spec["unit"],"method":spec["schema"],
+            "version":spec["version"],"aggregation":spec["derive"],"boundary":spec["boundary"],
+            "population":spec["population"],"denominator":"one case","driver":definition["driver"]});
+        slice.input["case"] = measurement["case"].clone();
+        slice.input["request"] = launch["request"].clone();
+        slice.input["definition"] = reference.clone();
+        slice.input["ad_hoc"] = json!(adhoc.is_some());
+        Ok(
+            json!({"method":spec["derive"],"version":1,"view":view,"inputs":[slice.input],
+            "meaning":meaning,"conditions":conditions,"checks":checks,"result":slice.result}),
+        )
+    }
+}
+
+pub fn select(project: &Project, run: &Reference, quantity: &str, view: u64) -> Result<Value> {
+    Calculation::new(project).select(run, quantity, None, view)
+}
+
+pub fn select_ad_hoc(
+    project: &Project,
+    run: &Reference,
+    quantity: &str,
+    spec: &Value,
+    view: u64,
+) -> Result<Value> {
+    Calculation::new(project).select(run, quantity, Some(spec), view)
+}
+
+pub fn quantities(project: &Project, run: &Reference, view: u64) -> Result<Value> {
+    Calculation::new(project).quantities(run, view)
+}
+impl Calculation<'_> {
+    pub fn quantities(&mut self, run: &Reference, view: u64) -> Result<Value> {
+        self.authorize(&json!({"kind":"run","id":run.id,"view":view}))?;
+        let launch = self.launch(run, view)?;
+        let reference = &launch["arguments"]["measurement"]["definition"];
+        let mut values = json!({});
+        if !reference.is_null() {
+            let entry = self.read(reference)?;
+            for key in entry["body"]["definition"]["quantities"]
+                .as_object()
+                .ok_or_else(|| invalid("quantities"))?
+                .keys()
+            {
+                values[key] = self.select(run, key, None, view)?;
+            }
+        }
+        Ok(values)
+    }
+}
