@@ -45,7 +45,7 @@ fn observe_detaches_without_signalling_the_target() {
 
 #[test]
 fn gate_release_sample_finish_and_cancel_stay_with_the_worker() {
-    for cancel in [false, true] {
+    for action in ["finish", "cancel_ready", "cancel_running"] {
         let dir = tempfile::tempdir().unwrap();
         let p = Project::create(dir.path(), "test").unwrap();
         let mut state = State::writer(dir.path(), Some(&p.binding())).unwrap();
@@ -107,21 +107,33 @@ fn gate_release_sample_finish_and_cancel_stay_with_the_worker() {
             send(&client, &mut state, &job, "sample")["phase"],
             "sampled"
         );
-        if cancel {
+        if action != "cancel_ready" {
+            assert_eq!(
+                send(&client, &mut state, &job, "release")["phase"],
+                "released"
+            );
+        }
+        if action == "cancel_running" {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !workload.with_extension("start").exists() {
+                assert!(Instant::now() < deadline);
+                thread::sleep(POLL);
+            }
+        }
+        if action != "finish" {
             let result = send(&client, &mut state, &job, "cancel");
             let terminal = worker.join().unwrap();
             assert_eq!(terminal.state, "reconciled", "{terminal:?}");
-            assert!(!workload.with_extension("start").exists());
+            assert_eq!(
+                workload.with_extension("start").exists(),
+                action == "cancel_running"
+            );
             let receipt = state
                 .receipt(text(&result["receipt"], "request_id").unwrap())
                 .unwrap()
                 .unwrap();
             assert_eq!(receipt["data"]["cancelled"], true, "{receipt}");
         } else {
-            assert_eq!(
-                send(&client, &mut state, &job, "release")["phase"],
-                "released"
-            );
             assert_eq!(
                 send(&client, &mut state, &job, "finish")["phase"],
                 "finishing"
@@ -130,4 +142,25 @@ fn gate_release_sample_finish_and_cancel_stay_with_the_worker() {
             assert!(workload.with_extension("start").exists());
         }
     }
+}
+
+#[test]
+fn reject_invalid_control_and_observation_before_admission() {
+    assert!(manual_release(&json!({"release":false})).is_err());
+    let instance = borrowed::inspect_process(std::process::id()).unwrap();
+    let mut i = json!({"kind":"observe","target":instance,"observations":[{"key":"rss","need":"snapshot","requirements":{"unit":"bytes"}}],"schedule":{"count":10,"interval_ms":500}});
+    validate_observe(&i).unwrap();
+    i["schedule"]["count"] = json!(0);
+    assert!(validate_observe(&i).is_err());
+    i["schedule"]["count"] = json!(250);
+    assert!(validate_observe(&i).is_err());
+    i["schedule"]["count"] = json!(1);
+    i["observations"][0]["requirements"]["unit"] = json!("ns");
+    assert!(validate_observe(&i).is_err());
+    i["observations"][0]["need"] = json!("delta");
+    assert!(validate_observe(&i).is_err());
+    i["schedule"]["count"] = json!(2);
+    validate_observe(&i).unwrap();
+    i["target"]["start_identity"] = json!("");
+    assert!(validate_observe(&i).is_err());
 }

@@ -230,6 +230,15 @@ pub(super) fn method(state: &State, worker: &Worker, store: &Store) -> Result<Re
     }
 }
 
+pub(super) fn manual_release(i: &Value) -> Result<bool> {
+    match i.get("release") {
+        None => Ok(false),
+        Some(v) if v == "manual" => Ok(true),
+        Some(v) if v == "automatic" || v == "auto" => Ok(false),
+        _ => Err("invalid release policy".into()),
+    }
+}
+
 pub(super) fn probe(
     project: &Project,
     a: &Value,
@@ -238,11 +247,7 @@ pub(super) fn probe(
     input: ProbeInput,
     intent: Value,
 ) -> Result<RequestOutcome> {
-    let manual = match intent["release"].as_str() {
-        Some("manual") => true,
-        Some("automatic" | "auto") | None => false,
-        _ => return Err("invalid release policy".into()),
-    };
+    let manual = manual_release(&intent)?;
     let collector = plan.select(input.collector, input.function.as_deref())?;
     let function = input.function.clone();
     let peer = state.peer()?;
@@ -346,13 +351,15 @@ pub(super) fn probe(
     Ok(result)
 }
 
-pub(super) fn observe(project: &Project, a: &Value, state: &State) -> Result<Value> {
-    let intent = &a["intent"];
+pub(super) fn validate_observe(intent: &Value) -> Result<()> {
+    observation(intent).map(|_| ())
+}
+
+fn observation(intent: &Value) -> Result<(borrowed::ProcessInstance, u64, u64)> {
     only(
         intent,
         "kind target observations schedule investigation label lifetime",
     )?;
-    let id = text(a, "request_id")?;
     let schedule = &intent["schedule"];
     only(schedule, "count interval_ms")?;
     let count = schedule["count"]
@@ -379,9 +386,27 @@ pub(super) fn observe(project: &Project, a: &Value, state: &State) -> Result<Val
             return Err("borrowed process supports resident bytes and CPU counter deltas".into());
         }
     }
+    let target = &intent["target"];
+    only(
+        target,
+        "platform pid parent_pid boot_identity namespace start_identity executable name",
+    )?;
+    let instance: borrowed::ProcessInstance = serde_json::from_value(target.clone())?;
+    if instance.pid == 0
+        || instance.start_identity.trim().is_empty()
+        || instance.platform.trim().is_empty()
+    {
+        return Err("invalid target identity".into());
+    }
+    Ok((instance, count, interval))
+}
+
+pub(super) fn observe(project: &Project, a: &Value, state: &State) -> Result<Value> {
+    let intent = &a["intent"];
+    let id = text(a, "request_id")?;
+    let (instance, count, interval) = observation(intent)?;
     let mut run = new_run(project, intent)?;
-    run.conditions = json!({"schedule":schedule,"observations":intent["observations"]});
-    let instance: borrowed::ProcessInstance = serde_json::from_value(intent["target"].clone())?;
+    run.conditions = json!({"schedule":intent["schedule"],"observations":intent["observations"]});
     let started = borrowed::begin(project, project.binding(), id.into(), run, instance)?;
     let mut observation = match started {
         BeginObservation::Existing(outcome) => return Ok(response(&outcome)),
