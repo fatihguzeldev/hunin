@@ -112,9 +112,39 @@ impl Config {
             return Ok(v);
         }
         let id = text(a, "request_id")?;
-        let p = Project::create(&self.data_root, name)?;
+        let p = match Project::create_new(&self.data_root, name) {
+            Ok(p) => p,
+            Err(e) => {
+                let error = super::error(e.into());
+                s.record(id, &error)?;
+                return Ok(error);
+            }
+        };
         let reply = json!({"status":"committed","project":p.binding(),"view":p.revision()?.to_string(),"receipt":{"request_id":id,"action":"create_project"}});
         s.record(id, &reply)?;
         Ok(reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn creation_replays_the_original_store_only() {
+        let root = tempfile::tempdir().unwrap();
+        let config: Config = serde_json::from_value(json!({"data_root":root.path()})).unwrap();
+        let create = || json!({"request_id":Project::new_id().unwrap(),"action":"create_project","details":{"id":"same"}});
+        let a = create();
+        let original = config.create(&a).unwrap();
+        let b: ProjectBinding = serde_json::from_value(original["project"].clone()).unwrap();
+        assert_eq!(
+            config.create(&create()).unwrap()["error"]["code"],
+            "conflict"
+        );
+        Project::retire(root.path(), &b, 0).unwrap();
+        let replacement = config.create(&create()).unwrap();
+        assert_ne!(original["project"], replacement["project"]);
+        assert_eq!(config.create(&a).unwrap(), original);
+        assert!(Project::open_bound(root.path(), &b).is_err());
     }
 }

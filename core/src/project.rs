@@ -99,6 +99,13 @@ fn validate_project_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum OpenMode {
+    Existing,
+    Create,
+    New,
+}
+
 impl Project {
     pub fn new_id() -> Result<String> {
         let mut bytes = [0_u8; 16];
@@ -107,17 +114,22 @@ impl Project {
     }
 
     pub fn create(data_root: impl AsRef<Path>, id: &str) -> Result<Self> {
-        Self::load(data_root.as_ref(), id, true, None)
+        Self::load(data_root.as_ref(), id, OpenMode::Create, None)
+    }
+
+    /// Explicit project creation cannot implicitly adopt an existing store.
+    pub fn create_new(data_root: impl AsRef<Path>, id: &str) -> Result<Self> {
+        Self::load(data_root.as_ref(), id, OpenMode::New, None)
     }
 
     pub fn open(data_root: impl AsRef<Path>, id: &str) -> Result<Self> {
-        Self::load(data_root.as_ref(), id, false, None)
+        Self::load(data_root.as_ref(), id, OpenMode::Existing, None)
     }
 
     fn load(
         root: &Path,
         id: &str,
-        create: bool,
+        mode: OpenMode,
         expected: Option<&ProjectBinding>,
     ) -> Result<Self> {
         validate_project_id(id)?;
@@ -146,7 +158,16 @@ impl Project {
                 Err(error) => return Err(error.into()),
             }
         }
-        if create {
+        let create = mode != OpenMode::Existing;
+        if mode == OpenMode::New {
+            fs::create_dir_all(root.join("projects"))?;
+            match fs::create_dir(&directory) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(Error::Conflict("project name already in use".into()));
+                }
+                result => result?,
+            }
+        } else if create {
             fs::create_dir_all(&directory)?;
         }
         if !create && !database.is_file() {
@@ -181,6 +202,8 @@ impl Project {
                 [id],
             )?;
             transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+        } else if mode == OpenMode::New {
+            return Err(Error::Conflict("project already exists".into()));
         } else if app != APPLICATION_ID || !(1..=DATABASE_VERSION).contains(&version) {
             return Err(Error::Invalid(
                 "unknown project database or incompatible schema".into(),

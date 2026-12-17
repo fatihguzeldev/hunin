@@ -120,7 +120,12 @@ impl Project {
 
     /// Reopen an existing selection without creating a missing project.
     pub fn open_bound(root: impl AsRef<Path>, binding: &ProjectBinding) -> Result<Self> {
-        Self::load(root.as_ref(), binding.project_id(), false, Some(binding))
+        Self::load(
+            root.as_ref(),
+            binding.project_id(),
+            super::OpenMode::Existing,
+            Some(binding),
+        )
     }
 
     /// Recheck the store at its current location, even for a long-lived handle.
