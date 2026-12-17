@@ -679,3 +679,147 @@ fn one_pinned_artifact_can_be_decoded_without_running_a_workload() {
     }
     assert!(!dir.path().join("starts").exists());
 }
+
+#[test]
+fn concurrent_replacement_retirement_and_invocation_have_one_order() {
+    use std::{sync::Barrier, thread};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    files(root);
+    let store = Store::new(Project::create(root, "images").unwrap());
+    let project = store.project().binding();
+    let def = register(&store, Origin::Direct(manifest()));
+    let reg = registry(&store, &project);
+    let other = Store::new(Project::open_bound(root, &project).unwrap());
+    let r = registry(&other, &project);
+    let b = Binding::approve(&store, "host-a", &def, "canvas", grant(root)).unwrap();
+    let req = invocation(&def, &b);
+    let first = host(&store, &project, std::slice::from_ref(&b));
+    let second = host(&other, &project, std::slice::from_ref(&b));
+    let key = id();
+    let same = Barrier::new(2);
+    thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            same.wait();
+            first.invoke(&key, &req).unwrap()
+        });
+        same.wait();
+        let b = second.invoke(&key, &req).unwrap();
+        assert_eq!(a.join().unwrap().run, b.run);
+    });
+    let log = || {
+        fs::read_to_string(root.join("starts"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(log(), 1);
+    let race = Barrier::new(3);
+    let fresh = id();
+    thread::scope(|scope| {
+        let retire = scope.spawn(|| {
+            race.wait();
+            reg.retire(&id(), "image.export", def.clone())
+        });
+        let replace = scope.spawn(|| {
+            let mut updated = manifest();
+            updated["checks"][0]["expected"]["previews"] = json!(20);
+            race.wait();
+            r.register(&id(), def.clone(), Origin::Direct(updated))
+        });
+        race.wait();
+        let started = first.invoke(&fresh, &req);
+        let retired = retire.join().unwrap();
+        let replaced = replace.join().unwrap();
+        assert_ne!(retired.is_ok(), replaced.is_ok());
+        let head = retired.or(replaced).unwrap();
+        let revision = head["revision"].as_u64().unwrap();
+        match started {
+            Ok(out) => {
+                let original = store
+                    .resolve(&json!({"kind":"run","id":out.run.id,"view":revision-1}))
+                    .unwrap();
+                assert_eq!(original["id"], out.run.id);
+                assert_eq!(log(), 2);
+            }
+            Err(_) => assert_eq!(log(), 1),
+        }
+        assert!(second.invoke(&id(), &req).is_err());
+    });
+}
+
+#[test]
+fn distinguish_two_hosts_and_reopen_on_a_third() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    files(root);
+    let store = Store::new(Project::create(root, "images").unwrap());
+    let project = store.project().binding();
+    let def = register(&store, Origin::Direct(manifest()));
+    let mut runs = vec![];
+    for name in ["host-a", "host-b"] {
+        let mut approved = grant(root);
+        if name == "host-b" {
+            let Plan::Probe(p) = &mut approved.plan else {
+                unreachable!()
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let exe = root.join("runtime");
+                fs::write(
+                    &exe,
+                    format!("#!/bin/sh\nexec '{}' \"$@\"\n", p.executable.display()),
+                )
+                .unwrap();
+                fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+                p.executable = exe;
+            }
+            #[cfg(windows)]
+            {
+                fs::write(&p.workload, format!("# second driver\n{EXPORT}")).unwrap();
+            }
+        }
+        let b = Binding::approve(&store, name, &def, "canvas", approved).unwrap();
+        let bound = Host {
+            name,
+            ..host(&store, &project, std::slice::from_ref(&b))
+        };
+        runs.push(bound.invoke(&id(), &invocation(&def, &b)).unwrap());
+    }
+    #[cfg(unix)]
+    let component = "runtime";
+    #[cfg(windows)]
+    let component = "driver";
+    let identity = |idx: usize| &runs[idx].arguments["measurement"]["verified"][component];
+    assert_ne!(identity(0), identity(1));
+    drop(store);
+    let store = Store::new(Project::open_bound(root, &project).unwrap());
+    let third = Host {
+        name: "host-c",
+        ..host(&store, &project, &[])
+    };
+    assert_eq!(
+        third.discover(&def, "canvas", true).unwrap()["binding"],
+        "missing"
+    );
+    for run in runs {
+        assert_eq!(
+            select(
+                store.project(),
+                &run.run,
+                "encodes",
+                store.project().revision().unwrap()
+            )
+            .unwrap()["result"]["value"],
+            13
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+}
