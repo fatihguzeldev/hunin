@@ -682,7 +682,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn remove_v4(db: &Connection) -> Result<()> {
+    fn remove_v5(db: &Connection) -> Result<()> {
         db.execute_batch(
             "DROP INDEX search_launches; DROP INDEX search_runs; DROP INDEX search_run_names;
              DROP INDEX search_inquiries; DROP TABLE search_postings; DROP TABLE search_state;
@@ -691,7 +691,15 @@ mod tests {
              DROP TABLE knowledge_meta; DROP TABLE knowledge_edges;
              DROP TABLE knowledge_heads; DROP TABLE knowledge_receipts;
              DROP TABLE knowledge_entries;
-             DROP INDEX runs_by_investigation;
+             PRAGMA user_version=4;",
+        )?;
+        Ok(())
+    }
+
+    fn remove_v4(db: &Connection) -> Result<()> {
+        remove_v5(db)?;
+        db.execute_batch(
+            "DROP INDEX runs_by_investigation;
              DROP INDEX requests_in_run;
              ALTER TABLE project_info DROP COLUMN store_id;
              ALTER TABLE runs DROP COLUMN created_at_ms;
@@ -854,5 +862,96 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn interrupted_upgrade_preserves_legacy_evidence_without_backdating_outcomes() {
+        use crate::{
+            control::{Controller, Investigation, NewRun, RunIntent, RunRequest, Submission},
+            knowledge::Store,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let p = Project::create(root.path(), "p").unwrap();
+        let binding = p.binding();
+        let control = Controller::new(p.clone());
+        let launch = || {
+            let request = RunRequest {
+                project: p.binding(),
+                request_id: Some(Project::new_id().unwrap()),
+                intent: RunIntent::Capture {
+                    run: NewRun {
+                        investigation: Investigation::New {
+                            name: "same".into(),
+                            metadata: json!({}),
+                        },
+                        conditions: json!({}),
+                        label: Some("same".into()),
+                    },
+                    arguments: json!({}),
+                },
+            };
+            let Submission::Accepted(first) = control.submit(request).unwrap() else {
+                panic!()
+            };
+            control.dispatch(&first.outcome.request).unwrap()
+        };
+        let completed = launch();
+        control
+            .complete(
+                &completed.request,
+                completed.generation,
+                true,
+                json!({"count":3}),
+            )
+            .unwrap();
+        let active = launch();
+        let before = p.revision().unwrap();
+        let path = p.directory().join("project.sqlite");
+        p.with_connection(|db|{
+            remove_v5(db)?;
+            db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE ON project_info BEGIN SELECT RAISE(ABORT,'interrupted'); END;")?;
+            Ok(())
+        }).unwrap();
+        drop(control);
+        drop(p);
+        assert_eq!(
+            Project::discover(root.path(), None, 1, |_| true)
+                .unwrap()
+                .items,
+            ["p"]
+        );
+        assert!(Project::open_read_only(root.path(), &binding).is_err());
+        assert!(Project::open_bound(root.path(), &binding).is_err());
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+        assert_eq!(revision(&db).unwrap(), before);
+        assert!(
+            !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='knowledge_entries')",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap()
+        );
+        db.execute_batch("DROP TRIGGER interrupt;").unwrap();
+        drop(db);
+        let store = Store::new(Project::open_bound(root.path(), &binding).unwrap());
+        assert!(store.launch(&active.run, before).unwrap().is_none());
+        assert!(store.launch(&completed.run, before).unwrap().is_none());
+        let legacy = store.launch(&active.run, before + 1).unwrap().unwrap();
+        assert_eq!(legacy["state"], "dispatched");
+        assert_eq!(legacy["id"], active.request.id);
+        let done = store.launch(&completed.run, before + 1).unwrap().unwrap();
+        assert_eq!(done["result"]["count"], 3);
+        assert_eq!(done["id"], completed.request.id);
+        assert_eq!(
+            store.launch(&active.run, before + 2).unwrap().unwrap()["state"],
+            "uncertain"
+        );
+        assert!(store.receipts(None, None, None, 64).unwrap().is_empty());
     }
 }

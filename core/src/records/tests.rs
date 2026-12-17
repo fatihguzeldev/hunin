@@ -58,6 +58,23 @@ fn sqlite_full_rolls_back_records_indexes_receipt_and_revision() {
             Ok(())
         })
         .unwrap();
+    let store = crate::knowledge::Store::new(project.clone());
+    let id = Project::new_id().unwrap();
+    let receipt=store.write(&project.binding(),&id,json!({"entries":[
+        {"version":1,"kind":"note","investigation":"i","body":{"text":"published"}},
+        {"version":1,"kind":"note","investigation":"i","body":{"text":"large"},"attributes":{"material":"x".repeat(700000)}}
+    ]}));
+    assert!(
+        matches!(receipt,Err(Error::Sqlite(rusqlite::Error::SqliteFailure(code,_))) if code.extended_code==rusqlite::ffi::SQLITE_FULL)
+    );
+    assert!(store.receipt(&id).unwrap().is_none());
+    assert_eq!(project.revision().unwrap(), before);
+    assert_eq!(
+        store
+            .resolve(&json!({"kind":"record","run":"r","source":"s","id":"old","view":before}))
+            .unwrap()["payload"]["count"],
+        1
+    );
     let failure = source
         .append_batch(
             "retry",
