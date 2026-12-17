@@ -531,3 +531,151 @@ fn sdk_selection_preserves_gaps_ambiguity_units_and_output_scope() {
         assert_eq!(answer["checks"][0]["outcome"], check, "{code}");
     }
 }
+
+#[test]
+fn one_pinned_artifact_can_be_decoded_without_running_a_workload() {
+    use hunin_app::{
+        knowledge::artifact::{Import, Retention},
+        measurements::Decoder,
+    };
+    use hunin_core::records::{FieldSchema, FieldType, Record, RecordSchema};
+    fn decode(bytes: &[u8]) -> hunin_core::project::Result<Vec<Record>> {
+        let n: usize = serde_json::from_slice(bytes)?;
+        Ok((0..n)
+            .map(|i| Record {
+                id: i.to_string(),
+                schema: "frame".into(),
+                schema_version: 1,
+                subject: "export".into(),
+                time: None,
+                function: None,
+                location: None,
+                operation: None,
+                payload: json!({"bytes":n,"ok":true}),
+            })
+            .collect())
+    }
+    fn scaled(bytes: &[u8]) -> hunin_core::project::Result<Vec<Record>> {
+        let mut rows = decode(bytes)?;
+        for row in &mut rows {
+            row.payload["bytes"] = json!(1024);
+        }
+        Ok(rows)
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(Project::create(dir.path(), "reports").unwrap());
+    let project = store.project().binding();
+    let retain = |bytes: &[u8], retention| {
+        reference(
+            &Import::new(bytes, "frames", retention)
+                .retain(&store, &project, &id(), || Ok(bytes))
+                .unwrap(),
+        )
+    };
+    let input = retain(b"[1]", Retention::Excerpt { range: [1, 2] });
+    let mut history = vec![];
+    let mut previous = Value::Null;
+    for (version, expected) in [("1", 1), ("2", 1024)] {
+        let mut m = manifest();
+        let sha = digest(version.as_bytes());
+        m["driver"] = json!({"kind":"import","name":"frame-report","version":version,"sha256":sha});
+        m["variables"] = json!([]);
+        m["quantities"] = json!({"bytes":{"population":"reported frames","boundary":"reported frame","source":"parsed","schema":"frame","version":1,"where":{},"field":"bytes","unit":"bytes","derive":"value"},
+            "rows":{"population":"reported frames","boundary":"reported frame","source":"parsed","schema":"frame","version":1,"where":{},"unit":"count","derive":"count"}});
+        m["checks"] = json!([{"scope":"historical output","mode":"output_equals","expected":null},
+            {"scope":"decoded","mode":"record_equals","source":"parsed","schema":"frame","version":1,"where":{},"field":"ok","expected":true}]);
+        previous = reference(
+            &registry(&store, &project)
+                .register(&id(), previous, Origin::Direct(m))
+                .unwrap(),
+        );
+        let parser = Decoder {
+            sha256: sha.clone(),
+            format: "frames".into(),
+            schemas: vec![RecordSchema {
+                name: "frame".into(),
+                version: 1,
+                description: "declared result".into(),
+                fields: [
+                    (
+                        "bytes".into(),
+                        FieldSchema {
+                            kind: FieldType::Unsigned,
+                            unit: Some("bytes".into()),
+                            required: true,
+                            meaning: "output size".into(),
+                        },
+                    ),
+                    (
+                        "ok".into(),
+                        FieldSchema {
+                            kind: FieldType::Boolean,
+                            unit: None,
+                            required: true,
+                            meaning: "valid frame".into(),
+                        },
+                    ),
+                ]
+                .into(),
+            }],
+            decode: if version == "1" { decode } else { scaled },
+        };
+        let b = Binding::approve(
+            &store,
+            "host-a",
+            &previous,
+            "canvas",
+            Grant {
+                plan: Plan::Import(parser),
+                protected_roots: vec![],
+                inputs: Default::default(),
+                conditions: Default::default(),
+                effects: "decode in memory".into(),
+            },
+        )
+        .unwrap();
+        let h = host(&store, &project, std::slice::from_ref(&b));
+        let mut req = invocation(&previous, &b);
+        assert!(h.invoke(&id(), &req).is_err());
+        req.artifact = Some(input.clone());
+        let key = id();
+        let accepted = h.invoke(&key, &req).unwrap();
+        assert_eq!(accepted.state, "succeeded", "{accepted:?}");
+        let report = accepted.result.unwrap();
+        assert_eq!(report["sha256"], sha);
+        assert_eq!(report["artifact"], input);
+        assert_eq!(h.invoke(&key, &req).unwrap().run, accepted.run);
+        history.push((accepted.run, expected));
+        for n in [0, 1, 256, 257] {
+            req.artifact = Some(retain(n.to_string().as_bytes(), Retention::Retained));
+            let out = h.invoke(&id(), &req).unwrap();
+            if n > 256 {
+                assert_eq!(out.state, "failed");
+                assert!(out.result.unwrap().get("source").is_none());
+            } else {
+                let answer = select(
+                    store.project(),
+                    &out.run,
+                    "rows",
+                    store.project().revision().unwrap(),
+                )
+                .unwrap();
+                assert_eq!(answer["result"]["value"], n);
+                assert_eq!(answer["result"]["coverage"], "complete");
+                assert_eq!(answer["checks"][0]["outcome"], "missing");
+                assert_eq!(
+                    answer["checks"][1]["outcome"],
+                    if n == 1 { "passed" } else { "missing" }
+                );
+            }
+        }
+    }
+    drop(store);
+    let reopened = Project::open_bound(dir.path(), &project).unwrap();
+    for (run, n) in history {
+        let answer = select(&reopened, &run, "bytes", reopened.revision().unwrap()).unwrap();
+        assert_eq!(answer["result"]["value"], n);
+        assert_eq!(answer["result"]["coverage"], "partial");
+    }
+    assert!(!dir.path().join("starts").exists());
+}
