@@ -193,7 +193,8 @@ async function chromium(browser, workload, area) {
     return {
       pid: child.child.pid, processes, targets: sessions, version,
       async run(input) {
-        const expression = `globalThis.run(JSON.parse(${JSON.stringify(JSON.stringify(input))}))`;
+        const contract = process.env.HUNIN_RECORDS;
+        const expression = `globalThis.run(JSON.parse(${JSON.stringify(JSON.stringify(input))})${contract ? ',' + JSON.stringify(contract) : ''})`;
         const result = await rpc.call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
         if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
         return result.result.value;
@@ -276,7 +277,8 @@ async function firefox(browser, driver, workload, area) {
     return {
       pid: caps['moz:processID'], processes: [{ id: caps['moz:processID'], type: 'browser' }], targets: [{ context }], version: caps,
       async run(input) {
-        const expression = `globalThis.run(JSON.parse(${JSON.stringify(JSON.stringify(input))}))`;
+        const contract = process.env.HUNIN_RECORDS;
+        const expression = `globalThis.run(JSON.parse(${JSON.stringify(JSON.stringify(input))})${contract ? ',' + JSON.stringify(contract) : ''})`;
         const result = await rpc.call('script.evaluate', { expression, target: { context }, awaitPromise: true, serializationOptions: { maxObjectDepth: 16 } });
         if (result.type === 'exception') throw new Error(JSON.stringify(result.exceptionDetails));
         return remoteValue(result.result);

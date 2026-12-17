@@ -65,7 +65,7 @@ $encoded = json_encode([
     'profile_path' => $actualProfile, 'helper_clock' => 'hrtime(true)',
     'work_start_ns' => $workStart, 'work_end_ns' => $workEnd,
     'coverage' => 'startup through process shutdown; profile finalizes only at owned exit',
-], JSON_THROW_ON_ERROR);
+], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 if (fwrite($stream, $encoded) !== strlen($encoded) || !fflush($stream) || !fsync($stream)) {
     throw new RuntimeException('cannot persist prepared report');
 }

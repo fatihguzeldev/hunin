@@ -131,7 +131,7 @@ def main():
         json.dump({"outcome": outcome, "output": output, "application_error": application_error,
                    "helper_clock": "time.monotonic_ns", "start_before_ns": start_before_ns,
                    "start_after_ns": start_after_ns, "stop_ns": stop_ns,
-                   "work_start_ns": work_start_ns, "work_end_ns": work_end_ns}, stream, allow_nan=False)
+                   "work_start_ns": work_start_ns, "work_end_ns": work_end_ns}, stream, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         stream.flush()
         os.fsync(stream.fileno())
     if finalize_gate:

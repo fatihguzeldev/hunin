@@ -42,6 +42,6 @@ require $argv[1];
 $recorder = new Hunin();
 $result = $huninMonitor === '' ? $recorder->finish(run($recorder)) : hunin_monitor($recorder, $huninMonitor);
 $file = fopen(getenv('HUNIN_SDK_REPORT'), 'xb');
-$json = json_encode($result, JSON_THROW_ON_ERROR);
+$json = json_encode($result, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 if (fwrite($file, $json) !== strlen($json) || !fclose($file)) exit(1);
 hunin_gate('HUNIN_WORK_COMPLETE', 'HUNIN_EXIT');

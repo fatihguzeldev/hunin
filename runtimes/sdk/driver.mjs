@@ -16,7 +16,7 @@ async function gate(label, expected) {
 try {
   await gate('HUNIN_READY', 'HUNIN_GO');
   const { run } = await import(pathToFileURL(probe).href);
-  const recorder = createRecorder();
+  const recorder = createRecorder(undefined, process.env.HUNIN_RECORDS);
   const result = recorder.finish(await run(recorder.hunin));
   writeFileSync(report, JSON.stringify(result), { flag: 'wx', mode: 0o600 });
   await gate('HUNIN_WORK_COMPLETE', 'HUNIN_EXIT');
