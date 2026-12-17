@@ -97,6 +97,7 @@ pub struct Capture {
     area: Option<tempfile::TempDir>,
     resources: Vec<ProcessResources>,
     code: SourceHandle,
+    custom_schemas: hunin_core::records::CustomSchemas,
     derived_sources: Vec<SourceHandle>,
     warnings: Vec<String>,
     released: bool,
@@ -303,6 +304,14 @@ fn prepare_capture(
             hashes.insert(name, file_digest(&path)?);
         }
         let mut backend = prepare(&path)?;
+        let custom_schemas = dispatched
+            .arguments
+            .get("schemas")
+            .or_else(|| dispatched.arguments["measurement"].get("custom_schemas"))
+            .map(hunin_core::records::CustomSchemas::parse)
+            .transpose()?
+            .unwrap_or_default();
+        backend.configure_custom(&custom_schemas)?;
         check_cancelled(&stop)?;
         preparation.process = Some(
             hunin_platforms::native::control::spawn_prepared_with_environment(
@@ -391,6 +400,9 @@ fn prepare_capture(
             .ok_or(Error::Invalid("source metadata must be an object"))?;
         metadata.insert("preparation_artifacts".into(),json!({"sha256":hashes,"meaning":"input snapshots before preparation and target launch"}));
         metadata.insert("resource_population".into(), population);
+        if !custom_schemas.is_empty() {
+            definition = definition.with_custom_schemas(custom_schemas.clone())?;
+        }
         let code = project.register_capture_source(run, definition, request)?;
         preparation.sources.push(code.clone());
         publish(
@@ -413,6 +425,7 @@ fn prepare_capture(
             area: preparation.area.take(),
             resources,
             code,
+            custom_schemas,
             derived_sources: Vec::new(),
             population_complete: warnings.is_empty(),
             warnings,
@@ -806,7 +819,38 @@ impl Capture {
             code_sources.push(source.id().to_owned());
         }
         let application_success = execution.success && application["outcome"] == "completed";
-        self.code.close(json!({"supported_retention_complete":capture_complete,"warnings":self.warnings,"extraction_metadata":collection.metadata,"application_success":application_success,"cleanup_pending":execution.cleanup_pending,"code_sources":code_sources}))?;
+        let mut closure = json!({"supported_retention_complete":capture_complete,"extraction_metadata":collection.metadata,"application_success":application_success,"cleanup_pending":execution.cleanup_pending,"code_sources":code_sources});
+        if !self.custom_schemas.is_empty() || collection.custom.is_some() {
+            check_cancelled(&self.stop)?;
+            let delivery = collection
+                .custom
+                .unwrap_or_else(|| Err(hunin_runtimes::Error("missing SDK custom delivery".into())))
+                .and_then(|delivery| {
+                    delivery.validate(&self.custom_schemas)?;
+                    Ok(delivery)
+                });
+            match delivery {
+                Ok(delivery) => {
+                    let id = "sdk-custom-1";
+                    self.code.append_batch(id, &delivery.records)?;
+                    code_records += delivery.records.len();
+                    closure["custom"] = json!({"delivery":id,"status":delivery.status()});
+                    if !delivery.complete() {
+                        self.warnings
+                            .push("incomplete custom schemas, see per-schema status".into());
+                        capture_complete = false;
+                    }
+                }
+                Err(error) => {
+                    closure["custom"] = json!({"error":error.to_string()});
+                    self.warnings.push(error.to_string());
+                    capture_complete = false;
+                }
+            }
+        }
+        closure["warnings"] = json!(self.warnings);
+        let custom = closure.get("custom").cloned();
+        self.code.close(closure)?;
         for resource in &self.resources {
             resource.close()?;
         }
@@ -854,6 +898,9 @@ impl Capture {
             )
         };
         let mut result = json!({"application_success":application_success,"application_report":application_reference,"collection_complete":collection_complete,"target":self.target,"targets":targets,"collection_source":self.code.id(),"resource_sources":resource_sources,"code_sources":code_sources,"cpu_ns":cpu_ns.to_string(),"cpu_scope":cpu_scope,"elapsed_ns":elapsed,"elapsed_scope":elapsed_scope,"cleanup_pending":execution.cleanup_pending,"temporary_area":self.retained_area,"source_inputs_retained_for_retry":false});
+        if let Some(custom) = custom {
+            result["custom"] = custom;
+        }
         if let Some(quality) = quality {
             result["evidence_quality"] = quality;
         }

@@ -42,6 +42,7 @@ pub(crate) enum Backend {
 }
 pub(crate) struct Extracted {
     pub records: Vec<Record>,
+    pub custom: Option<hunin_runtimes::Result<hunin_runtimes::sdk::Delivery>>,
     pub capture_complete: bool,
     pub warnings: Vec<String>,
     pub metadata: Value,
@@ -52,6 +53,7 @@ impl From<Extraction> for Extracted {
     fn from(collection: Extraction) -> Self {
         Self {
             records: collection.records,
+            custom: collection.custom,
             capture_complete: collection.capture_complete,
             warnings: collection.warnings,
             metadata: collection.metadata,
@@ -136,6 +138,22 @@ impl Backend {
             ));
         }
         Ok(Self::Browser(browser))
+    }
+    pub fn configure_custom(
+        &mut self,
+        schemas: &hunin_core::records::CustomSchemas,
+    ) -> Result<(), Error> {
+        let launch = match self {
+            Self::Runtime(source) if source.launch.environment.contains_key("HUNIN_SDK_V1") => {
+                &mut source.launch
+            }
+            Self::Probe(source) => &mut source.launch,
+            Self::Browser(source) if source.sdk_output => &mut source.launch,
+            _ if schemas.is_empty() => return Ok(()),
+            _ => return Err(Error::Invalid("custom schemas require an SDK probe")),
+        };
+        hunin_runtimes::sdk::configure_custom(launch, schemas);
+        Ok(())
     }
     pub fn launch(&self) -> &PreparedLaunch {
         match self {

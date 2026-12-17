@@ -10,6 +10,7 @@ use hunin_core::{
     },
     project::{Project, ProjectBinding},
     query::{Continuation, FieldFilter, Query, QueryLimits},
+    records::{CustomSchemas, SourceDefinition},
 };
 use hunin_runtimes::{
     browser::BrowserKind,
@@ -95,6 +96,45 @@ impl ProbePlan {
         request_id: String,
         observation: ProbeInput,
     ) -> Result<RequestOutcome, Error> {
+        self.measure_custom(project, binding, request_id, observation, Value::Null)
+    }
+
+    /// Validate declarations before accepting the request or preparing a process.
+    pub fn validate_schemas(
+        &self,
+        collector: Collector,
+        schemas: &Value,
+    ) -> Result<CustomSchemas, Error> {
+        if self
+            .browser
+            .as_ref()
+            .is_some_and(|browser| browser.kind == BrowserKind::Safari)
+        {
+            return Err(Error::Invalid(
+                "inline SDK probes are unsupported on Safari",
+            ));
+        }
+        let schemas = CustomSchemas::parse(schemas)?;
+        SourceDefinition {
+            id: "probe".into(),
+            target: None,
+            schemas: self.schemas(collector, true),
+            clocks: vec![],
+            interpretation: "sdk-v1".into(),
+            metadata: json!({}),
+        }
+        .with_custom_schemas(schemas.clone())?;
+        Ok(schemas)
+    }
+
+    pub fn measure_custom(
+        &self,
+        project: &Project,
+        binding: ProjectBinding,
+        request_id: String,
+        observation: ProbeInput,
+        mut intent: Value,
+    ) -> Result<RequestOutcome, Error> {
         let ProbeInput {
             input,
             collector: requested,
@@ -120,6 +160,17 @@ impl ProbePlan {
             "sdk":1,"plan":self,"input":input,
             "scope":"one prepared process, resources and project instrumentation"
         });
+        if let Some(declarations) = intent.get("schemas") {
+            let schemas = self.validate_schemas(collector, declarations)?;
+            arguments["schemas"] = schemas.declarations();
+            intent["schemas"] = arguments["schemas"].clone();
+        }
+        if !intent.is_null() {
+            if !intent.is_object() {
+                return Err(Error::Invalid("expected probe intent object"));
+            }
+            arguments["intent"] = intent;
+        }
         let mut conditions = json!({"input":input,"profile":collector!=Collector::Metrics});
         if requested.is_some() || function.is_some() {
             arguments["collector"] = json!(collector);
@@ -337,6 +388,9 @@ pub fn read(
     if let Some(quality) = result.get("evidence_quality") {
         response["collector"] = quality["collector"].clone();
         response["evidence_quality"] = quality.clone();
+    }
+    if let Some(custom) = result.get("custom") {
+        response["custom"] = custom.clone();
     }
     response["input"] = launch.arguments["input"].clone();
     response["source"] = json!(source);

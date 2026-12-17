@@ -284,6 +284,7 @@ impl Native {
             (records, complete, warnings)
         };
         Ok(Extracted {
+            custom: None,
             records,
             capture_complete: complete,
             warnings,
