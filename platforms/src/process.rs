@@ -12,6 +12,7 @@ pub enum ErrorKind {
     UnsupportedFormat,
     SymbolMismatch,
     CollectorFailure,
+    CleanupPending,
     Timeout,
     LimitExceeded,
     Io,

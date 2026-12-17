@@ -151,6 +151,14 @@ impl EtwRecording {
             closed: false,
             modules: Modules::default(),
         };
+        if let Err(error) = recording.configure(&observed, suspended) {
+            recording.stop_session()?;
+            return Err(error);
+        }
+        Ok(recording)
+    }
+    fn configure(&mut self, observed: &ProcessInstance, suspended: bool) -> Result<()> {
+        let handle = self.handle;
         if suspended {
             // A new child has not run its loader. Observe its live image events
             // before resume, avoiding a system-wide image rundown at both ends.
@@ -184,15 +192,14 @@ impl EtwRecording {
             )
         };
         if status != 0 {
-            let _ = recording.stop_session();
             return Err(win_error(status, "enable sampled-profile stacks"));
         }
         // Enable lifetime events before enumerating modules to close the
         // snapshot-to-trace gap. Do not bind samples taken during enumeration.
-        recording.modules = if suspended {
-            pending_main(&observed, true)?
+        self.modules = if suspended {
+            pending_main(observed, true)?
         } else {
-            modules(&observed)?
+            modules(observed)?
         };
         let mut qpc = 0;
         if unsafe { QueryPerformanceCounter(&mut qpc) } == 0 || qpc <= 0 {
@@ -201,17 +208,19 @@ impl EtwRecording {
                 "module snapshot clock unavailable",
             ));
         }
-        recording.modules.after = qpc as u64;
-        if !target.same_instance(&crate::os::inspect_identity(target.pid)?) {
-            let _ = recording.stop_session();
+        self.modules.after = qpc as u64;
+        if !self
+            .target
+            .same_instance(&crate::os::inspect_identity(self.target.pid)?)
+        {
             return Err(Error::new(
                 ErrorKind::InstanceChanged,
                 "etw target changed while arming",
             ));
         }
-        Ok(recording)
+        Ok(())
     }
-    fn stop_session(&mut self) -> Result<()> {
+    pub(super) fn stop_session(&mut self) -> Result<()> {
         if self.closed {
             return Ok(());
         }
@@ -224,7 +233,14 @@ impl EtwRecording {
             )
         };
         if status != 0 {
-            return Err(win_error(status, "stop owned etw session"));
+            return Err(Error::new(
+                ErrorKind::CleanupPending,
+                format!(
+                    "stop owned etw session for {}: {}",
+                    self.path.display(),
+                    std::io::Error::from_raw_os_error(status as i32)
+                ),
+            ));
         }
         self.closed = true;
         Ok(())

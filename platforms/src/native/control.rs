@@ -115,6 +115,15 @@ impl LaunchedProcess {
         scope: OwnedScope,
         arm: impl FnOnce(u32) -> T,
     ) -> Result<(Self, T)> {
+        Self::spawn_controlled(command, scope, arm, || true)
+    }
+
+    pub(super) fn spawn_controlled<T>(
+        command: &mut Command,
+        scope: OwnedScope,
+        arm: impl FnOnce(u32) -> T,
+        release: impl Fn() -> bool,
+    ) -> Result<(Self, T)> {
         #[cfg(unix)]
         if scope == OwnedScope::ProcessGroup {
             use std::os::unix::process::CommandExt;
@@ -124,6 +133,9 @@ impl LaunchedProcess {
         if scope == OwnedScope::ProcessGroup {
             use std::os::windows::process::CommandExt;
             command.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+        }
+        if !release() {
+            return Err(Error::invalid("launch cancelled before spawn"));
         }
         let child = command.spawn()?;
         let pid = child.id();
@@ -136,7 +148,10 @@ impl LaunchedProcess {
         };
         #[cfg(windows)]
         if scope == OwnedScope::ProcessGroup {
-            let (job, result) = WindowsJob::start(&launched.child, || arm(pid))?;
+            let (job, result) =
+                WindowsJob::start(&launched.child, || arm(pid), release).map_err(|e| {
+                    Error::new(ErrorKind::CleanupPending, format!("suspended launch: {e}"))
+                })?;
             let mut launched = launched;
             launched.job = Some(job);
             return Ok((launched, result));
@@ -360,9 +375,13 @@ pub(crate) struct WindowsJob(windows_sys::Win32::Foundation::HANDLE);
 #[cfg(windows)]
 impl WindowsJob {
     pub(crate) fn assign_and_resume(child: &Child) -> Result<Self> {
-        Self::start(child, || ()).map(|(job, ())| job)
+        Self::start(child, || (), || true).map(|(job, ())| job)
     }
-    fn start<T>(child: &Child, arm: impl FnOnce() -> T) -> Result<(Self, T)> {
+    fn start<T>(
+        child: &Child,
+        arm: impl FnOnce() -> T,
+        release: impl Fn() -> bool,
+    ) -> Result<(Self, T)> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::{JobObjects::*, Threading::ResumeThread};
         let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
@@ -386,6 +405,10 @@ impl WindowsJob {
         }
         let primary = suspended_thread(child)?;
         let observation = arm();
+        if !release() {
+            // Keep the primary thread suspended for the owner's cancellation.
+            return Ok((job, observation));
+        }
         match unsafe { ResumeThread(primary.as_raw_handle()) } {
             1 => (),
             u32::MAX => return Err(std::io::Error::last_os_error().into()),

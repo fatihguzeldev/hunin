@@ -6,11 +6,12 @@ use super::{
 };
 use crate::{
     ProcessInstance, inspect_process,
-    process::{Error, Result},
+    process::{Error, ErrorKind, Result},
 };
 use std::{
     path::Path,
     process::{Command, ExitStatus},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -46,6 +47,21 @@ pub fn run_with_exit(
     pdb: Option<&Path>,
     exit: impl FnOnce(ExitStatus, bool, Duration),
 ) -> Result<Outcome> {
+    run_controlled(command, language, timeout, area, pdb, None, exit)
+}
+
+/// The caller signals a stop. Only the owner holding the child and collector
+/// may act on it. A failed wait cannot establish that cleanup finished.
+pub fn run_controlled(
+    command: &mut Command,
+    language: Language,
+    timeout: Duration,
+    area: &Path,
+    pdb: Option<&Path>,
+    stop: Option<&AtomicBool>,
+    exit: impl FnOnce(ExitStatus, bool, Duration),
+) -> Result<Outcome> {
+    let cancelled = || stop.is_some_and(|flag| flag.load(Ordering::Acquire));
     let executable = Path::new(command.get_program()).to_owned();
     if !executable.is_absolute()
         || !area.is_absolute()
@@ -65,23 +81,28 @@ pub fn run_with_exit(
     let prepared = setup.is_ok();
     let start = Instant::now();
     let mut instance = None;
-    let launched = LaunchedProcess::spawn(command, OwnedScope::ProcessGroup, |pid| {
-        let target = instance.insert(inspect_process(pid)?);
-        #[cfg(target_os = "macos")]
-        {
-            let (program, launch) = setup?;
-            let task = launch.accept(target.pid, timeout.saturating_sub(start.elapsed()))?;
-            program.arm(task, &executable, pid, language)
-        }
-        #[cfg(target_os = "linux")]
-        {
-            super::perf::PerfCollector::start(target, language, 250, 100_000, 128)
-        }
-        #[cfg(windows)]
-        {
-            super::windows::EtwRecording::start_suspended(target, area)
-        }
-    });
+    let launched = LaunchedProcess::spawn_controlled(
+        command,
+        OwnedScope::ProcessGroup,
+        |pid| {
+            let target = instance.insert(inspect_process(pid)?);
+            #[cfg(target_os = "macos")]
+            {
+                let (program, launch) = setup?;
+                let task = launch.accept(target.pid, timeout.saturating_sub(start.elapsed()))?;
+                program.arm(task, &executable, pid, language)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                super::perf::PerfCollector::start(target, language, 250, 100_000, 128)
+            }
+            #[cfg(windows)]
+            {
+                super::windows::EtwRecording::start_suspended(target, area)
+            }
+        },
+        || !cancelled() && start.elapsed() < timeout,
+    );
     #[cfg(target_os = "macos")]
     if prepared {
         command
@@ -92,58 +113,75 @@ pub fn run_with_exit(
     #[cfg(not(windows))]
     let mut collector = collector;
     let arm = start.elapsed();
-    // ETW collects independently. No sampler or ring needs periodic servicing.
-    #[cfg(windows)]
-    let (status, timed_out) = match child.wait(timeout.saturating_sub(arm)) {
-        Ok(status) => (status, false),
-        Err(e) if e.kind == crate::process::ErrorKind::Timeout => (
-            child.cancel(Duration::from_millis(100), Duration::from_secs(2))?,
-            true,
-        ),
-        Err(e) => return Err(e),
+    let unconfirmed = |e: Error| {
+        Error::new(
+            ErrorKind::CleanupPending,
+            format!("owned process wait: {e}"),
+        )
     };
     #[cfg(unix)]
     let period = Duration::from_millis(4);
     #[cfg(unix)]
     let mut next = Instant::now() + period;
-    #[cfg(unix)]
     let (status, timed_out) = loop {
-        if let Some(status) = child.poll()? {
+        if let Some(status) = child.poll().map_err(unconfirmed)? {
             break (status, false);
         }
-        if start.elapsed() >= timeout {
+        let expired = start.elapsed() >= timeout;
+        if cancelled() || expired {
             break (
-                child.cancel(Duration::from_millis(100), Duration::from_secs(2))?,
-                true,
+                child
+                    .cancel(Duration::from_millis(100), Duration::from_secs(2))
+                    .map_err(unconfirmed)?,
+                expired,
             );
         }
-        let now = Instant::now();
-        if now >= next {
-            #[cfg(target_os = "macos")]
-            if let Ok(recorder) = &mut collector {
-                recorder.scan();
-            }
-            #[cfg(target_os = "linux")]
-            if let Ok(recorder) = &mut collector
-                && let Err(error) = recorder.drain()
-            {
-                collector = Err(error)
-            }
-            next += period;
-            let finished = Instant::now();
-            if next <= finished {
-                #[cfg(target_os = "macos")]
-                if let Ok(recorder) = &mut collector {
-                    let overdue = finished.duration_since(next);
-                    recorder.missed_intervals(1 + (overdue.as_nanos() / period.as_nanos()) as u64);
-                }
-                next = finished + period;
+        #[cfg(windows)]
+        {
+            // ETW runs independently. Wake for control only when a route exists.
+            let remaining = timeout.saturating_sub(start.elapsed());
+            let wait = if stop.is_some() {
+                remaining.min(Duration::from_millis(20))
+            } else {
+                remaining
+            };
+            match child.wait(wait) {
+                Ok(status) => break (status, false),
+                Err(e) if e.kind == ErrorKind::Timeout => continue,
+                Err(e) => return Err(unconfirmed(e)),
             }
         }
-        std::thread::sleep(
-            next.saturating_duration_since(Instant::now())
-                .min(timeout.saturating_sub(start.elapsed())),
-        );
+        #[cfg(unix)]
+        {
+            let now = Instant::now();
+            if now >= next {
+                #[cfg(target_os = "macos")]
+                if let Ok(recorder) = &mut collector {
+                    recorder.scan();
+                }
+                #[cfg(target_os = "linux")]
+                if let Ok(recorder) = &mut collector
+                    && let Err(error) = recorder.drain()
+                {
+                    collector = Err(error)
+                }
+                next += period;
+                let finished = Instant::now();
+                if next <= finished {
+                    #[cfg(target_os = "macos")]
+                    if let Ok(recorder) = &mut collector {
+                        let overdue = finished.duration_since(next);
+                        recorder
+                            .missed_intervals(1 + (overdue.as_nanos() / period.as_nanos()) as u64);
+                    }
+                    next = finished + period;
+                }
+            }
+            std::thread::sleep(
+                next.saturating_duration_since(Instant::now())
+                    .min(timeout.saturating_sub(start.elapsed())),
+            );
+        }
     };
     let elapsed = start.elapsed();
     exit(status, timed_out, elapsed);
@@ -153,8 +191,17 @@ pub fn run_with_exit(
     #[cfg(target_os = "linux")]
     let profile = collector.and_then(|c| c.stop());
     #[cfg(windows)]
-    let profile = collector.and_then(|c| c.stop(language));
+    let profile = collector.and_then(|mut c| {
+        if cancelled() {
+            c.stop_session()?;
+            return Err(Error::invalid("cancelled before ETW import"));
+        }
+        c.stop(language)
+    });
     let profile = profile.map(|mut profile| {
+        if cancelled() {
+            return profile;
+        }
         let export = after.elapsed();
         #[cfg(target_os = "macos")]
         let resolved = super::macos::resolve_mach_profile(&mut profile, &executable, area);
@@ -188,4 +235,27 @@ pub fn run_with_exit(
         instance,
         profile,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_before_spawn_never_issues_the_command() {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.arg("--list");
+        let area = tempfile::tempdir().unwrap();
+        let stop = AtomicBool::new(true);
+        let result = run_controlled(
+            &mut cmd,
+            Language::Rust,
+            Duration::from_secs(5),
+            area.path(),
+            None,
+            Some(&stop),
+            |_, _, _| panic!("unexpected application exit"),
+        );
+        assert!(matches!(result, Err(e) if e.message == "launch cancelled before spawn"));
+    }
 }
