@@ -52,6 +52,7 @@ fn temporal(reply: &mut Value, items: &[Value]) {
 }
 
 pub(super) fn rank(reply: &mut Value, items: &mut Vec<Value>, q: &Value) {
+    items.sort_by_key(|i| std::cmp::Reverse(i["revision"].as_u64()));
     temporal(reply, items);
     items.sort_by_key(|i| {
         let class = match (i["kind"].as_str(), i["method"].as_str()) {
@@ -69,14 +70,20 @@ pub(super) fn rank(reply: &mut Value, items: &mut Vec<Value>, q: &Value) {
     if items.len() > 3 {
         reply["more"] = json!("yes");
         let mut chosen = vec![items.remove(0)];
-        if let Some(n) = items.iter().position(|x| {
-            x["failed"] == true
-                || x["pending"] == true
-                || matches!(
-                    x["coverage"].as_str(),
-                    Some("unobserved" | "partial" | "incomplete")
-                )
-        }) {
+        if let Some(n) = items
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| {
+                x["failed"] == true
+                    || x["pending"] == true
+                    || matches!(
+                        x["coverage"].as_str(),
+                        Some("unobserved" | "partial" | "incomplete")
+                    )
+            })
+            .max_by_key(|(_, x)| x["revision"].as_u64())
+            .map(|(index, _)| index)
+        {
             chosen.push(items.remove(n));
         }
         if let Some(n) = items
@@ -115,6 +122,7 @@ impl Reader<'_> {
             || item["disputed"] == true
             || item["failed"] == true
             || item["limited"] != Value::Null
+            || item["checks"].as_array()?.is_empty()
             || item["checks"]
                 .as_array()?
                 .iter()

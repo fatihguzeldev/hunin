@@ -314,6 +314,12 @@ impl Frame<'_> {
             partial(reply, "candidates");
         }
         if self.summary && !catalog {
+            if q.get("selector").is_some() {
+                match self.expand(q, p, &mut items) {
+                    Err(Error::Limit(reason)) => partial(reply, &reason),
+                    result => result?,
+                }
+            }
             super::rank::rank(reply, &mut items, q);
         }
         let len = items.len();
@@ -326,6 +332,40 @@ impl Frame<'_> {
         }
         if !self.summary && reply["more"] != "no" && consumed > 0 {
             reply["continuation"] = json!(self.encode(q, p)?);
+        }
+        Ok(())
+    }
+}
+
+impl Frame<'_> {
+    // Keep the record citation and each distinct containing group. The
+    // group can satisfy a quantity query even if its selector was omitted.
+    fn expand(&self, q: &Value, p: &Page, items: &mut Vec<Value>) -> Result<()> {
+        let mut seen: BTreeSet<_> = items
+            .iter()
+            .filter(|x| x["ref"]["kind"] == "entry")
+            .map(|x| x["ref"]["id"].clone().to_string())
+            .collect();
+        let mut pending = Vec::new();
+        for item in items.iter() {
+            for link in item["related"].as_array().into_iter().flatten() {
+                if link["kind"] == "selection"
+                    && link["revision"].as_u64() <= p.cutoff
+                    && seen.insert(link["ref"]["id"].to_string())
+                {
+                    pending.push(link["ref"].clone());
+                }
+            }
+        }
+        let mut criteria = q.clone();
+        criteria.as_object_mut().unwrap().remove("selector");
+        for r in pending {
+            let entry = self.resolve(&r)?;
+            let rev = entry["revision"].as_u64().ok_or_else(invalid)?;
+            if let Some(mut item) = self.item(&r, &entry, rev, p.view, &criteria)? {
+                item["match"] = json!("contains");
+                items.push(item);
+            }
         }
         Ok(())
     }

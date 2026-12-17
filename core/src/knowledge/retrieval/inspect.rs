@@ -104,7 +104,7 @@ impl Frame<'_> {
             }
             let er = json!({"kind":"entry","id":id,"view":view});
             self.permit(&er)?;
-            let mut link = json!({"ref":er,"kind":e["kind"]});
+            let mut link = json!({"ref":er,"kind":e["kind"],"revision":e["revision"]});
             self.disposition(&er, &e, view, &mut link)?;
             if link["status"] == "current" {
                 if e["body"]["relation"] == "labels" {
@@ -199,6 +199,9 @@ impl Frame<'_> {
                         out["state"] = state.clone();
                     }
                 }
+                if self.summary && data["links"].as_array().is_some_and(|a| !a.is_empty()) {
+                    out["links"] = data["links"].clone();
+                }
                 if data["kind"] == "association" {
                     out["relation"] = body["relation"].clone();
                     out["links"] = data["links"].clone();
@@ -290,8 +293,10 @@ impl Frame<'_> {
         self.permit(r)?;
         if r["kind"] == "record" {
             let sql="SELECT seq,body_bytes,revision,subject,function,operation,location,schema_name,schema_version,
-                CASE WHEN body_bytes>32768 THEN json_extract(body,'$.payload.file') END,
-                CASE WHEN body_bytes>32768 AND schema_name='sdk.event' THEN json_extract(body,'$.payload.name') END
+                CASE WHEN body_bytes>32768 AND json_type(body,'$.payload.file')='text'
+                    AND length(CAST(json_extract(body,'$.payload.file') AS BLOB))<=512 THEN json_extract(body,'$.payload.file') END,
+                CASE WHEN body_bytes>32768 AND schema_name='sdk.event' AND json_type(body,'$.payload.name')='text'
+                    AND length(CAST(json_extract(body,'$.payload.name') AS BLOB))<=512 THEN json_extract(body,'$.payload.name') END
                 FROM records WHERE run=?1 AND source=?2 AND id=?3 AND revision<=?4";
             let id = r["id"].as_str().ok_or_else(invalid)?;
             let run = r["run"].as_str().ok_or_else(invalid)?;
@@ -304,8 +309,8 @@ impl Frame<'_> {
                     "operation":row.get::<_,Option<String>>(5)?,"location":row.get::<_,Option<String>>(6)?,"schema":row.get::<_,String>(7)?,
                     "schema_version":row.get::<_,u32>(8)?,"payload":{"file":row.get::<_,Option<String>>(9)?,"name":row.get::<_,Option<String>>(10)?}}))
             }).optional()?.ok_or_else(super::super::unavailable)?;
+            self.charge(size(&header))?;
             if header["value_ref"]["bytes"].as_u64().unwrap_or_default() > 32768 {
-                self.charge(size(&header))?;
                 return Ok(header);
             }
         }
@@ -315,33 +320,74 @@ impl Frame<'_> {
 
 impl Reader<'_> {
     pub fn open(&self, reference: &Value) -> Result<Value> {
-        self.read(false,|f|{
-            let mut r=reference.clone();
-            let fields=r.as_object_mut().ok_or_else(invalid)?;
-            if fields.remove("project").is_some_and(|b|b!=json!(f.binding)){return Err(Error::ForeignProject);}
-            fields.entry("view").or_insert(json!(f.view));
-            let cited=r["view"].as_u64().filter(|v|*v<=f.view).ok_or_else(invalid)?;
-            let data=f.data(&r)?;
-            let rev=data["revision"].as_u64().unwrap_or_default();
-            let mut reply=json!({"ref":r,"original":data,"as_of":f.view});
-            if r["kind"]=="entry"{
-                f.disposition(&r,&data,f.view,&mut reply)?;
-                let mut then=json!({});
-                f.disposition(&r,&data,cited,&mut then)?;
-                reply["at_citation"]=then;
-            }else if r["kind"]=="record"{
-                let source=json!({"kind":"source","id":r["source"],"run":r["run"],"view":cited});
-                reply["source"]=json!({"ref":source,"item":f.resolve(&source)?});
-                if size(&reply)>63000{reply["source"]=json!({"ref":source,"details":"open"});}
-            }else if r["kind"]=="run"{
-                let id=r["id"].as_str().ok_or_else(invalid)?;
-                reply["effects"]=json!(f.effects(id,cited)?);
-                reply["owner_liveness"]=json!("unchecked");
-                reply["sources"]=json!(f.collect("SELECT json_object('kind','source','id',id,'run',run,'view',?2) FROM sources WHERE run=?1 AND created_revision<=?2 ORDER BY id LIMIT 64",params![id,cited])?);
+        self.read(false, |f| f.open(reference))
+    }
+}
+
+impl Frame<'_> {
+    fn open(&self, reference: &Value) -> Result<Value> {
+        let mut r = reference.clone();
+        let fields = r.as_object_mut().ok_or_else(invalid)?;
+        if fields
+            .remove("project")
+            .is_some_and(|b| b != json!(self.binding))
+        {
+            return Err(Error::ForeignProject);
+        }
+        let keys: &[&str] = match fields.get("kind").and_then(Value::as_str) {
+            Some("record") => &["run", "source"],
+            Some("source_event") => &["run", "source", "event_kind"],
+            Some("source" | "target" | "context" | "relationship") => &["run"],
+            Some("request") => &["caller"],
+            Some("entry" | "run" | "investigation") => &[],
+            _ => return Err(invalid()),
+        };
+        for (key, value) in fields.iter() {
+            if key == "view" || key == "kind" {
+                continue;
             }
-            f.related(&r,&data,rev,f.view,&mut reply)?;
-            if size(&reply)>64800{reply["related"]=json!("browse related evidence");}
-            Ok(reply)
-        })
+            if key != "id" && !keys.contains(&key.as_str()) {
+                return Err(invalid());
+            }
+            crate::project::validate_id(value.as_str().ok_or_else(invalid)?)?;
+        }
+        fields.entry("view").or_insert(json!(self.view));
+        let cited = r["view"]
+            .as_u64()
+            .filter(|v| *v <= self.view)
+            .ok_or_else(invalid)?;
+        let data = self.data(&r)?;
+        let rev = if r["kind"] == "record" {
+            self.db.query_row(
+                "SELECT revision FROM records WHERE run=? AND source=? AND id=?",
+                params![r["run"].as_str(), r["source"].as_str(), r["id"].as_str()],
+                |row| row.get(0),
+            )?
+        } else {
+            data["revision"].as_u64().unwrap_or_default()
+        };
+        let mut reply = json!({"ref":r,"original":data,"as_of":self.view});
+        if r["kind"] == "entry" {
+            self.disposition(&r, &data, self.view, &mut reply)?;
+            let mut then = json!({});
+            self.disposition(&r, &data, cited, &mut then)?;
+            reply["at_citation"] = then;
+        } else if r["kind"] == "record" {
+            let source = json!({"kind":"source","id":r["source"],"run":r["run"],"view":cited});
+            reply["source"] = json!({"ref":source,"item":self.resolve(&source)?});
+            if size(&reply) > 63000 {
+                reply["source"] = json!({"ref":source,"details":"open"});
+            }
+        } else if r["kind"] == "run" {
+            let id = r["id"].as_str().ok_or_else(invalid)?;
+            reply["effects"] = json!(self.effects(id, cited)?);
+            reply["owner_liveness"] = json!("unchecked");
+            reply["sources"]=json!(self.collect("SELECT json_object('kind','source','id',id,'run',run,'view',?2) FROM sources WHERE run=?1 AND created_revision<=?2 ORDER BY id LIMIT 64",params![id,cited])?);
+        }
+        self.related(&r, &data, rev, self.view, &mut reply)?;
+        if size(&reply) > 64800 {
+            reply["related"] = json!("browse related evidence");
+        }
+        Ok(reply)
     }
 }

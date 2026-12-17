@@ -296,8 +296,10 @@ fn effective_labels_and_shared_slices_are_not_collapsed() {
     let reader = s.reader([1; 32], &grant);
     let q = json!({"selector":selector});
     let found = reader.search(&q).unwrap();
-    assert_eq!(found["items"][0]["kind"], "record", "{found}");
-    assert_eq!(found["items"][0]["related"].as_array().unwrap().len(), 3);
+    assert_eq!(found["items"][0]["kind"], "selection", "{found}");
+    assert_eq!(found["items"][1]["kind"], "selection", "{found}");
+    assert_eq!(found["items"][2]["kind"], "record", "{found}");
+    assert_eq!(found["items"][2]["related"].as_array().unwrap().len(), 3);
     let mut change = label;
     change["selectors"][0]["key"] = json!("renamed");
     change["replaces"] = json!([entry(&receipt, 0)]);
@@ -493,5 +495,181 @@ fn foreign_binding_and_access_changes_are_checked_before_delivery() {
         s.reader([1; 32], &Revoked(Cell::new(0)))
             .search(&query())
             .is_err()
+    );
+}
+
+#[test]
+fn hints_require_one_matched_checked_observation_and_never_start_work() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    use hunin_core::knowledge::retrieval::CalculationBudget;
+    struct Matched;
+    impl Access for Matched {
+        fn generation(&self, _: &ProjectBinding) -> Option<u64> {
+            Some(0)
+        }
+        fn permits(&self, _: &Value) -> bool {
+            true
+        }
+        fn evaluate(
+            &self,
+            _: &Value,
+            _: &Value,
+            _: &[&str],
+            _: u64,
+            _: &mut CalculationBudget,
+        ) -> hunin_core::project::Result<Value> {
+            Ok(json!({"state":"matched","verified":true}))
+        }
+    }
+    let (_dir, s, _) = setup();
+    let q = json!({"selector":{"kind":"metric","key":"encodes"},"use":"frequency","target":{"point":"target"}});
+    let selection = json!({"version":1,"kind":"selection","selectors":[q["selector"]],"body":{
+        "method":"value","view":s.project().revision().unwrap(),"version":1,
+        "inputs":[{"run":{"kind":"run","id":"run","view":s.project().revision().unwrap()}}],
+        "meaning":{"quantity":"encodes","unit":"count","denominator":"one preview"},
+        "result":{"coverage":"complete","value":0},"checks":[{"scope":"pixels","outcome":"passed"}]}});
+    let publish = || {
+        s.publish(
+            &s.project().binding(),
+            &Project::new_id().unwrap(),
+            json!({"entries":[selection]}),
+        )
+        .unwrap()
+    };
+    publish();
+    let reader = s.reader([7; 32], &Matched);
+    let mut seen = Default::default();
+    assert!(reader.hint(&q, &mut seen).is_none());
+    sync(&s);
+    let before = s.project().revision().unwrap();
+    let hint = reader.hint(&q, &mut seen).unwrap();
+    assert_eq!(hint["value"], 0);
+    assert!(hint.to_string().len() <= 1024);
+    assert!(reader.hint(&q, &mut seen).is_none());
+    assert_eq!(s.project().revision().unwrap(), before);
+    assert!(
+        s.reader([7; 32], &Grant::default())
+            .hint(&q, &mut Default::default())
+            .is_none()
+    );
+    publish();
+    sync(&s);
+    assert!(reader.hint(&q, &mut Default::default()).is_none());
+}
+
+#[test]
+fn compact_summary_restarts_browse_and_rejected_candidates_advance() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, s, source) = setup();
+    let grant = Grant::default();
+    let reader = s.reader([1; 32], &grant);
+    let entries:Vec<_>=(0..4).map(|_|json!({"version":1,"kind":"note","selectors":[query()["selector"]],"body":{"text":"detail".repeat(650)}})).collect();
+    contribute(&s, json!(entries));
+    sync(&s);
+    let summary = reader.search(&query()).unwrap();
+    assert!(summary.to_string().len() <= 4096);
+    assert_eq!(summary["items"].as_array().unwrap().len(), 3);
+    let mut q = query();
+    q["continuation"] = summary["browse"].clone();
+    let page = reader.search(&q).unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 4);
+    assert_eq!(page["items"][0]["ref"], summary["items"][0]["ref"]);
+    let batch: Vec<_> = (0..256).map(|i| record(i, 0)).collect();
+    source.append(&batch).unwrap();
+    let mut q = json!({"mode":"browse","run":"run","selector":{"kind":"symbol","key":"absent"}});
+    let rejected = reader.search(&q).unwrap();
+    assert_eq!(rejected["items"], json!([]));
+    assert!(rejected["continuation"].is_string());
+    q["continuation"] = rejected["continuation"].clone();
+    let end = reader.search(&q).unwrap();
+    assert_eq!(end["items"], json!([]));
+    assert_eq!(end["more"], "no");
+}
+
+#[test]
+fn pre_cancelled_reads_do_no_maintenance() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    struct Cancelled;
+    impl Access for Cancelled {
+        fn generation(&self, _: &ProjectBinding) -> Option<u64> {
+            Some(1)
+        }
+        fn permits(&self, _: &Value) -> bool {
+            true
+        }
+        fn cancellation(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+            Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                true,
+            )))
+        }
+    }
+    let (_dir, s, source) = setup();
+    source.append(&[record(0, 0)]).unwrap();
+    let reader = s.reader([0; 32], &Cancelled);
+    assert!(matches!(
+        reader.search(&query()),
+        Err(hunin_core::project::Error::Interrupted(_))
+    ));
+    assert!(
+        s.reader([0; 32], &Grant::default())
+            .search(&query())
+            .unwrap()["cutoff"]
+            .is_null()
+    );
+}
+
+#[test]
+fn active_capability_catalog_respects_replacements_without_relabeling_runs() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, s, _) = setup();
+    let p = s.project();
+    let post = |body: Value| {
+        let receipt = s
+            .publish(
+                &p.binding(),
+                &Project::new_id().unwrap(),
+                json!({"entries":[{"version":1,"kind":"capability","body":body}]}),
+            )
+            .unwrap();
+        entry(&receipt, 0)
+    };
+    let grant = Grant::default();
+    let reader = s.reader([0; 32], &grant);
+    let original = post(
+        json!({"action":"register","previous":null,"definition":{"key":"build","operation":"cold"}}),
+    );
+    let catalog = json!({"scope":"capabilities"});
+    assert_eq!(
+        reader.search(&catalog).unwrap()["items"][0]["ref"]["id"],
+        original["id"]
+    );
+    let i = p
+        .create_investigation("build-test", "targets", json!({}))
+        .unwrap();
+    p.create_run(&i, "old-build", json!({"capability":original}))
+        .unwrap();
+    sync(&s);
+    let by_old = json!({"selector":{"kind":"operation","key":"cold"}});
+    let current = post(
+        json!({"action":"register","previous":original,"definition":{"key":"build","operation":"warm"}}),
+    );
+    let stale = reader
+        .search(&json!({"scope":"capabilities","selector":by_old["selector"]}))
+        .unwrap();
+    assert_eq!(stale["search"], "partial");
+    assert!(stale["items"].as_array().unwrap().is_empty());
+    assert_eq!(reader.open(&original).unwrap()["head"]["id"], current["id"]);
+    sync(&s);
+    let historical = reader.search(&by_old).unwrap();
+    assert!(historical["items"].to_string().contains("old-build"));
+    let now = reader
+        .search(&json!({"selector":{"kind":"operation","key":"warm"}}))
+        .unwrap();
+    assert!(!now["items"].to_string().contains("old-build"));
+    post(json!({"action":"retire","key":"build","previous":current}));
+    assert_eq!(reader.search(&catalog).unwrap()["items"], json!([]));
+    assert_eq!(
+        reader.open(&original).unwrap()["at_citation"]["status"],
+        "active"
     );
 }

@@ -33,7 +33,7 @@ impl Key {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Page {
     pub view: u64,
     pub cutoff: Option<u64>,
@@ -177,12 +177,15 @@ pub(super) fn compact(item: &mut Value) {
                     | "invalidated"
             )
         });
+        if let Some(evaluation) = obj.get_mut("applicability") {
+            *evaluation = json!({"state":evaluation["state"],"verified":evaluation["verified"]});
+        }
         obj.insert("details".into(), json!("open"));
     }
 }
 
 pub(super) fn pack(reply: &mut Value, items: Vec<Value>, limit: usize) -> usize {
-    let mut used = size(reply) + 260;
+    let mut used = size(reply) + 370;
     let mut output = Vec::new();
     for mut item in items {
         if size(&item) + used + 1 > limit || size(&item) > limit / 2 {

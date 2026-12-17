@@ -85,43 +85,7 @@ impl Reader<'_> {
         if !short && section.is_none() {
             return Err(invalid());
         }
-        self.read(short,|f|{
-            let p=f.page(&q)?;
-            let r=json!({"kind":"investigation","id":q["investigation"],"view":p.view});
-            let home=f.resolve(&r)?;
-            let mut answer=json!({"ref":r,"view":p.view,"name":home["name"],"liveness":"unchecked","order":SECTIONS});
-            if size(&answer)>1300&&short{answer["name"]=json!({"details":"open"});}
-            if let Some(s)=section{return f.section(&q,p,s);}
-            let mut left=3;
-            for s in SECTIONS{
-                let mut sub=q.clone();
-                sub["section"]=json!(s);
-                let route=f.encode(&sub,&p)?;
-                let mut part=match f.section(&sub,f.page(&sub)?,s){
-                    Ok(v)=>v,
-                    Err(Error::Limit(_))=>json!({"more":"unknown","items":[]}),
-                    Err(e)=>return Err(e)
-                };
-                part["browse"]=json!(route);
-                let items=part["items"].as_array_mut().unwrap();
-                let old=items.len();
-                items.truncate(left);
-                for item in items.iter_mut(){if size(item)>490{page::compact(item);}}
-                left-=items.len();
-                if items.len()!=old{part["more"]=json!("yes");}
-                answer[s]=part;
-            }
-            if size(&answer)>3700{
-                for section in SECTIONS.into_iter().rev(){
-                    if size(&answer)<=3700{break;}
-                    if !answer[section]["items"].as_array().unwrap().is_empty(){
-                        answer[section]["items"]=json!([]);
-                        answer[section]["more"]=json!("yes");
-                    }
-                }
-            }
-            Ok(answer)
-        })
+        self.read(short, |frame| frame.resume(&q, section))
     }
 
     /// `since` is exclusive. The destination view is pinned on the first page.
@@ -140,6 +104,68 @@ impl Reader<'_> {
 }
 
 impl Frame<'_> {
+    fn resume(&self, q: &Value, section: Option<&str>) -> Result<Value> {
+        self.authorize(q)?;
+
+        let p = self.page(q)?;
+        let r = json!({"kind":"investigation","id":q["investigation"],"view":p.view});
+        let home = self.resolve(&r)?;
+        let mut answer = json!({"ref":r,"view":p.view,"name":home["name"],"liveness":"unchecked","order":SECTIONS});
+        if size(&answer) > 1300 && self.summary {
+            answer["name"] = json!({"details":"open"});
+        }
+        if let Some(s) = section {
+            return self.section(q, p, s);
+        }
+        let mut left = 3;
+        for s in SECTIONS {
+            let mut sub = q.clone();
+            sub["section"] = json!(s);
+            let route = self.encode(&sub, &p)?;
+            let mut part = match self.section(&sub, p.clone(), s) {
+                Ok(v) => v,
+                Err(Error::Limit(reason)) => {
+                    json!({"search":"partial","reasons":[reason],"more":"unknown","items":[]})
+                }
+                Err(Error::Sqlite(rusqlite::Error::SqliteFailure(e, _)))
+                    if e.code == rusqlite::ErrorCode::OperationInterrupted =>
+                {
+                    if let Err(Error::Interrupted(s)) = self.check() {
+                        return Err(Error::Interrupted(s));
+                    }
+                    json!({"search":"partial","reasons":["deadline"],"more":"unknown","items":[]})
+                }
+                Err(e) => return Err(e),
+            };
+            part["browse"] = json!(route);
+            let items = part["items"].as_array_mut().unwrap();
+            let old = items.len();
+            items.truncate(left);
+            for item in items.iter_mut() {
+                if size(item) > 490 {
+                    page::compact(item);
+                }
+            }
+            left -= items.len();
+            if items.len() != old {
+                part["more"] = json!("yes");
+            }
+            answer[s] = part;
+        }
+        if size(&answer) > 3700 {
+            for section in SECTIONS.into_iter().rev() {
+                if size(&answer) <= 3700 {
+                    break;
+                }
+                if !answer[section]["items"].as_array().unwrap().is_empty() {
+                    answer[section]["items"] = json!([]);
+                    answer[section]["more"] = json!("yes");
+                }
+            }
+        }
+        Ok(answer)
+    }
+
     fn section(&self, q: &Value, mut page: Page, s: &str) -> Result<Value> {
         let changes = s == "changes";
         let query = match s {
