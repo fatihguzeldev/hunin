@@ -53,6 +53,9 @@ pub enum Plan {
 /// A hash check alone is not an execution boundary.
 pub struct Grant {
     pub plan: Plan,
+    /// The single primary output of the selected driver. A new role in a
+    /// definition cannot implicitly select a different source.
+    pub source_role: String,
     pub protected_roots: Vec<PathBuf>,
     pub inputs: BTreeMap<String, PathBuf>,
     pub conditions: BTreeMap<String, Value>,
@@ -363,6 +366,7 @@ impl Binding {
             .chain(def["checks"].as_array().unwrap())
         {
             if let Some(source) = q["source"].as_str() {
+                ensure(source == grant.source_role, "unbound source role")?;
                 roles[source] = json!(match grant.plan {
                     Plan::Probe(_) | Plan::Capture { .. } => "collection",
                     _ => "source",
@@ -414,6 +418,8 @@ pub struct Host<'a> {
     pub project: &'a ProjectBinding,
     pub name: &'a str,
     pub execute: bool,
+    /// Only this exact input is approved for a new decoder invocation.
+    pub artifact: Option<&'a Value>,
     pub bindings: &'a [Binding],
 }
 
@@ -425,7 +431,7 @@ impl Host<'_> {
         Ok(())
     }
 
-    fn binding(&self, definition: &Value, case: &str) -> Result<(&Binding, &'static str)> {
+    fn binding(&self, definition: &Value, case: &str) -> Result<&Binding> {
         let entry = self.store.resolve(definition)?;
         let driver = &entry["body"]["definition"]["driver"];
         let mut choices = self.bindings.iter().filter(|b| {
@@ -434,6 +440,7 @@ impl Host<'_> {
                 && b.case == case
                 && b.descriptor["driver"]["name"] == driver["name"]
                 && b.descriptor["driver"]["kind"] == driver["kind"]
+                && b.descriptor["driver"]["version"] == driver["version"]
         });
         let b = choices.next().ok_or(Error::Invalid("missing"))?;
         ensure(choices.next().is_none(), "ambiguous")?;
@@ -451,7 +458,7 @@ impl Host<'_> {
             head.is_some_and(|v| v["entry_id"] == entry["entry_id"]),
             "retired",
         )?;
-        Ok((b, "bound"))
+        Ok(b)
     }
 
     pub fn discover(&self, definition: &Value, case: &str, check_files: bool) -> Result<Value> {
@@ -469,8 +476,8 @@ impl Host<'_> {
         let mut response = json!({"access":self.execute,"host":self.name,"observed_ms":now,"readiness":"unchecked"});
         if self.execute {
             match self.binding(definition, case) {
-                Ok((b, status)) => {
-                    response["binding"] = json!(status);
+                Ok(b) => {
+                    response["binding"] = json!("bound");
                     response["binding_revision"] = json!(b.revision());
                     response["effects"] = b.descriptor["effects"].clone();
                     if check_files {
@@ -507,11 +514,12 @@ impl Host<'_> {
         }
         let prepare = || -> Result<_> {
             ensure(self.execute, "execution denied")?;
-            let (b, _) = self.binding(&request.definition, &request.case)?;
+            let b = self.binding(&request.definition, &request.case)?;
             ensure(b.revision() == request.binding_revision, "stale binding")?;
             b.verify()?;
             let input = match (&b.grant.plan, &request.artifact) {
                 (Plan::Import(decoder), Some(reference)) => {
+                    ensure(self.artifact == Some(reference), "unauthorized artifact")?;
                     let body = self.store.resolve(reference)?;
                     ensure(body["body"]["format"] == decoder.format, "artifact format")?;
                     Some((
@@ -530,7 +538,7 @@ impl Host<'_> {
             Ok(v) => v,
             Err(e) => return replay()?.ok_or(e),
         };
-        let arguments = b.arguments(request)?;
+        let arguments = b.arguments(request);
         let conditions = arguments["measurement"]["conditions"].clone();
         let submission = controller.submit(RunRequest {
             project: self.project.clone(),
@@ -626,7 +634,7 @@ impl Host<'_> {
 }
 
 impl Binding {
-    fn arguments(&self, request: &Invocation) -> Result<Value> {
+    fn arguments(&self, request: &Invocation) -> Value {
         let mut measurement = self.descriptor.clone();
         measurement["intent"] = json!(request);
         measurement["definition"] = request.definition.clone();
@@ -650,7 +658,7 @@ impl Binding {
         args["input"] = json!(request.case);
         args["selectors"] = self.entry["selectors"].clone();
         args["measurement"] = measurement;
-        Ok(args)
+        args
     }
 }
 

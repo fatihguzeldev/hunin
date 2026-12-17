@@ -16,6 +16,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "measurements/journey.rs"]
+mod journey;
+
 fn id() -> String {
     Project::new_id().unwrap()
 }
@@ -102,6 +105,7 @@ fn files(root: &Path) {
 fn grant(root: &Path) -> Grant {
     Grant{
         plan:Plan::Probe(probe_plan(root)),
+        source_role:"probe".into(),
         protected_roots:vec![root.into(),python().parent().unwrap().into()],
         inputs:[("input".into(),root.join("fixture")),("build".into(),root.join("build"))].into(),
         conditions:Default::default(),
@@ -127,6 +131,7 @@ fn host<'a>(store: &'a Store, project: &'a ProjectBinding, bindings: &'a [Bindin
         project,
         name: "host-a",
         execute: true,
+        artifact: None,
         bindings,
     }
 }
@@ -178,6 +183,7 @@ fn three_sessions() {
     let runs = store.project().all_runs(Default::default(), None).unwrap();
     assert_eq!(runs.items.len(), 1);
     let a = &runs.items[0].reference;
+    journey::discover(&store, a);
     let v = store.project().revision().unwrap();
     let ad_hoc = probe::read(store.project(), &a.id, None, None).unwrap();
     assert_eq!(ad_hoc["events"].as_array().unwrap().len(), 1);
@@ -295,6 +301,7 @@ fn three_sessions() {
     drop(store);
     let reopened = Store::new(Project::open_bound(root, &project).unwrap());
     assert_eq!(reopened.project().binding(), project);
+    journey::resume(&reopened, a, &b.run);
     assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
 }
 
@@ -646,6 +653,7 @@ fn one_pinned_artifact_can_be_decoded_without_running_a_workload() {
             "canvas",
             Grant {
                 plan: Plan::Import(parser),
+                source_role: "parsed".into(),
                 protected_roots: vec![],
                 inputs: Default::default(),
                 conditions: Default::default(),
@@ -657,6 +665,11 @@ fn one_pinned_artifact_can_be_decoded_without_running_a_workload() {
         let mut req = invocation(&previous, &b);
         assert!(h.invoke(&id(), &req).is_err());
         req.artifact = Some(input.clone());
+        assert!(h.invoke(&id(), &req).is_err());
+        let h = Host {
+            artifact: Some(&input),
+            ..h
+        };
         let key = id();
         let accepted = h.invoke(&key, &req).unwrap();
         assert_eq!(accepted.state, "succeeded", "{accepted:?}");
@@ -667,7 +680,12 @@ fn one_pinned_artifact_can_be_decoded_without_running_a_workload() {
         history.push((accepted.run, expected));
         for n in [0, 1, 256, 257] {
             req.artifact = Some(retain(n.to_string().as_bytes(), Retention::Retained));
-            let out = h.invoke(&id(), &req).unwrap();
+            let out = Host {
+                artifact: req.artifact.as_ref(),
+                ..h
+            }
+            .invoke(&id(), &req)
+            .unwrap();
             if n > 256 {
                 assert_eq!(out.state, "failed");
                 assert!(out.result.unwrap().get("source").is_none());
@@ -870,6 +888,7 @@ fn a_successful_capture_without_an_output_is_not_json_null() {
         "canvas",
         Grant {
             protected_roots: vec![root.to_owned(), executable.parent().unwrap().to_owned()],
+            source_role: "script".into(),
             plan: Plan::Capture {
                 runtime: hunin_runtimes::RuntimeKind::Node,
                 executable,
