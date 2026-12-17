@@ -570,6 +570,42 @@ impl Project {
         })?)?)
     }
 
+    /// Resolve a citation without materializing its body. This also lets a
+    /// caller reopen a large source definition after losing the catalog page.
+    pub fn value_reference(
+        &self,
+        run: &Reference,
+        source: &str,
+        record: Option<&str>,
+        view: u64,
+    ) -> Result<ValueRef> {
+        self.check_reference(run)?;
+        let budget = QueryControl::default().budget()?;
+        let mut connection = self.reader(&budget)?;
+        let tx = connection.transaction()?;
+        checked_view(&tx, Some(view))?;
+        let (row,bytes)=if let Some(id)=record{
+            tx.query_row("SELECT seq,body_bytes FROM records WHERE run=?1 AND source=?2 AND id=?3 AND revision<=?4", params![run.id,source,id,view],|row|Ok((row.get(0)?,row.get(1)?))).optional()?
+        }else{
+            tx.query_row("SELECT rowid,length(CAST(definition AS BLOB)) FROM sources WHERE run=?1 AND id=?2 AND created_revision<=?3",params![run.id,source,view],|row|Ok((row.get(0)?,row.get(1)?))).optional()?
+        }.ok_or_else(||Error::NotFound("stored value".into()))?;
+        Ok(ValueRef {
+            binding: self.binding(),
+            project: self.id().into(),
+            run: run.id.clone(),
+            id: record.unwrap_or(source).into(),
+            source: Some(source.into()),
+            bytes,
+            revision: view,
+            row,
+            kind: if record.is_some() {
+                StoredKind::Record
+            } else {
+                StoredKind::Source
+            },
+        })
+    }
+
     pub fn read_value(
         &self,
         value: &ValueRef,

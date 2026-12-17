@@ -26,6 +26,7 @@ mod native;
 pub mod needs;
 pub mod probe;
 pub mod publication;
+pub mod read;
 mod resources;
 pub mod sidecar;
 use backend::Backend;
