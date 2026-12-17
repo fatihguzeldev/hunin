@@ -171,7 +171,54 @@ impl Execution<'_> {
         let verify = a["verify_inputs"] == true;
         let d = &p["details"];
         let source = &d["producer"];
-        let i = if let Some(trials) = p.get("trials") {
+        let i = if p["target"].get("pid").is_some()
+            || matches!(p["target"]["mode"].as_str(), Some("observe" | "attach"))
+        {
+            if !verify || !self.config.permits("hunin_measure", "observe") {
+                v["status"] = json!("incomplete");
+                v["missing"] = json!(["verify_inputs", "authorized process instance"]);
+                return Ok(v);
+            }
+            only(&p["target"], "pid mode start_identity")?;
+            let pid = p["target"]["pid"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("target pid")?;
+            let target = self
+                .config
+                .targets
+                .iter()
+                .find(|t| {
+                    t["pid"] == pid
+                        && p["target"]
+                            .get("start_identity")
+                            .is_none_or(|s| s == &t["start_identity"])
+                })
+                .ok_or("denied")?;
+            let current = crate::borrowed::inspect_process(pid)?;
+            if json!(current) != *target {
+                return Err("stale_binding".into());
+            }
+            if let Some(details) = p.get("details") {
+                only(details, "limits lifetime")?;
+            }
+            let obs = if let Some(items) = p.get("observations") {
+                items.clone()
+            } else {
+                let mut item = json!({"key":"result"});
+                for k in ["quantity", "need", "boundary", "population", "requirements"] {
+                    if let Some(x) = p.get(k) {
+                        item[k] = x.clone()
+                    }
+                }
+                json!([item])
+            };
+            let schedule = d
+                .get("limits")
+                .cloned()
+                .unwrap_or(json!({"count":2,"interval_ms":100}));
+            json!({"kind":"observe","target":target,"observations":obs,"schedule":schedule})
+        } else if let Some(trials) = p.get("trials") {
             only(&p, "trials")?;
             let mut items = vec![];
             for t in trials.as_array().ok_or("trials")? {
@@ -189,7 +236,7 @@ impl Execution<'_> {
             let Some(m) = methods.first() else {
                 return Ok(v);
             };
-            if !p["case"].is_string() {
+            if !p["case"].is_string() || v["data"]["joint"]["eligible"] != true {
                 return Ok(v);
             }
             if source.is_object() || source.is_string() {
@@ -274,6 +321,11 @@ impl Execution<'_> {
         v["status"] = json!("complete");
         v["data"]["joint"]["eligible"] = json!(true);
         v["data"]["effects"] = json!({"runs":i["trials"].as_array().map_or(1,Vec::len),"readiness":if verify{"verified"}else{"unchecked"},"lifetime":"background","cost":"unknown","writes":"project evidence","cleanup":"owned process and scratch","checks":i["checks"]});
+        if i["kind"] == "observe" {
+            v["data"]["effects"]["cleanup"] =
+                json!("detach only. the existing process remains alive");
+            v["data"]["effects"]["schedule"] = i["schedule"].clone();
+        }
         v["next"] = json!({"name":"hunin_measure","arguments":{"project":b,"request_id":Project::new_id()?,"intent":i}});
         Ok(v)
     }
@@ -284,7 +336,12 @@ impl Execution<'_> {
         let i = &a["intent"];
         self.validate(i, false)?;
         let out = match text(i, "kind")? {
-            "observe" => return control::observe(project, a, state),
+            "observe" => {
+                let mut v = control::observe(project, a, state)?;
+                v["view"] = json!(project.revision()?);
+                coverage(&mut v, i);
+                return Ok(v);
+            }
             "import" => import::run(self.store, a)?,
             "one_off" => {
                 let b = self.current(i)?;
@@ -342,7 +399,58 @@ impl Execution<'_> {
         );
         if let Ok(r) = checks {
             v["checks"] = r["data"].clone()
+        } else {
+            v["checks"] = json!({"status":"unavailable"})
         }
+        coverage(&mut v, i);
         Ok(v)
+    }
+}
+
+/// Keep the outcome of each request separate from workload success. A
+/// delivery gap for one output cannot invalidate a complete peer stream.
+fn coverage(answer: &mut Value, intent: &Value) {
+    let items = intent["observations"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(intent));
+    let data = &answer["data"];
+    let outputs = &answer["checks"]["outputs"];
+    let mut results = json!({});
+    for item in items {
+        let key = item["key"].as_str().unwrap_or("result");
+        let quantity = item["quantity"]
+            .as_str()
+            .and_then(|q| outputs["quantities"].get(q));
+        let need = item["need"].as_str();
+        let source = data.get("collection_source").or_else(|| data.get("source"));
+        if let Some(q) = quantity {
+            let result = &q["result"];
+            results[key] = json!({"quantity":item["quantity"],"coverage":result["coverage"],"value":result["value"],"reason":result["reason"]});
+        } else if let Some(need) = need {
+            let available = match need {
+                "snapshot" | "delta" if intent["kind"] == "observe" => {
+                    data["series_count"].as_u64().unwrap_or_default()
+                        >= if need == "delta" { 2 } else { 1 }
+                }
+                "snapshot" | "delta" => {
+                    data["resource_sources"]
+                        .as_array()
+                        .is_some_and(|a| !a.is_empty())
+                        && (need == "snapshot" || data["cpu_ns"].is_string())
+                }
+                "elapsed" => data.get("elapsed_ns").is_some_and(|v| !v.is_null()),
+                "profile" | "events" | "intervals" => {
+                    source.is_some() && data["collection_complete"] == true
+                }
+                _ => false,
+            };
+            results[key] = json!({"need":need,"coverage":if available{"observed"}else{"unknown"},"source":if matches!(need,"snapshot"|"delta")&&intent["kind"]!="observe"{&data["resource_sources"]}else{source.unwrap_or(&Value::Null)}});
+        } else if item.get("quantity").is_some() {
+            results[key] = json!({"quantity":item["quantity"],"coverage":"unknown"});
+        }
+    }
+    if results != json!({}) {
+        answer["observations"] = results
     }
 }

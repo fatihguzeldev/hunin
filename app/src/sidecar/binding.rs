@@ -80,7 +80,15 @@ pub fn intent(p: &Value, plan: &ProbePlan) -> Result<Value> {
     }
     i["kind"] = json!("one_off");
     i["runtime"] = json!(plan.runtime);
-    i["collector"] = json!(plan.default_collector()?);
+    i["collector"] = json!(
+        plan.select(
+            i.get("collector")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?,
+            i["function"].as_str()
+        )?
+    );
     text(&i, "input")?;
     if i.get("observations").is_none() {
         text(&i, "boundary")?;
