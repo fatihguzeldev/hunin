@@ -115,34 +115,63 @@ fn kind(field: &Value) -> FieldType {
     }
 }
 
-fn validate_field(field: &Value, value: &Value, path: &str) -> Result<()> {
+// Build the diagnostic path on failure only. Field names can contain dots
+// and brackets, so a display string cannot serve as a machine-readable path.
+struct Issue {
+    path: Vec<Value>,
+    expected: String,
+}
+impl Issue {
+    fn at(mut self, key: Value) -> Self {
+        self.path.push(key);
+        self
+    }
+    fn describe(self, name: &str) -> Error {
+        let mut path = name.to_owned();
+        for part in self.path.iter().rev() {
+            if let Some(key) = part.as_str() {
+                path.push('.');
+                path.push_str(key);
+            } else {
+                path.push_str(&format!("[{part}]"));
+            }
+        }
+        invalid(&path, &self.expected)
+    }
+}
+fn expected(reason: &str) -> Issue {
+    Issue {
+        path: vec![],
+        expected: reason.into(),
+    }
+}
+fn validate_field(field: &Value, value: &Value) -> std::result::Result<(), Issue> {
     if option(field, "nullable").is_some() && value.is_null() {
         return Ok(());
     }
     let ty = field.get("$type").unwrap_or(field);
     match ty {
         Value::Object(fields) => {
-            let map = value.as_object().ok_or_else(|| invalid(path, "object"))?;
+            let map = value.as_object().ok_or_else(|| expected("object"))?;
             for (k, f) in fields {
-                let p = format!("{path}.{k}");
                 if let Some(v) = map.get(k) {
-                    validate_field(f, v, &p)?;
+                    validate_field(f, v).map_err(|e| e.at(json!(k)))?;
                 } else if option(f, "optional").is_none() {
-                    return Err(invalid(&p, "required field"));
+                    return Err(expected("required field").at(json!(k)));
                 }
             }
             if let Some(k) = map.keys().find(|k| !fields.contains_key(*k)) {
-                return Err(invalid(&format!("{path}.{k}"), "declared field"));
+                return Err(expected("declared field").at(json!(k)));
             }
         }
         Value::Array(item) => {
             for (i, v) in value
                 .as_array()
-                .ok_or_else(|| invalid(path, "array"))?
+                .ok_or_else(|| expected("array"))?
                 .iter()
                 .enumerate()
             {
-                validate_field(&item[0], v, &format!("{path}[{i}]"))?;
+                validate_field(&item[0], v).map_err(|e| e.at(json!(i)))?;
             }
         }
         Value::String(s) => {
@@ -156,10 +185,10 @@ fn validate_field(field: &Value, value: &Value, path: &str) -> Result<()> {
                 true
             };
             if !exact || !kind(ty).accepts(value) {
-                return Err(invalid(path, s));
+                return Err(expected(s));
             }
         }
-        _ => return Err(invalid(path, "declared type")),
+        _ => return Err(expected("declared type")),
     }
     Ok(())
 }
@@ -176,7 +205,20 @@ impl CustomSchema {
         if serde_json::to_vec(payload)?.len() > LIMIT {
             return Err(Error::Limit(format!("{path} exceeds 64 KiB")));
         }
-        validate_field(self.root(), payload, &path)
+        validate_field(self.root(), payload).map_err(|issue| issue.describe(&path))
+    }
+    pub(super) fn validate_row(&self, row: usize, payload: &Value) -> Result<()> {
+        if serde_json::to_vec(payload)?.len() > LIMIT {
+            return Err(Error::Limit(format!("record {row} exceeds 64 KiB")));
+        }
+        validate_field(self.root(), payload).map_err(|mut issue| {
+            issue.path.reverse();
+            Error::RecordField {
+                row,
+                path: issue.path,
+                expected: issue.expected,
+            }
+        })
     }
     pub fn validate_field(&self, name: &str, value: &Value) -> Result<()> {
         validate_field(
@@ -184,8 +226,8 @@ impl CustomSchema {
                 .get(name)
                 .ok_or_else(|| invalid(name, "declared field"))?,
             value,
-            name,
         )
+        .map_err(|issue| issue.describe(name))
     }
     pub fn projection(&self, name: &str) -> RecordSchema {
         let fields = self

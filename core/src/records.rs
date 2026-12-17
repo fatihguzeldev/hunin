@@ -214,12 +214,9 @@ impl SourceHandle {
         let mut total = 0_usize;
         let mut digest = Sha256::new();
         let custom = definition.custom_schemas()?;
-        let mut indices = BTreeMap::new();
-        for record in records {
+        for (row, record) in records.iter().enumerate() {
             if let Some(contract) = custom.get(&record.schema) {
-                let index = indices.entry(&record.schema).or_insert(0);
-                contract.validate(&record.schema, *index, &record.payload)?;
-                *index += 1;
+                contract.validate_row(row, &record.payload)?;
             }
             validate_record(record, &definition)?;
             let body = crate::project::encode_bounded(record)?;

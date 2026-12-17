@@ -24,6 +24,12 @@ pub const MAX_VALUE_BYTES: usize = 1024 * 1024;
 pub enum Error {
     #[error("invalid input: {0}")]
     Invalid(String),
+    #[error("invalid record {row} at {path:?}: expected {expected}")]
+    RecordField {
+        row: usize,
+        path: Vec<Value>,
+        expected: String,
+    },
     #[error("conflict: {0}")]
     Conflict(String),
     #[error("reference belongs to another project")]

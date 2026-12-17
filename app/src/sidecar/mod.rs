@@ -43,6 +43,23 @@ fn tool_error(code: &str, message: &str) -> Value {
 }
 
 fn error(e: Box<dyn std::error::Error>) -> Value {
+    if let Some(hunin_core::project::Error::RecordField {
+        row,
+        path,
+        expected,
+    }) = e.downcast_ref::<hunin_core::project::Error>()
+    {
+        let mut field = vec![
+            json!("details"),
+            json!("records"),
+            json!(row),
+            json!("payload"),
+        ];
+        field.extend_from_slice(path);
+        let mut v = tool_error("invalid_argument", &format!("expected {expected}"));
+        v["error"]["field"] = json!(field);
+        return v;
+    }
     let message = e.to_string();
     if message.contains("denied")
         || message.contains("foreign project")

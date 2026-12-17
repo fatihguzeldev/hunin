@@ -180,6 +180,20 @@ fn server_rechecks_each_grant_and_producer_even_on_replay() {
         {"id":"a","schema":"frame","subject":"view","payload":{"bytes":100}},
         {"id":"b","schema":"frame","subject":"view","payload":{"bytes":200}}
     ]});
+    let mut invalid = rows.clone();
+    invalid["records"][1]["payload"]["bytes"] = json!("private payload");
+    let error = call(
+        "hunin_publish",
+        "hunin_publish.deliver",
+        "renderer",
+        json!({"project":project.binding(),"run":"r","source":"renderer","action":"deliver","details":invalid}),
+    );
+    assert_eq!(
+        error["error"]["field"],
+        json!(["details", "records", 1, "payload", "bytes"]),
+        "{error}"
+    );
+    assert!(!error.to_string().contains("private payload"));
     let original = publish("deliver", rows.clone(), "committed");
     assert_eq!(original["inserted"], 2);
     let lookup = call(
