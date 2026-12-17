@@ -197,5 +197,75 @@ impl Store {
     })
     }
 }
-mod write;
 mod entry;
+mod write;
+
+pub(crate) fn guard_key(db: &Connection, id: &str) -> Result<()> {
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM knowledge_receipts WHERE id=?)",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error::Conflict("request key bound to knowledge".into()));
+    }
+    Ok(())
+}
+
+// Called only on a newly accepted launch. The head check and its observed
+// preparation evidence share the run's transaction and cannot race retirement.
+pub(crate) fn preparation(
+    db: &Connection,
+    project: &Project,
+    run: &Reference,
+    args: &Value,
+    revision: u64,
+) -> Result<()> {
+    let Some(obj) = args.as_object() else {
+        return Ok(());
+    };
+    let snapshot = if let Some(m) = obj.get("measurement") {
+        let reference = &m["definition"];
+        if reference["kind"] != "entry" || reference["view"].as_u64().is_none_or(|v| v >= revision)
+        {
+            return Err(invalid("definition reference"));
+        }
+        let selected = resolve(db, reference)?;
+        let def = &selected["body"]["definition"];
+        let current = head(db, string(def, "key")?, revision)?;
+        if selected["kind"] != "capability"
+            || selected["body"]["action"] != "register"
+            || current.as_ref() != Some(&selected)
+            || def["cases"].get(string(m, "case")?).is_none()
+        {
+            return Err(Error::Conflict(
+                "measurement definition no longer active".into(),
+            ));
+        }
+        if m["preparation"]["definition"] != *reference || m["preparation"]["case"] != m["case"] {
+            return Err(invalid("preparation scope"));
+        }
+        &m["preparation"]
+    } else if let Some(prep) = obj.get("preparation") {
+        prep
+    } else {
+        return Ok(());
+    };
+    if snapshot["point"] != "preparation" || snapshot.get("run").is_some() {
+        return Err(invalid("preparation point"));
+    }
+    let mut item = json!({"version":1,"kind":"snapshot","body":snapshot,"links":[],"selectors":[],"replaces":[],"withdrawn":false});
+    item["body"]["run"] = json!({"kind":"run","id":run.id,"view":revision});
+    entry::insert(db, &project.binding(), &mut item, revision, &[], true, true)
+}
+
+impl Store {
+    pub fn corrected_records(&self, run: &str, source: &str, view: u64) -> Result<Vec<String>> {
+        self.read(|db|{
+            check_view(db,view)?;
+            let mut stmt=db.prepare("SELECT DISTINCT l.id FROM knowledge_edges l JOIN knowledge_entries e ON e.id=l.entry WHERE l.kind='record' AND l.role='corrects_record' AND l.run=? AND l.source=? AND e.revision<=? LIMIT 257")?;
+            let ids=stmt.query_map(params![run,source,view],|r|r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            if ids.len()>256{return Err(Error::Limit("correction set".into()))}
+            Ok(ids)
+        })
+    }
+}

@@ -118,6 +118,7 @@ impl Controller {
             });
         }
 
+        crate::knowledge::guard_key(tx, &key.id)?;
         let revision = bump_revision(tx)?;
         let admission = Admission {
             key,
@@ -140,6 +141,7 @@ impl Controller {
             }
             RunIntent::Capture { run, arguments } => {
                 let created = self.allocate_run(tx, run, revision)?;
+                crate::knowledge::preparation(tx, &self.project, &created, arguments, revision)?;
                 self.accept_effect(
                     tx,
                     admission,
@@ -150,6 +152,7 @@ impl Controller {
             }
             RunIntent::Launch { run, arguments } => {
                 self.project.check_reference(run)?;
+                crate::knowledge::preparation(tx, &self.project, run, arguments, revision)?;
                 self.accept_effect(
                     tx,
                     admission,
