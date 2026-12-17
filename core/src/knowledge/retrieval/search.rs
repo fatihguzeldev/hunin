@@ -110,6 +110,7 @@ impl Reader<'_> {
                     normalized["schema"] = json!({"name":name,"version":1});
                 }
             }
+            let custom_name = request["schema"].as_str();
             let request = &normalized;
             let mut page = f.page(request)?;
             let mut reply = page.envelope(f, request)?;
@@ -129,6 +130,15 @@ impl Reader<'_> {
                         reply["more"] = json!("unknown");
                     }
                     other => other?,
+                }
+            }
+            // Names are the public identity of custom contracts. Keep the
+            // storage projection version out of exact lookup suggestions.
+            if let Some(name) = custom_name
+                && matches!(request["match"].as_str(), Some("text" | "fuzzy"))
+            {
+                for item in reply["items"].as_array_mut().unwrap() {
+                    item["next"]["arguments"]["filters"]["schema"] = json!(name);
                 }
             }
             Ok(reply)

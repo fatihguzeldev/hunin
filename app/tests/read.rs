@@ -63,6 +63,14 @@ fn schema_declarations_and_rows_have_independent_pinned_reads() {
     source.append_batch("d", &rows).unwrap();
     while !store.maintain(false).unwrap().complete {}
     let rev = p.revision().unwrap();
+    let filters = json!({"run":"r","source":"s","schema":"cache_release"});
+    let suggestion = find(root,&b,&json!({"selector":{"kind":"schema","key":"cache_releas"},"match":"fuzzy","filters":filters})).unwrap();
+    let exact = &suggestion["data"]["items"][0]["next"]["arguments"];
+    assert_eq!(exact["filters"], filters, "{suggestion}");
+    assert_eq!(
+        find(root, &b, exact).unwrap()["data"]["items"][0]["origin"],
+        "record"
+    );
     let hits = find(root, &b, &selector).unwrap();
     assert_eq!(hits["data"]["items"][0]["origin"], "record");
     let more = find(root, &b, &json!({"cursor":hits["cursor"]})).unwrap();
