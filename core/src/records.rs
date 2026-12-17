@@ -27,7 +27,7 @@ pub enum FieldType {
 }
 
 impl FieldType {
-    pub(crate) fn accepts(&self, value: &Value) -> bool {
+    pub fn accepts(&self, value: &Value) -> bool {
         match self {
             Self::Boolean => value.is_boolean(),
             Self::Signed => value.as_i64().is_some(),
