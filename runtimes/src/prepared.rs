@@ -609,9 +609,9 @@ impl PreparedRuntime {
 
     pub fn extract(&self, subject: &str, limits: Limits) -> Result<Extraction> {
         let bytes = bounded_file(&self.profile_path, limits.max_input_bytes)?;
+        let report_bytes = bounded_file(&self.report_path, limits.max_input_bytes)?;
         let mut report: Value =
-            serde_json::from_slice(&bounded_file(&self.report_path, limits.max_input_bytes)?)
-                .map_err(|e| Error(e.to_string()))?;
+            serde_json::from_slice(&report_bytes).map_err(|e| Error(e.to_string()))?;
         if !report["outcome"].is_string() {
             return Err(Error("prepared report has no application outcome".into()));
         }
@@ -677,7 +677,7 @@ impl PreparedRuntime {
             }
         }
         if self.sdk_output() {
-            crate::sdk::project_output(subject, &mut report, &mut extraction)?;
+            crate::sdk::project_output(&report_bytes, subject, &mut report, &mut extraction)?;
         }
         extraction.push(record(
             "prepared-report".into(),

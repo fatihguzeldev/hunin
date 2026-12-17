@@ -27,6 +27,8 @@ pub enum Runtime {
     Dotnet,
 }
 
+mod delivery;
+pub use delivery::Delivery;
 pub mod exact;
 pub mod monitor;
 pub mod wall;
@@ -58,7 +60,7 @@ fn write(path: &Path, text: &str) -> Result<()> {
         .map_err(|e| Error(e.to_string()))
 }
 
-pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
+pub fn bundle(language: &str) -> Result<&'static [(&'static str, &'static str)]> {
     let files: &[(&str, &str)] = match language {
         "browser" => &[
             (
@@ -122,6 +124,11 @@ pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
         ],
         _ => return Err(Error("unsupported SDK language".into())),
     };
+    Ok(files)
+}
+
+pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
+    let files = bundle(language)?;
     fs::create_dir(directory).map_err(|e| Error(e.to_string()))?;
     for (name, contents) in files {
         write(&directory.join(name), contents)?;
@@ -185,7 +192,7 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
                     "run".into(),
                     "--no-prompt".into(),
                     "--no-config".into(),
-                    "--allow-env=HUNIN_CONTROL_TOKEN".into(),
+                    "--allow-env=HUNIN_CONTROL_TOKEN,HUNIN_RECORDS".into(),
                     format!("--allow-read={scratch},{read}"),
                     format!("--allow-write={scratch}"),
                 ]);
@@ -285,6 +292,18 @@ pub fn prepare_profile(
         ("HUNIN_FINALIZE_GATE".into(), "1".into()),
     ]);
     Ok(prepared)
+}
+
+/// The launch owns this value even when empty. A schema name cannot contain
+/// a newline. Each line starts with the cardinality marker, then the exact name.
+pub fn configure_custom(launch: &mut PreparedLaunch, schemas: &hunin_core::records::CustomSchemas) {
+    let declarations = schemas
+        .iter()
+        .map(|(name, schema)| format!("{}{name}", if schema.many() { '+' } else { '1' }))
+        .collect::<Vec<_>>();
+    launch
+        .environment
+        .insert("HUNIN_RECORDS".into(), declarations.join("\n"));
 }
 
 pub fn event_schema() -> RecordSchema {
@@ -406,17 +425,36 @@ impl Probe {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Batch {
+struct Batch<'a> {
     version: u32,
     duration_ns: u64,
     dropped: u64,
     events: Vec<(String, String, serde_json::Number, String)>,
     output: Value,
+    #[serde(default, borrow, deserialize_with = "present")]
+    custom: Option<&'a serde_json::value::RawValue>,
+}
+
+fn present<'a, D: serde::Deserializer<'a>>(
+    d: D,
+) -> std::result::Result<Option<&'a serde_json::value::RawValue>, D::Error> {
+    Deserialize::deserialize(d).map(Some)
+}
+
+fn parse_batch(bytes: &[u8]) -> Result<Batch<'_>> {
+    if bytes.len() > 1024 * 1024 {
+        return Err(Error("SDK report exceeds 1 MiB".into()));
+    }
+    let batch: Batch =
+        serde_json::from_slice(bytes).map_err(|_| Error("invalid SDK batch".into()))?;
+    if batch.custom.is_none() {
+        hunin_core::knowledge::parse(bytes).map_err(|_| Error("invalid SDK batch data".into()))?;
+    }
+    Ok(batch)
 }
 
 fn decode(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
-    let batch: Batch =
-        serde_json::from_slice(bytes).map_err(|e| Error(format!("invalid SDK batch: {e}")))?;
+    let batch = parse_batch(bytes)?;
     let mut result = Extraction::new(
         limits,
         json!({"origin":"project instrumentation","version":1}),
@@ -433,6 +471,7 @@ fn decode(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
 }
 
 pub(crate) fn project_output(
+    bytes: &[u8],
     subject: &str,
     report: &mut Value,
     result: &mut Extraction,
@@ -444,8 +483,14 @@ pub(crate) fn project_output(
             .push("probe failed before returning its SDK batch".into());
         return Ok(());
     }
-    let batch = serde_json::from_value(report["output"].take())
-        .map_err(|e| Error(format!("invalid SDK output: {e}")))?;
+    #[derive(Deserialize)]
+    struct Envelope<'a> {
+        #[serde(borrow)]
+        output: &'a serde_json::value::RawValue,
+    }
+    let envelope: Envelope =
+        serde_json::from_slice(bytes).map_err(|_| Error("invalid SDK envelope".into()))?;
+    let batch = parse_batch(envelope.output.get().as_bytes())?;
     project_batch(batch, subject, report, result)
 }
 
@@ -498,6 +543,9 @@ fn project_batch(
             .warnings
             .push(format!("SDK omitted {} events", batch.dropped));
     }
+    result.custom = batch
+        .custom
+        .map(|raw| Delivery::decode(raw.get().as_bytes(), subject));
     report["duration_ns"] = json!(batch.duration_ns);
     report["events"] = json!(count);
     report["dropped"] = json!(batch.dropped);
