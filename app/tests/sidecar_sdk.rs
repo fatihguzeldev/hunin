@@ -105,23 +105,28 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
     assert_eq!(ask("hunin_configure", &stage)["data"]["available"], false);
     let ready = ask("hunin_plan", &request);
     assert_eq!(ready["next"]["name"], "hunin_measure", "{ready}");
-    let mut args = ready["next"]["arguments"].clone();
-    args["wait_ms"] = json!(2000);
-    let mut measured = ask("hunin_measure", &args);
-    for _ in 0..5 {
-        if measured["status"] == "terminal" {
-            break;
+    let measure = |ready: &Value| {
+        let mut args = ready["next"]["arguments"].clone();
+        args["wait_ms"] = json!(2000);
+        let mut measured = ask("hunin_measure", &args);
+        for _ in 0..5 {
+            if measured["status"] == "terminal" {
+                break;
+            }
+            measured = ask("hunin_measure", &args);
         }
-        measured = ask("hunin_measure", &args);
-    }
-    assert_eq!(measured["phase"], "succeeded", "{measured}");
+        assert_eq!(measured["phase"], "succeeded", "{measured}");
+        measured
+    };
+    let args = &ready["next"]["arguments"];
+    let measured = measure(&ready);
     let run = &measured["receipt"]["run"];
     let source = &measured["data"]["collection_source"];
     ask(
         "hunin_configure",
         &json!({"project":project,"action":"unbind","request_id":id(),"details":{"binding_revision":binding["receipt"]["binding_revision"]}}),
     );
-    assert_eq!(ask("hunin_measure", &args)["receipt"]["run"], *run);
+    assert_eq!(ask("hunin_measure", args)["receipt"]["run"], *run);
     let rows = |schema| {
         ask("hunin_open",&json!({"project":project,"action":"records","lookup":{"run":run},"details":{"source":source,"schema":schema}}))["data"].clone()
     };
@@ -134,4 +139,52 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
     assert_eq!(releases["coverage"]["complete"], true);
     assert_eq!(releases["records"][0]["payload"]["bytes"], 4096);
     assert_eq!(releases["records"][1]["payload"]["bytes"], 2048);
+
+    let recipe = json!({"run":{"kind":"run","id":run,"view":measured["view"]},"additions":{
+        "driver":{"name":"fixture","version":"1"},"operation":"clear",
+        "controls":[],"variables":[],"cases":{"fixed":{"expected":{}}},
+        "checks":[{"scope":"output","mode":"output_equals","expected":{"ok":true}}]
+    }});
+    let derived = ask(
+        "hunin_plan",
+        &json!({"project":project,"key":"cache.clear","from_run":recipe}),
+    );
+    assert_eq!(
+        derived["data"]["portable"]["schemas"], guide["data"]["records"]["schemas"],
+        "{derived}"
+    );
+    let mut body = recipe;
+    body["origin"] = json!("from_run");
+    body["key"] = json!("cache.clear");
+    body["previous"] = Value::Null;
+    let saved = ask(
+        "hunin_save",
+        &json!({"project":project,"kind":"method","request_id":id(),"body":body}),
+    );
+    let method = json!({"kind":"entry","id":saved["receipt"]["entries"][0]["id"],"view":saved["receipt"]["revision"]});
+    let method_request =
+        json!({"project":project,"verify_inputs":true,"method":method,"case":"fixed"});
+    let unbound = ask("hunin_plan", &method_request);
+    assert_eq!(unbound["missing"], json!(["binding"]), "{unbound}");
+    stage["request_id"] = json!(id());
+    let restaged = ask("hunin_configure", &stage);
+    let fresh = &restaged["data"];
+    fs::write(
+        Path::new(fresh["path"].as_str().unwrap()).join("probe.py"),
+        guide["data"]["example"].as_str().unwrap(),
+    )
+    .unwrap();
+    let mut bind_request = method_request.clone();
+    bind_request["details"] = json!({"producer":fresh["producer"]});
+    let reviewed = ask("hunin_plan", &bind_request);
+    assert_eq!(reviewed["next"]["name"], "hunin_configure", "{reviewed}");
+    let approved = ask("hunin_configure", &reviewed["next"]["arguments"]);
+    let ready = ask("hunin_plan", &method_request);
+    assert_eq!(ready["next"]["name"], "hunin_measure", "{ready} {approved}");
+    let again = measure(&ready);
+    assert_ne!(again["receipt"]["run"], *run);
+    assert_eq!(
+        again["data"]["custom"]["status"]["cache_release"]["retained"],
+        2
+    );
 }
