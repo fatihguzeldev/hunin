@@ -205,3 +205,31 @@ pub(super) fn pack(reply: &mut Value, items: Vec<Value>, limit: usize) -> usize 
     reply["items"] = Value::Array(output);
     n
 }
+
+impl Reader<'_> {
+    // Wrap the adapter's normalized arguments and the underlying page
+    // position together so a client needs only one continuation.
+    fn route(&self, tool: &str) -> Result<Hmac<Sha256>> {
+        let binding = self.store.project().binding();
+        let generation = self.access.generation(&binding).ok_or_else(invalid)?;
+        let mut signer = Hmac::<Sha256>::new_from_slice(&self.key).map_err(|_| invalid())?;
+        signer.update(b"hunin.route/1\0");
+        signer.update(&serde_json::to_vec(&(binding, generation, tool))?);
+        Ok(signer)
+    }
+    pub fn cursor(&self, tool: &str, value: &Value) -> Result<String> {
+        let mut bytes = serde_json::to_vec(value)?;
+        let mut signer = self.route(tool)?;
+        signer.update(&bytes);
+        bytes.extend(signer.finalize().into_bytes());
+        Ok(B64.encode(bytes))
+    }
+    pub fn resume_cursor(&self, tool: &str, token: &str) -> Result<Value> {
+        let bytes = B64.decode(token).map_err(|_| invalid())?;
+        let (data, mac) = bytes.split_at(bytes.len().checked_sub(32).ok_or_else(invalid)?);
+        let mut signer = self.route(tool)?;
+        signer.update(data);
+        signer.verify_slice(mac).map_err(|_| invalid())?;
+        Ok(serde_json::from_slice(data)?)
+    }
+}

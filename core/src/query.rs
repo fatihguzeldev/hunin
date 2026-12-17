@@ -314,8 +314,41 @@ impl Project {
         cursor: Option<&Continuation>,
         control: &QueryControl,
     ) -> Result<RecordPage> {
-        self.query_inner(query, limits, cursor, &control.budget()?)
+        self.query_inner(query, limits, cursor, None, &control.budget()?)
             .map_err(query_error)
+    }
+
+    /// Read the cited publication view even on the first page. A caller
+    /// selecting a schema version must keep that selection across pages.
+    pub fn query_at(
+        &self,
+        query: &Query,
+        limits: QueryLimits,
+        view: u64,
+        version: Option<u32>,
+        cursor: Option<&Continuation>,
+    ) -> Result<RecordPage> {
+        if cursor.is_some_and(|c| c.revision != view)
+            || version.is_some() && (query.source.is_none() || query.schema.is_none())
+        {
+            return Err(Error::Invalid(
+                "ambiguous query view or schema version".into(),
+            ));
+        }
+        let first = Continuation {
+            project: self.id().into(),
+            query: query.clone(),
+            revision: view,
+            after: 0,
+        };
+        self.query_inner(
+            query,
+            limits,
+            Some(cursor.unwrap_or(&first)),
+            version,
+            &QueryControl::default().budget()?,
+        )
+        .map_err(query_error)
     }
 
     fn query_inner(
@@ -323,6 +356,7 @@ impl Project {
         query: &Query,
         limits: QueryLimits,
         cursor: Option<&Continuation>,
+        version: Option<u32>,
         budget: &QueryBudget,
     ) -> Result<RecordPage> {
         self.check_reference(&query.run)?;
@@ -377,7 +411,7 @@ impl Project {
         if revision > current {
             return Err(Error::Invalid("query view is unavailable".into()));
         }
-        validate_field_filters(&transaction, query, revision, budget)?;
+        validate_field_filters(&transaction, query, revision, version, budget)?;
         validate_time_scope(&transaction, query, revision, budget)?;
         let mut after = cursor.map_or(0, |cursor| cursor.after);
         let continuation = Continuation {
@@ -421,6 +455,10 @@ impl Project {
                     sql.push_str(&format!(" AND r.{column}=?"));
                     arguments.push(SqlValue::Text(value.clone()));
                 }
+            }
+            if let Some(version) = version {
+                sql.push_str(" AND r.schema_version=?");
+                arguments.push(SqlValue::Integer(version.into()));
             }
             if let Some(time) = &query.time {
                 sql.push_str(" AND r.clock=? AND r.start<=? AND coalesce(r.end,r.start)>=?");
@@ -607,14 +645,21 @@ fn validate_field_filters(
     connection: &Connection,
     query: &Query,
     revision: u64,
+    version: Option<u32>,
     budget: &QueryBudget,
 ) -> Result<()> {
     if query.fields.is_empty() {
         return Ok(());
     }
     let mut found = vec![false; query.fields.len()];
-    let mut statement=connection.prepare("SELECT ss.body FROM source_schemas ss JOIN sources s ON s.run=ss.run AND s.id=ss.source WHERE ss.run=?1 AND (?2 IS NULL OR ss.source=?2) AND (?3 IS NULL OR ss.name=?3) AND s.created_revision<=?4")?;
-    let mut rows = statement.query(params![query.run.id, query.source, query.schema, revision])?;
+    let mut statement=connection.prepare("SELECT ss.body FROM source_schemas ss JOIN sources s ON s.run=ss.run AND s.id=ss.source WHERE ss.run=?1 AND (?2 IS NULL OR ss.source=?2) AND (?3 IS NULL OR ss.name=?3) AND s.created_revision<=?4 AND (?5 IS NULL OR ss.version=?5)")?;
+    let mut rows = statement.query(params![
+        query.run.id,
+        query.source,
+        query.schema,
+        revision,
+        version
+    ])?;
     while let Some(row) = rows.next()? {
         budget.check()?;
         let schema: RecordSchema = serde_json::from_str(&row.get::<_, String>(0)?)?;

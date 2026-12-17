@@ -140,7 +140,7 @@ fn keys(kind: &str, data: &Value) -> Keys {
 }
 
 mod reader;
-pub use reader::{Access, CalculationBudget, Reader};
+pub use reader::{Access, CalculationBudget, Reader, session_key};
 mod page;
 use reader::{Frame, invalid, size};
 mod continuity;

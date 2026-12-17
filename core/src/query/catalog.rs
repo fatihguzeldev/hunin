@@ -23,6 +23,32 @@ pub struct CatalogCursor {
     after: i64,
 }
 
+impl CatalogCursor {
+    /// Starting at a pinned view bypasses live owner recovery.
+    fn at(binding: project::ProjectBinding, scope: CatalogScope, revision: u64) -> Self {
+        Self {
+            binding,
+            scope,
+            revision,
+            after: 0,
+        }
+    }
+    pub fn sources(binding: project::ProjectBinding, run: String, view: u64) -> Self {
+        Self::at(binding, CatalogScope::Sources { run }, view)
+    }
+    pub fn targets(binding: project::ProjectBinding, run: String, view: u64) -> Self {
+        Self::at(binding, CatalogScope::Targets { run }, view)
+    }
+    pub fn events(
+        binding: project::ProjectBinding,
+        run: String,
+        source: String,
+        view: u64,
+    ) -> Self {
+        Self::at(binding, CatalogScope::Events { run, source }, view)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CatalogPage<T> {
     pub revision: u64,

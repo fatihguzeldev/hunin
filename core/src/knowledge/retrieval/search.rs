@@ -408,3 +408,41 @@ impl Frame<'_> {
         Ok(())
     }
 }
+
+impl Reader<'_> {
+    /// Committed request identities, including attempts with no records.
+    /// Reads only the versioned journal, never the live controller.
+    pub fn requests(&self, q: &Value) -> Result<Value> {
+        let short = summary(q, &[])?;
+        self.read(short,|f|{
+            let mut p=f.page(q)?;
+            let mut reply=p.envelope(f,q)?;
+            let after=p.after.as_ref();
+            let mut stmt=f.db.prepare_cached("SELECT revision,caller,id,json_extract(body,'$.state'),json_extract(body,'$.run_id'),json_extract(body,'$.action')
+                FROM knowledge_controls c WHERE revision<=?1 AND (-revision,caller,id)>(?2,?3,?4)
+                AND revision=(SELECT max(revision) FROM knowledge_controls x WHERE x.caller=c.caller AND x.id=c.id AND revision<=?1)
+                ORDER BY revision DESC,caller,id LIMIT ?5")?;
+            let limit=if short{3}else{64};
+            let mut rows=stmt.query(params![p.view,after.map_or(i64::MIN,|k|k.0),after.map_or("",|k|k.4.as_str()),after.map_or("",|k|k.5.as_str()),limit+1])?;
+            let mut items=vec![];
+            let mut positions=vec![];
+            while let Some(row)=rows.next()?{
+                let k=Key(-row.get::<_,i64>(0)?,"request".into(),String::new(),String::new(),row.get(1)?,row.get(2)?);
+                let r=k.reference(p.view);
+                f.authorize(&r)?;
+                if items.len()==limit {reply["more"]=json!("yes");break}
+                let item=json!({"ref":r,"revision":-k.0,"state":row.get::<_,String>(3)?,"run":row.get::<_,String>(4)?,"action":row.get::<_,String>(5)?});
+                f.charge(size(&item))?;
+                items.push(item);
+                positions.push(k);
+            }
+            let count=pack(&mut reply,items,if short {4096}else{61000});
+            if count<positions.len(){reply["more"]=json!("yes")}
+            if !short && count>0 && reply["more"]!="no"{
+                p.after=Some(positions[count-1].clone());
+                reply["continuation"]=json!(f.encode(q,&p)?);
+            }
+            Ok(reply)
+        })
+    }
+}

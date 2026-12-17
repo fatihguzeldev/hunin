@@ -48,7 +48,7 @@ pub trait Access {
 pub struct Reader<'a> {
     pub(super) store: &'a Store,
     pub(super) key: [u8; 32],
-    access: &'a dyn Access,
+    pub(super) access: &'a dyn Access,
 }
 
 impl Store {
@@ -346,4 +346,16 @@ impl Frame<'_> {
         self.authorize(&v)?;
         Ok(v)
     }
+}
+
+/// A restart invalidates local continuations. A host owning a durable key
+/// may supply its own key instead.
+pub fn session_key() -> Result<[u8; 32]> {
+    static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    if let Some(k) = KEY.get() {
+        return Ok(*k);
+    }
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).map_err(|_| Error::Invalid("cursor key unavailable".into()))?;
+    Ok(*KEY.get_or_init(|| key))
 }
