@@ -93,6 +93,45 @@ pub fn proposal(args: &Value) -> Result<Value> {
             return Err(error(&[], k, "unknown planning field"));
         }
     }
+    if p.get("target").is_some_and(|t| !t.is_object()) {
+        return Err(error(&[], "target", "expected object"));
+    }
+    if let Some(t) = p.get("target") {
+        if let Some(mode) = t.get("mode") {
+            choice(
+                mode,
+                &[json!("target")],
+                "mode",
+                &["attach", "observe", "import", "launch"],
+            )?;
+        }
+        if t.get("pid").is_some()
+            && t.get("mode")
+                .is_some_and(|m| m != "attach" && m != "observe")
+        {
+            return Err(error(
+                &[json!("target")],
+                "mode",
+                "conflicting process identity",
+            ));
+        }
+    }
+    if let Some(from) = p.get("from_run") {
+        for k in from
+            .as_object()
+            .ok_or_else(|| error(&[], "from_run", "expected derivation object"))?
+            .keys()
+        {
+            if !matches!(
+                k.as_str(),
+                "run" | "request" | "records" | "sources" | "additions"
+            ) {
+                return Err(error(&[json!("from_run")], k, "unknown derivation field"));
+            }
+        }
+    } else if p.get("key").is_some() {
+        return Err(error(&[], "key", "destination key requires from_run"));
+    }
     if let Some(d) = p.get("details") {
         for k in d
             .as_object()

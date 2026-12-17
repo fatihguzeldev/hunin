@@ -18,6 +18,9 @@ fn validate_outputs(d: &Value, path: &[Value]) -> Result<()> {
 
 fn judge(mut c: Value, reason: Option<&str>, missing: Vec<&str>) -> Value {
     if let Some(reason) = reason {
+        if let Some(obj) = c.as_object_mut() {
+            obj.remove("missing");
+        }
         c["match"] = json!("incompatible");
         c["reason"] = json!(reason);
     } else if !missing.is_empty() {
@@ -116,7 +119,7 @@ fn builtins(p: &Value, o: &Value) -> Vec<Value> {
     };
     let n = o["need"].as_str();
     let req = &o["requirements"];
-    if mode == "import" {
+    if !matches!(mode, "launch" | "observe" | "attach") {
         return out;
     }
     let mut add = |signal: &str,
@@ -132,6 +135,29 @@ fn builtins(p: &Value, o: &Value) -> Vec<Value> {
         let mut reason = None;
         let mut missing = vec![];
         let mut candidate = json!({"source":source,"basis":"adapter","need":signal,"mode":mode,"readiness":"unchecked","binding":"unchecked","limit":limit,"unit":unit});
+        if source == "ruby.event" {
+            let fields = hunin_runtimes::ruby::schemas()
+                .into_iter()
+                .find(|s| s.name == source)
+                .unwrap()
+                .fields;
+            if req["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|v| !fields.contains_key(v.as_str().unwrap_or_default()))
+            {
+                reason = Some("missing_event_field")
+            }
+            if req["coverage"] == "exhaustive" {
+                missing.push("occurrence_coverage")
+            }
+            candidate["fields"] = json!(fields.keys().collect::<Vec<_>>());
+            candidate["clock"] = json!("ruby-monotonic");
+        }
+        if source == "php.monitor" && p.get("function").is_none() {
+            missing.push("function")
+        }
         if sampled && n == Some("exact_count") {
             reason = Some("sampling_can_miss_occurrences")
         } else {
@@ -207,13 +233,22 @@ fn builtins(p: &Value, o: &Value) -> Vec<Value> {
                 add(
                     "profile",
                     "wall.stack",
-                    "samples",
+                    "observations",
                     "wall_samples",
-                    &["function", "stack", "thread"],
+                    &["function", "stack", "location"],
                     "includes sleeping threads",
                 );
-                if p["runtime"] != "ruby" {
-                    for (basis, unit) in [("elapsed", "seconds"), ("calls", "count")] {
+                if p["runtime"] == "ruby" {
+                    add(
+                        "events",
+                        "ruby.event",
+                        "events",
+                        "",
+                        &[],
+                        "TracePoint callback order, buffered VM events only",
+                    );
+                } else {
+                    for (basis, unit) in [("elapsed", "seconds"), ("calls", "calls")] {
                         add(
                             "profile",
                             "python.cprofile-function",
@@ -224,6 +259,26 @@ fn builtins(p: &Value, o: &Value) -> Vec<Value> {
                         );
                     }
                 }
+            }
+            Some("php") => {
+                for (basis, unit) in [("elapsed", "10ns"), ("allocations", "bytes")] {
+                    add(
+                        "profile",
+                        "xdebug.cost",
+                        unit,
+                        basis,
+                        &["function", "location"],
+                        "exclusive costs, Xdebug instrumentation changes timing",
+                    );
+                }
+                add(
+                    "exact_count",
+                    "php.monitor",
+                    "count",
+                    "",
+                    &[],
+                    "one case-sensitive monitored function during run(h), requires successful completion and no loss",
+                );
             }
             Some("java") => add(
                 "profile",
@@ -263,6 +318,56 @@ fn builtins(p: &Value, o: &Value) -> Vec<Value> {
     out
 }
 
+// A selected probe is narrower than the runtime catalog. Its approved
+// collector must be capable of the actual signal in the same invocation.
+fn probe_signals(p: &Value, o: &Value, driver: &Value) -> Vec<Value> {
+    if o.get("quantity").is_some() || o.get("need").is_none() {
+        return vec![];
+    }
+    let Some(collector) = driver["collector"].as_str() else {
+        return vec![];
+    };
+    let (runtime, signal) = match collector {
+        "cpu" => ("node", "v8.sample"),
+        "calls" => ("python", "python.cprofile-function"),
+        "wall" => ("python", "wall.stack"),
+        "events" => ("ruby", "ruby.event"),
+        "costs" => ("php", "xdebug.cost"),
+        "monitor" => ("php", "php.monitor"),
+        "metrics" => ("", ""),
+        _ => return vec![],
+    };
+    let mut context =
+        json!({"runtime":p.get("runtime").cloned().unwrap_or(json!(runtime)),"target":p["target"]});
+    if let Some(f) = driver.get("function") {
+        context["function"] = f.clone()
+    }
+    if context["target"].get("pid").is_some()
+        || context["target"].get("mode").is_some_and(|m| m != "launch")
+    {
+        return vec![];
+    }
+    if collector == "cpu" && context["runtime"] != "node" {
+        return vec![];
+    }
+    let mut question = o.clone();
+    // A single one-off records the approved launch boundary on its
+    // envelope. Per-item scope still needs an explicit matching declaration.
+    if p["kind"] == "one_off" && p.get("observations").is_none() {
+        question.as_object_mut().unwrap().remove("boundary");
+    }
+    builtins(&context, &question)
+        .into_iter()
+        .filter(|c| {
+            c["source"] == signal
+                || matches!(
+                    c["source"].as_str(),
+                    Some("launch.timer" | "platform.process_resources")
+                )
+        })
+        .collect()
+}
+
 fn selected(m: &Value, p: &Value, o: &Value) -> bool {
     let d = &m["definition"];
     if let Some(method) = p.get("method") {
@@ -292,6 +397,13 @@ fn selected(m: &Value, p: &Value, o: &Value) -> bool {
         || p["target"]["operation"] == d["operation"]
 }
 
+fn wrong_mode(p: &Value, import: bool) -> bool {
+    let t = &p["target"];
+    t.get("pid").is_some()
+        || t.get("mode")
+            .is_some_and(|m| m != if import { "import" } else { "launch" })
+}
+
 pub fn plan(p: &Value, methods: &[Value]) -> Result<Value> {
     let d = &p["details"];
     validate_outputs(d, &[json!("details")])?;
@@ -306,11 +418,14 @@ pub fn plan(p: &Value, methods: &[Value]) -> Result<Value> {
         if !pinned {
             candidates = builtins(p, o);
             if one_off {
-                let c = project(
+                let mut c = project(
                     o,
                     d,
                     json!({"basis":"project","producer":d["producer"],"binding":"unchecked","readiness":"unchecked"}),
                 );
+                if wrong_mode(p, false) {
+                    c = judge(c, Some("target_mode_mismatch"), vec![])
+                }
                 if c["match"] == "eligible" && d.get("producer").is_some() {
                     eligible.insert("one_off".to_owned());
                 }
@@ -319,21 +434,29 @@ pub fn plan(p: &Value, methods: &[Value]) -> Result<Value> {
         }
         for m in methods.iter().filter(|m| selected(m, p, o)) {
             let def = &m["definition"];
-            let mut c = project(
-                o,
-                def,
-                json!({"basis":"project","method":def["key"],"ref":m["ref"],"binding":m.get("binding").cloned().unwrap_or(json!("missing")),"readiness":m.get("readiness").cloned().unwrap_or(json!("unchecked"))}),
-            );
-            if let Some(case) = p["case"].as_str() {
-                c["case"] = json!(case);
-                if def["cases"].get(case).is_none() {
-                    c = judge(c, Some("unknown_case"), vec![])
+            let mut options = probe_signals(p, o, &def["driver"]);
+            if options.is_empty() {
+                options.push(project(o, def, json!({"basis":"project"})));
+            }
+            for mut c in options {
+                c["method"] = def["key"].clone();
+                c["ref"] = m["ref"].clone();
+                c["binding"] = m.get("binding").cloned().unwrap_or(json!("missing"));
+                c["readiness"] = m.get("readiness").cloned().unwrap_or(json!("unchecked"));
+                if let Some(case) = p["case"].as_str() {
+                    c["case"] = json!(case);
+                    if def["cases"].get(case).is_none() {
+                        c = judge(c, Some("unknown_case"), vec![])
+                    }
                 }
+                if wrong_mode(p, def["driver"]["kind"] == "import") {
+                    c = judge(c, Some("target_mode_mismatch"), vec![]);
+                }
+                if c["match"] == "eligible" {
+                    eligible.insert(m["ref"].to_string());
+                }
+                candidates.push(c);
             }
-            if c["match"] == "eligible" {
-                eligible.insert(m["ref"].to_string());
-            }
-            candidates.push(c);
         }
         candidates.sort_by_key(|v| {
             v.get("ref")
@@ -400,10 +523,29 @@ pub fn plan(p: &Value, methods: &[Value]) -> Result<Value> {
 /// `method` is the exact definition resolved by the authorized host.
 pub fn check(intent: &Value, method: Option<&Value>) -> Result<()> {
     let d = method.unwrap_or(intent);
+    if wrong_mode(
+        intent,
+        d["driver"]["kind"] == "import" || intent["kind"] == "import",
+    ) {
+        return Err(error(
+            &[],
+            "target",
+            "selected producer does not support this target mode",
+        ));
+    }
     validate_outputs(d, &[])?;
     for (i, (_, o)) in items(intent)?.into_iter().enumerate() {
         let c = project(o, d, json!({}));
-        if c["match"] != "eligible" {
+        if c["match"] == "eligible" {
+            continue;
+        }
+        let driver = method.map_or(intent, |m| &m["driver"]);
+        let signals = probe_signals(intent, o, driver);
+        if !signals.iter().any(|s| s["match"] == "eligible") {
+            let c = signals
+                .iter()
+                .find(|s| s["match"] == "incompatible")
+                .unwrap_or(&c);
             let field = if intent.get("observations").is_some() {
                 vec![json!("observations"), json!(i)]
             } else {

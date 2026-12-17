@@ -82,3 +82,46 @@ fn structured_only_and_multi_question_plans() {
         );
     }
 }
+
+#[test]
+fn runtime_catalog_cannot_substitute_for_a_bound_collector() {
+    let mut i = one_off()["details"].clone();
+    i["kind"] = json!("one_off");
+    i["runtime"] = json!("node");
+    i["observations"] = json!([{"key":"cost","need":"profile","requirements":{"basis":"cpu_samples","group_by":"function"}},{"key":"calls","quantity":"encodes","need":"exact_count"}]);
+    for collector in ["metrics", "wall", "calls"] {
+        i["collector"] = json!(collector);
+        assert!(check(&i, None).is_err());
+    }
+    i["collector"] = json!("cpu");
+    check(&i, None).unwrap();
+    i["observations"][0]["requirements"]["basis"] = json!("elapsed");
+    assert!(check(&i, None).is_err());
+    let method = json!({"driver":{"collector":"calls"}});
+    check(
+        &json!({"need":"profile","requirements":{"unit":"seconds","basis":"elapsed"}}),
+        Some(&method),
+    )
+    .unwrap();
+    assert!(
+        check(
+            &json!({"need":"profile","requirements":{"unit":"calls","basis":"elapsed"}}),
+            Some(&method)
+        )
+        .is_err()
+    );
+    assert!(
+        check(
+            &json!({"need":"profile","requirements":{"group_by":"thread"}}),
+            Some(&json!({"driver":{"collector":"wall"}}))
+        )
+        .is_err()
+    );
+    assert!(
+        check(
+            &json!({"need":"events","requirements":{"fields":["thread"],"order":"time"}}),
+            Some(&json!({"driver":{"collector":"events"}}))
+        )
+        .is_ok()
+    );
+}
