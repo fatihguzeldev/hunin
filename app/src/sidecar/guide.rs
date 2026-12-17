@@ -4,6 +4,8 @@ use hunin_runtimes::sdk;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod example;
+pub(super) const LIFETIME: &str = "private host scratch until explicit release_sdk. review the digest again after edits. approved snapshots live separately until unbind.";
 const LANGUAGES: &[&str] = &[
     "javascript",
     "typescript",
@@ -52,7 +54,7 @@ pub fn guide(a: &Value) -> Result<Value> {
             return Err("language required".into());
         }
         return Ok(
-            json!({"languages":LANGUAGES,"topics":["quickstart","api","records","build","limits","troubleshoot"],"tools":tools::list().iter().map(|t|&t["name"]).collect::<Vec<_>>()}),
+            json!({"languages":LANGUAGES,"topics":["quickstart","api","records","build","verify","limits","troubleshoot"],"tools":tools::list().iter().map(|t|&t["name"]).collect::<Vec<_>>()}),
         );
     }
     let language = text(a, "language")?;
@@ -81,58 +83,60 @@ pub fn guide(a: &Value) -> Result<Value> {
     } else {
         language
     };
-    let (runtimes, build, record, finish) = match lang {
-        "typescript" | "javascript" | "browser" => (
-            if lang == "browser" {
-                "node"
-            } else {
-                "node deno bun"
-            },
-            "export run(h) in the staged module. Node must support the selected file extension.",
-            r#"h.record("cache_release",{cache:"images",bytes:4096})"#,
-            r#"h.complete("cache_release")"#,
+    let (runtimes, build, binding_entry, api) = match lang {
+        "javascript" | "typescript" => (
+            "node deno bun",
+            "export run(h) and return JSON or a promise. for TypeScript on Node use a build with type stripping. the driver sets the flag. Deno uses scoped file access without prompts or config. Node supports CPU profiling.",
+            "",
+            "h.measure(name,value,unit='1'), h.counter(name,delta=1), h.mark(name), h.span(name) returns an end function. h.record(name,object), h.complete(name). use safe integer numbers, dense arrays and plain objects. labels are limited in UTF-16 code units.",
+        ),
+        "browser" => (
+            "node",
+            "edit only the inline run(h,input) function in probe.html. one-off input is null. use the browser collector with a configured Chromium executable or Firefox and geckodriver. Safari needs the separate classic-script capture route.",
+            "",
+            "h.measure(name,value,unit='1'), h.counter(name,delta=1), h.mark(name), h.span(name) returns an end function. h.record(name,object), h.complete(name). use dense arrays, safe integers and plain objects.",
         ),
         "python" => (
             "python pypy",
-            "define run(h) in probe.py",
-            r#"h.record("cache_release", {"cache":"images","bytes":4096})"#,
-            r#"h.complete("cache_release")"#,
+            "define synchronous run(h) in probe.py. optional wall or calls collector.",
+            "",
+            "h.measure(name,value,unit='1'), h.counter(name,delta=1), h.mark(name), h.span(name) returns an end function. h.record(name,dict), h.complete(name). use lists and dictionaries with string keys.",
         ),
         "php" => (
             "php",
-            "define run(Hunin $h) in probe.php",
-            r#"$h->record("cache_release", ["cache"=>"images","bytes"=>4096]);"#,
-            r#"$h->complete("cache_release");"#,
+            "define run(Hunin $h) in probe.php. use PHP 8.1 or newer. costs and monitor require configured Xdebug. monitor needs develop mode and one case-sensitive function.",
+            "",
+            "$h->measure(name,value,unit='1'), $h->counter(name,delta=1), $h->mark(name), $h->span(name,callable), $h->record(name,payload), $h->complete(name). use string-keyed arrays, (object)[] for an empty object and [] for an empty list.",
         ),
         "ruby" => (
             "ruby",
-            "define run(h) in probe.rb",
-            r#"h.record("cache_release", {"cache"=>"images","bytes"=>4096})"#,
-            r#"h.complete("cache_release")"#,
+            "define top-level run(h) in probe.rb. optional wall or events collector.",
+            "",
+            "h.measure(name,value,unit='1'), h.counter(name,delta=1), h.mark(name), h.span(name) { work }, h.record(name,hash), h.complete(name). use arrays and hashes with string keys.",
         ),
         "go" => (
             "executable",
             "go build -o probe probe.go hunin.go",
-            r#"h.Record("cache_release", map[string]any{"cache":"images","bytes":4096})"#,
-            r#"h.Complete("cache_release")"#,
+            "probe",
+            "run(h *Hunin) any. h.Measure(name,value,unit), h.Counter(name,delta), h.Mark(name), h.Span(name) returns an end function. h.Record(name,map[string]any), h.Complete(name). use []any and one goroutine.",
         ),
         "rust" => (
             "executable",
             "rustc --edition=2024 probe.rs",
-            r#"h.record("cache_release", hunin::object([("cache","images".into()),("bytes",4096_u64.into())]));"#,
-            r#"h.complete("cache_release");"#,
+            "probe",
+            "hunin::run takes a closure returning bool. static labels for h.measure(name,value,unit), h.counter(name,delta), h.mark(name), h.span(name,|h| work). h.record(name,hunin::object(fields)), h.complete(name). use hunin::array, hunin::Value::Null and .into() for strings, bool, i64, u64 and f64.",
         ),
         "java" => (
             "java",
             "javac Hunin.java Probe.java",
-            r#"h.record("cache_release", java.util.Map.of("cache","images","bytes",4096L));"#,
-            r#"h.complete("cache_release");"#,
+            "Probe.class",
+            "Hunin.run takes a boolean predicate. h.measure(name,value,unit), h.counter(name,delta), h.mark(name), h.span(name,Runnable), h.record(name,Map<String,?>), h.complete(name). use List for arrays. keep all class files together in the default package.",
         ),
         "csharp" => (
             "dotnet",
             "dotnet build Probe.csproj",
-            r#"h.Record("cache_release", new Dictionary<string,object>{{"cache","images"},{"bytes",4096}});"#,
-            r#"h.Complete("cache_release");"#,
+            "bin/Debug/net10.0/Probe.dll",
+            "Hunin.Run takes a function returning JSON-serializable output. h.Measure(name,value,unit=\"1\"), h.Counter(name,delta=1), h.Mark(name), h.Span(name,Action), h.Record(name,Dictionary<string,object>), h.Complete(name). use arrays or List<T> with .NET 10.",
         ),
         "c" | "cpp" => (
             "executable",
@@ -141,14 +145,16 @@ pub fn guide(a: &Value) -> Result<Value> {
             } else {
                 "c++ probe.cpp -o probe"
             },
-            r#"hunin_field fields[] = {{"cache",hunin_string("images")},{"bytes",hunin_unsigned(4096)}}; hunin_record(h,"cache_release",hunin_object(fields,2));"#,
-            r#"hunin_complete(h,"cache_release");"#,
+            "probe",
+            "hunin_run(run) uses an int result. hunin_measure(h,name,value,unit), hunin_counter(h,name,delta), hunin_mark(h,name), hunin_span(h,name,hunin_now() start). keep metric labels alive through export. hunin_record(h,name,hunin_object(fields,count)), hunin_complete(h,name) return 1 or 0. keep views alive through the call. use hunin_array(values,count), hunin_string, hunin_unsigned, hunin_signed, hunin_boolean, hunin_float or hunin_null().",
         ),
         _ => return Err("unsupported language".into()),
     };
-    if let Some(runtime) = a["runtime"].as_str()
-        && !runtimes.split_whitespace().any(|r| r == runtime)
-    {
+    let runtimes = runtimes.split_whitespace().collect::<Vec<_>>();
+    let runtime = a["runtime"]
+        .as_str()
+        .or_else(|| (runtimes.len() == 1).then_some(runtimes[0]));
+    if runtime.is_some_and(|r| !runtimes.contains(&r)) {
         return Err("incompatible language and runtime".into());
     }
     let files = sdk::bundle(lang)?;
@@ -156,21 +162,86 @@ pub fn guide(a: &Value) -> Result<Value> {
         .iter()
         .find(|(n, _)| n.to_lowercase().starts_with("probe.") && !n.ends_with("csproj"))
         .ok_or("missing bundled example")?;
+    let binding_entry = if binding_entry.is_empty() {
+        *entry
+    } else {
+        binding_entry
+    };
+    let bundle = digest(lang)?;
+    let mut details = json!({"language":lang,"bundle":bundle});
+    let mut missing = vec!["project", "request_id"];
+    if let Some(r) = runtime {
+        details["runtime"] = json!(r);
+    } else {
+        missing.push("runtime");
+    }
+    if lang == "browser" {
+        if let Some(b) = browser {
+            details["browser"] = json!(b);
+        } else {
+            missing.push("browser");
+        }
+    }
     let example = if lang == "browser" {
         include_str!("../../../runtimes/sdk/probe.mjs")
     } else {
         example
     };
-    let bundle = digest(lang)?;
-    let mut result = json!({"language":lang,"runtimes":runtimes.split_whitespace().collect::<Vec<_>>(),"topic":topic,
-        "files":files.iter().map(|f|f.0).collect::<Vec<_>>(),"entry":entry,"example":example,
-        "build":build,"bundle":bundle,"next":{"name":"hunin_configure","arguments":{"action":"stage_sdk","details":{"language":lang,"bundle":bundle}},"missing":["project","request_id"]},
-        "limits":{"events":1024,"output_bytes":65536,"custom_records":256,"report_bytes":1048576},
-        "verify":"Check application outcome, collection, drops and expected event fields separately. The input label supplies no fixture data."});
-    if matches!(topic, "records" | "api") {
-        result["records"] = json!({"schemas":{"cache_release":{"$many":{"cache":"string","bytes":{"$type":"unsigned","unit":"bytes"}}}},
-            "record":record,"complete":finish,
-            "contract":"Declare details.schemas before binding. record snapshots a local row. Call complete once for a finished $many traversal, even if empty. No complete for a singleton. Check retained, dropped and completion after delivery."});
+    let output = if matches!(lang, "javascript" | "typescript" | "browser" | "python") {
+        json!({"ok":true})
+    } else {
+        json!(true)
+    };
+    let mut result = json!({"language":lang,"runtimes":runtimes,"topic":topic,"entry":entry,"binding_entry":binding_entry,
+        "files":files.iter().map(|f|f.0).collect::<Vec<_>>(),"bundle":bundle,"lifetime":LIFETIME,
+        "next":{"name":"hunin_configure","arguments":{"action":"stage_sdk","details":details},"missing":missing},
+        "limits":{"events":1024,"output_bytes":65536,"custom_records":256,"payload_bytes":65536,"report_bytes":1048576}});
+    if lang == "browser" {
+        result["browsers"] = json!(["chromium", "firefox"]);
+    }
+    if matches!(
+        topic,
+        "quickstart" | "verify" | "records" | "build" | "execution"
+    ) {
+        result["build"] = json!(build);
+        result["verify"] = json!(
+            "check application success, complete collection, report delivery, zero drops and output independently. the input label supplies no fixture data. bind actual inputs and compare to an independent oracle."
+        );
+        result["expected_output"] = output;
+    }
+    if matches!(topic, "quickstart" | "verify") {
+        result["example"] = json!(example);
+        result["expected_event"] =
+            json!({"kind":"measure","name":"image.bytes","value":4096,"unit":"bytes"});
+        result["metrics"] = json!(
+            "measure records one value. use a counter for a total, mark for an offset and span for an interval. end each span once."
+        );
+    }
+    if matches!(topic, "api" | "records") {
+        result["api"] = json!(api);
+        result["contract"] = json!(
+            "record snapshots plain data before returning. complete once after traversing a $many population, including an empty one. never complete a singleton. true acknowledges local buffering. false indicates loss, a sealed recorder or invalid data. invalid calls invalidate all custom rows, even if ignored. join work before returning. event labels must be nonblank, up to 128 characters for names and 32 for units. mark and span use local nanoseconds."
+        );
+    }
+    if topic == "records" {
+        result["example"] = json!(example::records(lang, runtime.unwrap_or("fixture")));
+        result["records"] = json!({
+            "schemas":{"cache_retention":{"runtime":"string","trials":[{"cleared":["string"],"released":"boolean"}],"minimal_clear_sets":[["string"]]},"cache_release":{"$many":{"cache":"string","bytes":{"$type":"unsigned","unit":"bytes"}}}},
+            "plan":"include this map in details.schemas at hunin_plan or method.schemas. approve the same contract before measuring. replace the fixture literals with your own observations.",
+            "expected":"one cache_retention row with two trials and two cache_release rows in call order. 4096 + 2048 = 6144 bytes. read each schema by name.",
+            "read":{"name":"hunin_open","arguments":{"action":"records","lookup":{"run":"R"},"details":{"source":"A","schema":"cache_release"}},"missing":["project","run R","collection source A"]}
+        });
+    }
+    if matches!(topic, "execution" | "build") {
+        result["bind"] = json!({"producer":{"workspace":"W","entry":binding_entry},"instructions":"edit the staged entry. for compiled probes run the build command in the workspace with approved tools. include dependencies. submit the producer to hunin_plan and review bind arguments before hunin_configure. replan with the approved producer. use the returned hunin_measure arguments."});
+    }
+    if topic == "verify" {
+        result["checks"] = json!(
+            "compare the event kind, name, unit and value within the declared boundary and population. use the counter value, never its row count. emit zero explicitly. a missing event is unobserved. verify custom retention, drops and completion per schema."
+        );
+    }
+    if topic == "troubleshoot" {
+        result["remedies"] = json!({"conflict":"refresh the guide and review the bundle or binding again. retry unchanged requests with the original key.","denied":"request the required grant or fixture access from the host.","invalid_argument":"check the language, runtime, browser, entry and helper files. rebuild compiled probes.","limit":"reduce payloads, return a digest or aggregate with a counter."});
     }
     Ok(result)
 }
