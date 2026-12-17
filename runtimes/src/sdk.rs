@@ -501,19 +501,21 @@ fn project_batch(
         hunin_core::knowledge::parse(raw.get().as_bytes())
             .map_err(|_| Error("invalid SDK data, duplicate key or out-of-range number".into()))
     };
+    let oversized = || Error("SDK output exceeds 64 KiB, return a summary or digest".into());
+    if batch.output.get().len() > 64 * 1024 {
+        return Err(oversized());
+    }
     let output = strict(batch.output)?;
-    let events: Vec<(String, String, serde_json::Number, String)> =
-        serde_json::from_value(strict(batch.events)?)
-            .map_err(|_| Error("invalid SDK events".into()))?;
     if serde_json::to_vec(&output)
         .map_err(|e| Error(e.to_string()))?
         .len()
         > 64 * 1024
     {
-        return Err(Error(
-            "SDK output exceeds 64 KiB, return a summary or digest".into(),
-        ));
+        return Err(oversized());
     }
+    let events: Vec<(String, String, serde_json::Number, String)> =
+        serde_json::from_value(strict(batch.events)?)
+            .map_err(|_| Error("invalid SDK events".into()))?;
     if batch.version != 1 || events.len() > 1024 {
         return Err(Error("unsupported SDK version or event count".into()));
     }
@@ -598,40 +600,47 @@ mod tests {
             )
             .is_err()
         );
-        let too_many = batch(json!(vec![json!(["mark", "m", 1, "ns"]); 1025]));
-        assert!(
-            decode(
-                &serde_json::to_vec(&too_many).unwrap(),
-                "target",
-                Limits::default()
-            )
-            .is_err()
-        );
     }
 
     #[test]
     fn profiled_reports_keep_the_same_limits_and_number_checks() {
-        let mut value = batch(json!([]));
-        value["custom"] =
-            json!({"rows":[],"status":{"empty":{"retained":0,"dropped":0,"complete":true}}});
-        for invalid in [r#"{"key":1,"key":2}"#, "18446744073709551616"] {
-            let data = value.to_string().replace(r#"{"count":2}"#, invalid);
-            assert!(decode(data.as_bytes(), "target", Limits::default()).is_err());
-        }
-        let prefix = r#"{"outcome":"completed","output":"#;
-        let mut body = value.to_string();
-        body.pop();
-        body.extend(std::iter::repeat_n(' ', 1024 * 1024 - body.len() - 1));
-        body.push('}');
-        for pass in [true, false] {
-            let data = format!("{prefix}{body}}}");
+        let check = |body: &str, valid: bool| {
+            assert_eq!(
+                decode(body.as_bytes(), "target", Limits::default()).is_ok(),
+                valid,
+                "standalone batch of {} bytes",
+                body.len()
+            );
+            let data = format!(r#"{{"outcome":"completed","output":{body}}}"#);
             let mut report = serde_json::from_str(&data).unwrap();
             let mut result = Extraction::new(Limits::default(), json!({}));
             assert_eq!(
                 project_output(data.as_bytes(), "target", &mut report, &mut result).is_ok(),
-                pass
+                valid,
+                "embedded batch of {} bytes",
+                body.len()
             );
-            body.insert(1, ' ');
+        };
+        let mut value = batch(json!([]));
+        value["custom"] =
+            json!({"rows":[],"status":{"empty":{"retained":0,"dropped":0,"complete":true}}});
+        let body = value.to_string();
+        let with_output =
+            |output: &str, valid| check(&body.replace(r#"{"count":2}"#, output), valid);
+        for invalid in [r#"{"key":1,"key":2}"#, "18446744073709551616"] {
+            with_output(invalid, false);
+        }
+        for extra in 0..=2 {
+            let valid = extra < 2;
+            let events = batch(json!(vec![json!(["mark", "m", 1, "ns"]); 1023 + extra]));
+            check(&events.to_string(), valid);
+            let padding = " ".repeat(1024 * 1024 - 1 + extra - body.len());
+            check(&format!("{{{padding}{}", &body[1..]), valid);
+            // Both strings occupy 65,535–65,537 bytes on the wire, including quotes.
+            let tail = "x".repeat(1 + extra);
+            for prefix in ["é".repeat(32766), r"\u0061".repeat(10922)] {
+                with_output(&format!(r#""{prefix}{tail}""#), valid);
+            }
         }
     }
 
