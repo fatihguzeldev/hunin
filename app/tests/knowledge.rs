@@ -453,3 +453,31 @@ fn current_check_branches_and_record_corrections_block_a_saved_comparison() {
     assert_eq!(now["corrections"][1]["id"], "2");
     assert_eq!(store.resolve(&saved).unwrap()["body"], comparison);
 }
+
+#[test]
+fn an_evaluation_target_can_be_published_in_the_same_write_without_moving_the_evidence_view() {
+    let (_dir, p, i) = project();
+    let store = Store::new(p.clone());
+    let run = p.create_run(&i, "run", json!({})).unwrap();
+    let s = source(&p, &run, "trace");
+    let view = close(&s);
+    let mut answer = select_ad_hoc(&p, &run, "events", &spec("count"), view).unwrap();
+    let target = json!({"kind":"local","slot":0});
+    answer["evaluation"] =
+        json!({"use":"constraint","target":target,"as_of":{"view":view,"target":target}});
+    let snapshot = json!({"subject":{"kind":"operation","key":"export"},"point":"target","facts":[
+        {"key":"consumer","basis":"declared","source":{"declaration":true},"value":"live"}],"missing":[]});
+    let batch = json!({"entries":[{"kind":"snapshot","version":1,"body":snapshot},{"kind":"selection","version":1,"body":answer}]});
+    let mut bad = batch.clone();
+    bad["entries"][1]["body"]["evaluation"]["as_of"]["view"] = json!(view + 1);
+    assert!(save(&store, &p.binding(), &Project::new_id().unwrap(), bad).is_err());
+    let saved = save(&store, &p.binding(), &Project::new_id().unwrap(), batch).unwrap();
+    let entry = store
+        .entry(saved["entries"][1]["id"].as_str().unwrap(), view + 1)
+        .unwrap();
+    assert_eq!(entry["body"]["view"], view);
+    let target = &entry["body"]["evaluation"]["target"];
+    assert_eq!(target["view"], view + 1);
+    assert_eq!(store.resolve(target).unwrap()["body"], snapshot);
+    Calculation::new(&p).verify(&entry["body"]).unwrap();
+}

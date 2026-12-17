@@ -6,7 +6,64 @@ use hunin_core::{
 use serde_json::{Value, json};
 
 impl Calculation<'_> {
+    // Evaluation context can be newer than the observation. Never use it
+    // as an evidence input when rebuilding the original membership.
+    fn context(&mut self, body: &Value, prior: &[Value]) -> Result<Value> {
+        let eval = &body["evaluation"];
+        let target = &eval["target"];
+        let use_ok = |v: &Value| {
+            matches!(
+                v.as_str(),
+                Some(
+                    "operation"
+                        | "location"
+                        | "frequency"
+                        | "order"
+                        | "output"
+                        | "constraint"
+                        | "cost"
+                )
+            )
+        };
+        let uses = &eval["use"];
+        let as_of = &eval["as_of"];
+        let view = as_of["view"]
+            .as_u64()
+            .ok_or_else(|| invalid("evaluation view"))?;
+        if !eval.as_object().is_some_and(|v| v.len() == 3)
+            || !(use_ok(uses)
+                || uses
+                    .as_array()
+                    .is_some_and(|l| !l.is_empty() && l.iter().all(use_ok)))
+            || !as_of.as_object().is_some_and(|v| v.len() == 2)
+            || as_of["target"] != *target
+            || view > self.store.project().revision()?
+            || body["view"].as_u64().is_none_or(|v| v > view)
+        {
+            return Err(invalid("evaluation context"));
+        }
+        let snapshot = match target["kind"].as_str() {
+            Some("local") => target["slot"]
+                .as_u64()
+                .and_then(|s| usize::try_from(s).ok())
+                .and_then(|s| prior.get(s))
+                .ok_or_else(|| invalid("target slot"))?
+                .clone(),
+            Some("entry") => self.read(target)?,
+            _ => return Err(invalid("evaluation target")),
+        };
+        if snapshot["kind"] != "snapshot" {
+            return Err(invalid("target snapshot"));
+        }
+        let mut bare = body.clone();
+        bare.as_object_mut().unwrap().remove("evaluation");
+        Ok(bare)
+    }
     pub(super) fn verify_scalar(&mut self, body: &Value) -> Result<()> {
+        if body.get("evaluation").is_some() {
+            let bare = self.context(body, &[])?;
+            return self.verify_scalar(&bare);
+        }
         let input = &body["inputs"][0];
         let run = Reference {
             project: self.store.project().id().to_owned(),
@@ -32,6 +89,10 @@ impl Calculation<'_> {
 
     /// Reopen a saved descriptor using only its pinned inputs, never current heads.
     pub fn verify(&mut self, body: &Value) -> Result<()> {
+        if body.get("evaluation").is_some() {
+            let bare = self.context(body, &[])?;
+            return self.verify(&bare);
+        }
         if body["version"] != 1 {
             return Err(invalid("method version"));
         }
@@ -114,12 +175,16 @@ pub fn save(store: &Store, binding: &ProjectBinding, id: &str, batch: Value) -> 
         return Ok(receipt);
     }
     let mut calc = Calculation::new(store.project());
-    for entry in batch["entries"]
+    let entries = batch["entries"]
         .as_array()
-        .ok_or_else(|| invalid("entries"))?
-    {
+        .ok_or_else(|| invalid("entries"))?;
+    for (slot, entry) in entries.iter().enumerate() {
         match entry["kind"].as_str() {
             Some("snapshot") => calc.contribute_snapshot(&entry["body"])?,
+            Some("selection") if entry["body"].get("evaluation").is_some() => {
+                let bare = calc.context(&entry["body"], &entries[..slot])?;
+                calc.verify(&bare)?;
+            }
             Some("selection") => calc.verify(&entry["body"])?,
             Some("artifact" | "capability") => {
                 return Err(Error::Invalid(
