@@ -241,7 +241,7 @@ impl Controller {
                     return Err(Error::Conflict("stale reconciliation".into()));
                 }
                 let resolved =
-                    Self::reconcile_in(tx, request, evidence.clone(), *cleanup_complete)?;
+                    self.reconcile_in(tx, request, evidence.clone(), *cleanup_complete)?;
                 tx.execute("INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,result,created_revision,intent_hash)
                  VALUES(?1,?2,?3,'reconcile',?4,?5,'succeeded',?6,?7,?8)",params![key.caller,key.id,target.run.id,encode_bounded(intent)?,generation,encode_bounded(&resolved.result)?,revision,digest])?;
                 Ok(AcceptedRequest {

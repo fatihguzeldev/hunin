@@ -242,7 +242,7 @@ impl Controller {
     fn check_execution_owner(&self, tx: &Transaction<'_>, key: &RequestId) -> Result<()> {
         let owner: Option<i64> = tx
             .query_row(
-                "SELECT o.slot FROM control_requests r LEFT JOIN control_owners o USING(caller,id)
+                "SELECT o.slot FROM control_requests r JOIN control_owners o USING(caller,id)
                  WHERE r.caller=?1 AND r.id=?2 AND r.intent_hash IS NOT NULL",
                 params![key.caller, key.id],
                 |row| row.get(0),
@@ -319,6 +319,7 @@ impl Controller {
             if !matches!(request.state.as_str(), "dispatched" | "uncertain") {
                 return Err(Error::Conflict("request has no dispatched effect".into()));
             }
+            self.check_execution_owner(tx, key)?;
             let stale = generation != current || request.state == "uncertain";
             let state = if stale {
                 "uncertain"
@@ -365,6 +366,7 @@ impl Controller {
         self.project.transaction(|tx| {
             let request = load(tx,key)?.ok_or_else(||Error::NotFound("control request".into()))?;
             if request.state == "dispatched" {
+                self.check_execution_owner(tx, key)?;
                 tx.execute("UPDATE control_requests SET state='uncertain',result=?3 WHERE caller=?1 AND id=?2",params![key.caller,key.id,encode_bounded(&json!({"reason":"effect result lost across interruption","cleanup_pending":true}))?])?;
                 bump_revision(tx)?;
             }
@@ -382,10 +384,11 @@ impl Controller {
         self.project.recover_request_owner(key)?;
         self.project.transaction(|tx| {
             bump_revision(tx)?;
-            Self::reconcile_in(tx, key, evidence, cleanup_complete)
+            self.reconcile_in(tx, key, evidence, cleanup_complete)
         })
     }
     fn reconcile_in(
+        &self,
         tx: &Transaction<'_>,
         key: &RequestId,
         evidence: Value,
@@ -397,6 +400,7 @@ impl Controller {
                 "only uncertain effects can be reconciled".into(),
             ));
         }
+        self.check_execution_owner(tx, key)?;
         let mut result = interruption_details(&request);
         result["reconciliation"] = evidence;
         result["cleanup_pending"] = json!(!cleanup_complete);

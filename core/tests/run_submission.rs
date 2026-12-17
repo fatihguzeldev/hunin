@@ -264,3 +264,46 @@ fn a_peer_cannot_accept_cancellation_on_behalf_of_a_managed_worker() {
     assert!(!replay.newly_accepted);
     assert_eq!(replay.outcome.request, first.outcome.request);
 }
+
+#[test]
+fn only_a_live_managed_owner_can_attest_completion_or_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "p").unwrap();
+    let owner = Controller::new(p.clone());
+    let peer = Controller::new(Project::open_bound(dir.path(), &p.binding()).unwrap());
+    let Submission::Accepted(launch) = owner.submit(request(&p)).unwrap() else {
+        panic!()
+    };
+    let key = launch.outcome.request;
+    let generation = owner.dispatch(&key).unwrap().generation;
+    assert!(matches!(
+        peer.complete(&key, generation, true, json!({})),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(peer.interrupted(&key), Err(Error::Conflict(_))));
+    owner.interrupted(&key).unwrap();
+    let view = p.revision().unwrap();
+    let evidence = json!({"cleanup":"confirmed"});
+    assert!(matches!(
+        peer.reconcile(&key, evidence.clone(), true),
+        Err(Error::Conflict(_))
+    ));
+    let resolve = RunRequest {
+        project: p.binding(),
+        request_id: Some(Project::new_id().unwrap()),
+        intent: RunIntent::Reconcile {
+            request: key.clone(),
+            generation,
+            view,
+            evidence: evidence.clone(),
+            cleanup_complete: true,
+        },
+    };
+    assert!(matches!(peer.submit(resolve), Err(Error::Conflict(_))));
+    assert_eq!(p.revision().unwrap(), view);
+    assert_eq!(peer.lookup(&key).unwrap().state, "uncertain");
+    assert_eq!(
+        owner.reconcile(&key, evidence, true).unwrap().state,
+        "reconciled"
+    );
+}
