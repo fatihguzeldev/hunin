@@ -12,7 +12,7 @@ mod save;
 pub use save::save;
 mod selection;
 
-use crate::measurements::validate_quantity;
+use crate::measurements::validate_quantity_with_schemas;
 use hunin_core::{
     knowledge::Store,
     project::{Error, Project, Reference, Result},
@@ -150,7 +150,7 @@ impl Calculation<'_> {
         let measurement = &launch["arguments"]["measurement"];
         let reference = &measurement["definition"];
         let definition = if reference.is_null() {
-            Value::Null
+            launch["arguments"]["intent"].clone()
         } else {
             self.read(reference)?["body"]["definition"].take()
         };
@@ -170,9 +170,25 @@ impl Calculation<'_> {
                 }
             }
             m.remove("records");
-            validate_quantity(quantity, &portable)?;
+            let mut schemas = Default::default();
+            if portable.get("version").is_none() {
+                let source = portable["source"]
+                    .as_str()
+                    .ok_or_else(|| invalid("source"))?;
+                let body =
+                    self.read(&json!({"kind":"source","run":run.id,"id":source,"view":view}))?;
+                let def: hunin_core::records::SourceDefinition =
+                    serde_json::from_value(body["definition"].clone())?;
+                schemas = def.custom_schemas()?;
+            }
+            validate_quantity_with_schemas(quantity, &portable, &schemas)?;
         } else {
-            validate_quantity(quantity, spec)?;
+            let schemas = definition
+                .get("schemas")
+                .map(hunin_core::records::CustomSchemas::parse)
+                .transpose()?
+                .unwrap_or_default();
+            validate_quantity_with_schemas(quantity, spec, &schemas)?;
         }
         self.charge(serde_json::to_vec(spec)?.len())?;
         let mut slice = self.slice(run, &launch, spec, view, false, adhoc.is_some())?;
@@ -205,9 +221,16 @@ impl Calculation<'_> {
         let conditions = json!({"observed":observed,"declared":run_body["conditions"],"snapshots":snapshots,
             "expected":measurement["conditions"],"controls":definition["controls"],"variables":definition["variables"],
             "application_success":launch["result"]["application_success"],"parser_success":launch["result"]["parser_success"]});
-        let meaning = json!({"quantity":quantity,"unit":spec["unit"],"method":spec["schema"],
+        let mut meaning = json!({"quantity":quantity,"unit":spec["unit"],"method":spec["schema"],
             "version":spec["version"],"aggregation":spec["derive"],"boundary":spec["boundary"],
             "population":spec["population"],"denominator":"one case","driver":definition["driver"]});
+        if let Some(digest) = slice.input.get("schema_digest") {
+            meaning["schema_digest"] = digest.clone();
+            meaning["version"] = json!(1);
+        }
+        if let Some(e) = spec.get("evidence") {
+            meaning["evidence"] = e.clone();
+        }
         slice.input["case"] = measurement["case"].clone();
         slice.input["request"] = launch["request"].clone();
         slice.input["definition"] = reference.clone();
@@ -242,17 +265,49 @@ impl Calculation<'_> {
         let launch = self.launch(run, view)?;
         let reference = &launch["arguments"]["measurement"]["definition"];
         let mut values = json!({});
-        if !reference.is_null() {
-            let entry = self.read(reference)?;
-            for key in entry["body"]["definition"]["quantities"]
-                .as_object()
-                .ok_or_else(|| invalid("quantities"))?
-                .keys()
-            {
+        let definition = if reference.is_null() {
+            launch["arguments"]["intent"].clone()
+        } else {
+            self.read(reference)?["body"]["definition"].take()
+        };
+        if let Some(quantities) = definition["quantities"].as_object() {
+            for key in quantities.keys() {
                 values[key] = self.select(run, key, None, view)?;
             }
         }
         Ok(values)
+    }
+
+    pub fn outputs(&mut self, run: &Reference, view: u64) -> Result<Value> {
+        let quantities = self.quantities(run, view)?;
+        let launch = self.launch(run, view)?;
+        let reference = &launch["arguments"]["measurement"]["definition"];
+        let definition = if reference.is_null() {
+            launch["arguments"]["intent"].clone()
+        } else {
+            self.read(reference)?["body"]["definition"].take()
+        };
+        let checks = self.checks(run, &launch, &definition, view)?;
+        let mut result = json!({"quantities":quantities,"checks":checks});
+        if let Some(schemas) = definition.get("schemas") {
+            let custom = hunin_core::records::CustomSchemas::parse(schemas)?;
+            let mut coverage = json!({});
+            if let Some(source) = launch["result"]["collection_source"]
+                .as_str()
+                .or_else(|| launch["result"]["source"].as_str())
+            {
+                result["source"] = json!({"kind":"source","run":run.id,"id":source,"view":view});
+                self.authorize(&result["source"])?;
+                coverage = self.store.project().custom_coverage(run, source, view)?;
+            }
+            for (name, contract) in custom.iter() {
+                if coverage[name]["digest"] != contract.digest {
+                    coverage[name] = json!({"digest":contract.digest,"version":1,"many":contract.many(),"complete":false,"reason":"missing matching producer"});
+                }
+            }
+            result["schemas"] = coverage;
+        }
+        Ok(result)
     }
 }
 

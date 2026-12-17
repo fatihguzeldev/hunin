@@ -29,6 +29,12 @@ fn complete(status: &SourceStatus, launch: &Value, spec: &Value) -> bool {
     let Some(outcome) = &status.outcome else {
         return false;
     };
+    if spec["schema"] == "sdk.event"
+        && outcome.get("custom").is_some()
+        && launch["result"]["collection_source"] == status.definition.id
+    {
+        return outcome["supported_retention_complete"] == true;
+    }
     if launch["result"]["collection_complete"] == false {
         return false;
     }
@@ -72,6 +78,11 @@ impl Calculation<'_> {
         let binding = &launch["arguments"]["measurement"]["roles"][role];
         let source = if ad_hoc {
             Some(role)
+        } else if role == "probe"
+            && launch["arguments"]["measurement"].is_null()
+            && launch["arguments"]["sdk"] == 1
+        {
+            launch["result"]["collection_source"].as_str()
         } else {
             match binding.as_str() {
                 Some("collection") => launch["result"]["collection_source"].as_str(),
@@ -88,6 +99,7 @@ impl Calculation<'_> {
         let Some(source) = source else {
             return Ok(unobserved(input));
         };
+        let version = spec["version"].as_u64().unwrap_or(1);
         let mut selected = BTreeSet::new();
         if let Some(rows) = spec.get("records") {
             for r in rows
@@ -138,7 +150,7 @@ impl Calculation<'_> {
                 return Ok(());
             }
             attempted += 1;
-            if spec["version"] != row.schema_version {
+            if version != u64::from(row.schema_version) {
                 problem = Some("schema mismatch");
                 return Ok(());
             }
@@ -183,12 +195,49 @@ impl Calculation<'_> {
         }
         self.charge(serde_json::to_vec(&status)?.len())?;
         let mut exact = complete(&status, launch, spec);
+        let custom = status.definition.custom_schemas()?;
+        if let Some(contract) = custom.get(schema) {
+            if spec.get("version").is_some() {
+                return Err(invalid("custom schema version"));
+            }
+            let coverage = project.custom_coverage(run, source, view)?;
+            input["schema_version"] = json!(version);
+            input["schema_digest"] = json!(contract.digest);
+            input["coverage"] = coverage[schema].clone();
+            exact = coverage[schema]["complete"] == true;
+            if !ad_hoc {
+                let args = &launch["arguments"];
+                let planned = args
+                    .get("schemas")
+                    .unwrap_or(&args["measurement"]["custom_schemas"]);
+                if planned.get(schema) != Some(&contract.declaration) {
+                    problem = Some("custom schema mismatch");
+                }
+            }
+        } else if spec.get("version").is_none() {
+            problem = Some("missing custom schema");
+        }
+        if let Some(e) = spec.get("evidence") {
+            exact &= e["coverage"] == "exhaustive" && selected.is_empty();
+            if e["kind"] == "occurrence_total" && values.iter().any(|v| !v.is_u64()) {
+                problem = Some("expected a nonnegative integer total");
+            }
+            if status.definition.metadata["producer"]
+                .get("external")
+                .is_some()
+                && status.ready
+            {
+                let ready=self.read(&json!({"kind":"source_event","event_kind":"ready","run":run.id,"id":"ready","source":source,"view":view}))?;
+                exact &= ready["population"] == spec["population"]
+                    && ready["boundary"] == spec["boundary"];
+            }
+        }
         let mut signed = false;
         if let Some(contract) = status
             .definition
             .schemas
             .iter()
-            .find(|s| s.name == schema && spec["version"] == s.version)
+            .find(|s| s.name == schema && version == u64::from(s.version))
         {
             schema_check(contract, spec)?;
             if method != "count" {
@@ -225,7 +274,8 @@ impl Calculation<'_> {
         {
             problem = Some("individual measurements required");
         }
-        if status.definition.metadata["aggregation"] == "cumulative"
+        if (status.definition.metadata["aggregation"] == "cumulative"
+            || status.definition.metadata["producer"]["aggregation"] == "cumulative")
             && matches!(method, "sum" | "mean" | "p95")
         {
             problem = Some("cumulative snapshots")
@@ -244,7 +294,10 @@ impl Calculation<'_> {
         input["cutoff"] = json!(status.cutoff.unwrap_or(view));
         input["ready"] = json!(status.ready);
         input["closed"] = json!(status.closed);
-        input["gaps"] = json!(status.gap_count);
+        input["gaps"] = input["coverage"]
+            .get("gaps")
+            .cloned()
+            .unwrap_or(json!(status.gap_count));
         input["count"] = json!(count);
         input["sha256"] = json!(format!("{:x}", members.finalize()));
         if count == 1 {

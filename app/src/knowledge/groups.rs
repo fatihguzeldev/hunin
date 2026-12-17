@@ -34,7 +34,9 @@ fn meaning(cell: &Value) -> Result<MeasurementMeaning> {
             m["driver"],
             spec["where"],
             spec["field"],
-            cell["inputs"][0]["field"]
+            cell["inputs"][0]["field"],
+            m["schema_digest"],
+            m["evidence"]
         ])
         .to_string(),
         population: json!([m["population"], m["boundary"]]).to_string(),
