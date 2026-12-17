@@ -108,3 +108,145 @@ fn independent_delivery_is_atomic_replayable_and_scoped() {
     send("context", json!({"id":"note","subject":"frame","value":1})).unwrap();
     assert_eq!(send("relationship", edge).unwrap(), link);
 }
+
+#[test]
+fn server_rechecks_each_grant_and_producer_even_on_replay() {
+    use hunin_app::sidecar::Server;
+    use hunin_core::control::{Action, Controller, RequestId};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let server = Server(tmp.path().join("config.json"));
+    let project = Project::create(&root, "example").unwrap();
+    let investigation = project
+        .create_investigation("i", "test", json!({}))
+        .unwrap();
+    let run = project.create_run(&investigation, "r", json!({})).unwrap();
+    let call = |tool: &str, grant: &str, publisher: &str, args: Value| -> Value {
+        std::fs::write(
+            &server.0,
+            json!({"data_root":root,"project":"example","grants":[grant],"publisher":publisher})
+                .to_string(),
+        )
+        .unwrap();
+        let reply = server.call(tool, args);
+        serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let publish = |action: &str, details: Value, expected: &str| {
+        let mut args =
+            json!({"action":action,"project":project.binding(),"run":"r","details":details});
+        let source = matches!(action, "source" | "ready" | "gap" | "close" | "deliver");
+        if source {
+            args["source"] = json!("renderer");
+        }
+        let grant = format!("hunin_publish.{action}");
+        let before = project.revision().unwrap();
+        let denied = call("hunin_publish", "hunin_open", "renderer", args.clone());
+        assert_eq!(denied["status"], "error", "{denied}");
+        if expected == "committed" {
+            assert_eq!(denied["error"]["code"], "unavailable", "{denied}");
+        }
+        if source && action != "source" {
+            let wrong = call("hunin_publish", &grant, "different", args.clone());
+            assert_eq!(wrong["error"]["code"], "unavailable", "{wrong}");
+        }
+        assert_eq!(project.revision().unwrap(), before);
+        let r = call("hunin_publish", &grant, "renderer", args);
+        assert_eq!(r["status"], expected, "{action}: {r}");
+        if expected == "committed" {
+            assert_eq!(r["receipt"]["action"], action);
+            assert!(r["receipt"]["revision"].is_string());
+        } else {
+            assert_eq!(project.revision().unwrap(), before);
+        }
+        r["receipt"].clone()
+    };
+    let target = publish(
+        "target",
+        json!({"id":"screen","identity":{"display":"external"}}),
+        "committed",
+    );
+    let mut source = json!({"target":{"kind":"target","run":"r","id":"screen","view":target["revision"]},
+        "role":"observer","interpretation":"test","schemas":{"frame":{"$many":{"bytes":"unsigned"}}}});
+    source["producer"] = json!("forged");
+    publish("source", source.clone(), "error");
+    source.as_object_mut().unwrap().remove("producer");
+    publish("source", source, "committed");
+    publish(
+        "ready",
+        json!({"coverage":{"population":"frames","boundary":"display"}}),
+        "committed",
+    );
+    let rows = json!({"delivery":"frames","records":[
+        {"id":"a","schema":"frame","subject":"view","payload":{"bytes":100}},
+        {"id":"b","schema":"frame","subject":"view","payload":{"bytes":200}}
+    ]});
+    let original = publish("deliver", rows.clone(), "committed");
+    assert_eq!(original["inserted"], 2);
+    let lookup = call(
+        "hunin_open",
+        "hunin_open",
+        "renderer",
+        json!({"project":project.binding(),"lookup":{"run":"r","source":"renderer","delivery":"frames"}}),
+    );
+    assert_eq!(lookup["status"], "complete", "{lookup}");
+    assert_eq!(lookup["data"]["revision"], original["revision"], "{lookup}");
+    let mut changed = rows.clone();
+    changed["records"][1]["payload"]["bytes"] = json!(300);
+    publish("deliver", changed.clone(), "error");
+    publish(
+        "gap",
+        json!({"id":"missed","detail":"dropped one","schemas":["frame"]}),
+        "committed",
+    );
+    publish(
+        "close",
+        json!({"outcome":"incomplete","schemas":{"frame":{"retained":2,"dropped":1,"complete":false}}}),
+        "committed",
+    );
+    let verdict = publish(
+        "check",
+        json!({"id":"oracle","scope":"display","outcome":"passed"}),
+        "committed",
+    );
+    publish(
+        "context",
+        json!({"id":"override","subject":"screen","value":true,
+        "corrects":{"kind":"context","id":"oracle","run":"r","view":verdict["revision"]}}),
+        "error",
+    );
+    publish(
+        "context",
+        json!({"id":"description","subject":"screen","value":"test"}),
+        "committed",
+    );
+    let endpoint = |id: &str| json!({"kind":"record","run":"r","id":id,"source":"renderer","view":original["revision"]});
+    publish(
+        "relationship",
+        json!({"id":"link","kind":"next","from":endpoint("a"),"to":endpoint("b")}),
+        "committed",
+    );
+
+    let controller = Controller::new(project.clone());
+    let key = RequestId {
+        project: run.project.clone(),
+        caller: "test".into(),
+        id: "finish".into(),
+    };
+    controller
+        .accept(&key, &run, Action::Finalize, json!({}))
+        .unwrap();
+    let job = controller.dispatch(&key).unwrap();
+    controller
+        .complete(&key, job.generation, true, json!({}))
+        .unwrap();
+    let final_view = project.revision().unwrap();
+    let replay = publish("deliver", rows, "committed");
+    assert_eq!(replay["revision"], original["revision"]);
+    publish("deliver", changed, "error");
+    publish(
+        "deliver",
+        json!({"delivery":"late","records":[{"id":"c","schema":"frame","subject":"view","payload":{"bytes":100}}]}),
+        "error",
+    );
+    assert_eq!(project.revision().unwrap(), final_view);
+}

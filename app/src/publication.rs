@@ -220,6 +220,9 @@ pub fn publish(
     producer: &str,
     allow_check: bool,
 ) -> Result<Value> {
+    if producer.trim().is_empty() || producer.len() > 256 || producer.contains(char::is_control) {
+        return Err(Error::NotFound("producer grant".into()));
+    }
     let run = project.reference(id(args, "run")?);
     let store = Store::new(project.clone());
     let d = &args["details"];
@@ -255,7 +258,7 @@ pub fn publish(
             let def = handle.definition()?;
             if def.metadata["producer"]["external"] != producer || def.custom_schemas()?.is_empty()
             {
-                return Err(invalid("producer grant"));
+                return Err(Error::NotFound("producer grant".into()));
             }
             match action {
                 "ready" => {
