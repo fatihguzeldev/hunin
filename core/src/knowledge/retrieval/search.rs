@@ -8,6 +8,7 @@ fn validate(q: &Value) -> Result<bool> {
         &[
             "scope",
             "selector",
+            "match",
             "investigation",
             "run",
             "source",
@@ -27,6 +28,11 @@ fn validate(q: &Value) -> Result<bool> {
     if let Some(pair) = q.get("selector") {
         validate_selector(pair)?;
     }
+    match q.get("match").map(Value::as_str) {
+        None | Some(Some("exact")) => {}
+        Some(Some("text" | "fuzzy")) => super::spelling::validate(q)?,
+        _ => return Err(invalid()),
+    }
     for key in ["investigation", "run", "source", "schema"] {
         if let Some(value) = q.get(key) {
             if q.get("scope").is_some_and(|x| x != "history")
@@ -35,6 +41,10 @@ fn validate(q: &Value) -> Result<bool> {
                 return Err(invalid());
             }
             if key == "schema" {
+                if value.is_string() && q.get("source").is_some() {
+                    validate_id(value.as_str().unwrap())?;
+                    continue;
+                }
                 if q.get("source").is_none()
                     || value.as_object().is_none_or(|o| o.len() != 2)
                     || value["version"]
@@ -83,6 +93,24 @@ impl Reader<'_> {
         let short = validate(request)?;
         self.read(short, |f| {
             f.authorize(request)?;
+            let mut normalized = request.clone();
+            if let Some(schema) = request.get("schema") {
+                let run = request["run"].as_str().ok_or_else(invalid)?;
+                let source = request["source"].as_str().ok_or_else(invalid)?;
+                f.permit(&json!({"kind":"source","run":run,"id":source}))?;
+                let name = schema
+                    .as_str()
+                    .or_else(|| schema["name"].as_str())
+                    .ok_or_else(invalid)?;
+                let custom = index::contract(f.db, run, source, name)?.is_some();
+                if schema.is_string() != custom {
+                    return Err(invalid());
+                }
+                if custom {
+                    normalized["schema"] = json!({"name":name,"version":1});
+                }
+            }
+            let request = &normalized;
             let mut page = f.page(request)?;
             let mut reply = page.envelope(f, request)?;
             if page.cutoff.is_some() {
@@ -120,6 +148,7 @@ const POSTINGS: &str = "
  AND x.run='' AND x.source='' AND x.id=p.id AND x.tag=?4 AND x.key=?5 AND x.revision>p.revision AND x.revision<=?1))";
 const LOCAL:&str="
  SELECT revision,'record',run,source,'',id FROM records WHERE run=?6 AND revision<=?1
+ UNION ALL SELECT created_revision,'source',run,'','',id FROM sources WHERE run=?6 AND created_revision<=?1
  UNION ALL SELECT revision,'context',run,'','',id FROM contexts WHERE run=?6 AND revision<=?1
  UNION ALL SELECT created_revision,'run','','','',id FROM runs WHERE id=?6 AND created_revision<=?1
  UNION ALL SELECT e.revision,'entry','','','',e.id FROM knowledge_entries e WHERE e.revision<=?1 AND EXISTS(
@@ -158,7 +187,13 @@ const BOUNDARY:&str="
  AND (?8 IS NULL OR x.kind='record' AND EXISTS(SELECT 1 FROM records r WHERE r.run=?6 AND r.source=?7 AND r.id=x.id AND r.schema_name=?8 AND r.schema_version=?9)))))";
 
 impl Frame<'_> {
-    fn candidates(&self, q: &Value, p: &Page, stream: &str, max: usize) -> Result<Vec<Key>> {
+    pub(super) fn candidates(
+        &self,
+        q: &Value,
+        p: &Page,
+        stream: &str,
+        max: usize,
+    ) -> Result<Vec<Key>> {
         let keyed = q.get("selector").is_some();
         let base = if !keyed {
             CATALOG
@@ -261,6 +296,9 @@ impl Frame<'_> {
         Ok(found)
     }
     fn find(&self, q: &Value, p: &mut Page, reply: &mut Value) -> Result<()> {
+        if matches!(q["match"].as_str(), Some("text" | "fuzzy")) {
+            return self.suggest(q, p, reply);
+        }
         let catalog = q.get("scope").is_some_and(|x| x != "history");
         let max = if self.summary { 64 } else { 256 };
         let mut candidates = if self.summary && !catalog && q.get("selector").is_some() {

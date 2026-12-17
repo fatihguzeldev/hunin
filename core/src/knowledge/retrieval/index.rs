@@ -13,6 +13,12 @@ pub struct Progress {
 // Only relations supplying selectors need postings. Source closures, control
 // transitions and reverse links are qualified directly against indexed authority.
 const PARTS: &[(&str, &str, &str, &str)] = &[
+    (
+        "sources",
+        "created_revision",
+        "source",
+        "run,'',id,json_object('definition',json(definition))",
+    ),
     ("records", "revision", "record", "run,source,id,body"),
     (
         "contexts",
@@ -29,6 +35,18 @@ const PARTS: &[(&str, &str, &str, &str)] = &[
         "'','',run_id,CASE WHEN action='launch' THEN json_object('capability',json_extract(arguments,'$.measurement.definition'),'selectors',json_extract(arguments,'$.selectors')) ELSE '{}' END",
     ),
 ];
+
+// Schema versions are source-local. An ordinary schema sharing the name
+// of a custom declaration on another source is never a custom hit.
+pub(super) fn contract(
+    db: &Connection,
+    run: &str,
+    source: &str,
+    schema: &str,
+) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    Ok(db.query_row("SELECT json_extract(m.value,'$.digest') FROM sources s, json_each(s.definition,'$.metadata.hunin_custom_schemas') m WHERE s.run=? AND s.id=? AND m.key=?",params![run,source,schema], |r|r.get(0)).optional()?)
+}
 
 pub(super) fn pinned_keys(db: &Connection, data: &Value, view: u64) -> Result<Keys> {
     let mut out = keys("run", data);
@@ -58,7 +76,8 @@ impl Store {
 // Derived tables may be discarded independently of the authority. A read
 // cannot recreate them or treat their absence as evidence of no matches.
 pub(super) fn available(db: &Connection) -> Result<bool> {
-    let present:bool=db.query_row("SELECT count(*)=2 FROM sqlite_schema WHERE type='table' AND name IN ('search_state','search_postings')",[],|r|r.get(0))?;
+    // The declaration index also marks the first generation with schema postings.
+    let present:bool=db.query_row("SELECT count(*)=3 FROM sqlite_schema WHERE name IN ('search_state','search_postings','search_source_declarations_v2')",[],|r|r.get(0))?;
     Ok(present
         && db.query_row("SELECT EXISTS(SELECT 1 FROM search_state)", [], |r| {
             r.get::<_, bool>(0)
@@ -144,7 +163,18 @@ fn advance(tx: &Connection, rebuild: bool) -> Result<Progress> {
             }
             room -= cost;
             remaining -= 1;
-            let body: Value = serde_json::from_str(&row.get::<_, String>(5)?)?;
+            let mut body: Value = serde_json::from_str(&row.get::<_, String>(5)?)?;
+            if kind == "record"
+                && contract(
+                    tx,
+                    &row.get::<_, String>(2)?,
+                    &row.get::<_, String>(3)?,
+                    body["schema"].as_str().ok_or_else(invalid)?,
+                )?
+                .is_some()
+            {
+                body["custom_schema"] = json!(true);
+            }
             let pairs = if kind == "run" {
                 pinned_keys(tx, &body, publication)?
             } else {

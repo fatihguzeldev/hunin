@@ -27,6 +27,7 @@ CREATE INDEX IF NOT EXISTS search_entries ON knowledge_entries(revision);
 CREATE INDEX IF NOT EXISTS search_associations ON knowledge_entries(revision) WHERE kind='association';
 CREATE INDEX IF NOT EXISTS search_entry_names ON knowledge_entries(revision DESC,id);
 CREATE INDEX IF NOT EXISTS search_launches ON control_requests(created_revision);
+CREATE INDEX IF NOT EXISTS search_source_declarations_v2 ON sources(created_revision);
 CREATE INDEX IF NOT EXISTS search_source_changes ON sources(cutoff);
 CREATE INDEX IF NOT EXISTS search_deliveries ON source_events(revision);
 CREATE INDEX IF NOT EXISTS search_relations ON relationships(revision);
@@ -44,6 +45,7 @@ pub fn validate_selector(selector: &Value) -> Result<()> {
                 | "symbol"
                 | "subject"
                 | "metric"
+                | "schema"
                 | "capability"
         )
     ) && selector["key"].as_str().is_some_and(|key| {
@@ -73,9 +75,21 @@ fn keys(kind: &str, data: &Value) -> Keys {
         }
     }
     match kind {
+        "source" => {
+            for name in data["definition"]["metadata"]["hunin_custom_schemas"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.keys())
+            {
+                add("schema", &json!(name));
+            }
+        }
         "record" | "context" => {
             add("subject", &data["subject"]);
             if kind == "record" {
+                if data["custom_schema"] == true {
+                    add("schema", &data["schema"]);
+                }
                 add("symbol", &data["function"]);
                 add("operation", &data["operation"]);
                 add("location", &data["location"]);
@@ -92,6 +106,13 @@ fn keys(kind: &str, data: &Value) -> Keys {
                     let def = &body["definition"];
                     add("capability", def.get("key").unwrap_or(&body["key"]));
                     add("operation", &def["operation"]);
+                    for name in def["schemas"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|m| m.keys())
+                    {
+                        add("schema", &json!(name));
+                    }
                     for name in def["quantities"]
                         .as_object()
                         .into_iter()
@@ -126,3 +147,4 @@ mod continuity;
 mod inspect;
 mod rank;
 mod search;
+mod spelling;

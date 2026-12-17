@@ -823,3 +823,37 @@ fn the_catalog_can_start_with_a_question_and_pick_up_an_existing_run_later() {
         "other"
     );
 }
+
+#[test]
+fn suggestions_keep_spelling_filters_and_scope_without_resolving_them() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, s, source) = setup();
+    let mut row = record(0, 0);
+    row.function = Some("cache_retention".into());
+    source.append(&[row]).unwrap();
+    let access = Grant::default();
+    let reader = s.reader([7; 32], &access);
+    let mut q =
+        json!({"selector":{"kind":"symbol","key":"cache_retentoin"},"run":"run","match":"fuzzy"});
+    assert_eq!(reader.search(&q).unwrap()["search"], "partial");
+    sync(&s);
+    let suggestions = reader.search(&q).unwrap();
+    let hit = &suggestions["items"][0];
+    assert_eq!(hit["selector"]["key"], "cache_retention", "{suggestions}");
+    assert_eq!(hit["score"], 1);
+    assert_eq!(hit["next"]["arguments"]["filters"]["run"], "run");
+    assert_eq!(hit["next"]["arguments"]["match"], "exact");
+    assert!(hit.get("ref").is_none());
+    q["match"] = json!("exact");
+    assert_eq!(reader.search(&q).unwrap()["items"], json!([]));
+    q["match"] = json!("text");
+    q["selector"]["key"] = json!("retention CACHE");
+    assert_eq!(
+        reader.search(&q).unwrap()["items"][0]["selector"]["key"],
+        "cache_retention"
+    );
+    q["selector"]["key"] = json!("retent");
+    assert_eq!(reader.search(&q).unwrap()["items"], json!([]));
+    q["selector"]["kind"] = json!("artifact");
+    assert!(reader.search(&q).is_err());
+}

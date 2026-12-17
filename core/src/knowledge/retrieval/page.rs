@@ -99,8 +99,9 @@ impl Frame<'_> {
                 .ok_or_else(|| Error::NotFound("view unavailable".into()))?,
             None => self.view,
         };
-        let indexed = q.get("selector").is_some()
-            && (generation > 0 && cutoff >= view || q.get("run").is_none());
+        let indexed = matches!(q["match"].as_str(), Some("text" | "fuzzy"))
+            || q.get("selector").is_some()
+                && (generation > 0 && cutoff >= view || q.get("run").is_none());
         Ok(Page {
             view,
             cutoff: if !indexed {

@@ -235,7 +235,27 @@ impl Frame<'_> {
                     out["links"] = data["links"].clone();
                 }
             }
+            "source" => {
+                out["origin"] = json!("declaration");
+                out["closed"] = data["closed"].clone();
+                if q["selector"]["kind"] == "schema" {
+                    out["schema"] = q["selector"]["key"].clone();
+                    out["contract"] = data["definition"]["metadata"]["hunin_custom_schemas"]
+                        [q["selector"]["key"].as_str().ok_or_else(invalid)?]
+                    .clone();
+                }
+            }
             "record" => {
+                if let Some(digest) = index::contract(
+                    self.db,
+                    r["run"].as_str().ok_or_else(invalid)?,
+                    r["source"].as_str().ok_or_else(invalid)?,
+                    data["schema"].as_str().ok_or_else(invalid)?,
+                )? {
+                    self.charge(digest.len())?;
+                    out["digest"] = json!(digest);
+                    pairs.insert(("schema".into(), data["schema"].as_str().unwrap().into()));
+                }
                 for name in [
                     "schema",
                     "schema_version",
