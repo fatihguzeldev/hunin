@@ -80,11 +80,18 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
     let w = &staged["data"];
     let dir = Path::new(w["path"].as_str().unwrap());
     let entry = dir.join("probe.py");
-    fs::write(&entry, guide["data"]["example"].as_str().unwrap()).unwrap();
+    let script=guide["data"]["example"].as_str().unwrap()
+        .replace("def run(h):","def run(h):\n    h.counter('attempts',4)")
+        .replace(r#""trials": ["#,r#""trials": [{"cleared": ["fonts"], "released": False}, {"cleared": ["images", "fonts"], "released": True}, "#);
+    fs::write(&entry, &script).unwrap();
     assert_eq!(ask("hunin_configure", &stage)["data"], staged["data"]);
     let mut request = json!({"project":project,"verify_inputs":true,"runtime":"python",
              "boundary":"one fixture invocation","population":"all fixture caches",
              "details":{"input":"fixture","producer":w["producer"],"schemas":guide["data"]["records"]["schemas"]}});
+    request["details"]["quantities"] = json!({
+        "released":{"source":"probe","schema":"cache_release","where":{},"field":"bytes","unit":"bytes","derive":"sum","population":"all fixture caches","boundary":"one fixture invocation"},
+        "attempts":{"source":"probe","schema":"sdk.event","version":1,"field":"value","derive":"value","unit":"count","where":{"kind":"counter","name":"attempts","unit":"count"},"population":"all fixture caches","boundary":"one fixture invocation","evidence":{"kind":"occurrence_total","scope":"enumerated trials","coverage":"exhaustive","zero":"explicit"}}
+    });
     let preview = ask("hunin_plan", &request);
     assert_eq!(preview["next"]["name"], "hunin_configure", "{preview}");
     let binding = ask("hunin_configure", &preview["next"]["arguments"]);
@@ -135,6 +142,24 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
         summary["records"][0]["payload"]["minimal_clear_sets"],
         json!([["images"]])
     );
+    assert_eq!(summary["records"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        summary["records"][0]["payload"]["trials"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    for (name, total, count) in [("attempts", 4., 1), ("released", 6144., 2)] {
+        let selection = ask(
+            "hunin_open",
+            &json!({"project":project,"lookup":{"run":run},"action":"select","details":{"quantity":name}}),
+        );
+        let result = &selection["data"]["result"];
+        assert_eq!(result["value"].as_f64(), Some(total), "{selection}");
+        assert_eq!(result["included"], count);
+        assert_eq!(result["coverage"], "complete");
+    }
     let releases = rows("cache_release");
     assert_eq!(releases["coverage"]["complete"], true);
     assert_eq!(releases["records"][0]["payload"]["bytes"], 4096);
@@ -171,7 +196,7 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
     let fresh = &restaged["data"];
     fs::write(
         Path::new(fresh["path"].as_str().unwrap()).join("probe.py"),
-        guide["data"]["example"].as_str().unwrap(),
+        &script,
     )
     .unwrap();
     let mut bind_request = method_request.clone();
