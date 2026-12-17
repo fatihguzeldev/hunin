@@ -61,3 +61,15 @@ fn temporary_area_cannot_redirect_cleanup_outside_project() {
     assert!(Project::open(data.path(), "a").is_err());
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn a_stale_metadata_review_cannot_overwrite_a_concurrent_edit() {
+    let root = tempfile::tempdir().unwrap();
+    let p = Project::create(root.path(), "p").unwrap();
+    let view = p.revision().unwrap();
+    let other = Project::open_bound(root.path(), &p.binding()).unwrap();
+    let updated = other.set_metadata_at(view, json!({"title":"new"})).unwrap();
+    assert!(p.set_metadata_at(view, json!({"title":"stale"})).is_err());
+    assert_eq!(p.metadata().unwrap(), json!({"title":"new"}));
+    assert_eq!(p.revision().unwrap(), updated);
+}

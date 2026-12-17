@@ -343,8 +343,22 @@ impl Project {
     }
 
     pub fn set_metadata(&self, metadata: Value) -> Result<u64> {
+        self.replace_metadata(None, metadata)
+    }
+
+    /// Compare against the reviewed project revision inside the write transaction.
+    pub fn set_metadata_at(&self, expected: u64, metadata: Value) -> Result<u64> {
+        self.replace_metadata(Some(expected), metadata)
+    }
+
+    fn replace_metadata(&self, expected: Option<u64>, metadata: Value) -> Result<u64> {
         let body = encode_bounded(&metadata)?;
         self.transaction(|transaction| {
+            if let Some(expected) = expected
+                && revision(transaction)? != expected
+            {
+                return Err(Error::Conflict("stale project metadata review".into()));
+            }
             transaction.execute("UPDATE project_info SET metadata=?1", [&body])?;
             bump_revision(transaction)
         })
