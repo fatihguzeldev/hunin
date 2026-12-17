@@ -279,8 +279,7 @@ impl Calculation<'_> {
         {
             problem = Some("individual measurements required");
         }
-        if (status.definition.metadata["aggregation"] == "cumulative"
-            || status.definition.metadata["producer"]["aggregation"] == "cumulative")
+        if status.definition.producer_metadata()["aggregation"] == "cumulative"
             && matches!(method, "sum" | "mean" | "p95")
         {
             problem = Some("cumulative snapshots")

@@ -217,3 +217,25 @@ fn nested_contracts_normalize_validate_and_serialize_singletons() {
         assert_ne!(a.join().unwrap().is_ok(), b.is_ok());
     });
 }
+
+#[test]
+fn descriptor_option_names_are_ordinary_object_fields() {
+    use hunin_core::records::CustomSchemas;
+    let map=CustomSchemas::parse(&json!({"item":{"entry":{"unit":"string","nullable":"boolean","optional":"boolean","meaning":"string"}}})).unwrap();
+    let c = map.get("item").unwrap();
+    let projection = c.projection("item");
+    let field = &projection.fields["entry"];
+    assert!(field.required);
+    assert_eq!(field.kind, FieldType::Object);
+    assert_eq!(field.meaning, "entry");
+    assert_eq!(field.unit, None);
+    for payload in [json!({}), json!({"entry":null})] {
+        assert!(c.validate("item", 0, &payload).is_err());
+    }
+    c.validate(
+        "item",
+        0,
+        &json!({"entry":{"unit":"count","nullable":true,"optional":false,"meaning":"counter"}}),
+    )
+    .unwrap();
+}

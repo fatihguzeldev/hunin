@@ -91,6 +91,12 @@ fn normalize_type(field: &mut Value, path: &str, depth: usize) -> Result<()> {
     Ok(())
 }
 
+// Bare object fields can themselves be named "nullable", "optional", "meaning" or "unit".
+fn option<'a>(field: &'a Value, key: &str) -> Option<&'a Value> {
+    field.get("$type")?;
+    field.get(key)
+}
+
 fn kind(field: &Value) -> FieldType {
     let ty = field.get("$type").unwrap_or(field);
     let kind = match ty.as_str() {
@@ -102,7 +108,7 @@ fn kind(field: &Value) -> FieldType {
         _ if ty.is_array() => FieldType::Array,
         _ => FieldType::Object,
     };
-    if field.get("nullable").is_some() {
+    if option(field, "nullable").is_some() {
         FieldType::Nullable(Box::new(kind))
     } else {
         kind
@@ -110,7 +116,7 @@ fn kind(field: &Value) -> FieldType {
 }
 
 fn validate_field(field: &Value, value: &Value, path: &str) -> Result<()> {
-    if field.get("nullable").is_some() && value.is_null() {
+    if option(field, "nullable").is_some() && value.is_null() {
         return Ok(());
     }
     let ty = field.get("$type").unwrap_or(field);
@@ -121,7 +127,7 @@ fn validate_field(field: &Value, value: &Value, path: &str) -> Result<()> {
                 let p = format!("{path}.{k}");
                 if let Some(v) = map.get(k) {
                     validate_field(f, v, &p)?;
-                } else if f.get("optional").is_none() {
+                } else if option(f, "optional").is_none() {
                     return Err(invalid(&p, "required field"));
                 }
             }
@@ -192,10 +198,9 @@ impl CustomSchema {
                     name.clone(),
                     FieldSchema {
                         kind: kind(f),
-                        required: f.get("optional").is_none(),
-                        unit: f.get("unit").and_then(Value::as_str).map(str::to_owned),
-                        meaning: f
-                            .get("meaning")
+                        required: option(f, "optional").is_none(),
+                        unit: option(f, "unit").and_then(Value::as_str).map(str::to_owned),
+                        meaning: option(f, "meaning")
                             .and_then(Value::as_str)
                             .unwrap_or(name)
                             .to_owned(),
@@ -268,6 +273,14 @@ impl CustomSchemas {
 }
 
 impl SourceDefinition {
+    pub fn producer_metadata(&self) -> &Value {
+        if self.metadata.get("hunin_custom_schemas").is_some() {
+            &self.metadata["producer"]
+        } else {
+            &self.metadata
+        }
+    }
+
     pub fn with_custom_schemas(mut self, schemas: CustomSchemas) -> Result<Self> {
         if schemas.is_empty() {
             return Ok(self);

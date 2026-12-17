@@ -243,7 +243,7 @@ fn recorded_trial(
         let platform = resource.metadata["platform"]
             .as_str()
             .ok_or(Error::Invalid("resource platform is unavailable"))?;
-        let policy = &code.metadata["resource_population"];
+        let policy = &code.producer_metadata()["resource_population"];
         let population = policy["scope"]
             .as_str()
             .or_else(|| policy["resource_scope"].as_str())
@@ -295,7 +295,7 @@ fn recorded_trial(
             }
         }
     }
-    let hashes = &code.metadata["preparation_artifacts"]["sha256"];
+    let hashes = &code.producer_metadata()["preparation_artifacts"]["sha256"];
     if !hashes.as_object().is_some_and(|object| !object.is_empty()) {
         qualifications.insert("capture preparation build identities are unavailable");
     }
