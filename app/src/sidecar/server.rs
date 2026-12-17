@@ -160,6 +160,17 @@ impl Server {
         let id = text(a, "request_id")?;
         let action = a["action"].as_str().unwrap_or("");
         let mut s = State::writer(root, Some(b))?;
+        // A rejected group must never leave executable unstarted children.
+        // Existing submissions resolve before any current file inspection.
+        if name == "hunin_measure" && s.receipt(id)?.is_none() {
+            let store = Store::new(Project::open_read_only(root, b)?);
+            Execution {
+                config: c,
+                store: &store,
+                state: Some(&s),
+            }
+            .validate(&a["intent"], true)?;
+        }
         if let Some(mut prior) = s.reserve(name, a)? {
             if action == "stage_sdk" {
                 workspace::replay(&s, &mut prior)?
@@ -173,15 +184,7 @@ impl Server {
             let p = Project::open_bound(root, b)?;
             let store = Store::new(p.clone());
             match name {
-                "hunin_measure" => {
-                    Execution {
-                        config: c,
-                        store: &store,
-                        state: Some(&s),
-                    }
-                    .validate(&a["intent"], true)?;
-                    jobs::submit(&self.0, &s, a)
-                }
+                "hunin_measure" => jobs::submit(&self.0, &s, a),
                 "hunin_control" if matches!(action, "stop_admission" | "continue") => {
                     jobs::control(&self.0, &s, a)
                 }

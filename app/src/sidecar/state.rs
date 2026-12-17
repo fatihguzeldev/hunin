@@ -51,6 +51,14 @@ impl State {
             .optional()?;
         Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
     }
+    // Look up the approved immutable entry, independent of the view at
+    // which a later client rediscovered it or the size of the host catalog.
+    pub fn method(&self, definition: &Value, case: &str) -> Result<Option<Value>> {
+        let body:Option<String>=self.db.query_row(
+            "SELECT body FROM objects WHERE scope=? AND kind='binding' AND json_extract(body,'$.definition.id')=? AND json_extract(body,'$.case')=? ORDER BY rowid DESC LIMIT 1",
+            params![self.scope,super::text(definition,"id")?,case],|r|r.get(0)).optional()?;
+        Ok(body.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
     pub fn list(&self, kind: &str) -> Result<Vec<Value>> {
         let mut s = self.db.prepare(
             "SELECT body FROM objects WHERE scope=? AND kind=? ORDER BY rowid DESC LIMIT 64",

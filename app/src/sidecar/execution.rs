@@ -168,6 +168,9 @@ impl Execution<'_> {
         }
         let methods = read::active_methods(&self.config.data_root, &b, &p)?;
         let mut v = needs::plan(&p, &methods)?;
+        if p.get("method").is_none() && methods.len() >= 64 {
+            v["data"]["more"] = json!({"name":"hunin_find","arguments":{"project":b,"catalog":"capabilities","mode":"browse"}});
+        }
         let verify = a["verify_inputs"] == true;
         let d = &p["details"];
         let source = &d["producer"];
@@ -248,18 +251,16 @@ impl Execution<'_> {
             }
             let found = self
                 .state
-                .map(|s| s.list("binding"))
+                .map(|s| s.method(&m["ref"], text(&p, "case")?))
                 .transpose()?
-                .unwrap_or_default()
-                .into_iter()
-                .find(|x| x["definition"] == m["ref"] && x["case"] == p["case"]);
+                .flatten();
             let Some(found) = found else {
                 v["missing"] = json!(["binding"]);
                 v["data"]["bind"] =
                     json!({"definition":m["ref"],"case":p["case"],"missing":["producer"]});
                 return Ok(v);
             };
-            let mut i = json!({"kind":"method","definition":m["ref"],"case":p["case"],"binding_revision":found["binding_revision"]});
+            let mut i = json!({"kind":"method","definition":found["definition"],"case":p["case"],"binding_revision":found["binding_revision"]});
             for k in [
                 "observations",
                 "quantity",

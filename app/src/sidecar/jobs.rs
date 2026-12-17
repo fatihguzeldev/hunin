@@ -98,7 +98,15 @@ fn unsuccessful(v: &Value) -> bool {
     }
 }
 fn success(r: &Value) -> bool {
-    r["status"] == "terminal" && r["phase"] == "succeeded" && !unsuccessful(&r["checks"])
+    r["status"] == "terminal"
+        && r["phase"] == "succeeded"
+        && r["data"]["collection_complete"] != false
+        && r["data"]["cleanup_pending"] != true
+        && r["checks"]["status"] != "unavailable"
+        && !unsuccessful(&r["checks"])
+        && r["checks"]["outputs"]["schemas"]
+            .as_object()
+            .is_none_or(|o| o.values().all(|s| s["complete"] == true))
 }
 pub fn progress(s: &State, id: &str) -> Result<Value> {
     let a = s.get("group", id)?.ok_or("group not found")?;
