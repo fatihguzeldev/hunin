@@ -81,9 +81,9 @@ def main():
     if sdk_probe:
         from hunin import Hunin
     profiler = cProfile.Profile()
-    start_before_ns = time.monotonic_ns()
+    start_before_ns = time.perf_counter_ns()
     profiler.enable()
-    start_after_ns = time.monotonic_ns()
+    start_after_ns = time.perf_counter_ns()
     control_line("HUNIN_READY")
     command = control_read().rstrip("\r\n")
     output = None
@@ -93,7 +93,7 @@ def main():
     work_end_ns = None
     try:
         if command == "HUNIN_GO":
-            work_start_ns = time.monotonic_ns()
+            work_start_ns = time.perf_counter_ns()
             sys.path.insert(0, str(workload.parent))
             if sdk_probe:
                 probe = runpy.run_path(str(workload))["run"]
@@ -120,16 +120,16 @@ def main():
         application_error = traceback.format_exc()
     finally:
         if work_start_ns is not None:
-            work_end_ns = time.monotonic_ns()
+            work_end_ns = time.perf_counter_ns()
         profiler.disable()
-    stop_ns = time.monotonic_ns()
+    stop_ns = time.perf_counter_ns()
     with profile_path.open("x") as stream:
         json.dump(export(profiler), stream, allow_nan=False)
         stream.flush()
         os.fsync(stream.fileno())
     with report_path.open("x", encoding="utf-8") as stream:
         json.dump({"outcome": outcome, "output": output, "application_error": application_error,
-                   "helper_clock": "time.monotonic_ns", "start_before_ns": start_before_ns,
+                   "helper_clock": "time.perf_counter_ns", "start_before_ns": start_before_ns,
                    "start_after_ns": start_after_ns, "stop_ns": stop_ns,
                    "work_start_ns": work_start_ns, "work_end_ns": work_end_ns}, stream, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         stream.flush()

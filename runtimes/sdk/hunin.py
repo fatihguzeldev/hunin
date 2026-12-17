@@ -1,7 +1,7 @@
 import json
 import os
 import math
-from time import monotonic_ns
+from time import perf_counter_ns
 
 
 class Hunin:
@@ -20,7 +20,7 @@ class Hunin:
                 self._status[line[1:]] = dict(retained=0, dropped=0, complete=False)
                 if line[0] == "+":
                     self._many.add(line[1:])
-        self._start = monotonic_ns()
+        self._start = perf_counter_ns()
 
     def _add(self, kind, name, value, unit):
         if not (isinstance(name, str) and name.strip() and len(name) <= 128
@@ -38,7 +38,7 @@ class Hunin:
         self._add("measure", name, value, unit)
 
     def mark(self, name):
-        self._add("mark", name, monotonic_ns() - self._start, "ns")
+        self._add("mark", name, perf_counter_ns() - self._start, "ns")
 
     def counter(self, name, delta=1):
         if type(delta) is not int:
@@ -52,14 +52,14 @@ class Hunin:
                 self._counters[name] = first
 
     def span(self, name):
-        start = monotonic_ns()
+        start = perf_counter_ns()
         self._open += 1
 
         def end():
             nonlocal start
             if start is None:
                 raise ValueError("span already ended")
-            self._add("span", name, monotonic_ns() - start, "ns")
+            self._add("span", name, perf_counter_ns() - start, "ns")
             self._open -= 1
             start = None
         return end
@@ -131,7 +131,7 @@ class Hunin:
         return True
 
     def finish(self, output=None):
-        report = dict(version=1, duration_ns=monotonic_ns() - self._start,
+        report = dict(version=1, duration_ns=perf_counter_ns() - self._start,
                     dropped=self._dropped + self._open, events=self._events, output=output)
         self._finished = True
         if self._invalid:

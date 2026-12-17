@@ -176,7 +176,14 @@ fn run(
     let result = process.wait(timeout).unwrap();
     assert!(result.success, "{result:?}");
     let extraction = probe.extract("target", Limits::default()).unwrap();
-    assert_eq!(extraction.records[0].payload["output"], true);
+    let report = &extraction.records.last().unwrap().payload;
+    assert_eq!(report["output"], true);
+    if matches!(runtime, Runtime::Python | Runtime::Pypy) && case == "full" {
+        // GetTickCount64 can read the same tick across the entire batch on Windows PyPy.
+        let span = extraction.records[0].payload["value"].as_u64().unwrap();
+        let mark = extraction.records[1].payload["value"].as_u64().unwrap();
+        assert!(span > 0 && span <= mark && mark <= report["duration_ns"].as_u64().unwrap());
+    }
     extraction.custom.unwrap()
 }
 
@@ -247,8 +254,12 @@ def run(h):
     if mode == "duplicate": return not h.record("one", {"x":x})
     if mode == "late": return h.complete("many") and not h.record("many", {"i":1})
     if mode == "invalid": return not h.record("many", {"i":float("nan")})
+    if mode == "full": end = h.span("loop")
     for i in range(1, 255 if mode == "full" else 256):
         assert h.record("many", {"i": i}) == (i < 255)
+    if mode == "full":
+        end()
+        h.mark("done")
     return h.complete("many") and h.complete("empty")
 "#,
             &[],
