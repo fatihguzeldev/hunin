@@ -46,6 +46,27 @@ pub fn guide(a: &Value) -> Result<Value> {
     if a.get("action").is_some() {
         return Err("action needs tool".into());
     }
+    if a["topic"] == "host" {
+        super::only(a, "topic project")?;
+        return Ok(json!({
+            "purpose":"Pass a trusted host configuration to hunin mcp. Keep the private data root separate from editable workloads. Use absolute paths and grant only the tools and effects required.",
+            "example":{
+                "data_root":"/srv/hunin/private",
+                "project":"example",
+                "grants":["hunin_open","hunin_find","hunin_plan","hunin_configure.bind","hunin_measure.method","hunin_measure.one_off"],
+                "producers":{
+                    "fixture":{"runtime":"python","executable":"/usr/bin/python3","workload":"/srv/tests/fixture.py"},
+                    "profile":{"capture":"node","executable":"/usr/bin/node","workload":"/srv/tests/profile.js"},
+                    "native":{"language":"rust","executable":"/srv/tests/bench","directory":"/srv/tests","arguments":[],"timeout_ms":60000},
+                    "records":{"parser":super::import::parser()}
+                }
+            },
+            "binding":"Use an exact producer key in hunin_configure bind with a reviewed proposal or a method definition and case. Only probes accept one-off proposals.",
+            "capture":"Use node, deno, bun, python, pypy, ruby, java, go, php or csharp. PHP also needs xdebug_extension.",
+            "records":"Retain hunin.records/1 as a JSON array of {id,schema,subject,payload} objects. Bind a method with driver kind import and the installed parser name, version and sha256. Direct import uses the full parser identity and source role import.",
+            "grants":"Each grant names a whole tool or a specific action. Add verify_inputs for a live readiness check. Observation requires an exact target instance under targets. Set publisher for an independent producer. A probe runs with host permissions."
+        }));
+    }
     if a.get("language").is_none() {
         if ["runtime", "browser", "topic"]
             .iter()
@@ -54,7 +75,7 @@ pub fn guide(a: &Value) -> Result<Value> {
             return Err("language required".into());
         }
         return Ok(
-            json!({"languages":LANGUAGES,"topics":["quickstart","api","records","build","verify","limits","troubleshoot"],"tools":tools::list().iter().map(|t|&t["name"]).collect::<Vec<_>>()}),
+            json!({"languages":LANGUAGES,"topics":["host","quickstart","api","records","build","verify","limits","troubleshoot"],"tools":tools::list().iter().map(|t|&t["name"]).collect::<Vec<_>>()}),
         );
     }
     let language = text(a, "language")?;
@@ -360,6 +381,70 @@ mod tests {
                 workspace::verified_snapshot(&state, &entry).unwrap();
                 workspace::cleanup(&state, &entry).unwrap();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+    use crate::probe::{ProbeInput, ProbePlan};
+    use hunin_core::project::Project;
+    use std::fs;
+
+    #[test]
+    #[ignore = "requires HUNIN_NODE, HUNIN_CHROMIUM, HUNIN_FIREFOX and HUNIN_GECKODRIVER"]
+    fn execute_inline_examples() {
+        let env = |key: &str| std::env::var(key).expect(key);
+        let tmp = tempfile::tempdir().unwrap();
+        for kind in ["chromium", "firefox"] {
+            let g = guide(&json!({"language":"browser","browser":kind,"topic":"records"})).unwrap();
+            let work = tmp.path().join(kind);
+            sdk::scaffold("browser", &work).unwrap();
+            let file = work.join("probe.html");
+            let page = fs::read_to_string(&file).unwrap().replace(
+                include_str!("../../../runtimes/sdk/probe.mjs"),
+                g["example"].as_str().unwrap(),
+            );
+            fs::write(&file, page).unwrap();
+            let project = Project::create(tmp.path(), &format!("test{kind}")).unwrap();
+            let plan:ProbePlan=serde_json::from_value(json!({"runtime":"node","executable":env("HUNIN_NODE"),"profile":true,"workload":file,"browser":{"kind":kind,"executable":env(&format!("HUNIN_{}",kind.to_uppercase())),"driver":(kind=="firefox").then(||env("HUNIN_GECKODRIVER"))}})).unwrap();
+            let out = plan
+                .measure_custom(
+                    &project,
+                    project.binding(),
+                    Project::new_id().unwrap(),
+                    ProbeInput {
+                        input: "fixture".into(),
+                        collector: None,
+                        function: None,
+                        selectors: vec![],
+                        verified: Default::default(),
+                    },
+                    json!({"schemas":g["records"]["schemas"]}),
+                )
+                .unwrap();
+            let result = out.result.unwrap();
+            assert_eq!(result["application_success"], true, "{result}");
+            let source = project
+                .source(&out.run, result["collection_source"].as_str().unwrap())
+                .unwrap();
+            let row = |index| {
+                project
+                    .record(&source.record_ref(format!("sdk-custom-{index}")), None)
+                    .unwrap()
+                    .payload
+            };
+            assert_eq!(
+                row(0)["trials"],
+                json!([{"cleared":[],"released":false},{"cleared":["images"],"released":true}])
+            );
+            assert_eq!(row(1)["bytes"], 4096);
+            assert_eq!(row(2)["bytes"], 2048);
+            assert_eq!(
+                result["custom"]["status"]["cache_release"]["complete"],
+                true
+            );
         }
     }
 }
