@@ -1,0 +1,84 @@
+use hunin_app::needs::*;
+use serde_json::{Value, json};
+
+fn one_off() -> Value {
+    json!({"quantity":"encodes","need":"exact_count","details":{"producer":"H","quantities":{"encodes":{"source":"probe","schema":"sdk.event","version":1,"field":"value","derive":"value","unit":"count","where":{"name":"encodes","kind":"counter","unit":"count"},"population":"exports","boundary":"one launch","evidence":{"kind":"occurrence_total","coverage":"exhaustive","scope":"all exports","zero":"explicit"}}}}})
+}
+
+#[test]
+fn proposal_is_stateless_and_reports_nested_conflicts() {
+    let p = proposal(&json!({"project":"P","verify_inputs":true,"details":{"input":"F"}})).unwrap();
+    assert_eq!(p, json!({"details":{"input":"F"}}));
+    let merged = proposal(&json!({"proposal":p,"details":{"producer":"H"}})).unwrap();
+    assert_eq!(merged["details"], json!({"input":"F","producer":"H"}));
+    let err = proposal(&json!({"proposal":p,"details":{"input":"other"}})).unwrap_err();
+    assert_eq!(err.field, [json!("details"), json!("input")]);
+    for invalid in [
+        json!({"need":"count"}),
+        json!({"need":"value","requirements":{"basis":"elapsed"}}),
+        json!({"requirements":{}}),
+        json!({"observations":[]}),
+        json!({"observations":[{"key":"e","need":"events"}],"boundary":"mixed"}),
+        json!({"observations":[{"key":"e","need":"events"},{"key":"e","quantity":"Q"}]}),
+        json!({"need":"events","requirements":{"fields":["f","f"]}}),
+    ] {
+        assert!(proposal(&invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn no_quantity_guess_or_upgrade_from_samples_and_no_direct_bypass() {
+    let q = one_off();
+    let mut intent = q["details"].clone();
+    intent["quantity"] = q["quantity"].clone();
+    intent["need"] = q["need"].clone();
+    assert!(check(&intent, None).is_ok());
+    intent["quantities"]["encodes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("evidence");
+    assert!(check(&intent, None).is_err());
+    let request = json!({"runtime":"node","need":"exact_count","quantity":"encodes","target":{"test":"export"}});
+    let c = &plan(&request, &[]).unwrap()["data"]["observations"]["result"]["candidates"][0];
+    assert_eq!(c["source"], "v8.sample");
+    assert_eq!(c["match"], "incompatible");
+    let mut method = json!({"ref":{"kind":"entry","id":"m","view":3},"definition":{"key":"method","cases":{"A":{}},"quantities":intent["quantities"]}});
+    let pinned =
+        json!({"method":method["ref"],"case":"A","need":"exact_count","quantity":"encodes"});
+    for (coverage, expected) in [
+        ("unknown", "unknown"),
+        ("partial", "incompatible"),
+        ("exhaustive", "eligible"),
+    ] {
+        method["definition"]["quantities"]["encodes"]["evidence"] =
+            q["details"]["quantities"]["encodes"]["evidence"].clone();
+        method["definition"]["quantities"]["encodes"]["evidence"]["coverage"] = json!(coverage);
+        let answer = plan(&pinned, &[method.clone()]).unwrap();
+        let candidate = &answer["data"]["observations"]["result"]["candidates"][0];
+        assert_eq!(candidate["match"], expected);
+        assert_eq!(candidate["binding"], "missing");
+        assert_eq!(
+            check(&pinned, Some(&method["definition"])).is_ok(),
+            expected == "eligible"
+        );
+    }
+}
+
+#[test]
+fn structured_only_and_multi_question_plans() {
+    let mut q = json!({"runtime":"node","details":{"producer":"H","schemas":{"table":{"nested":["boolean"]}}}});
+    assert_eq!(plan(&q, &[]).unwrap()["data"]["joint"]["eligible"], true);
+    q["observations"] = json!([{"key":"cost","need":"profile","requirements":{"basis":"cpu_samples","group_by":"function"}},{"key":"calls","quantity":"encodes","need":"exact_count"}]);
+    q["details"]["quantities"] = one_off()["details"]["quantities"].clone();
+    let answer = plan(&q, &[]).unwrap();
+    assert_eq!(answer["data"]["joint"]["eligible"], false);
+    for k in ["calls", "cost"] {
+        assert!(
+            answer["data"]["observations"][k]["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["match"] == "eligible")
+        );
+    }
+}

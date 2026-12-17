@@ -23,6 +23,7 @@ pub use comparison::{CaptureMetric, DeclaredInputs, RunComparison, compare_runs}
 pub mod knowledge;
 pub mod measurements;
 mod native;
+pub mod needs;
 pub mod probe;
 mod resources;
 use backend::Backend;
