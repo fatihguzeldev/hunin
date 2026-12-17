@@ -29,6 +29,7 @@ use std::{
 type Result<T> = std::result::Result<T, Error>;
 
 /// Installed by the host. A decoder is a trusted pure function of bounded bytes.
+#[derive(Clone)]
 pub struct Decoder {
     pub sha256: String,
     pub format: String,
@@ -36,6 +37,7 @@ pub struct Decoder {
     pub decode: fn(&[u8]) -> hunin_core::project::Result<Vec<Record>>,
 }
 
+#[derive(Clone)]
 pub enum Plan {
     Probe(ProbePlan),
     Capture {
@@ -51,6 +53,7 @@ pub enum Plan {
 /// Host configuration only. The host must keep these roots immutable and
 /// enforce the approved effects for the entire lifetime of the borrowed grant.
 /// A hash check alone is not an execution boundary.
+#[derive(Clone)]
 pub struct Grant {
     pub plan: Plan,
     /// The single primary output of the selected driver. A new role in a
@@ -71,6 +74,7 @@ pub struct Invocation {
     pub artifact: Option<Value>,
 }
 
+#[derive(Clone)]
 pub struct Binding {
     project: ProjectBinding,
     host: String,
@@ -496,12 +500,24 @@ impl Host<'_> {
     }
 
     pub fn invoke(&self, id: &str, request: &Invocation) -> Result<RequestOutcome> {
+        self.run(id, request, None)
+    }
+
+    pub(super) fn run(
+        &self,
+        id: &str,
+        request: &Invocation,
+        owner: Option<&super::owner::Background>,
+    ) -> Result<RequestOutcome> {
         self.check()?;
         let project = self.store.project();
         let controller = Controller::new(project.clone());
         let replay = || -> Result<Option<RequestOutcome>> {
             match controller.lookup_request(id) {
-                Ok(prior) if prior.arguments["measurement"]["intent"] == json!(request) => {
+                Ok(prior)
+                    if prior.arguments["measurement"]["intent"] == json!(request)
+                        && prior.arguments["measurement"]["background"] == owner.is_some() =>
+                {
                     Ok(Some(prior))
                 }
                 Ok(_) => Err(CoreError::Conflict("different measurement intent".into()).into()),
@@ -516,6 +532,10 @@ impl Host<'_> {
             ensure(self.execute, "execution denied")?;
             let b = self.binding(&request.definition, &request.case)?;
             ensure(b.revision() == request.binding_revision, "stale binding")?;
+            ensure(
+                owner.is_none() || matches!(b.grant.plan, Plan::Probe(_) | Plan::Capture { .. }),
+                "background requires a prepared driver",
+            )?;
             b.verify()?;
             let input = match (&b.grant.plan, &request.artifact) {
                 (Plan::Import(decoder), Some(reference)) => {
@@ -538,7 +558,8 @@ impl Host<'_> {
             Ok(v) => v,
             Err(e) => return replay()?.ok_or(e),
         };
-        let arguments = b.arguments(request);
+        let mut arguments = b.arguments(request);
+        arguments["measurement"]["background"] = json!(owner.is_some());
         let conditions = arguments["measurement"]["conditions"].clone();
         let submission = controller.submit(RunRequest {
             project: self.project.clone(),
@@ -558,6 +579,7 @@ impl Host<'_> {
         if !accepted.newly_accepted {
             return Ok(accepted.outcome);
         }
+        let stop = owner.map(|owner| owner.accept(&accepted.outcome));
         let dispatched = controller.dispatch(&accepted.outcome.request)?;
         if b.verify().is_err() {
             return Ok(controller.complete(
@@ -579,6 +601,7 @@ impl Host<'_> {
                     project,
                     &controller,
                     &dispatched,
+                    stop,
                     mode,
                     driver["function"].as_str(),
                 )
@@ -609,10 +632,14 @@ impl Host<'_> {
                 if let Some(p) = xdebug_extension {
                     paths.push(("xdebug", p.clone()));
                 }
-                let mut capture =
-                    prepare_capture(project.clone(), &controller, &dispatched, paths, |area| {
-                        Backend::runtime(&plan, area, None, None)
-                    })?;
+                let mut capture = prepare_capture(
+                    project.clone(),
+                    &controller,
+                    &dispatched,
+                    stop,
+                    paths,
+                    |area| Backend::runtime(&plan, area, None, None),
+                )?;
                 capture.release()?;
                 Ok(capture.finish(Duration::from_secs(60))?.request)
             }

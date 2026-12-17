@@ -293,3 +293,6 @@ pub struct Registry<'a> {
 
 mod host;
 pub use host::{Binding, Decoder, Grant, Host, Invocation, Plan};
+
+mod owner;
+pub use owner::{Cancellation, Worker};

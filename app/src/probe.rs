@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Browser {
     pub kind: BrowserKind,
@@ -31,7 +31,7 @@ pub struct Browser {
     pub babel_node: Option<PathBuf>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProbePlan {
     pub browser: Option<Browser>,
@@ -186,6 +186,7 @@ impl ProbePlan {
             project,
             &controller,
             &dispatched,
+            None,
             collector,
             function.as_deref(),
         )
@@ -196,6 +197,7 @@ impl ProbePlan {
         project: &Project,
         controller: &Controller,
         dispatched: &RequestOutcome,
+        stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         collector: Collector,
         function: Option<&str>,
     ) -> Result<RequestOutcome, Error> {
@@ -215,8 +217,13 @@ impl ProbePlan {
                 artifacts.push(("driver", driver.clone()));
             }
         }
-        let mut capture =
-            prepare_capture(project.clone(), controller, dispatched, artifacts, |area| {
+        let mut capture = prepare_capture(
+            project.clone(),
+            controller,
+            dispatched,
+            stop,
+            artifacts,
+            |area| {
                 if let Some(browser) = &self.browser {
                     let mut backend = Backend::browser(
                         &crate::BrowserCapturePlan {
@@ -246,7 +253,8 @@ impl ProbePlan {
                     return Ok(backend);
                 }
                 self.prepare_runtime(collector, function, area)
-            })?;
+            },
+        )?;
         capture.release()?;
         Ok(capture
             .finish_for(Duration::from_secs(60), function)?

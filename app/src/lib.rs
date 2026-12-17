@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use hunin_core::control::{Action, Controller, RequestId, RequestOutcome};
@@ -81,6 +85,7 @@ pub struct CaptureReport {
 }
 
 pub struct Capture {
+    stop: Option<Arc<AtomicBool>>,
     project: Project,
     controller: Controller,
     request: RequestId,
@@ -221,7 +226,7 @@ fn begin_with(
         return Ok(BeginCapture::Existing(Box::new(accepted.outcome)));
     }
     let dispatched = controller.dispatch(request)?;
-    prepare_capture(project, &controller, &dispatched, artifacts, prepare)
+    prepare_capture(project, &controller, &dispatched, None, artifacts, prepare)
         .map(|capture| BeginCapture::Started(Box::new(capture)))
 }
 
@@ -256,10 +261,18 @@ impl Drop for Preparation {
     }
 }
 
+fn check_cancelled(stop: &Option<Arc<AtomicBool>>) -> Result<(), Error> {
+    if stop.as_ref().is_some_and(|s| s.load(Ordering::Acquire)) {
+        return Err(Error::Invalid("owner cancelled measurement"));
+    }
+    Ok(())
+}
+
 fn prepare_capture(
     project: Project,
     controller: &Controller,
     dispatched: &RequestOutcome,
+    stop: Option<Arc<AtomicBool>>,
     artifacts: Vec<(&str, PathBuf)>,
     prepare: impl FnOnce(&Path) -> Result<Backend, Error>,
 ) -> Result<Capture, Error> {
@@ -289,6 +302,7 @@ fn prepare_capture(
             hashes.insert(name, file_digest(&path)?);
         }
         let mut backend = prepare(&path)?;
+        check_cancelled(&stop)?;
         preparation.process = Some(
             hunin_platforms::native::control::spawn_prepared_with_environment(
                 backend.launch(),
@@ -297,7 +311,26 @@ fn prepare_capture(
             )?,
         );
         let process = preparation.process.as_mut().expect("launched process");
-        process.await_ready(Duration::from_secs(10))?;
+        let ready_by = Instant::now() + Duration::from_secs(10);
+        loop {
+            check_cancelled(&stop)?;
+            let remaining = ready_by.saturating_duration_since(Instant::now());
+            let wait = if stop.is_some() {
+                remaining.min(Duration::from_millis(50))
+            } else {
+                remaining
+            };
+            match process.await_ready(wait) {
+                Err(hunin_core::execution::ExecutionError::Deadline(_)) if wait < remaining => {
+                    continue;
+                }
+                result => {
+                    result?;
+                    break;
+                }
+            }
+        }
+        check_cancelled(&stop)?;
         let (instances, mut warnings, population) = backend.instances(process.id())?;
         let prefix = format!(
             "{:x}",
@@ -368,6 +401,7 @@ fn prepare_capture(
         code.ready(json!({"basis":"collector armed before work release","scope":"declared source population; child stream schemas can become available at stop"}))?;
         preparation.published = true;
         Ok(Capture {
+            stop,
             project,
             controller: controller.clone(),
             request: request.clone(),
@@ -521,6 +555,7 @@ impl Capture {
                 ));
             }
         }
+        check_cancelled(&self.stop)?;
         self.process.release()?;
         self.released = true;
         Ok(())
@@ -652,6 +687,7 @@ impl Capture {
             .checked_add(timeout)
             .ok_or(Error::Invalid("invalid capture deadline"))?;
         loop {
+            check_cancelled(&self.stop)?;
             if self.process.work_complete()? {
                 break;
             }
@@ -718,6 +754,7 @@ impl Capture {
             .ok_or(Error::Invalid("missing application report"))?;
         let application = application_record.payload.clone();
         let application_reference = self.code.record_ref(&application_record.id);
+        check_cancelled(&self.stop)?;
         let mut code_records = publish(&self.code, &collection.records, "extraction", until)?;
         let mut code_sources = Vec::new();
         let mut capture_complete = collection.capture_complete;
