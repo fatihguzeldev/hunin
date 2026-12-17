@@ -17,34 +17,43 @@ fn walk(
 ) -> Result<()> {
     match v {
         Value::Object(map) => {
+            let clock = map.contains_key("clock");
+            let project_keys = matches!(
+                path.last().and_then(Value::as_str),
+                Some("cases" | "quantities" | "observations" | "records" | "sources")
+            );
             for (k, x) in map {
+                // Map keys are local names. A quantity named "value" must
+                // not hide references inside its selection descriptor.
                 let opaque = domain
-                    || matches!(
-                        k.as_str(),
-                        "payload"
-                            | "attributes"
-                            | "where"
-                            | "filter"
-                            | "expected"
-                            | "metadata"
-                            | "schemas"
-                            | "output"
-                            | "conditions"
-                            | "identity"
-                            | "value"
-                    );
+                    || !project_keys
+                        && matches!(
+                            k.as_str(),
+                            "payload"
+                                | "attributes"
+                                | "where"
+                                | "filter"
+                                | "expected"
+                                | "metadata"
+                                | "schemas"
+                                | "application"
+                                | "custom"
+                                | "output"
+                                | "conditions"
+                                | "identity"
+                                | "value"
+                        );
                 if !opaque
-                    && matches!(
+                    && !project_keys
+                    && (matches!(
                         k.as_str(),
                         "view"
                             | "cutoff"
                             | "revision"
+                            | "since"
                             | "observed_revision"
                             | "ticks_per_second"
-                            | "uncertainty"
-                            | "start"
-                            | "end"
-                    )
+                    ) || clock && matches!(k.as_str(), "start" | "end" | "uncertainty"))
                 {
                     if encode && (x.is_i64() || x.is_u64()) {
                         *x = json!(x.to_string());
@@ -60,7 +69,7 @@ fn walk(
                         } else {
                             json!(s.parse::<u64>()?)
                         };
-                        if n.to_string() != s {
+                        if serde_json::to_string(&n)? != s {
                             return Err("non-canonical decimal".into());
                         }
                         *x = n;
@@ -137,7 +146,7 @@ pub fn decode(v: &mut Value) -> Result<()> {
             }
             _ => return Err("unknown number kind".into()),
         };
-        if (!n.is_f64() && !unsafe_integer(&n)) || n.to_string() != s {
+        if (!n.is_f64() && !unsafe_integer(&n)) || serde_json::to_string(&n)? != s {
             return Err("non-canonical number".into());
         }
         *slot = n;
@@ -157,6 +166,22 @@ pub fn encode(v: &mut Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn domain_keys_do_not_change_the_type_of_payloads_or_references() {
+        let mut wire = json!({"details":{"since":"42","time":{"clock":"A","start":"-12","end":"3","uncertainty":"1"},"filter":{"view":"007","start":"0002"}},"conditions":{"revision":"0999"},"application":{"start":"3","view":"999"},"quantities":{"value":{"inputs":[{"run":{"kind":"run","id":"r","view":"2"}}]}}});
+        let initial = wire.clone();
+        decode(&mut wire).unwrap();
+        assert_eq!(wire["details"]["since"], 42);
+        assert_eq!(wire["details"]["time"]["start"], -12);
+        assert_eq!(wire["quantities"]["value"]["inputs"][0]["run"]["view"], 2);
+        assert_eq!(wire["details"]["filter"], initial["details"]["filter"]);
+        assert_eq!(wire["application"], initial["application"]);
+        encode(&mut wire).unwrap();
+        assert_eq!(wire, initial);
+        assert!(decode(&mut json!({"view":"07"})).is_err());
+        assert!(decode(&mut json!({"clock":"A","start":"-0"})).is_err());
+    }
+
     #[test]
     fn typed_number_roundtrip() {
         let mut v =
