@@ -25,6 +25,7 @@ pub mod measurements;
 mod native;
 pub mod needs;
 pub mod probe;
+pub mod publication;
 mod resources;
 use backend::Backend;
 pub use backend::BrowserCapturePlan;

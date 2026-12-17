@@ -92,6 +92,20 @@ pub struct RelationshipPage {
 
 impl Project {
     pub fn add_context(&self, run: &Reference, context: Context) -> Result<u64> {
+        self.write_context(run, context, None)
+    }
+
+    /// Only a check grant may extend a contributed check chain, in its original scope.
+    pub fn contribute_context(
+        &self,
+        run: &Reference,
+        context: Context,
+        check: bool,
+    ) -> Result<u64> {
+        self.write_context(run, context, Some(check))
+    }
+
+    fn write_context(&self, run: &Reference, context: Context, check: Option<bool>) -> Result<u64> {
         self.check_reference(run)?;
         project::validate_id(&context.id)?;
         project::validate_id(&context.subject)?;
@@ -101,6 +115,18 @@ impl Project {
         let body = project::encode_bounded(&context)?;
         self.transaction(|transaction| {
             project::require_id(transaction,"runs",&run.id)?;
+            if let Some(check)=check {
+                let mut current=context.clone();
+                loop {
+                    let protected=current.id=="output-check" || current.subject=="hunin.output-check";
+                    if current.origin!=Origin::Contributed || protected!=check || (check && (current.value["scope"]!=context.value["scope"] || !current.value["scope"].is_string())) {
+                        return Err(Error::Invalid("protected or incompatible context chain".into()));
+                    }
+                    let Some(previous)=current.corrects else {break};
+                    let body:String=transaction.query_row("SELECT body FROM contexts WHERE run=?1 AND id=?2",params![run.id,previous],|r|r.get(0)).optional()?.ok_or_else(||Error::NotFound("context predecessor".into()))?;
+                    current=serde_json::from_str(&body)?;
+                }
+            }
             let existing:Option<(String,u64)>=transaction.query_row("SELECT body,revision FROM contexts WHERE run=?1 AND id=?2",params![run.id,context.id],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
             if let Some((old,revision))=existing { return if old==body {Ok(revision)} else {Err(Error::Conflict(format!("context {}",context.id)))}; }
             if let Some(corrects)=&context.corrects
@@ -233,8 +259,8 @@ impl Project {
             let mut revision=project::revision(transaction)?;let mut changed=false;
             for (relationship,body) in relationships.iter().zip(bodies) {
                 budget.check()?;
-                let existing:Option<String>=transaction.query_row("SELECT body FROM relationships WHERE run=?1 AND id=?2",params![run.id,relationship.id],|row|row.get(0)).optional()?;
-                if let Some(existing)=existing {if existing==body {continue;}return Err(Error::Conflict(format!("relationship {}",relationship.id)));}
+                let existing:Option<(String,u64)>=transaction.query_row("SELECT body,revision FROM relationships WHERE run=?1 AND id=?2",params![run.id,relationship.id],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
+                if let Some((existing,prior))=existing {if existing==body {if relationships.len()==1{return Ok(prior);}continue;}return Err(Error::Conflict(format!("relationship {}",relationship.id)));}
                 for endpoint in [&relationship.from,&relationship.to] {project::require_id(transaction,"runs",&endpoint.run)?;}
                 if let Some(corrects)=&relationship.corrects
                     && transaction.query_row("SELECT 1 FROM relationships WHERE run=?1 AND id=?2",params![run.id,corrects],|_|Ok(())).optional()?.is_none() {return Err(Error::NotFound(format!("relationship {corrects}")));}
