@@ -312,3 +312,47 @@ Hunin.Run(h => {
         "result/Probe.dll",
     );
 }
+
+#[test]
+#[ignore = "requires node"]
+fn javascript_invalid_and_late_calls_are_never_silent() {
+    let script = r#"
+import assert from "node:assert/strict";
+import {createRecorder} from "./sdk/hunin.mjs";
+const cycle={};cycle.self=cycle;
+let invoked=false;
+for(const v of [undefined,NaN,Infinity,2**53,1n,new Array(1),"\udc00",cycle,
+                {get a(){invoked=true}}, {toJSON(){invoked=true}}, "a".repeat(65529)]){
+  const r=createRecorder(undefined,"+s");
+  assert.equal(r.hunin.record("s",{v:1}),true);
+  assert.equal(r.hunin.record("s",{v}),false);
+  assert.equal(r.hunin.complete("s"),false);
+  assert.equal(r.finish(true).custom,null);
+}
+assert.equal(invoked,false);
+for(const invalid of [h=>h.complete("one"),h=>h.record("other",{}),
+                       h=>h.record("one",{}),h=>h.complete("s"),h=>h.record("s",{})]){
+  const r=createRecorder(undefined,"1one\n+s");
+  assert(r.hunin.record("one",{v:"a".repeat(65528)}));
+  assert(r.hunin.complete("s"));
+  assert.equal(invalid(r.hunin),false);
+  assert.equal(r.finish(true).custom,null);
+}
+const r=createRecorder(undefined,"+s");
+for(let i=0;i<14;i++)assert(r.hunin.record("s",{v:"a".repeat(65528)}));
+assert.equal(r.hunin.record("s",{v:"a".repeat(65528)}),false);
+assert(r.hunin.record("s",{v:"still fits"}));
+assert(r.hunin.complete("s"));
+const sealed=r.finish(true);
+assert.equal(r.hunin.record("s",{v:1}),false);
+assert.equal(r.hunin.complete("s"),false);
+assert.deepEqual(sealed.custom.status.s,{retained:15,dropped:1,complete:true});
+assert.equal(createRecorder().finish(true).custom,undefined);
+"#;
+    let output = Command::new(executable("node"))
+        .args(["--input-type=module", "-e", script])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}

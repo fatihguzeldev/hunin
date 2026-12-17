@@ -429,8 +429,10 @@ struct Batch<'a> {
     version: u32,
     duration_ns: u64,
     dropped: u64,
-    events: Vec<(String, String, serde_json::Number, String)>,
-    output: Value,
+    #[serde(borrow)]
+    events: &'a serde_json::value::RawValue,
+    #[serde(borrow)]
+    output: &'a serde_json::value::RawValue,
     #[serde(default, borrow, deserialize_with = "present")]
     custom: Option<&'a serde_json::value::RawValue>,
 }
@@ -445,12 +447,7 @@ fn parse_batch(bytes: &[u8]) -> Result<Batch<'_>> {
     if bytes.len() > 1024 * 1024 {
         return Err(Error("SDK report exceeds 1 MiB".into()));
     }
-    let batch: Batch =
-        serde_json::from_slice(bytes).map_err(|_| Error("invalid SDK batch".into()))?;
-    if batch.custom.is_none() {
-        hunin_core::knowledge::parse(bytes).map_err(|_| Error("invalid SDK batch data".into()))?;
-    }
-    Ok(batch)
+    serde_json::from_slice(bytes).map_err(|_| Error("invalid SDK batch".into()))
 }
 
 fn decode(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
@@ -500,7 +497,15 @@ fn project_batch(
     report: &mut Value,
     result: &mut Extraction,
 ) -> Result<()> {
-    if serde_json::to_vec(&batch.output)
+    let strict = |raw: &serde_json::value::RawValue| {
+        hunin_core::knowledge::parse(raw.get().as_bytes())
+            .map_err(|_| Error("invalid SDK data, duplicate key or out-of-range number".into()))
+    };
+    let output = strict(batch.output)?;
+    let events: Vec<(String, String, serde_json::Number, String)> =
+        serde_json::from_value(strict(batch.events)?)
+            .map_err(|_| Error("invalid SDK events".into()))?;
+    if serde_json::to_vec(&output)
         .map_err(|e| Error(e.to_string()))?
         .len()
         > 64 * 1024
@@ -509,11 +514,11 @@ fn project_batch(
             "SDK output exceeds 64 KiB, return a summary or digest".into(),
         ));
     }
-    if batch.version != 1 || batch.events.len() > 1024 {
+    if batch.version != 1 || events.len() > 1024 {
         return Err(Error("unsupported SDK version or event count".into()));
     }
-    let count = batch.events.len();
-    for (index, (kind, name, value, unit)) in batch.events.into_iter().enumerate() {
+    let count = events.len();
+    for (index, (kind, name, value, unit)) in events.into_iter().enumerate() {
         let valid = match kind.as_str() {
             "mark" | "span" => {
                 unit == "ns" && value.as_u64().is_some_and(|t| t <= batch.duration_ns)
@@ -549,7 +554,7 @@ fn project_batch(
     report["duration_ns"] = json!(batch.duration_ns);
     report["events"] = json!(count);
     report["dropped"] = json!(batch.dropped);
-    report["output"] = batch.output;
+    report["output"] = output;
     Ok(())
 }
 
@@ -602,6 +607,32 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn profiled_reports_keep_the_same_limits_and_number_checks() {
+        let mut value = batch(json!([]));
+        value["custom"] =
+            json!({"rows":[],"status":{"empty":{"retained":0,"dropped":0,"complete":true}}});
+        for invalid in [r#"{"key":1,"key":2}"#, "18446744073709551616"] {
+            let data = value.to_string().replace(r#"{"count":2}"#, invalid);
+            assert!(decode(data.as_bytes(), "target", Limits::default()).is_err());
+        }
+        let prefix = r#"{"outcome":"completed","output":"#;
+        let mut body = value.to_string();
+        body.pop();
+        body.extend(std::iter::repeat_n(' ', 1024 * 1024 - body.len() - 1));
+        body.push('}');
+        for pass in [true, false] {
+            let data = format!("{prefix}{body}}}");
+            let mut report = serde_json::from_str(&data).unwrap();
+            let mut result = Extraction::new(Limits::default(), json!({}));
+            assert_eq!(
+                project_output(data.as_bytes(), "target", &mut report, &mut result).is_ok(),
+                pass
+            );
+            body.insert(1, ' ');
+        }
     }
 
     #[test]
