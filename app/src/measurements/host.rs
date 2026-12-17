@@ -14,10 +14,7 @@ use hunin_core::{
     project::{Error as CoreError, Project, ProjectBinding},
     records::{FieldType, Record, RecordSchema, SourceDefinition},
 };
-use hunin_runtimes::{
-    RuntimeKind,
-    sdk::{Observation, Runtime},
-};
+use hunin_runtimes::{RuntimeKind, sdk::Runtime};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -131,27 +128,7 @@ fn schemas(plan: &Plan, driver: &Value) -> Result<Vec<RecordSchema>> {
                 plan.runtime != Runtime::Executable || plan.executable == plan.workload,
                 "compiled workload",
             )?;
-            Ok(match mode {
-                Collector::Metrics => Observation::Metrics.schemas(),
-                Collector::Monitor => Observation::Monitor.schemas(),
-                Collector::Wall => Observation::Wall.schemas(),
-                Collector::Calls => if plan.runtime == Runtime::Pypy {
-                    RuntimeKind::PyPy
-                } else {
-                    RuntimeKind::CPython
-                }
-                .schemas(false, true),
-                Collector::Events => RuntimeKind::CRuby.schemas(false, true),
-                Collector::Costs => RuntimeKind::PHP.schemas(false, true),
-                Collector::Cpu => RuntimeKind::Node.schemas(false, true),
-                Collector::Browser => {
-                    let mut s = hunin_runtimes::browser::collection_schemas();
-                    if kind == "probe" {
-                        s.push(hunin_runtimes::sdk::event_schema());
-                    }
-                    s
-                }
-            })
+            Ok(plan.schemas(mode, kind == "probe"))
         }
         Plan::Capture {
             runtime,

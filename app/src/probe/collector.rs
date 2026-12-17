@@ -124,6 +124,35 @@ impl ProbePlan {
         Ok(mode)
     }
 
+    pub(crate) fn schemas(
+        &self,
+        mode: Collector,
+        sdk_output: bool,
+    ) -> Vec<hunin_core::records::RecordSchema> {
+        use hunin_runtimes::{RuntimeKind, sdk::Observation};
+        match mode {
+            Collector::Metrics => Observation::Metrics.schemas(),
+            Collector::Monitor => Observation::Monitor.schemas(),
+            Collector::Wall => Observation::Wall.schemas(),
+            Collector::Calls => if self.runtime == Runtime::Pypy {
+                RuntimeKind::PyPy
+            } else {
+                RuntimeKind::CPython
+            }
+            .schemas(false, true),
+            Collector::Events => RuntimeKind::CRuby.schemas(false, true),
+            Collector::Costs => RuntimeKind::PHP.schemas(false, true),
+            Collector::Cpu => RuntimeKind::Node.schemas(false, true),
+            Collector::Browser => {
+                let mut s = hunin_runtimes::browser::collection_schemas();
+                if sdk_output {
+                    s.push(hunin_runtimes::sdk::event_schema());
+                }
+                s
+            }
+        }
+    }
+
     pub(super) fn prepare_runtime(
         &self,
         collector: Collector,
