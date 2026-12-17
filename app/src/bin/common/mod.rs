@@ -144,3 +144,18 @@ pub fn serve(server: impl Tools) -> Result<()> {
     }
     Ok(())
 }
+
+impl Tools for hunin_app::sidecar::Server {
+    fn list(&self) -> Vec<Value> {
+        hunin_app::sidecar::list()
+    }
+    fn call(&self, name: &str, args: Value) -> Value {
+        self.call(name, args)
+    }
+}
+pub fn config() -> Result<std::path::PathBuf> {
+    std::env::var_os("HUNIN_CONFIG")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|p| p.join(".config/hunin/config.json")))
+        .ok_or("set HUNIN_CONFIG to a trusted configuration path".into())
+}

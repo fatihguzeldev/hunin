@@ -29,6 +29,11 @@ impl common::Tools for Server {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let (runtime, project, root, executable, workload) = match args.as_slice() {
+        [] => return common::serve(hunin_app::sidecar::Server(common::config()?)),
+        [path] => return common::serve(hunin_app::sidecar::Server(path.clone())),
+        [flag, path] if flag.as_os_str() == "__hunin_owner" => {
+            return hunin_app::sidecar::owner(path);
+        }
         [root, node, workload] => (RuntimeKind::Node, "node-mcp", root, node, workload),
         [flag, root, python, workload] if flag.as_os_str() == "--cpython" => {
             (RuntimeKind::CPython, "cpython-mcp", root, python, workload)

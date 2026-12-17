@@ -317,13 +317,22 @@ fn main() -> Result<()> {
         .as_slice()
     {
         ["sdk", language, dir] => sdk::scaffold(language, std::path::Path::new(dir))?,
-        ["mcp", path] => common::serve(Server::open(path.into())?)?,
-        ["mcp"] => {
-            let path = env::var_os("HUNIN_CONFIG")
-                .map(PathBuf::from)
-                .or_else(|| env::home_dir().map(|p| p.join(".config/hunin/config.json")))
-                .ok_or("set HUNIN_CONFIG to a trusted configuration path")?;
-            common::serve(Server::open(path)?)?;
+        ["__hunin_owner", path] => hunin_app::sidecar::owner(path.as_ref())?,
+        ["mcp", ..] if args.len() <= 2 => {
+            let path = if let Some(path) = args.get(1) {
+                PathBuf::from(path)
+            } else {
+                common::config()?
+            };
+            if fs::read(&path)
+                .ok()
+                .and_then(|v| hunin_core::knowledge::parse(&v).ok())
+                .is_some_and(|v| v.get("probe").is_some())
+            {
+                common::serve(Server::open(path)?)?
+            } else {
+                common::serve(hunin_app::sidecar::Server(path))?
+            }
         }
         ["run", path, input] => {
             let server = Server::open(path.into())?;

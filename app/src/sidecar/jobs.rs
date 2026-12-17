@@ -1,0 +1,248 @@
+//! A stdio session is a client. A separate owner keeps process handles alive
+//! through EOF. Only the durable admission token can start an owner.
+use super::{Result, State, execution::Execution, host::Config, text};
+use hunin_core::{
+    knowledge::Store,
+    project::{Project, ProjectBinding},
+};
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub fn wait(s: &State, id: &str, ms: u64) -> Result<Option<Value>> {
+    let deadline = Instant::now() + Duration::from_millis(ms.min(2000));
+    loop {
+        let v = s.receipt(id)?;
+        if Instant::now() >= deadline
+            || !v
+                .as_ref()
+                .is_some_and(|v| matches!(v["status"].as_str(), Some("pending" | "accepted")))
+        {
+            return Ok(v);
+        }
+        thread::sleep(Duration::from_millis(10))
+    }
+}
+fn spawn(path: &Path, s: &State, a: &Value) -> Result<()> {
+    let id = text(a, "request_id")?;
+    let token = Project::new_id()?;
+    s.put("dispatch", id, &json!({"token":token,"args":a}))?;
+    let mut cmd = Command::new(std::env::current_exe()?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
+        .arg("__hunin_owner")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    {
+        let mut pipe = child.stdin.take().ok_or("owner pipe")?;
+        pipe.write_all(
+            json!({"project":a["project"],"request_id":id,"token":token})
+                .to_string()
+                .as_bytes(),
+        )?;
+    }
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+pub fn submit(path: &Path, s: &State, a: &Value) -> Result<Value> {
+    let id = text(a, "request_id")?;
+    let mut answer = json!({"status":"accepted","receipt":{"request_id":id},"phase":"queued"});
+    if let Some(trials) = a["intent"]["trials"].as_array() {
+        let mut keys = vec![];
+        for t in trials {
+            let key = text(t, "request_id")?;
+            keys.push(key);
+            s.record(key,&json!({"status":"pending","phase":"unstarted","receipt":{"request_id":key,"coordination":id}}))?;
+        }
+        s.put("group", id, a)?;
+        answer["receipt"]["coordination"] = json!(id);
+        answer["data"] = json!({"trials":keys});
+    }
+    s.record(id, &answer)?;
+    if spawn(path, s, a).is_err() {
+        answer["status"] = json!("uncertain");
+        answer["phase"] = json!("owner_unconfirmed");
+        s.record(id, &answer)?;
+    }
+    Ok(wait(s, id, a["wait_ms"].as_u64().unwrap_or(0))?.unwrap_or(answer))
+}
+
+fn unsuccessful(v: &Value) -> bool {
+    match v {
+        Value::Array(items) => items.iter().any(unsuccessful),
+        Value::Object(fields) => fields.iter().any(|(k, x)| match k.as_str() {
+            "conflict" | "disputed" => *x == true,
+            "verdict" | "outcome" | "result" if x.is_string() => matches!(
+                x.as_str(),
+                Some("missing" | "failed" | "disputed" | "incomplete")
+            ),
+            _ => unsuccessful(x),
+        }),
+        _ => false,
+    }
+}
+fn success(r: &Value) -> bool {
+    r["status"] == "terminal" && r["phase"] == "succeeded" && !unsuccessful(&r["checks"])
+}
+pub fn progress(s: &State, id: &str) -> Result<Value> {
+    let a = s.get("group", id)?.ok_or("group not found")?;
+    let mut trials = vec![];
+    for child in a["intent"]["trials"].as_array().ok_or("trials")? {
+        let key = text(child, "request_id")?;
+        let result = s.receipt(key)?.ok_or("missing reservation")?;
+        trials.push(json!({"request_id":key,"run":result["receipt"]["run"],"phase":result["phase"],"status":result["status"]}));
+    }
+    let mut answer = s.receipt(id)?.ok_or("group not found")?;
+    answer["data"] = json!({"trials":trials});
+    Ok(answer)
+}
+
+pub fn control(path: &Path, s: &State, a: &Value) -> Result<Value> {
+    let id = text(a, "coordination")?;
+    let submitted = s.get("group", id)?.ok_or("group not found")?;
+    if a["action"] == "stop_admission" {
+        s.put("stop", id, &json!(true))?;
+    } else {
+        let trials = submitted["intent"]["trials"].as_array().ok_or("trials")?;
+        let mut remaining = false;
+        for t in trials {
+            let r = s
+                .receipt(text(t, "request_id")?)?
+                .ok_or("missing reservation")?;
+            if r["phase"] == "unstarted" {
+                remaining = true
+            } else if !success(&r) || remaining {
+                return Err("conflict: unresolved or failed trial".into());
+            }
+        }
+        if !remaining {
+            return Err("conflict: no unstarted trials".into());
+        }
+        if s.get("stop", id)?.is_some() {
+            s.remove("stop", id)?
+        }
+        spawn(path, s, &submitted)?;
+    }
+    Ok(json!({"status":"committed","receipt":{"coordination":id,"action":a["action"]}}))
+}
+
+fn single(path: &Path, s: &State, store: &Store, a: &Value) -> Result<Value> {
+    let config = Config::load(path)?;
+    config.authorize("hunin_measure", a)?;
+    if config.select(a)? != store.project().binding()
+        || Project::discover_binding(&config.data_root, store.project().id())?
+            != store.project().binding()
+    {
+        return Err("stale_binding".into());
+    }
+    let execution = Execution {
+        config: &config,
+        store,
+        state: Some(s),
+    };
+    let rev = a["intent"]["binding_revision"].as_str();
+    if let Some(rev) = rev
+        && !s.try_put("in_use", rev, &a["request_id"])?
+    {
+        return Err("busy".into());
+    }
+    let r = execution.run(a);
+    if let Some(rev) = rev {
+        s.remove("in_use", rev)?;
+    }
+    r
+}
+
+fn group(path: &Path, s: &State, store: &Store, a: &Value) -> Result<Value> {
+    let id = text(a, "request_id")?;
+    let mut answer =
+        json!({"status":"pending","receipt":{"request_id":id,"coordination":id},"phase":"running"});
+    s.record(id, &answer)?;
+    for t in a["intent"]["trials"].as_array().ok_or("trials")? {
+        let key = text(t, "request_id")?;
+        let prior = s.receipt(key)?.ok_or("missing trial")?;
+        if success(&prior) {
+            continue;
+        }
+        if prior["phase"] != "unstarted" {
+            return Err("unresolved child".into());
+        }
+        let mut trial = t.clone();
+        trial["project"] = a["project"].clone();
+        let cfg = Config::load(path)?;
+        if !cfg.permits("hunin_measure", "ordered")
+            || cfg.authorize("hunin_measure", &trial).is_err()
+            || !s.admit(id, key)?
+        {
+            answer["phase"] = json!("stopped");
+            return Ok(answer);
+        }
+        let mut r = single(path, s, store, &trial).unwrap_or_else(super::error);
+        r["receipt"]["coordination"] = json!(id);
+        r["receipt"]["request_id"] = json!(key);
+        s.record(key, &r)?;
+        if !success(&r) {
+            answer["status"] = json!(if r["status"] == "uncertain" {
+                "uncertain"
+            } else {
+                "terminal"
+            });
+            answer["phase"] = json!("stopped");
+            return Ok(answer);
+        }
+    }
+    answer["status"] = json!("terminal");
+    answer["phase"] = json!("succeeded");
+    Ok(answer)
+}
+
+pub fn owner(path: &Path) -> Result<()> {
+    let token: Value = serde_json::from_reader(std::io::stdin().lock())?;
+    let config = Config::load(path)?;
+    let b: ProjectBinding = config.select(&token)?;
+    let s = State::writer(&config.data_root, Some(&b))?;
+    let id = text(&token, "request_id")?;
+    let message = s.get("dispatch", id)?.ok_or("no pending admission")?;
+    if message["token"] != token["token"] {
+        return Err("denied".into());
+    }
+    let a = &message["args"];
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(config.data_root.join(format!(
+            ".owner-{}",
+            super::state::fingerprint(&json!([b, id]))
+        )))?;
+    file.try_lock()?;
+    s.remove("dispatch", id)?;
+    let r = (|| -> Result<Value> {
+        let store = Store::new(Project::open_bound(&config.data_root, &b)?);
+        if a["intent"]["kind"] == "ordered" {
+            group(path, &s, &store, a)
+        } else {
+            single(path, &s, &store, a)
+        }
+    })();
+    let mut answer = r.unwrap_or_else(super::error);
+    answer["receipt"]["request_id"] = json!(id);
+    s.record(id, &answer)?;
+    Ok(())
+}

@@ -1,0 +1,181 @@
+use super::{execution::Execution, host::Config, *};
+use hunin_core::{knowledge::Store, project::ProjectBinding};
+use std::path::PathBuf;
+
+pub struct Server(pub PathBuf);
+impl Server {
+    pub fn call(&self, name: &str, mut a: Value) -> Value {
+        render(self.execute(name, &mut a).unwrap_or_else(error))
+    }
+
+    fn execute(&self, name: &str, a: &mut Value) -> Result<Value> {
+        let prepared = prepare(name, a)?;
+        if name == "hunin_guide" {
+            return prepared.ok_or("missing guide".into());
+        }
+        let c = Config::load(&self.0).map_err(|_| "host unavailable")?;
+        c.authorize(name, a)?;
+        let root = &c.data_root;
+        let action = a["action"].as_str().unwrap_or("");
+        if name == "hunin_find" {
+            match a["catalog"].as_str() {
+                Some("roots") => return Ok(complete(json!({"roots":["local"]}))),
+                Some("projects") => return c.projects(a),
+                _ => (),
+            }
+        }
+        if name == "hunin_configure" && action == "create_project" {
+            return match prepared {
+                Some(r) => Ok(r),
+                None => c.create(a),
+            };
+        }
+        if name == "hunin_open" && a["lookup"]["action"] == "create_project" {
+            let s = State::open(root, None, false)?.ok_or("not found")?;
+            let r = s
+                .receipt(text(&a["lookup"], "request_id")?)?
+                .ok_or("not found")?;
+            if !c.allowed(text(&r["project"], "project")?) {
+                return Err("denied".into());
+            }
+            return Ok(r);
+        }
+        let b = c.select(a)?;
+        if let Some(reply) = prepared {
+            return Ok(reply);
+        }
+        let mut reply = match name {
+            "hunin_find" if a["catalog"] == "groups" => {
+                let mut groups = vec![];
+                if let Some(s) = State::open(root, Some(&b), false)? {
+                    for g in s.list("group")? {
+                        let id = text(&g, "request_id")?;
+                        groups.push(s.receipt(id)?);
+                    }
+                }
+                complete(json!({"groups":groups}))
+            }
+            "hunin_find" => crate::read::find(root, &b, a)?,
+            "hunin_open" => self.open(&c, &b, a)?,
+            "hunin_compare" => evidence::compare(&Project::open_read_only(root, &b)?, a)?,
+            "hunin_plan" => {
+                let s = State::open(root, Some(&b), false)?;
+                let store = Store::new(Project::open_read_only(root, &b)?);
+                let mut v = Execution {
+                    config: &c,
+                    store: &store,
+                    state: s.as_ref(),
+                }
+                .plan(a)?;
+                v["view"] = json!(store.project().revision()?);
+                v
+            }
+            "hunin_publish" => {
+                let p = Project::open_bound(root, &b)?;
+                let r = crate::publication::publish(
+                    &p,
+                    a,
+                    c.publisher.as_deref().ok_or("denied")?,
+                    c.permits("hunin_publish", "check"),
+                )?;
+                json!({"status":"committed","receipt":r,"view":p.revision()?})
+            }
+            _ => self.write(&c, &b, name, a)?,
+        };
+        reply["project"] = json!(b);
+        Ok(reply)
+    }
+    fn open(&self, c: &Config, b: &ProjectBinding, a: &Value) -> Result<Value> {
+        let root = &c.data_root;
+        if matches!(a["action"].as_str(), Some("select" | "ratio" | "series")) {
+            return evidence::calculate(&Project::open_read_only(root, b)?, a);
+        }
+        let lookup = &a["lookup"];
+        if a.get("ref").is_none()
+            && a["action"].as_str().is_none_or(|t| t == "detail")
+            && let Some(s) = State::open(root, Some(b), false)?
+        {
+            if let Some(id) = lookup["coordination"].as_str() {
+                return jobs::progress(&s, id);
+            }
+            if let Some(id) = lookup["request_id"].as_str()
+                && let Some(mut r) = jobs::wait(&s, id, a["wait_ms"].as_u64().unwrap_or(0))?
+            {
+                only(lookup, "request_id action")?;
+                if let Some(action) = lookup.get("action")
+                    && r["receipt"]["action"] != *action
+                {
+                    return Err("not found".into());
+                }
+                if r["receipt"]["action"] == "stage_sdk" {
+                    if !c.permits("hunin_configure", "stage_sdk") {
+                        return Err("denied".into());
+                    }
+                    workspace::replay(&s, &mut r)?;
+                }
+                return Ok(r);
+            }
+        }
+        Ok(crate::read::open(root, b, a)?)
+    }
+    fn write(&self, c: &Config, b: &ProjectBinding, name: &str, a: &Value) -> Result<Value> {
+        let root = &c.data_root;
+        let id = text(a, "request_id")?;
+        let action = a["action"].as_str().unwrap_or("");
+        let mut s = State::writer(root, Some(b))?;
+        if let Some(mut prior) = s.reserve(name, a)? {
+            if action == "stage_sdk" {
+                workspace::replay(&s, &mut prior)?
+            }
+            return Ok(prior);
+        }
+        let result = (|| -> Result<Value> {
+            if name == "hunin_maintain" || action == "edit_project" {
+                return admin::admin(root, b, a, &mut s);
+            }
+            let p = Project::open_bound(root, b)?;
+            let store = Store::new(p.clone());
+            match name {
+                "hunin_measure" => {
+                    Execution {
+                        config: c,
+                        store: &store,
+                        state: Some(&s),
+                    }
+                    .validate(&a["intent"], true)?;
+                    jobs::submit(&self.0, &s, a)
+                }
+                "hunin_control" if matches!(action, "stop_admission" | "continue") => {
+                    jobs::control(&self.0, &s, a)
+                }
+                "hunin_control" => control::control(&p, a, &s),
+                "hunin_configure" if matches!(action, "stage_sdk" | "release_sdk") => {
+                    workspace::stage(&p, a, &s)
+                }
+                "hunin_configure" => binding::configure(c, &store, &s, a),
+                "hunin_save" => evidence::save(&store, a),
+                _ => Err("unknown tool".into()),
+            }
+        })();
+        let mut r = match result {
+            Ok(v) if name == "hunin_measure" => return Ok(v),
+            Ok(v)
+                if name == "hunin_control"
+                    && matches!(v["status"].as_str(), Some("pending" | "uncertain")) =>
+            {
+                return Ok(v);
+            }
+            Ok(v) => v,
+            Err(e) => error(e),
+        };
+        if r["status"] == "complete" {
+            r["status"] = json!("committed")
+        }
+        r["receipt"]["request_id"] = json!(id);
+        if !action.is_empty() {
+            r["receipt"]["action"] = json!(action)
+        }
+        s.record(id, &r)?;
+        Ok(r)
+    }
+}

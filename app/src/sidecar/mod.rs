@@ -1,4 +1,8 @@
 //! MCP argument and result boundary. Hosts supply project access and effect policy.
+mod jobs;
+mod server;
+pub use jobs::owner;
+pub use server::Server;
 mod admin;
 mod binding;
 mod execution;
