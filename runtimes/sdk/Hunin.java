@@ -28,9 +28,10 @@ public final class Hunin {
     }
 
     private static void quote(StringBuilder out, String text) {
+        int start = out.length();
         out.append('"');
         for (int i = 0; i < text.length(); i++) {
-            if (out.length() > 65536)
+            if (out.length() - start > 65536)
                 throw new IllegalArgumentException();
             char c = text.charAt(i);
             int shortCode = "\b\f\n\r\t".indexOf(c);

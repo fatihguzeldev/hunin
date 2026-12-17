@@ -77,7 +77,13 @@ fn run(exe: &Path, entry: &Path, runtime: Runtime) {
     );
     assert!(!delivery.complete());
     assert_eq!(delivery.records[0].payload, json!({"i":0}));
-    assert_eq!(delivery.records[1].payload, json!({"x":["original"]}));
+    // The Java status keys are written after a full 64 KiB singleton.
+    let original = if runtime == Runtime::Java {
+        "a".repeat(65526)
+    } else {
+        "original".to_owned()
+    };
+    assert_eq!(delivery.records[1].payload, json!({"x":[original]}));
     assert_eq!(delivery.records[255].payload, json!({"i":254}));
 }
 
@@ -268,7 +274,7 @@ import java.util.*;
 public class Probe {
     public static void main(String[] args) throws Exception {
         Hunin.run(h -> {
-            var x=new ArrayList<>(List.of("original"));
+            var x=new ArrayList<>(List.of("a".repeat(65526)));
             h.record("many",Map.of("i",0L));
             h.record("one",Map.of("x",x));
             x.clear();
