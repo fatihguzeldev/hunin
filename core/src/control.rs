@@ -305,7 +305,7 @@ impl Controller {
             };
             let body = if stale {
                 let mut late = interruption_details(&request);
-                late["late_completion"] = result;
+                late["late_completion"] = result.clone();
                 late["cleanup_pending"] = json!(true);
                 encode_bounded(&late)?
             } else {
@@ -327,7 +327,10 @@ impl Controller {
                 )?;
             }
             release_control_owner(tx, key)?;
-            bump_revision(tx)?;
+            let revision = bump_revision(tx)?;
+            if !stale {
+                crate::knowledge::execution(tx, &self.project, &request, &result, revision)?;
+            }
             load(tx, key)?.ok_or_else(|| Error::NotFound("completed request".into()))
         })
     }

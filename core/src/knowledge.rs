@@ -271,3 +271,55 @@ impl Store {
         })
     }
 }
+
+/// Persist the execution boundary with terminal control. A preflight digest
+/// cannot be promoted to an execution observation. A successful in-process
+/// decoder, however, consumes exactly the retained bytes identified here.
+pub(crate) fn execution(
+    db: &Connection,
+    project: &Project,
+    launch: &crate::control::RequestOutcome,
+    result: &Value,
+    revision: u64,
+) -> Result<()> {
+    let args = &launch.arguments;
+    if launch.action != "launch" || launch.request.caller != CALLER {
+        return Ok(());
+    }
+    let m = &args["measurement"];
+    let Some(prep) = m.get("preparation").or_else(|| args.get("preparation")) else {
+        return Ok(());
+    };
+    let mut body = prep.clone();
+    body["point"] = json!("execution");
+    body["run"] = json!({"kind":"run","id":launch.run.id,"view":revision});
+    let mut missing = std::collections::BTreeMap::from([("dependencies", "incomplete")]);
+    let mut facts = vec![];
+    for fact in prep["facts"].as_array().into_iter().flatten() {
+        if fact["basis"] == "declared" && fact["key"] != "dependencies" {
+            facts.push(fact.clone());
+        } else if let Some(key) = fact["key"].as_str() {
+            missing.entry(key).or_insert("unverified");
+        }
+    }
+    if args["import"] == 1 && result["parser_success"] == true {
+        let artifact = resolve(db, &result["artifact"])?;
+        for (role, hash) in [
+            ("driver", &result["sha256"]),
+            ("input", &artifact["body"]["sha256"]),
+        ] {
+            missing.remove(role);
+            facts.retain(|f| f["key"] != role);
+            facts.push(json!({"key":role,"basis":"observed","value":{"sha256":hash},"source":{"method":"retained-decode/1","role":role}}));
+        }
+    }
+    body["facts"] = json!(facts);
+    body["missing"] = Value::Array(
+        missing
+            .into_iter()
+            .map(|(key, reason)| json!({"key":key,"reason":reason}))
+            .collect(),
+    );
+    let mut item = json!({"version":1,"kind":"snapshot","body":body,"links":[],"selectors":[],"replaces":[],"withdrawn":false});
+    entry::insert(db, &project.binding(), &mut item, revision, &[], true, true)
+}

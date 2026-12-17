@@ -38,6 +38,27 @@ pub fn discover(store: &Store, a: &Reference) {
 pub fn resume(store: &Store, a: &Reference, b: &Reference) {
     let p = store.project();
     let v = p.revision().unwrap();
+    for run in [a, b] {
+        let history = store.snapshots(run, v).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0]["body"]["point"], "preparation");
+        let executed = &history[1]["body"];
+        assert_eq!(executed["point"], "execution");
+        assert!(
+            executed["missing"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["key"] == "dependencies" && m["reason"] == "incomplete")
+        );
+        assert!(
+            executed["missing"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["key"] == "build" && m["reason"] == "unverified")
+        );
+    }
     let mut q = manifest()["quantities"]["encodes"].clone();
     q["source"] = probe::read(p, &a.id, None, None).unwrap()["source"].clone();
     let first = select_ad_hoc(p, a, "encodes", &q, v).unwrap();
