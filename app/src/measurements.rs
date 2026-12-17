@@ -290,3 +290,6 @@ pub struct Registry<'a> {
     pub register: bool,
     pub artifacts: bool,
 }
+
+mod host;
+pub use host::{Binding, Decoder, Grant, Host, Invocation, Plan};

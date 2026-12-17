@@ -1,0 +1,702 @@
+use super::{condition_key, condition_value, name, text, validate};
+use crate::{
+    Backend, CapturePlan, Error,
+    direct::NativeCommand,
+    knowledge::artifact::artifact_bytes,
+    prepare_capture,
+    probe::{Collector, ProbePlan},
+};
+use hunin_core::{
+    control::{
+        Controller, Investigation, NewRun, RequestOutcome, RunIntent, RunRequest, Submission,
+    },
+    knowledge::Store,
+    project::{Error as CoreError, Project, ProjectBinding},
+    records::{FieldType, Record, RecordSchema, SourceDefinition},
+};
+use hunin_runtimes::{
+    RuntimeKind,
+    sdk::{Observation, Runtime},
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+type Result<T> = std::result::Result<T, Error>;
+
+/// Installed by the host. A decoder is a trusted pure function of bounded bytes.
+pub struct Decoder {
+    pub sha256: String,
+    pub format: String,
+    pub schemas: Vec<RecordSchema>,
+    pub decode: fn(&[u8]) -> hunin_core::project::Result<Vec<Record>>,
+}
+
+pub enum Plan {
+    Probe(ProbePlan),
+    Capture {
+        runtime: RuntimeKind,
+        executable: PathBuf,
+        workload: PathBuf,
+        xdebug_extension: Option<PathBuf>,
+    },
+    Native(NativeCommand),
+    Import(Decoder),
+}
+
+/// Host configuration only. The host must keep these roots immutable and
+/// enforce the approved effects for the entire lifetime of the borrowed grant.
+/// A hash check alone is not an execution boundary.
+pub struct Grant {
+    pub plan: Plan,
+    pub protected_roots: Vec<PathBuf>,
+    pub inputs: BTreeMap<String, PathBuf>,
+    pub conditions: BTreeMap<String, Value>,
+    pub effects: String,
+}
+
+#[derive(Serialize)]
+pub struct Invocation {
+    pub definition: Value,
+    pub case: String,
+    pub binding_revision: String,
+    pub investigation: Investigation,
+    pub artifact: Option<Value>,
+}
+
+pub struct Binding {
+    project: ProjectBinding,
+    host: String,
+    entry: Value,
+    case: String,
+    grant: Grant,
+    pinned: BTreeMap<String, (PathBuf, String)>,
+    descriptor: Value,
+}
+
+fn ensure(test: bool, reason: &'static str) -> Result<()> {
+    if !test {
+        return Err(Error::Invalid(reason));
+    }
+    Ok(())
+}
+
+fn fingerprint(value: &Value) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
+}
+
+fn metadata(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
+    let resolved = path.canonicalize()?;
+    ensure(
+        path.is_absolute() && roots.iter().any(|r| resolved.starts_with(r)) && resolved.is_file(),
+        "outside protected files",
+    )?;
+    Ok(resolved)
+}
+
+fn schemas(plan: &Plan, driver: &Value) -> Result<Vec<RecordSchema>> {
+    let kind = &driver["kind"];
+    match plan {
+        Plan::Probe(plan) => {
+            ensure(
+                kind == "probe" || (kind == "capture" && plan.browser.is_some()),
+                "probe driver",
+            )?;
+            let mode = plan.select(
+                if kind == "capture" {
+                    None
+                } else {
+                    Some(serde_json::from_value(driver["collector"].clone())?)
+                },
+                driver["function"].as_str(),
+            )?;
+            ensure(
+                plan.runtime != Runtime::Executable || plan.executable == plan.workload,
+                "compiled workload",
+            )?;
+            Ok(match mode {
+                Collector::Metrics => Observation::Metrics.schemas(),
+                Collector::Monitor => Observation::Monitor.schemas(),
+                Collector::Wall => Observation::Wall.schemas(),
+                Collector::Calls => if plan.runtime == Runtime::Pypy {
+                    RuntimeKind::PyPy
+                } else {
+                    RuntimeKind::CPython
+                }
+                .schemas(false, true),
+                Collector::Events => RuntimeKind::CRuby.schemas(false, true),
+                Collector::Costs => RuntimeKind::PHP.schemas(false, true),
+                Collector::Cpu => RuntimeKind::Node.schemas(false, true),
+                Collector::Browser => {
+                    let mut s = hunin_runtimes::browser::collection_schemas();
+                    if kind == "probe" {
+                        s.push(hunin_runtimes::sdk::event_schema());
+                    }
+                    s
+                }
+            })
+        }
+        Plan::Capture {
+            runtime,
+            xdebug_extension,
+            ..
+        } => {
+            ensure(
+                kind == "capture" && (*runtime == RuntimeKind::PHP) == xdebug_extension.is_some(),
+                "capture driver",
+            )?;
+            Ok(runtime.schemas(false, false))
+        }
+        Plan::Native(plan) => {
+            ensure(
+                kind == "native" && plan.timeout_ms > 0 && plan.directory.is_absolute(),
+                "native driver",
+            )?;
+            Ok(hunin_platforms::native::Profile::schemas())
+        }
+        Plan::Import(decoder) => {
+            ensure(
+                kind == "import" && driver["sha256"] == decoder.sha256,
+                "decoder identity",
+            )?;
+            Ok(decoder.schemas.clone())
+        }
+    }
+}
+
+fn contract(def: &Value, schemas: &[RecordSchema]) -> Result<Vec<RecordSchema>> {
+    let mut selected = vec![];
+    let quantities = def["quantities"].as_object().unwrap().values();
+    let checks = def["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["mode"] == "record_equals");
+    for q in quantities.chain(checks) {
+        let mut matched = schemas
+            .iter()
+            .filter(|s| q["schema"] == s.name && q["version"] == s.version);
+        let schema = matched
+            .next()
+            .ok_or(Error::Invalid("unsupported source schema"))?;
+        ensure(matched.next().is_none(), "ambiguous schema")?;
+        if !selected.contains(schema) {
+            selected.push(schema.clone());
+        }
+        for (field, value) in q["where"].as_object().unwrap() {
+            let spec = schema
+                .fields
+                .get(field)
+                .ok_or(Error::Invalid("unknown predicate field"))?;
+            ensure(
+                spec.kind.supports_equality() && spec.kind.accepts(value),
+                "invalid predicate",
+            )?;
+        }
+        if let Some(field) = q["field"].as_str() {
+            let spec = schema
+                .fields
+                .get(field)
+                .ok_or(Error::Invalid("unknown result field"))?;
+            if q.get("derive").is_some() {
+                ensure(
+                    matches!(
+                        spec.kind,
+                        FieldType::Signed | FieldType::Unsigned | FieldType::Float
+                    ),
+                    "non-numeric field",
+                )?;
+                let valid = match (&spec.unit, schema.name.as_str(), field) {
+                    (Some(unit), _, _) => q["unit"] == *unit,
+                    (None, "sdk.event", "value") => q["where"]["unit"] == q["unit"],
+                    (None, "native.sample", "weight") => q["where"]["weight_unit"] == q["unit"],
+                    _ => false,
+                };
+                ensure(valid, "unit unavailable or incompatible")?;
+            }
+        }
+    }
+    Ok(selected)
+}
+
+impl Grant {
+    fn files(&self) -> Result<(BTreeMap<String, PathBuf>, Value)> {
+        let mut files = BTreeMap::new();
+        let mut pin = |k: &str, p: &Path| {
+            files.insert(k.to_string(), p.to_owned());
+        };
+        let plan = match &self.plan {
+            Plan::Probe(plan) => {
+                pin("runtime", &plan.executable);
+                pin("driver", &plan.workload);
+                if let Some(p) = &plan.xdebug_extension {
+                    pin("xdebug", p);
+                }
+                if let Some(b) = &plan.browser {
+                    pin("browser", &b.executable);
+                    if let Some(p) = &b.driver {
+                        pin("browser_driver", p);
+                    }
+                    if let Some(p) = &b.babel_node {
+                        pin("babel", p);
+                    }
+                    for (i, p) in b.safari_scripts.iter().enumerate() {
+                        pin(&format!("script{i}"), p);
+                    }
+                    if let Some(p) = &b.babel_root {
+                        self.directory(p)?;
+                    }
+                }
+                json!(plan)
+            }
+            Plan::Capture {
+                runtime,
+                executable,
+                workload,
+                xdebug_extension,
+            } => {
+                pin("runtime", executable);
+                pin("driver", workload);
+                if let Some(p) = xdebug_extension {
+                    pin("xdebug", p);
+                }
+                json!({"runtime":format!("{runtime:?}")})
+            }
+            Plan::Native(plan) => {
+                pin("driver", &plan.executable);
+                self.directory(&plan.directory)?;
+                #[cfg(windows)]
+                if let Some(p) = &plan.pdb {
+                    pin("pdb", p);
+                }
+                json!(plan)
+            }
+            Plan::Import(decoder) => json!({"sha256":decoder.sha256,"format":decoder.format}),
+        };
+        for (role, p) in &self.inputs {
+            ensure(
+                condition_key(role) && !files.contains_key(role),
+                "input condition role",
+            )?;
+            files.insert(role.clone(), p.clone());
+        }
+        Ok((files, plan))
+    }
+
+    fn directory(&self, path: &Path) -> Result<()> {
+        ensure(
+            path.is_absolute()
+                && path.canonicalize()? == path
+                && path.is_dir()
+                && self.protected_roots.iter().any(|r| path.starts_with(r)),
+            "unprotected working directory",
+        )
+    }
+}
+
+impl Binding {
+    pub fn approve(
+        store: &Store,
+        host: &str,
+        definition: &Value,
+        case: &str,
+        mut grant: Grant,
+    ) -> Result<Self> {
+        let entry = store.resolve(definition)?;
+        let def = &entry["body"]["definition"];
+        validate(def)?;
+        ensure(
+            name(host, 256)
+                && entry["kind"] == "capability"
+                && def["cases"].get(case).is_some()
+                && name(&grant.effects, 4096),
+            "host, case or effects",
+        )?;
+        let schemas = contract(def, &schemas(&grant.plan, &def["driver"])?)?;
+        for root in &mut grant.protected_roots {
+            ensure(root.is_absolute() && root.is_dir(), "approved root")?;
+            *root = root.canonicalize()?;
+        }
+        let (files, plan) = grant.files()?;
+        let mut pinned = BTreeMap::new();
+        let mut verified = json!({});
+        for (key, path) in files {
+            let resolved = metadata(&path, &grant.protected_roots)?;
+            let digest = crate::file_digest(&resolved)?;
+            if condition_key(&key) {
+                verified[&key] = json!({"sha256":digest});
+            }
+            pinned.insert(key, (resolved, digest));
+        }
+        let mut conditions = def["cases"][case]["expected"].clone();
+        for (key, value) in &grant.conditions {
+            ensure(
+                condition_key(key)
+                    && condition_value(value)
+                    && conditions.get(key).is_none_or(|v| v == value),
+                "invalid host condition",
+            )?;
+            conditions[key] = value.clone();
+        }
+        for (key, value) in verified.as_object().unwrap() {
+            ensure(
+                conditions.get(key).is_none_or(|v| v == value),
+                "file identity differs from case",
+            )?;
+            conditions[key] = value.clone();
+        }
+        for variable in def["variables"].as_array().unwrap() {
+            ensure(
+                conditions.get(variable.as_str().unwrap()).is_some(),
+                "unbound variable",
+            )?;
+        }
+        let mut roles = json!({});
+        for q in def["quantities"]
+            .as_object()
+            .unwrap()
+            .values()
+            .chain(def["checks"].as_array().unwrap())
+        {
+            if let Some(source) = q["source"].as_str() {
+                roles[source] = json!(match grant.plan {
+                    Plan::Probe(_) | Plan::Capture { .. } => "collection",
+                    _ => "source",
+                });
+            }
+        }
+        let timeout = match &grant.plan {
+            Plan::Native(p) => p.timeout_ms,
+            Plan::Import(_) => 0,
+            _ => 60000,
+        };
+        let effects = json!({"boundary":grant.effects,"timeout_ms":timeout,"cost":"unknown","preparation":"verify protected inputs","writes":"project evidence and scratch","cleanup":"release scratch or retain pending recovery","interference":"collector and workload dependent"});
+        let digest = fingerprint(
+            &json!({"plan":plan,"files":pinned,"effects":effects,"conditions":conditions,"schemas":schemas}),
+        )?;
+        let descriptor = json!({"version":1,"operation":def["operation"],"host":host,"driver":def["driver"],"binding_revision":Project::new_id()?,"plan_sha256":digest,"roles":roles,"schemas":schemas,"conditions":conditions,"verified":verified,"effects":effects,"checks":def["checks"],"case":case});
+        Ok(Self {
+            project: store.project().binding(),
+            host: host.to_owned(),
+            entry,
+            case: case.to_owned(),
+            grant,
+            pinned,
+            descriptor,
+        })
+    }
+
+    pub fn revision(&self) -> &str {
+        self.descriptor["binding_revision"].as_str().unwrap()
+    }
+
+    fn verify(&self) -> Result<()> {
+        for (role, path) in self.grant.files()?.0 {
+            let resolved = metadata(&path, &self.grant.protected_roots)?;
+            let (approved, digest) = &self.pinned[&role];
+            ensure(
+                approved == &resolved && *digest == crate::file_digest(&resolved)?,
+                "stale file identity",
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// A borrowed grant is limited to one host, selected project and permitted plans.
+/// Revoking execution removes bindings from this slice. It never removes history.
+pub struct Host<'a> {
+    pub store: &'a Store,
+    pub project: &'a ProjectBinding,
+    pub name: &'a str,
+    pub execute: bool,
+    pub bindings: &'a [Binding],
+}
+
+impl Host<'_> {
+    fn check(&self) -> Result<()> {
+        if &self.store.project().binding() != self.project {
+            return Err(CoreError::ForeignProject.into());
+        }
+        Ok(())
+    }
+
+    fn binding(&self, definition: &Value, case: &str) -> Result<(&Binding, &'static str)> {
+        let entry = self.store.resolve(definition)?;
+        let driver = &entry["body"]["definition"]["driver"];
+        let mut choices = self.bindings.iter().filter(|b| {
+            b.host == self.name
+                && &b.project == self.project
+                && b.case == case
+                && b.descriptor["driver"]["name"] == driver["name"]
+                && b.descriptor["driver"]["kind"] == driver["kind"]
+        });
+        let b = choices.next().ok_or(Error::Invalid("missing"))?;
+        ensure(choices.next().is_none(), "ambiguous")?;
+        ensure(
+            definition["kind"] == "entry"
+                && entry["entry_id"] == b.entry["entry_id"]
+                && b.descriptor["driver"] == *driver,
+            "incompatible",
+        )?;
+        let head = self.store.head(
+            text(&entry["body"]["definition"], "key", 256)?,
+            self.store.project().revision()?,
+        )?;
+        ensure(
+            head.is_some_and(|v| v["entry_id"] == entry["entry_id"]),
+            "retired",
+        )?;
+        Ok((b, "bound"))
+    }
+
+    pub fn discover(&self, definition: &Value, case: &str, check_files: bool) -> Result<Value> {
+        self.check()?;
+        let entry = self.store.resolve(definition)?;
+        ensure(
+            entry["kind"] == "capability"
+                && entry["body"]["definition"]["cases"].get(case).is_some(),
+            "unknown case",
+        )?;
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let mut response = json!({"access":self.execute,"host":self.name,"observed_ms":now,"readiness":"unchecked"});
+        if self.execute {
+            match self.binding(definition, case) {
+                Ok((b, status)) => {
+                    response["binding"] = json!(status);
+                    response["binding_revision"] = json!(b.revision());
+                    response["effects"] = b.descriptor["effects"].clone();
+                    if check_files {
+                        response["readiness"] = json!(match b.verify() {
+                            Ok(()) => "verified",
+                            Err(Error::Io(_)) => "unavailable",
+                            Err(_) => "stale",
+                        });
+                    }
+                }
+                Err(Error::Invalid(reason)) => response["binding"] = json!(reason),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(response)
+    }
+
+    pub fn invoke(&self, id: &str, request: &Invocation) -> Result<RequestOutcome> {
+        self.check()?;
+        let project = self.store.project();
+        let controller = Controller::new(project.clone());
+        let replay = || -> Result<Option<RequestOutcome>> {
+            match controller.lookup_request(id) {
+                Ok(prior) if prior.arguments["measurement"]["intent"] == json!(request) => {
+                    Ok(Some(prior))
+                }
+                Ok(_) => Err(CoreError::Conflict("different measurement intent".into()).into()),
+                Err(CoreError::NotFound(_)) => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        };
+        if let Some(prior) = replay()? {
+            return Ok(prior);
+        }
+        let prepare = || -> Result<_> {
+            ensure(self.execute, "execution denied")?;
+            let (b, _) = self.binding(&request.definition, &request.case)?;
+            ensure(b.revision() == request.binding_revision, "stale binding")?;
+            b.verify()?;
+            let input = match (&b.grant.plan, &request.artifact) {
+                (Plan::Import(decoder), Some(reference)) => {
+                    let body = self.store.resolve(reference)?;
+                    ensure(body["body"]["format"] == decoder.format, "artifact format")?;
+                    Some((
+                        artifact_bytes(self.store, reference)?,
+                        body["body"]["mode"] == "retained",
+                    ))
+                }
+                (Plan::Import(_), None) | (_, Some(_)) => {
+                    return Err(Error::Invalid("import requires exactly one artifact"));
+                }
+                _ => None,
+            };
+            Ok((b, input))
+        };
+        let (b, input) = match prepare() {
+            Ok(v) => v,
+            Err(e) => return replay()?.ok_or(e),
+        };
+        let arguments = b.arguments(request)?;
+        let conditions = arguments["measurement"]["conditions"].clone();
+        let submission = controller.submit(RunRequest {
+            project: self.project.clone(),
+            request_id: Some(id.into()),
+            intent: RunIntent::Capture {
+                run: NewRun {
+                    investigation: request.investigation.clone(),
+                    label: Some(request.case.clone()),
+                    conditions,
+                },
+                arguments,
+            },
+        })?;
+        let Submission::Accepted(accepted) = submission else {
+            unreachable!("request supplied")
+        };
+        if !accepted.newly_accepted {
+            return Ok(accepted.outcome);
+        }
+        let dispatched = controller.dispatch(&accepted.outcome.request)?;
+        if b.verify().is_err() {
+            return Ok(controller.complete(
+                &dispatched.request,
+                dispatched.generation,
+                false,
+                json!({"reason":"binding changed before execution","collection_complete":false}),
+            )?);
+        }
+        match &b.grant.plan {
+            Plan::Probe(plan) => {
+                let driver = &b.descriptor["driver"];
+                let mode = if driver["kind"] == "capture" {
+                    Collector::Browser
+                } else {
+                    serde_json::from_value(driver["collector"].clone())?
+                };
+                plan.execute(
+                    project,
+                    &controller,
+                    &dispatched,
+                    mode,
+                    driver["function"].as_str(),
+                )
+            }
+            Plan::Native(plan) => plan.execute(project, &controller, &dispatched, |_| {}),
+            Plan::Capture {
+                runtime,
+                executable,
+                workload,
+                xdebug_extension,
+            } => {
+                let plan = CapturePlan {
+                    request: dispatched.request.clone(),
+                    run: dispatched.run.clone(),
+                    runtime: runtime.to_owned(),
+                    executable: executable.clone(),
+                    workload: workload.clone(),
+                    conditions: json!({}),
+                    environment: Default::default(),
+                    read_paths: vec![],
+                    write_paths: vec![],
+                    xdebug_extension: xdebug_extension.clone(),
+                };
+                let mut paths = vec![
+                    ("executable", executable.clone()),
+                    ("workload", workload.clone()),
+                ];
+                if let Some(p) = xdebug_extension {
+                    paths.push(("xdebug", p.clone()));
+                }
+                let mut capture =
+                    prepare_capture(project.clone(), &controller, &dispatched, paths, |area| {
+                        Backend::runtime(&plan, area, None, None)
+                    })?;
+                capture.release()?;
+                Ok(capture.finish(Duration::from_secs(60))?.request)
+            }
+            Plan::Import(decoder) => {
+                let (bytes, full) = input.unwrap();
+                let result = decoder.import(project, &dispatched, &bytes, full);
+                let mut report=result.as_ref().cloned().unwrap_or_else(|_|json!({"parser_success":false,"collection_complete":false,"reason":"decoder or publication failed"}));
+                report["artifact"] = json!(request.artifact);
+                report["sha256"] = json!(decoder.sha256);
+                Ok(controller.complete(
+                    &dispatched.request,
+                    dispatched.generation,
+                    result.is_ok(),
+                    report,
+                )?)
+            }
+        }
+    }
+}
+
+impl Binding {
+    fn arguments(&self, request: &Invocation) -> Result<Value> {
+        let mut measurement = self.descriptor.clone();
+        measurement["intent"] = json!(request);
+        measurement["definition"] = request.definition.clone();
+        let facts:Vec<Value>=measurement["conditions"].as_object().unwrap().iter().map(|(key,value)|{
+            let mut fact=json!({"key":key,"value":value,"basis":"declared","source":{"declaration":true}});
+            if measurement["verified"].get(key).is_some(){
+                fact["basis"]=json!("observed");
+                fact["source"]=json!({"method":"file-sha256/1","role":key});
+            }
+            fact
+        }).collect();
+        measurement["preparation"] = json!({"subject":{"kind":"operation","key":measurement["operation"]},"case":request.case,"definition":request.definition,"point":"preparation","facts":facts,"missing":[]});
+        let mut args = match &self.grant.plan {
+            Plan::Probe(probe) => {
+                json!({"sdk":1,"plan":{"runtime":probe.runtime,"profile":probe.profile},"collector":measurement["driver"]["collector"],"function":measurement["driver"]["function"]})
+            }
+            Plan::Native(plan) => json!({"native_command":1,"language":plan.language}),
+            Plan::Capture { runtime, .. } => json!({"runtime":format!("{runtime:?}")}),
+            Plan::Import(_) => json!({"import":1}),
+        };
+        args["input"] = json!(request.case);
+        args["selectors"] = self.entry["selectors"].clone();
+        args["measurement"] = measurement;
+        Ok(args)
+    }
+}
+
+impl Decoder {
+    fn import(
+        &self,
+        project: &Project,
+        launch: &RequestOutcome,
+        bytes: &[u8],
+        full: bool,
+    ) -> Result<Value> {
+        let rows = (self.decode)(bytes)?;
+        ensure(
+            rows.len() <= 256 && serde_json::to_vec(&rows)?.len() <= 1024 * 1024,
+            "decoded batch limit",
+        )?;
+        for record in &rows {
+            let schema = self
+                .schemas
+                .iter()
+                .find(|s| s.name == record.schema && s.version == record.schema_version)
+                .ok_or(Error::Invalid("decoder schema"))?;
+            schema.validate_payload(&record.payload)?;
+            ensure(
+                record
+                    .payload
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .all(|k| schema.fields.contains_key(k)),
+                "unknown decoded field",
+            )?;
+        }
+        let descriptor = &launch.arguments["measurement"];
+        let source=project.register_capture_source(&launch.run,SourceDefinition{
+            id:format!("import-{}",launch.request.id),target:None,clocks:vec![],
+            schemas:self.schemas.clone(),interpretation:"measurement.import".into(),
+            metadata:json!({"artifact":descriptor["intent"]["artifact"],"parser":descriptor["driver"],"format":self.format}),
+        },&launch.request)?;
+        source.ready(json!({"validated":true}))?;
+        if !rows.is_empty() {
+            source.append_batch("decoded", &rows)?;
+        }
+        source.close(
+            json!({"complete":full,"exhaustive":full,"rows":rows.len(),"empty":rows.is_empty()}),
+        )?;
+        Ok(json!({"source":source.id(),"collection_complete":full,"parser_success":true}))
+    }
+}

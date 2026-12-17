@@ -1,6 +1,7 @@
 use super::{Registry, fields, require, text, validate};
+use crate::knowledge::artifact::artifact_bytes;
 use hunin_core::{
-    knowledge::{artifact::artifact_bytes, parse},
+    knowledge::parse,
     project::{Error, Result},
 };
 use serde::Serialize;
