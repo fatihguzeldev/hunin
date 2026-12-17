@@ -201,16 +201,18 @@ fn historical_membership_and_calculations_are_independent_of_later_sources() {
 #[test]
 fn audio_deadlines_require_observed_coverage_even_at_zero() {
     let (_dir, p, i) = project();
+    let mut runs = Vec::new();
     for (id, buffer, misses, gap) in [
         ("a", 128, 3, false),
         ("b", 256, 0, false),
         ("lost", 256, 0, true),
+        ("other", 256, 1, false),
     ] {
         let run = p
             .create_run(
                 &i,
                 id,
-                json!({"project.rate":48000,"project.seconds":60,"project.buffer":buffer}),
+                json!({"project.rate":48000,"project.seconds":60,"project.buffer":buffer,"driver":if id=="other"{"B"}else{"A"}}),
             )
             .unwrap();
         let s = source(&p, &run, "trace");
@@ -231,7 +233,30 @@ fn audio_deadlines_require_observed_coverage_even_at_zero() {
             selection["result"]["coverage"],
             if gap { "partial" } else { "complete" }
         );
+        runs.push(run);
     }
+    let view = p.revision().unwrap();
+    let trials = runs
+        .iter()
+        .map(|r| select_ad_hoc(&p, r, "missed deadlines", &spec("count"), view).unwrap())
+        .collect::<Vec<_>>();
+    let series = Calculation::new(&p)
+        .series("project.buffer", &[json!(128), json!(256)], &trials, view)
+        .unwrap();
+    let groups = series["result"]["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["controls"]["driver"], "A");
+    assert_eq!(groups[1]["controls"]["driver"], "B");
+    assert_eq!(
+        groups[0]["points"][0]["replicates"][0]["result"]["value"],
+        3
+    );
+    assert_eq!(
+        groups[0]["points"][1]["replicates"][0]["result"]["value"],
+        0
+    );
+    assert!(groups[0]["points"][1]["replicates"][1]["result"]["value"].is_null());
+    assert_eq!(series["meaning"]["quantity"], "missed deadlines");
 }
 
 #[test]

@@ -102,6 +102,18 @@ impl Calculation<'_> {
         }
         self.remaining().map(|_| ())
     }
+    fn reserve_cell(&mut self, run: &str) -> Result<()> {
+        self.remaining()?;
+        self.runs.insert(run.to_owned());
+        if self.runs.len() > 256 {
+            return Err(limit("runs"));
+        }
+        self.cells += 1;
+        if self.cells > 256 {
+            return Err(limit("cells"));
+        }
+        Ok(())
+    }
     fn charge_record(&mut self, bytes: usize) -> Result<()> {
         self.records += 1;
         if self.records > 100_000 {
@@ -132,15 +144,7 @@ impl Calculation<'_> {
         adhoc: Option<&Value>,
         view: u64,
     ) -> Result<Value> {
-        self.remaining()?;
-        self.runs.insert(run.id.clone());
-        if self.runs.len() > 256 {
-            return Err(limit("runs"));
-        }
-        self.cells += 1;
-        if self.cells > 256 {
-            return Err(limit("cells"));
-        }
+        self.reserve_cell(&run.id)?;
         let run_body = self.read(&json!({"kind":"run","id":run.id,"view":view}))?;
         let launch = self.launch(run, view)?;
         let measurement = &launch["arguments"]["measurement"];
@@ -249,5 +253,57 @@ impl Calculation<'_> {
             }
         }
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_budget_spans_cells_runs_rows_bytes_and_elapsed_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Project::create(dir.path(), "limits").unwrap();
+        let mut cells = Calculation::new(&p);
+        let mut runs = Calculation::new(&p);
+        for i in 0..256 {
+            cells.reserve_cell("same").unwrap();
+            runs.reserve_cell(&i.to_string()).unwrap();
+        }
+        assert!(
+            cells
+                .reserve_cell("same")
+                .unwrap_err()
+                .to_string()
+                .contains("cells")
+        );
+        assert!(
+            runs.reserve_cell("new")
+                .unwrap_err()
+                .to_string()
+                .contains("runs")
+        );
+        let mut rows = Calculation::new(&p);
+        for _ in 0..100_000 {
+            rows.charge_record(128).unwrap();
+        }
+        assert!(
+            rows.charge_record(0)
+                .unwrap_err()
+                .to_string()
+                .contains("records")
+        );
+        let mut bytes = Calculation::new(&p);
+        bytes.charge(64 * 1024 * 1024).unwrap();
+        assert!(bytes.charge(1).unwrap_err().to_string().contains("bytes"));
+        let start = Instant::now();
+        let calc = Calculation::with_control(
+            &p,
+            QueryControl {
+                timeout: Duration::MAX,
+                ..Default::default()
+            },
+        );
+        assert!(calc.deadline >= start + Duration::from_secs(5));
+        assert!(calc.deadline <= Instant::now() + Duration::from_secs(5));
     }
 }
