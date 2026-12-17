@@ -287,7 +287,7 @@ pub fn prepare_profile(
     Ok(prepared)
 }
 
-pub(crate) fn event_schema() -> RecordSchema {
+pub fn event_schema() -> RecordSchema {
     schema(
         "sdk.event",
         "project instrumentation, one invocation",
@@ -320,6 +320,39 @@ pub(crate) fn event_schema() -> RecordSchema {
     )
 }
 
+impl Observation {
+    pub fn schemas(self) -> Vec<RecordSchema> {
+        let mut schemas = vec![
+            event_schema(),
+            schema(
+                "prepared.report",
+                "probe output and export status",
+                &[
+                    ("outcome", FieldType::String, None, "application status"),
+                    (
+                        "duration_ns",
+                        FieldType::Unsigned,
+                        Some("ns"),
+                        "probe execution before batch export",
+                    ),
+                    (
+                        "dropped",
+                        FieldType::Unsigned,
+                        None,
+                        "events omitted by the SDK",
+                    ),
+                ],
+            ),
+        ];
+        match self {
+            Self::Metrics => {}
+            Self::Monitor => schemas.push(monitor::schema()),
+            Self::Wall => schemas.push(wall::schema()),
+        }
+        schemas
+    }
+}
+
 impl Probe {
     pub fn observation(&self) -> Observation {
         self.observation
@@ -332,38 +365,15 @@ impl Probe {
             clocks: vec![],
             interpretation: "sdk-v1".into(),
             metadata: json!({"runtime":self.runtime,"origin":"project instrumentation","scope":"one probe, in-memory aggregation, no code profiler"}),
-            schemas: vec![
-                event_schema(),
-                schema(
-                    "prepared.report",
-                    "probe output and export status",
-                    &[
-                        ("outcome", FieldType::String, None, "application status"),
-                        (
-                            "duration_ns",
-                            FieldType::Unsigned,
-                            Some("ns"),
-                            "probe execution before batch export",
-                        ),
-                        (
-                            "dropped",
-                            FieldType::Unsigned,
-                            None,
-                            "events omitted by the SDK",
-                        ),
-                    ],
-                ),
-            ],
+            schemas: self.observation.schemas(),
         };
         match self.observation {
             Observation::Metrics => {}
             Observation::Monitor => {
-                source.schemas.push(monitor::schema());
                 source.metadata["scope"] =
                     json!("Xdebug function monitor during run(), named calls only");
             }
             Observation::Wall => {
-                source.schemas.push(wall::schema());
                 source.metadata["scope"] = json!(wall::SCOPE);
             }
         }

@@ -28,20 +28,151 @@ fn schema(name: &str, fields: &[(&str, FieldType, &str)]) -> RecordSchema {
     }
 }
 impl Profile {
+    pub fn schemas() -> Vec<RecordSchema> {
+        vec![
+            schema(
+                "native.capture",
+                &[
+                    ("producer", FieldType::String, "actual recording producer"),
+                    (
+                        "format",
+                        FieldType::String,
+                        "source format and decoder interpretation",
+                    ),
+                    (
+                        "issues",
+                        FieldType::Array,
+                        "loss, unsupported content and interpretation limits discovered during recording/extraction",
+                    ),
+                    (
+                        "metadata",
+                        FieldType::Object,
+                        "final source-specific recording configuration and interpretation; lifecycle events have their own rows",
+                    ),
+                ],
+            ),
+            schema(
+                "native.event",
+                &[
+                    (
+                        "provider",
+                        FieldType::String,
+                        "source lifetime/event provider",
+                    ),
+                    (
+                        "timestamp",
+                        FieldType::Nullable(Box::new(FieldType::Unsigned)),
+                        "original source clock timestamp when present; null means the ABI omitted event time",
+                    ),
+                    (
+                        "properties",
+                        FieldType::Object,
+                        "source-decoded event properties with explicit unsupported-field entries",
+                    ),
+                ],
+            ),
+            schema(
+                "native.image",
+                &[(
+                    "image",
+                    FieldType::Object,
+                    "loaded image mapping, architecture, identity and relocation",
+                )],
+            ),
+            schema(
+                "native.sample",
+                &[
+                    (
+                        "producer_fields",
+                        FieldType::Object,
+                        "source payload fields, provider version and pointer layout without invented semantics",
+                    ),
+                    (
+                        "instruction_pointer",
+                        FieldType::Unsigned,
+                        "sampled instruction pointer retained independently of callchain",
+                    ),
+                    ("process_id", FieldType::Unsigned, "sampled process id"),
+                    ("thread_id", FieldType::Unsigned, "sampled thread id"),
+                    (
+                        "timestamp",
+                        FieldType::Unsigned,
+                        "exact source clock timestamp",
+                    ),
+                    ("weight", FieldType::Unsigned, "source sample weight"),
+                    ("weight_unit", FieldType::String, "source weight definition"),
+                    (
+                        "frame_count",
+                        FieldType::Unsigned,
+                        "number of ordered frame records",
+                    ),
+                ],
+            ),
+            schema(
+                "native.inline",
+                &[
+                    (
+                        "physical_record",
+                        FieldType::String,
+                        "source-local frame/aggregate record being expanded",
+                    ),
+                    (
+                        "inline_position",
+                        FieldType::Unsigned,
+                        "symbolizer inline context order after the physical record's first source site",
+                    ),
+                    (
+                        "site",
+                        FieldType::Object,
+                        "build-matched inline function and source context; not an additional sample or invocation",
+                    ),
+                    (
+                        "address",
+                        FieldType::Unsigned,
+                        "same recorded physical instruction pointer",
+                    ),
+                ],
+            ),
+            schema(
+                "native.frame",
+                &[
+                    ("sample", FieldType::String, "source-local sample record id"),
+                    (
+                        "position",
+                        FieldType::Unsigned,
+                        "callchain order as emitted, including context markers",
+                    ),
+                    (
+                        "frame",
+                        FieldType::Object,
+                        "address, matched build, source and unresolved reason",
+                    ),
+                ],
+            ),
+            schema(
+                "native.aggregate",
+                &[
+                    ("node", FieldType::Unsigned, "producer tree node id"),
+                    (
+                        "count",
+                        FieldType::Unsigned,
+                        "inclusive producer count, not nanoseconds",
+                    ),
+                    (
+                        "frame",
+                        FieldType::Object,
+                        "producer frame with source interpretation",
+                    ),
+                ],
+            ),
+        ]
+    }
     pub fn definition(&self, id: &str, target: TargetRef) -> SourceDefinition {
         let mut metadata = self.metadata.clone();
         if let Some(object) = metadata.as_object_mut() {
             object.remove("lifetime_events");
         }
-        SourceDefinition{id:id.into(),target:Some(target),interpretation:format!("hunin-platforms/{}/1",self.schema),metadata:serde_json::json!({"producer":self.producer,"language":self.language,"format":self.schema,"sample_clock":self.clock,"sample_weight":"per-record source unit; not exact function duration","aggregate_count":"inclusive producer count; ancestors and descendants must not be summed","issues":self.issues,"source_metadata":metadata,"period":self.period,"start":self.start,"end":self.end}),clocks:self.clock.iter().map(|id|Clock{id:id.clone(),ticks_per_second:self.ticks_per_second,description:"source sample clock in declared ticks per second; no automatic relation to other clocks".into()}).collect(),schemas:vec![
-   schema("native.capture",&[("producer",FieldType::String,"actual recording producer"),("format",FieldType::String,"source format and decoder interpretation"),("issues",FieldType::Array,"loss, unsupported content and interpretation limits discovered during recording/extraction"),("metadata",FieldType::Object,"final source-specific recording configuration and interpretation; lifecycle events have their own rows")]),
-   schema("native.event",&[("provider",FieldType::String,"source lifetime/event provider"),("timestamp",FieldType::Nullable(Box::new(FieldType::Unsigned)),"original source clock timestamp when present; null means the ABI omitted event time"),("properties",FieldType::Object,"source-decoded event properties with explicit unsupported-field entries")]),
-   schema("native.image",&[("image",FieldType::Object,"loaded image mapping, architecture, identity and relocation")]),
-   schema("native.sample",&[("producer_fields",FieldType::Object,"source payload fields, provider version and pointer layout without invented semantics"),("instruction_pointer",FieldType::Unsigned,"sampled instruction pointer retained independently of callchain"),("process_id",FieldType::Unsigned,"sampled process id"),("thread_id",FieldType::Unsigned,"sampled thread id"),("timestamp",FieldType::Unsigned,"exact source clock timestamp"),("weight",FieldType::Unsigned,"source sample weight"),("weight_unit",FieldType::String,"source weight definition"),("frame_count",FieldType::Unsigned,"number of ordered frame records")]),
-   schema("native.inline",&[("physical_record",FieldType::String,"source-local frame/aggregate record being expanded"),("inline_position",FieldType::Unsigned,"symbolizer inline context order after the physical record's first source site"),("site",FieldType::Object,"build-matched inline function and source context; not an additional sample or invocation"),("address",FieldType::Unsigned,"same recorded physical instruction pointer")]),
-   schema("native.frame",&[("sample",FieldType::String,"source-local sample record id"),("position",FieldType::Unsigned,"callchain order as emitted, including context markers"),("frame",FieldType::Object,"address, matched build, source and unresolved reason")]),
-   schema("native.aggregate",&[("node",FieldType::Unsigned,"producer tree node id"),("count",FieldType::Unsigned,"inclusive producer count, not nanoseconds"),("frame",FieldType::Object,"producer frame with source interpretation")]),
-  ]}
+        SourceDefinition{id:id.into(),target:Some(target),interpretation:format!("hunin-platforms/{}/1",self.schema),metadata:serde_json::json!({"producer":self.producer,"language":self.language,"format":self.schema,"sample_clock":self.clock,"sample_weight":"per-record source unit; not exact function duration","aggregate_count":"inclusive producer count; ancestors and descendants must not be summed","issues":self.issues,"source_metadata":metadata,"period":self.period,"start":self.start,"end":self.end}),clocks:self.clock.iter().map(|id|Clock{id:id.clone(),ticks_per_second:self.ticks_per_second,description:"source sample clock in declared ticks per second; no automatic relation to other clocks".into()}).collect(),schemas:Self::schemas()}
     }
     pub fn records(&self, subject: &str) -> Result<Vec<Record>> {
         if self.samples.len() > 1_000_000

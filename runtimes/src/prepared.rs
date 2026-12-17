@@ -477,7 +477,14 @@ impl PreparedRuntime {
     }
 
     pub fn schemas(&self) -> Vec<RecordSchema> {
-        let mut schemas = match self.kind {
+        self.kind
+            .schemas(self.observes_requests(), self.sdk_output())
+    }
+}
+
+impl RuntimeKind {
+    pub fn schemas(self, requests: bool, sdk: bool) -> Vec<RecordSchema> {
+        let mut schemas = match self {
             RuntimeKind::Node | RuntimeKind::Deno | RuntimeKind::Bun => v8::schemas(),
             RuntimeKind::CPython | RuntimeKind::PyPy => python::schemas(),
             RuntimeKind::CRuby => ruby::schemas(),
@@ -486,7 +493,7 @@ impl PreparedRuntime {
             RuntimeKind::PHP => php::schemas(),
             RuntimeKind::CoreCLR => clr::schemas(),
         };
-        if self.kind == RuntimeKind::Node && self.observes_requests() {
+        if self == RuntimeKind::Node && requests {
             schemas.push(schema(
                 "node.http.request",
                 "incoming http request and client dispatches in its async context",
@@ -550,7 +557,7 @@ impl PreparedRuntime {
                 ],
             ));
         }
-        if self.sdk_output() {
+        if sdk {
             schemas.push(crate::sdk::event_schema());
         }
         schemas.push(schema(
@@ -565,7 +572,8 @@ impl PreparedRuntime {
         ));
         schemas
     }
-
+}
+impl PreparedRuntime {
     pub fn clocks(&self) -> Vec<Clock> {
         match self.kind {
             RuntimeKind::Node | RuntimeKind::Deno | RuntimeKind::Bun => v8::clocks(),

@@ -153,7 +153,7 @@ pub fn prepare(
     })
 }
 
-fn collection_schemas() -> Vec<hunin_core::records::RecordSchema> {
+pub fn collection_schemas() -> Vec<hunin_core::records::RecordSchema> {
     let mut schemas = vec![
         schema(
             "browser.collection",
