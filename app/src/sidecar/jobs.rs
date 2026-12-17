@@ -236,7 +236,11 @@ pub fn owner(path: &Path) -> Result<()> {
         .create(true)
         .truncate(false)
         .open(&lock)?;
-    file.try_lock()?;
+    // A receipt reader may already hold a shared lock during the handoff.
+    file.lock()?;
+    if s.get("dispatch", id)?.as_ref() != Some(&message) {
+        return Err("stale admission".into());
+    }
     s.remove("dispatch", id)?;
     let r = (|| -> Result<Value> {
         let store = Store::new(Project::open_bound(&config.data_root, &b)?);

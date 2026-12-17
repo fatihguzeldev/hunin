@@ -148,8 +148,16 @@ impl State {
             && !matches!(v["phase"].as_str(), Some("stopped" | "unstarted"))
         {
             let owner = group.as_deref().unwrap_or(id);
+            // A visible file alone proves nothing. The owner consumes dispatch
+            // only after locking it. A terminal answer can also race this read.
             if let Ok(file) = std::fs::File::open(self.owner_path(owner)?)
                 && file.try_lock_shared().is_ok()
+                && self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM requests WHERE scope=?1 AND id=?2 AND answer=?3)
+                     AND NOT EXISTS(SELECT 1 FROM objects WHERE scope=?1 AND kind='dispatch' AND id=?4)",
+                    params![self.scope, id, body, owner],
+                    |row| row.get::<_, bool>(0),
+                )?
             {
                 v["status"] = json!("uncertain");
                 v["phase"] = json!("owner_lost");
@@ -247,6 +255,28 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queued_dispatch_is_not_a_lost_owner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = State::writer(tmp.path(), None).unwrap();
+        let reader = s.peer().unwrap();
+        s.reserve("hunin_measure", &json!({"request_id":"x"}))
+            .unwrap();
+        s.record("x", &json!({"status":"accepted","phase":"queued"}))
+            .unwrap();
+        s.put("dispatch", "x", &json!({"token":"token"})).unwrap();
+        let file = std::fs::File::create(s.owner_path("x").unwrap()).unwrap();
+        assert_eq!(reader.receipt("x").unwrap().unwrap()["phase"], "queued");
+        file.try_lock().unwrap();
+        s.remove("dispatch", "x").unwrap();
+        assert_eq!(reader.receipt("x").unwrap().unwrap()["phase"], "queued");
+        drop(file);
+        assert_eq!(reader.receipt("x").unwrap().unwrap()["phase"], "owner_lost");
+        s.record("x", &json!({"status":"terminal","phase":"succeeded"}))
+            .unwrap();
+        assert_eq!(reader.receipt("x").unwrap().unwrap()["phase"], "succeeded");
+    }
+
     #[test]
     fn group_reservations_are_atomic_and_block_independent_dispatch() {
         let tmp = tempfile::tempdir().unwrap();
