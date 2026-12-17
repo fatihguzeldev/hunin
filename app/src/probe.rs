@@ -116,6 +116,24 @@ impl ProbePlan {
         }
         let key = &outcome.request;
         let dispatched = controller.dispatch(key)?;
+        self.execute(
+            project,
+            &controller,
+            &dispatched,
+            collector,
+            function.as_deref(),
+        )
+    }
+
+    pub(crate) fn execute(
+        &self,
+        project: &Project,
+        controller: &Controller,
+        dispatched: &RequestOutcome,
+        collector: Collector,
+        function: Option<&str>,
+    ) -> Result<RequestOutcome, Error> {
+        let key = &dispatched.request;
         let mut artifacts = vec![("workload", self.workload.clone())];
         if self.runtime != Runtime::Executable {
             artifacts.push(("executable", self.executable.clone()));
@@ -131,19 +149,13 @@ impl ProbePlan {
                 artifacts.push(("driver", driver.clone()));
             }
         }
-        let mut capture = prepare_capture(
-            project.clone(),
-            &controller,
-            key,
-            &outcome.run,
-            dispatched.generation,
-            artifacts,
-            |area| {
+        let mut capture =
+            prepare_capture(project.clone(), controller, dispatched, artifacts, |area| {
                 if let Some(browser) = &self.browser {
                     let mut backend = Backend::browser(
                         &crate::BrowserCapturePlan {
                             request: key.clone(),
-                            run: outcome.run.clone(),
+                            run: dispatched.run.clone(),
                             kind: browser.kind,
                             browser: browser.executable.clone(),
                             node: self.executable.clone(),
@@ -166,12 +178,11 @@ impl ProbePlan {
                     prepared.sdk_output = true;
                     return Ok(backend);
                 }
-                self.prepare_runtime(collector, function.as_deref(), area)
-            },
-        )?;
+                self.prepare_runtime(collector, function, area)
+            })?;
         capture.release()?;
         Ok(capture
-            .finish_for(Duration::from_secs(60), function.as_deref())?
+            .finish_for(Duration::from_secs(60), function)?
             .request)
     }
 }

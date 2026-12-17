@@ -483,6 +483,15 @@ pub fn spawn_prepared(
     spec: &hunin_core::execution::PreparedLaunch,
     scope: OwnedScope,
 ) -> Result<hunin_core::execution::PreparedProcess> {
+    spawn_prepared_with_environment(spec, scope, true)
+}
+
+/// Capability plans permit only explicitly supplied environment variables.
+pub fn spawn_prepared_with_environment(
+    spec: &hunin_core::execution::PreparedLaunch,
+    scope: OwnedScope,
+    inherit: bool,
+) -> Result<hunin_core::execution::PreparedProcess> {
     if !spec.program.is_absolute()
         || !spec.directory.is_absolute()
         || spec.stdout_limit > 16 * 1024 * 1024
@@ -495,6 +504,9 @@ pub fn spawn_prepared(
     let protocol = hunin_core::execution::ControlProtocol::prepare(&mut environment)
         .map_err(|error| Error::new(ErrorKind::InvalidInput, error.to_string()))?;
     let mut command = Command::new(&spec.program);
+    if !inherit {
+        command.env_clear();
+    }
     command
         .args(&spec.args)
         .current_dir(&spec.directory)

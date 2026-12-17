@@ -92,7 +92,7 @@ impl ProbePlan {
         }
     }
 
-    pub(super) fn select(
+    pub(crate) fn select(
         &self,
         requested: Option<Collector>,
         function: Option<&str>,

@@ -219,16 +219,8 @@ fn begin_with(
         return Ok(BeginCapture::Existing(Box::new(accepted.outcome)));
     }
     let dispatched = controller.dispatch(request)?;
-    prepare_capture(
-        project,
-        &controller,
-        request,
-        run,
-        dispatched.generation,
-        artifacts,
-        prepare,
-    )
-    .map(|capture| BeginCapture::Started(Box::new(capture)))
+    prepare_capture(project, &controller, &dispatched, artifacts, prepare)
+        .map(|capture| BeginCapture::Started(Box::new(capture)))
 }
 
 struct Preparation {
@@ -265,12 +257,13 @@ impl Drop for Preparation {
 fn prepare_capture(
     project: Project,
     controller: &Controller,
-    request: &RequestId,
-    run: &Reference,
-    generation: i64,
+    dispatched: &RequestOutcome,
     artifacts: Vec<(&str, PathBuf)>,
     prepare: impl FnOnce(&Path) -> Result<Backend, Error>,
 ) -> Result<Capture, Error> {
+    let request = &dispatched.request;
+    let run = &dispatched.run;
+    let generation = dispatched.generation;
     let mut preparation = Preparation {
         controller: controller.clone(),
         request: request.clone(),
@@ -294,10 +287,13 @@ fn prepare_capture(
             hashes.insert(name, file_digest(&path)?);
         }
         let mut backend = prepare(&path)?;
-        preparation.process = Some(hunin_platforms::native::control::spawn_prepared(
-            backend.launch(),
-            hunin_platforms::native::control::OwnedScope::ProcessGroup,
-        )?);
+        preparation.process = Some(
+            hunin_platforms::native::control::spawn_prepared_with_environment(
+                backend.launch(),
+                hunin_platforms::native::control::OwnedScope::ProcessGroup,
+                dispatched.arguments.get("measurement").is_none(),
+            )?,
+        );
         let process = preparation.process.as_mut().expect("launched process");
         process.await_ready(Duration::from_secs(10))?;
         let (instances, mut warnings, population) = backend.instances(process.id())?;

@@ -118,6 +118,16 @@ impl NativeCommand {
             return Ok(accepted.outcome);
         }
         let dispatched = controller.dispatch(&accepted.outcome.request)?;
+        self.execute(project, &controller, &dispatched, on_exit)
+    }
+
+    pub(crate) fn execute(
+        &self,
+        project: &Project,
+        controller: &Controller,
+        dispatched: &RequestOutcome,
+        on_exit: impl FnOnce(serde_json::Value),
+    ) -> Result<RequestOutcome, Error> {
         let key = &dispatched.request;
         let mut area = None;
         let mut source = None;
@@ -129,6 +139,9 @@ impl NativeCommand {
             controller.bind_capture_directory(key, tmp.path())?;
             let path = area.insert(tmp).path();
             let mut command = Command::new(&self.executable);
+            if dispatched.arguments.get("measurement").is_some() {
+                command.env_clear();
+            }
             command
                 .args(&self.arguments)
                 .current_dir(&self.directory)
@@ -164,7 +177,7 @@ impl NativeCommand {
                     );
                 },
             )?;
-            report.import(project, &dispatched, outcome, &mut source)
+            report.import(project, dispatched, outcome, &mut source)
         })();
 
         if let Err(error) = capture {
@@ -222,6 +235,16 @@ impl Report {
         source: &mut Option<SourceHandle>,
     ) -> Result<(), Error> {
         let run = &dispatched.run;
+        self.execute(project, &controller, &dispatched, on_exit)
+    }
+
+    pub(crate) fn execute(
+        &self,
+        project: &Project,
+        controller: &Controller,
+        dispatched: &RequestOutcome,
+        on_exit: impl FnOnce(serde_json::Value),
+    ) -> Result<RequestOutcome, Error> {
         let key = &dispatched.request;
         let profile = outcome.profile?;
         let instance = outcome.instance.ok_or(Error::Invalid(
