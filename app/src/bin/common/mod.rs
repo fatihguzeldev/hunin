@@ -8,6 +8,8 @@ pub trait Tools {
 }
 
 const VERSION: &str = "2025-11-25";
+const MODERN: &str = "2026-07-28";
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const MAX_LINE: u64 = 1024 * 1024;
 
 #[derive(PartialEq)]
@@ -39,7 +41,33 @@ fn respond(server: &impl Tools, phase: &mut Phase, msg: Value) -> Option<Value> 
     if msg.get("params").is_some() && !params.is_object() {
         return Some(error(id, -32602, "expected object parameters"));
     }
-    let result = match method {
+    let meta = &params["_meta"];
+    let modern = meta.get(VERSION_KEY).is_some();
+    let requested = if modern {
+        &meta[VERSION_KEY]
+    } else {
+        &params["protocolVersion"]
+    };
+    if modern || method == "initialize" {
+        if !requested.is_string() {
+            return Some(error(id, -32602, "missing protocol version"));
+        }
+        if requested != if modern { MODERN } else { VERSION } {
+            let mut e = error(id, -32022, "Unsupported protocol version");
+            e["error"]["data"] = json!({"supported":[MODERN,VERSION],"requested":requested});
+            return Some(e);
+        }
+    }
+    if modern
+        && (method == "initialize"
+            || !meta["io.modelcontextprotocol/clientCapabilities"].is_object())
+    {
+        return Some(error(id, -32602, "invalid per-request metadata"));
+    }
+    let mut result = match method {
+        "server/discover" if modern => {
+            json!({"supportedVersions":[MODERN,VERSION],"capabilities":{"tools":{}}})
+        }
         "ping" => json!({}),
         "initialize" if *phase == Phase::New => {
             if !params["protocolVersion"].is_string()
@@ -57,7 +85,7 @@ fn respond(server: &impl Tools, phase: &mut Phase, msg: Value) -> Option<Value> 
             json!({"protocolVersion":VERSION,"capabilities":{"tools":{}},
                 "serverInfo":{"name":"hunin","version":env!("CARGO_PKG_VERSION")}})
         }
-        _ if *phase != Phase::Ready => {
+        _ if !modern && *phase != Phase::Ready => {
             return Some(error(id, -32600, "complete initialization first"));
         }
         "tools/list" => json!({"tools":server.list()}),
@@ -76,6 +104,10 @@ fn respond(server: &impl Tools, phase: &mut Phase, msg: Value) -> Option<Value> 
         }
         _ => return Some(error(id, -32601, "method not found")),
     };
+    if modern {
+        result["resultType"] = json!("complete");
+        result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":{"name":"hunin","version":env!("CARGO_PKG_VERSION")}});
+    }
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
@@ -99,7 +131,7 @@ pub fn serve(server: impl Tools) -> Result<()> {
             }
             Some(error(&Value::Null, -32600, "request exceeds 1 MiB"))
         } else {
-            match serde_json::from_slice(&line) {
+            match hunin_core::knowledge::parse(&line) {
                 Ok(msg) => respond(&server, &mut phase, msg),
                 Err(_) => Some(error(&Value::Null, -32700, "parse error")),
             }

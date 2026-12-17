@@ -643,3 +643,34 @@ fn java_sample_weights_survive_reopening() {
 }"#,
     );
 }
+
+#[test]
+fn per_request_negotiation_does_not_establish_ambient_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("workload.cjs"), "").unwrap();
+    let meta = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}});
+    let r = server(
+        &dir,
+        vec![
+            request(1, "server/discover", json!({"_meta":meta})),
+            request(2, "tools/list", json!({"_meta":meta})),
+            request(3, "tools/list", json!({})),
+            request(
+                4,
+                "tools/call",
+                json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}),
+            ),
+            request(
+                5,
+                "tools/call",
+                json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"unsupported"}}),
+            ),
+        ],
+    );
+    assert_eq!(r[0]["result"]["supportedVersions"][0], "2026-07-28");
+    assert_eq!(r[1]["result"]["resultType"], "complete");
+    assert!(r[2]["error"].is_object());
+    assert_eq!(r[3]["error"]["code"], -32602);
+    assert_eq!(r[4]["error"]["code"], -32022);
+}
