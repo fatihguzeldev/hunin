@@ -1,4 +1,10 @@
 //! MCP argument and result boundary. Hosts supply project access and effect policy.
+mod admin;
+mod binding;
+mod execution;
+mod host;
+mod workspace;
+use state::State;
 mod control;
 mod evidence;
 mod guide;

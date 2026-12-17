@@ -1,0 +1,311 @@
+use super::{
+    Result, State, binding, control, evidence, host::Config, import, only, text, workspace,
+};
+use crate::{
+    measurements::{Host, Invocation},
+    needs,
+    probe::ProbeInput,
+    read,
+};
+use hunin_core::{control::Investigation, knowledge::Store, project::Project};
+use serde_json::{Value, json};
+
+pub(super) struct Execution<'a> {
+    pub config: &'a Config,
+    pub store: &'a Store,
+    pub state: Option<&'a State>,
+}
+impl Execution<'_> {
+    fn current(&self, i: &Value) -> Result<Value> {
+        let b = self
+            .state
+            .ok_or("binding_required")?
+            .get("binding", text(i, "binding_revision")?)?
+            .ok_or("stale_binding")?;
+        if i["kind"] == "method" {
+            if i["definition"] != b["definition"]
+                || i["case"] != b["case"]
+                || !i["case"].is_string()
+            {
+                return Err("stale_binding".into());
+            }
+            let methods = read::active_methods(
+                &self.config.data_root,
+                &self.store.project().binding(),
+                &json!({"method":i["definition"]}),
+            )?;
+            let m = methods.first().ok_or("stale_binding")?;
+            needs::check(i, Some(&m["definition"]))?;
+        } else {
+            let mut normalized = i.clone();
+            for k in ["investigation", "run", "release", "selectors", "lifetime"] {
+                if b["intent"].get(k).is_none() {
+                    normalized.as_object_mut().unwrap().remove(k);
+                }
+            }
+            if normalized != b["intent"] {
+                return Err("stale_binding: intent differs from approval".into());
+            }
+        }
+        Ok(b)
+    }
+
+    pub fn validate(&self, i: &Value, verify: bool) -> Result<()> {
+        let kind = text(i, "kind")?;
+        if !self.config.permits("hunin_measure", kind) {
+            return Err("denied".into());
+        }
+        if i.get("lifetime")
+            .is_some_and(|v| v != "background" && v != "foreground")
+        {
+            return Err("invalid lifetime".into());
+        }
+        match kind {
+            "method" | "one_off" => {
+                let b = self.current(i)?;
+                if kind == "method" {
+                    only(
+                        i,
+                        "kind definition case binding_revision investigation lifetime observations quantity need population boundary requirements artifact",
+                    )?;
+                    if verify {
+                        binding::restore(self.store, self.config, self.state.unwrap(), &b)?;
+                    }
+                } else if verify {
+                    let plan = binding::approved(self.config, self.state.unwrap(), &b)?;
+                    binding::validate_probe(&plan, i)?;
+                }
+            }
+            "observe" => {
+                if !self.config.targets.contains(&i["target"]) {
+                    return Err("denied".into());
+                }
+                needs::proposal(&json!({"observations":i["observations"]}))?;
+            }
+            "import" => import::validate(self.store, i)?,
+            "ordered" => {
+                only(i, "kind trials limits lifetime")?;
+                let trials = i["trials"]
+                    .as_array()
+                    .filter(|t| (1..=64).contains(&t.len()))
+                    .ok_or("trial limit")?;
+                let mut keys = std::collections::BTreeSet::new();
+                for t in trials {
+                    only(t, "request_id intent")?;
+                    let key = text(t, "request_id")?;
+                    if key.len() != 32
+                        || !key
+                            .bytes()
+                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+                        || !keys.insert(key)
+                    {
+                        return Err("invalid or duplicate trial key".into());
+                    }
+                    if t["intent"]["kind"] == "ordered" || t["intent"]["release"] == "manual" {
+                        return Err(
+                            "ordered trials must be independent automatic measurements".into()
+                        );
+                    }
+                    self.validate(&t["intent"], verify)?;
+                }
+            }
+            _ => return Err("unknown measurement kind".into()),
+        }
+        Ok(())
+    }
+
+    pub fn plan(&self, a: &Value) -> Result<Value> {
+        let p = needs::proposal(a)?;
+        let project = self.store.project();
+        let b = project.binding();
+        if let Some(from) = p.get("from_run") {
+            only(&p, "from_run key")?;
+            let data = evidence::registry(self.store, &b, false)
+                .preview(&evidence::derive(text(&p, "key")?, from)?)?;
+            return Ok(
+                json!({"status":if data["missing"].as_array().is_some_and(|v|!v.is_empty()){"incomplete"}else{"complete"},"missing":data["missing"],"data":data}),
+            );
+        }
+        let methods = read::active_methods(&self.config.data_root, &b, &p)?;
+        let mut v = needs::plan(&p, &methods)?;
+        let verify = a["verify_inputs"] == true;
+        let d = &p["details"];
+        let source = &d["producer"];
+        let i = if let Some(trials) = p.get("trials") {
+            only(&p, "trials")?;
+            let mut items = vec![];
+            for t in trials.as_array().ok_or("trials")? {
+                let mut trial = t.clone();
+                if !trial.is_object() {
+                    return Err("expected trial object".into());
+                }
+                if t.get("request_id").is_none() {
+                    trial["request_id"] = json!(Project::new_id()?);
+                }
+                items.push(trial);
+            }
+            json!({"kind":"ordered","trials":items,"limits":{"runs":items.len()}})
+        } else if p.get("method").is_some() {
+            let Some(m) = methods.first() else {
+                return Ok(v);
+            };
+            if !p["case"].is_string() {
+                return Ok(v);
+            }
+            let found = self
+                .state
+                .map(|s| s.list("binding"))
+                .transpose()?
+                .unwrap_or_default()
+                .into_iter()
+                .find(|x| x["definition"] == m["ref"] && x["case"] == p["case"]);
+            let Some(found) = found else {
+                v["missing"] = json!(["binding"]);
+                v["data"]["bind"] =
+                    json!({"definition":m["ref"],"case":p["case"],"missing":["producer"]});
+                return Ok(v);
+            };
+            let mut i = json!({"kind":"method","definition":m["ref"],"case":p["case"],"binding_revision":found["binding_revision"]});
+            for k in [
+                "observations",
+                "quantity",
+                "need",
+                "requirements",
+                "population",
+                "boundary",
+            ] {
+                if let Some(x) = p.get(k) {
+                    i[k] = x.clone()
+                }
+            }
+            i
+        } else if source.is_string() || source.is_object() {
+            if d.get("input").is_none() {
+                return Ok(v);
+            }
+            let existing = match (source.as_str(), self.state) {
+                (Some(id), Some(s)) => s.get("binding", id)?,
+                _ => None,
+            };
+            if let Some(binding) = existing {
+                let i = binding["intent"].clone();
+                for (k, x) in p
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter(|(k, _)| *k != "details")
+                    .chain(d.as_object().unwrap())
+                {
+                    if &i[k] != x {
+                        return Err("stale_binding: proposal changed".into());
+                    }
+                }
+                i
+            } else {
+                if p.get("boundary").is_none() && p.get("observations").is_none() {
+                    v["missing"] = json!(["boundary"]);
+                    return Ok(v);
+                }
+                if !self.config.permits("hunin_configure", "bind") {
+                    return Ok(v);
+                }
+                let mut details = json!({"producer":source,"proposal":p});
+                if source.is_object() {
+                    if !verify {
+                        v["missing"] = json!(["verify_inputs"]);
+                        return Ok(v);
+                    }
+                    let state = self.state.ok_or("binding_required")?;
+                    details["digest"] = json!(workspace::fingerprint(state, source)?);
+                } else if !self.config.producers.contains_key(source.as_str().unwrap()) {
+                    return Ok(v);
+                }
+                v["status"] = json!("incomplete");
+                v["missing"] = json!(["binding"]);
+                v["next"] = json!({"name":"hunin_configure","arguments":{"project":b,"action":"bind","request_id":Project::new_id()?,"details":details}});
+                return Ok(v);
+            }
+        } else {
+            return Ok(v);
+        };
+        if let Err(e) = self.validate(&i, verify) {
+            v["missing"] = json!([e.to_string()]);
+            v["status"] = json!("incomplete");
+            return Ok(v);
+        }
+        v.as_object_mut().unwrap().remove("missing");
+        v["status"] = json!("complete");
+        v["data"]["joint"]["eligible"] = json!(true);
+        v["data"]["effects"] = json!({"runs":i["trials"].as_array().map_or(1,Vec::len),"readiness":if verify{"verified"}else{"unchecked"},"lifetime":"background","cost":"unknown","writes":"project evidence","cleanup":"owned process and scratch","checks":i["checks"]});
+        v["next"] = json!({"name":"hunin_measure","arguments":{"project":b,"request_id":Project::new_id()?,"intent":i}});
+        Ok(v)
+    }
+
+    pub fn run(&self, a: &Value) -> Result<Value> {
+        let state = self.state.ok_or("missing journal")?;
+        let project = self.store.project();
+        let i = &a["intent"];
+        self.validate(i, false)?;
+        let out = match text(i, "kind")? {
+            "observe" => return control::observe(project, a, state),
+            "import" => import::run(self.store, a)?,
+            "one_off" => {
+                let b = self.current(i)?;
+                let plan = binding::approved(self.config, state, &b)?;
+                let input = ProbeInput {
+                    input: text(i, "input")?.into(),
+                    collector: Some(serde_json::from_value(i["collector"].clone())?),
+                    function: i["function"].as_str().map(String::from),
+                    selectors: serde_json::from_value(
+                        i.get("selectors").cloned().unwrap_or(json!([])),
+                    )?,
+                    verified: Default::default(),
+                };
+                control::probe(project, a, state, &plan, input, i.clone())?
+            }
+            "method" => {
+                let b = self.current(i)?;
+                let binding = binding::restore(self.store, self.config, state, &b)?;
+                let host = Host {
+                    store: self.store,
+                    project: &project.binding(),
+                    name: "local",
+                    execute: true,
+                    artifact: i.get("artifact"),
+                    bindings: &[binding],
+                };
+                let invocation = Invocation {
+                    definition: i["definition"].clone(),
+                    case: text(i, "case")?.into(),
+                    binding_revision: text(i, "binding_revision")?.into(),
+                    artifact: i.get("artifact").cloned(),
+                    investigation: match i["investigation"].as_str() {
+                        Some(id) => Investigation::Existing(project.reference(id)),
+                        None => Investigation::New {
+                            name: "Measurement".into(),
+                            metadata: json!({}),
+                        },
+                    },
+                };
+                let worker = host.background(
+                    &self.config.data_root,
+                    text(a, "request_id")?.into(),
+                    invocation,
+                )?;
+                control::method(state, &worker, self.store)?
+            }
+            _ => return Err("invalid child".into()),
+        };
+        let view = project.revision()?;
+        let mut v = json!({"status":if out.state=="uncertain"{"uncertain"}else{"terminal"},"phase":out.state,"view":view,"receipt":{"request_id":out.request.id,"run":out.run.id},"data":out.result});
+        let checks = read::open(
+            &self.config.data_root,
+            &project.binding(),
+            &json!({"action":"checks","lookup":{"run":out.run.id}}),
+        );
+        if let Ok(r) = checks {
+            v["checks"] = r["data"].clone()
+        }
+        Ok(v)
+    }
+}
