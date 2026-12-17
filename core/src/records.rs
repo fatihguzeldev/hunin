@@ -7,6 +7,9 @@ use sha2::{Digest, Sha256};
 
 use crate::project::{Error, Project, Reference, Result, TargetRef};
 
+mod custom;
+pub use custom::{CustomSchema, CustomSchemas};
+
 #[cfg(test)]
 mod tests;
 
@@ -209,7 +212,14 @@ impl SourceHandle {
         let mut encoded = Vec::with_capacity(records.len());
         let mut total = 0_usize;
         let mut digest = Sha256::new();
+        let custom = definition.custom_schemas()?;
+        let mut indices = BTreeMap::new();
         for record in records {
+            if let Some(contract) = custom.get(&record.schema) {
+                let index = indices.entry(&record.schema).or_insert(0);
+                contract.validate(&record.schema, *index, &record.payload)?;
+                *index += 1;
+            }
             validate_record(record, &definition)?;
             let body = crate::project::encode_bounded(record)?;
             total = total
@@ -244,6 +254,10 @@ impl SourceHandle {
                 if let Some(old)=old {
                     if old!=*body { return Err(Error::Conflict(format!("observation {}",record.id))); }
                     outcome.replayed+=1;continue;
+                }
+                if custom.get(&record.schema).is_some_and(|s|!s.many()) &&
+                    transaction.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE run=?1 AND source=?2 AND schema_name=?3)",params![self.run,self.id,record.schema],|row|row.get::<_,bool>(0))? {
+                    return Err(Error::Conflict(format!("singleton {}",record.schema)));
                 }
                 if outcome.inserted == 0 {
                     // Plain append can replay after close or finalization. The immediate
@@ -336,6 +350,7 @@ impl Project {
         if definition.schemas.len() > 64 || definition.clocks.len() > 64 {
             return Err(Error::Limit("source exceeds 64 schemas or clocks".into()));
         }
+        definition.custom_schemas()?;
         let mut schemas = std::collections::BTreeSet::new();
         for schema in &definition.schemas {
             schema.validate_definition()?;

@@ -188,7 +188,10 @@ fn read_message(
     let reservation = budget.reserve(size)?;
     let mut bytes = vec![0; size];
     read_exact(stream, &mut bytes, until)?;
-    Ok((serde_json::from_slice(&bytes)?, reservation))
+    Ok((
+        serde_json::from_value(crate::knowledge::parse(&bytes)?)?,
+        reservation,
+    ))
 }
 
 fn write_json<T: Serialize>(

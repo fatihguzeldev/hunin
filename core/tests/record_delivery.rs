@@ -157,3 +157,63 @@ fn unsupported_clock_and_schema_do_not_become_valid_by_arrival() {
     assert!(s.append(&[bad]).is_err());
     assert_eq!(s.append(&[record("valid", 1)]).unwrap().inserted, 1);
 }
+
+#[test]
+fn nested_contracts_normalize_validate_and_serialize_singletons() {
+    use hunin_core::records::CustomSchemas;
+    let schemas=CustomSchemas::parse(&json!({"summary":{"data":[[{"n":{"$type":"integer","optional":false},"ok":{"$type":"boolean","nullable":true}}]],"extra":{"$type":"float","optional":true}}})).unwrap();
+    assert_eq!(
+        schemas.declarations(),
+        json!({"summary":{"data":[[{"n":"signed","ok":{"$type":"boolean","nullable":true}}]],"extra":{"$type":"float","optional":true}}})
+    );
+    let schema = schemas.get("summary").unwrap();
+    let payload = json!({"data":[[{"n":1,"ok":null}],[]]});
+    schema.validate("summary", 0, &payload).unwrap();
+    for bad in [
+        json!({"data":[[{"n":1}]]}),
+        json!({"data":[[{"n":1,"ok":"true"}]]}),
+        json!({"data":[[],[{"n":1,"ok":true,"unknown":3}]]}),
+        json!({"data":[],"extra":9007199254740993_u64}),
+    ] {
+        assert!(schema.validate("summary", 0, &bad).is_err());
+    }
+    for bad in [
+        json!({"summary":{"x":{"$type":"string","unit":"s"}}}),
+        json!({"sdk.event":{"n":"signed"}}),
+        json!({"summary":{"x":[{"$type":"string","optional":false}]}}),
+        json!({"summary":{"x":[[[[[[[["boolean"]]]]]]]]}}),
+    ] {
+        assert!(CustomSchemas::parse(&bad).is_err());
+    }
+    let root = tempfile::tempdir().unwrap();
+    let (project, run, _) = setup(root.path());
+    let mut definition = definition().with_custom_schemas(schemas.clone()).unwrap();
+    definition.id = "custom".into();
+    let mut tampered = definition.clone();
+    tampered.schemas.last_mut().unwrap().version = 2;
+    assert!(project.register_source(&run, tampered).is_err());
+    let source = project.register_source(&run, definition).unwrap();
+    assert_eq!(
+        source.definition().unwrap().custom_schemas().unwrap(),
+        schemas
+    );
+    let mut first = record("first", 0);
+    first.schema = "summary".into();
+    first.payload = payload;
+    let mut second = first.clone();
+    second.id = "second".into();
+    let mut invalid = second.clone();
+    invalid.payload = json!({"data":[[],[{"n":1,"ok":0}]]});
+    let error = source
+        .append_batch("invalid", &[first.clone(), invalid])
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("summary[1].data[1][0].ok"),
+        "{error}"
+    );
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| source.append_batch("a", std::slice::from_ref(&first)));
+        let b = source.append_batch("b", std::slice::from_ref(&second));
+        assert_ne!(a.join().unwrap().is_ok(), b.is_ok());
+    });
+}
