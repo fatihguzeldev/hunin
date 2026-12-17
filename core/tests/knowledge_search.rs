@@ -673,3 +673,45 @@ fn active_capability_catalog_respects_replacements_without_relabeling_runs() {
         "active"
     );
 }
+
+#[test]
+fn read_grants_apply_to_transitive_premises_and_launch_definitions() {
+    use hunin_core::control::{Action, Controller, RequestId};
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, s, source) = setup();
+    let receipt = contribute(
+        &s,
+        json!([
+            {"kind":"note","version":1,"body":{"text":"restricted"},"investigation":"task"},
+            {"kind":"claim","version":1,"body":{"text":"intermediate","basis":"interpretation","requires":[]},"links":[{"role":"supports","ref":{"kind":"local","slot":0}}]},
+            {"kind":"claim","version":1,"body":{"text":"conclusion","basis":"interpretation","requires":[]},"selectors":[query()["selector"]],"links":[{"role":"supports","ref":{"kind":"local","slot":1}}]}
+        ]),
+    );
+    let restricted = Grant {
+        deny: receipt["entries"][0]["id"].clone(),
+        ..Grant::default()
+    };
+    let reader = s.reader([1; 32], &restricted);
+    sync(&s);
+    assert!(reader.open(&entry(&receipt, 2)).is_err());
+    assert!(reader.search(&query()).is_err());
+    let c = Controller::new(s.project().clone());
+    let key = RequestId {
+        project: "project".into(),
+        caller: "testing".into(),
+        id: "request".into(),
+    };
+    c.accept(
+        &key,
+        &source.run(),
+        Action::Launch,
+        json!({"measurement":{"definition":entry(&receipt,0)}}),
+    )
+    .unwrap();
+    assert!(
+        reader
+            .open(&json!({"kind":"request","caller":"testing","id":"request"}))
+            .is_err()
+    );
+    assert!(reader.open(&json!({"kind":"run","id":"run"})).is_err());
+}

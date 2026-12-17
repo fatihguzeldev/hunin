@@ -2,7 +2,7 @@ use super::*;
 use crate::project::{ProjectBinding, revision};
 use rusqlite::{OpenFlags, Params};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -72,6 +72,7 @@ pub(super) struct Frame<'a> {
     deadline: Instant,
     cancel: Option<Arc<AtomicBool>>,
     rows: Cell<usize>,
+    checked: RefCell<BTreeSet<String>>,
     pub bytes: Cell<usize>,
 }
 
@@ -119,6 +120,7 @@ impl Reader<'_> {
             summary,
             deadline,
             cancel,
+            checked: RefCell::default(),
             rows: Cell::new(if summary { 256 } else { 2048 }),
             bytes: Cell::new(if summary { 256 * 1024 } else { 4 * 1024 * 1024 }),
         };
@@ -178,24 +180,94 @@ impl Frame<'_> {
         }
         Ok(())
     }
+    // A reference inside an otherwise readable statement can itself cite
+    // a restricted premise. Traverse only typed links, once per read. A
+    // shared ancestor or a correction pointing back must not recurse forever.
     pub fn authorize(&self, data: &Value) -> Result<()> {
+        let mut queue = std::collections::VecDeque::new();
+        self.references(data, &mut queue)?;
+        while let Some(r) = queue.pop_front() {
+            if !self.checked.borrow_mut().insert(r.to_string()) {
+                continue;
+            }
+            self.permit(&r)?;
+            let id = r["id"].as_str().ok_or_else(invalid)?;
+            let view = r["view"].as_u64().ok_or_else(invalid)?;
+            let kind = r["kind"].as_str().ok_or_else(invalid)?;
+            if let Some(run) = r["run"].as_str() {
+                queue.push_back(json!({"kind":"run","id":run,"view":view}));
+            }
+            if let Some(source) = r["source"].as_str() {
+                self.permit(&json!({"kind":"source","run":r["run"],"id":source,"view":view}))?;
+            }
+            match kind {
+                "entry" | "request" => {
+                    let value = super::super::resolve(self.db, &r)?;
+                    self.charge(size(&value))?;
+                    self.references(&value, &mut queue)?;
+                    if let Some(run) = value["run_id"].as_str() {
+                        queue.push_back(json!({"kind":"run","id":run,"view":view}));
+                    }
+                }
+                "run" => {
+                    let mut stmt=self.db.prepare_cached("SELECT json_object('investigation',investigation,'capability',json_extract(conditions,'$.capability'),'knowledge',json_extract(conditions,'$.knowledge')) FROM runs WHERE id=?1 AND created_revision<=?2
+                        UNION ALL SELECT json_extract(body,'$.arguments.measurement') FROM knowledge_controls c
+                        WHERE json_extract(body,'$.run_id')=?1 AND revision<=?2 AND json_type(body,'$.arguments.measurement')='object'
+                        AND revision=(SELECT max(revision) FROM knowledge_controls WHERE caller=c.caller AND id=c.id AND revision<=?2)")?;
+                    let mut rows = stmt.query(params![id, view])?;
+                    while let Some(row) = rows.next()? {
+                        let text: String = row.get(0)?;
+                        self.charge(text.len())?;
+                        self.references(&serde_json::from_str(&text)?, &mut queue)?;
+                    }
+                }
+                _ => {}
+            }
+            if matches!(kind, "entry" | "record") {
+                let mut stmt=self.db.prepare_cached("SELECT e.id,e.revision FROM knowledge_edges x JOIN knowledge_entries e ON e.id=x.entry
+                    WHERE x.kind=? AND x.run=? AND x.source=? AND x.id=? AND x.role IN ('replaces','corrects_record','contradicts') AND e.revision<=?")?;
+                let mut rows = stmt.query(params![
+                    kind,
+                    r["run"].as_str().unwrap_or_default(),
+                    r["source"].as_str().unwrap_or_default(),
+                    id,
+                    self.view
+                ])?;
+                while let Some(row) = rows.next()? {
+                    let next: String = row.get(0)?;
+                    self.charge(next.len() + 8)?;
+                    queue.push_back(json!({"kind":"entry","id":next,"view":row.get::<_,u64>(1)?}));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn references(
+        &self,
+        data: &Value,
+        queue: &mut std::collections::VecDeque<Value>,
+    ) -> Result<()> {
         match data {
             Value::Object(o) => {
+                if let Some(id) = data["investigation"].as_str() {
+                    self.permit(&json!({"kind":"investigation","id":id}))?;
+                }
                 if o.contains_key("kind") && (o.contains_key("id") || o.contains_key("key")) {
                     self.permit(data)?;
+                    if o.contains_key("id") && o.contains_key("view") {
+                        queue.push_back(data.clone());
+                        return Ok(());
+                    }
                 }
                 for (name, v) in o {
-                    if !matches!(
-                        name.as_str(),
-                        "attributes" | "metadata" | "payload" | "arguments"
-                    ) {
-                        self.authorize(v)?;
+                    if !matches!(name.as_str(), "attributes" | "metadata" | "payload") {
+                        self.references(v, queue)?;
                     }
                 }
             }
             Value::Array(items) => {
                 for v in items {
-                    self.authorize(v)?;
+                    self.references(v, queue)?;
                 }
             }
             _ => {}
@@ -252,8 +324,14 @@ impl Frame<'_> {
     }
     pub fn resolve(&self, r: &Value) -> Result<Value> {
         self.permit(r)?;
+        if let Some(run) = r["run"].as_str() {
+            self.authorize(&json!({"kind":"run","id":run,"view":r["view"]}))?;
+        }
         let v = super::super::resolve(self.db, r)?;
         self.charge(size(&v))?;
+        if let Some(run) = v["run_id"].as_str() {
+            self.authorize(&json!({"kind":"run","id":run,"view":r["view"]}))?;
+        }
         self.authorize(&v)?;
         Ok(v)
     }

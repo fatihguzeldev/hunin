@@ -311,6 +311,7 @@ impl Frame<'_> {
             }).optional()?.ok_or_else(super::super::unavailable)?;
             self.charge(size(&header))?;
             if header["value_ref"]["bytes"].as_u64().unwrap_or_default() > 32768 {
+                self.authorize(r)?;
                 return Ok(header);
             }
         }
