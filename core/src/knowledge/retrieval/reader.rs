@@ -135,15 +135,16 @@ impl Reader<'_> {
             other => other?,
         };
         drop(tx);
-        project.check_binding(&binding)?;
-        if self.access.generation(&binding) != Some(grant) {
-            return Err(denied());
-        }
         answer["binding"] = json!(binding);
         if answer.get("view").is_none() {
             answer["view"] = json!(view);
         }
-        if size(&answer) > if summary { 4096 } else { 65536 } {
+        let bytes = size(&answer);
+        project.check_binding(&binding)?;
+        if self.access.generation(&binding) != Some(grant) {
+            return Err(denied());
+        }
+        if bytes > if summary { 4096 } else { 65536 } {
             return Err(Error::Limit(format!(
                 "open a narrower selection or browse at view {view}"
             )));

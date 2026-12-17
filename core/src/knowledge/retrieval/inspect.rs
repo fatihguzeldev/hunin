@@ -1,5 +1,6 @@
 use super::page::{Key, Page};
 use super::*;
+use crate::project::ProjectBinding;
 use rusqlite::OptionalExtension;
 
 fn pair_matches(pairs: &Keys, q: &Value) -> bool {
@@ -321,17 +322,42 @@ impl Frame<'_> {
 
 impl Reader<'_> {
     pub fn open(&self, reference: &Value) -> Result<Value> {
-        self.read(false, |f| f.open(reference))
+        self.read(false, |f| f.open(reference, true))
+    }
+
+    /// export 1–64 exact citations in order, with their original evidence and
+    /// current qualifications in one read. the entire JSON must fit 64 KiB.
+    /// linked evidence stays referenced unless selected separately. records
+    /// over 32 KiB require a separate bounded value read.
+    pub fn export(&self, binding: &ProjectBinding, references: &[Value]) -> Result<Value> {
+        if *binding != self.store.project().binding() {
+            return Err(Error::ForeignProject);
+        }
+        if references.is_empty() {
+            return Err(invalid());
+        }
+        if references.len() > 64 {
+            return Err(Error::Limit("export at most 64 references".into()));
+        }
+        self.read(false, |f| {
+            let mut items = Vec::with_capacity(references.len());
+            for reference in references {
+                items.push(f.open(reference, false)?);
+            }
+            f.check()?;
+            let mut answer = json!({"version":1});
+            answer["items"] = Value::Array(items);
+            Ok(answer)
+        })
     }
 }
 
 impl Frame<'_> {
-    fn open(&self, reference: &Value) -> Result<Value> {
-        let mut r = reference.clone();
-        let fields = r.as_object_mut().ok_or_else(invalid)?;
+    fn open(&self, reference: &Value, allow_deferred: bool) -> Result<Value> {
+        let fields = reference.as_object().ok_or_else(invalid)?;
         if fields
-            .remove("project")
-            .is_some_and(|b| b != json!(self.binding))
+            .get("project")
+            .is_some_and(|b| *b != json!(self.binding))
         {
             return Err(Error::ForeignProject);
         }
@@ -344,7 +370,7 @@ impl Frame<'_> {
             _ => return Err(invalid()),
         };
         for (key, value) in fields.iter() {
-            if key == "view" || key == "kind" {
+            if key == "view" || key == "kind" || key == "project" {
                 continue;
             }
             if key != "id" && !keys.contains(&key.as_str()) {
@@ -352,13 +378,27 @@ impl Frame<'_> {
             }
             crate::project::validate_id(value.as_str().ok_or_else(invalid)?)?;
         }
-        fields.entry("view").or_insert(json!(self.view));
-        let cited = r["view"]
-            .as_u64()
-            .filter(|v| *v <= self.view)
-            .ok_or_else(invalid)?;
+        let cited = match fields.get("view") {
+            None if allow_deferred => self.view,
+            None => return Err(invalid()),
+            Some(view) => view
+                .as_u64()
+                .filter(|v| *v <= self.view)
+                .ok_or_else(invalid)?,
+        };
+        let mut r = fields.clone();
+        r.remove("project");
+        r.insert("view".into(), json!(cited));
+        let r = Value::Object(r);
+        if r.get("source").is_some() {
+            self.authorize(&r)?;
+        }
         let data = self.data(&r)?;
         let rev = if r["kind"] == "record" {
+            if !allow_deferred && data.get("value_ref").is_some() {
+                return Err(Error::Limit("open oversized records separately".into()));
+            }
+            self.charge(8)?;
             self.db.query_row(
                 "SELECT revision FROM records WHERE run=? AND source=? AND id=?",
                 params![r["run"].as_str(), r["source"].as_str(), r["id"].as_str()],
@@ -376,17 +416,26 @@ impl Frame<'_> {
         } else if r["kind"] == "record" {
             let source = json!({"kind":"source","id":r["source"],"run":r["run"],"view":cited});
             reply["source"] = json!({"ref":source,"item":self.resolve(&source)?});
-            if size(&reply) > 63000 {
+            if allow_deferred && size(&reply) > 63000 {
                 reply["source"] = json!({"ref":source,"details":"open"});
             }
         } else if r["kind"] == "run" {
             let id = r["id"].as_str().ok_or_else(invalid)?;
             reply["effects"] = json!(self.effects(id, cited)?);
             reply["owner_liveness"] = json!("unchecked");
-            reply["sources"]=json!(self.collect("SELECT json_object('kind','source','id',id,'run',run,'view',?2) FROM sources WHERE run=?1 AND created_revision<=?2 ORDER BY id LIMIT 64",params![id,cited])?);
+            let sources = self.collect(
+                "SELECT json_object('kind','source','id',id,'run',run,'view',?2) FROM sources WHERE run=?1 AND created_revision<=?2 ORDER BY id LIMIT ?3",
+                params![id, cited, if allow_deferred { 64 } else { 65 }],
+            )?;
+            if sources.len() > 64 {
+                return Err(Error::Limit(
+                    "export individual sources for this run".into(),
+                ));
+            }
+            reply["sources"] = Value::Array(sources);
         }
         self.related(&r, &data, rev, self.view, &mut reply)?;
-        if size(&reply) > 64800 {
+        if allow_deferred && size(&reply) > 64800 {
             reply["related"] = json!("browse related evidence");
         }
         Ok(reply)
