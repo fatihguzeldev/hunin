@@ -1,3 +1,4 @@
+mod actions;
 use super::{Result, text};
 use serde_json::{Value, json};
 
@@ -122,9 +123,12 @@ fn field(k: &str) -> Value {
             json!({"type":"array"})
         }
         "baseline" | "changed" => json!({"type":["array","object"]}),
-        "controls" | "use" | "cursor" | "group_by" => json!({}),
+        "intent" => {
+            json!({"type":"object","required":["kind"],"properties":{"kind":choice("one_off method observe import ordered")}})
+        }
+        "controls" | "use" | "group_by" => json!({}),
         "filters" | "project" | "ref" | "on" | "new_investigation" | "lookup" | "details"
-        | "requirements" | "intent" | "method" | "from_run" | "proposal" | "target" | "body"
+        | "requirements" | "method" | "from_run" | "proposal" | "target" | "body"
         | "attributes" => json!({"type":"object"}),
         _ => json!({"type":"string"}),
     }
@@ -160,18 +164,21 @@ pub fn validate(name: &str, args: &Value) -> Result<bool> {
         .find(|t| t.name == name)
         .ok_or("unknown tool")?;
     let schema = tool.schema();
+
     for k in tool.required.split_whitespace() {
-        if !args.get(k).is_some_and(|v| !v.is_null()) {
-            return Err(format!("missing {k}").into());
+        if args.get(k).is_none_or(Value::is_null) {
+            return Err(bad(k, format!("missing {k}")));
         }
     }
     for (k, v) in args.as_object().ok_or("expected object")? {
         let spec = schema["properties"]
             .get(k)
-            .ok_or_else(|| format!("unexpected field {k}"))?;
+            .ok_or_else(|| bad(k, format!("unexpected field {k}")))?;
         let invalid = match spec["type"].as_str() {
             Some("string") => v.as_str().is_none_or(|s| {
-                s.trim().is_empty() || s.chars().any(char::is_control) && k != "text"
+                s.trim().is_empty()
+                    || s.contains(char::is_control)
+                        && !matches!(k.as_str(), "text" | "population" | "boundary")
             }),
             Some("integer") => v.as_u64().is_none_or(|x| x > 2000),
             Some("array") => !v.is_array(),
@@ -179,8 +186,13 @@ pub fn validate(name: &str, args: &Value) -> Result<bool> {
             Some("boolean") => !v.is_boolean(),
             _ => false,
         };
-        if invalid || spec["enum"].as_array().is_some_and(|a| !a.contains(v)) {
-            return Err(format!("invalid {k}").into());
+        if let Some(choices) = spec["enum"].as_array()
+            && !choices.contains(v)
+        {
+            return Err(bad(k, format!("expected one of {}", spec["enum"])));
+        }
+        if invalid {
+            return Err(bad(k, format!("invalid {k}")));
         }
     }
     if let Some(id) = args["request_id"].as_str()
@@ -189,74 +201,276 @@ pub fn validate(name: &str, args: &Value) -> Result<bool> {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
     {
-        return Err("invalid request_id".into());
+        return Err(bad(
+            "request_id",
+            "expected 32 lowercase hexadecimal characters".into(),
+        ));
+    }
+    if let Some(action) = tool.action(args)? {
+        let branch = actions::branch(name, action)?;
+        if let Some(details) = args.get(branch.key) {
+            let allowed = branch
+                .required
+                .split_whitespace()
+                .chain(branch.optional.split_whitespace())
+                .collect::<Vec<_>>();
+            for key in details.as_object().ok_or("expected object")?.keys() {
+                if !allowed.contains(&key.as_str()) {
+                    return Err(crate::needs::Invalid {
+                        field: vec![json!(branch.key), json!(key)],
+                        message: format!("unexpected {} field {key}", branch.key),
+                    }
+                    .into());
+                }
+            }
+            for key in branch.required.split_whitespace() {
+                if details.get(key).is_none()
+                    && (name != "hunin_measure" || args.get("request_id").is_some())
+                {
+                    return Err(crate::needs::Invalid {
+                        field: vec![json!(branch.key), json!(key)],
+                        message: format!("missing {key}"),
+                    }
+                    .into());
+                }
+            }
+        } else if !branch.required.is_empty()
+            && !(name == "hunin_save"
+                && matches!(action, "note" | "question")
+                && args.get("text").is_some())
+            && !(name == "hunin_open"
+                && action == "delivery"
+                && args["lookup"].get("delivery").is_some())
+        {
+            return Err(bad(branch.key, format!("expected {}", branch.key)));
+        }
+        if name == "hunin_configure" && action != "create_project" && args.get("project").is_none()
+        {
+            return Err(bad("project", "missing project".into()));
+        }
     }
     Ok(tool.read)
 }
 
+fn bad(field: &str, message: String) -> Box<dyn std::error::Error> {
+    crate::needs::Invalid {
+        field: vec![json!(field)],
+        message,
+    }
+    .into()
+}
+
+impl Tool {
+    fn action<'a>(&self, args: &'a Value) -> Result<Option<&'a str>> {
+        if self.name == "hunin_measure" {
+            return Ok(Some(text(&args["intent"], "kind")?));
+        }
+        if self.choices.is_empty() {
+            return Ok(None);
+        }
+        Ok(args[self.discriminator()].as_str().or(Some("detail")))
+    }
+
+    fn authority(&self) -> &str {
+        match self.name {
+            "hunin_publish" => {
+                "producer permission for the run and source, separate check authority for verdicts"
+            }
+            "hunin_control" => "owner permission for this launch or coordination",
+            "hunin_measure" => "execution permission for the reviewed binding, target and effects",
+            "hunin_configure" => "host configuration permission for the selected root or project",
+            "hunin_maintain" => "administrative permission for the reviewed binding and inventory",
+            "hunin_save" => {
+                "contribution permission and separate registration permission for methods"
+            }
+            "hunin_guide" => "bundled material, no project needed",
+            _ => "read permission for the project and every cited object",
+        }
+    }
+}
+
+fn nested_field(name: &str, action: &str, key: &str) -> Value {
+    match key {
+        "method" if action == "selection" => json!({"type":"string"}),
+        "records" if action == "method" => json!({"type":"object"}),
+        "kind" if name == "hunin_measure" => json!({"const":action}),
+        "records" if action == "deliver" => {
+            json!({"type":"array","minItems":1,"maxItems":256,"items":{"type":"object","required":["id","schema","subject","payload"],"properties":{"id":{"type":"string"},"schema":{"type":"string"},"subject":{"type":"string"},"payload":{"type":"object"},"function":{"type":"string"},"operation":{"type":"string"},"location":{"type":"string"},"time":{"type":"object"}},"additionalProperties":false}})
+        }
+        "offset" | "line" | "column" | "generation" => json!({"type":"integer","minimum":0}),
+        "length" if action == "value" => json!({"type":"integer","minimum":1,"maximum":45000}),
+        "version" | "length" => json!({"type":"integer","minimum":1}),
+        "view" | "revision" | "since" => json!({"type":"string","pattern":"^(0|[1-9][0-9]*)$"}),
+        "outcome" if action == "check" => choice("passed failed missing"),
+        "outcome" => choice("complete incomplete failed"),
+        "direction" => choice("forward reverse"),
+        "origin" => choice("direct manifest from_run"),
+        "schemas" if action == "gap" => json!({"type":"array","items":{"type":"string"}}),
+        "cleanup_complete" | "verified" => json!({"type":"boolean"}),
+        "facts" | "missing" | "entries" | "order" | "inputs" | "requires" | "refs" | "clocks"
+        | "checks" => json!({"type":"array"}),
+        "schemas" | "filter" | "time" | "spec" | "coverage" | "definition" | "artifact"
+        | "schedule" | "quantities" | "scratch" | "from" | "to" | "corrects" | "denominator"
+        | "numerator" | "oracle" | "sources" | "additions" => json!({"type":"object"}),
+        "subject" if action == "snapshot" => json!({"type":"object"}),
+        "producer" | "previous" | "input" | "range" | "metadata" | "evidence" | "parser"
+        | "limits" | "investigation" | "conditions" | "value" | "identity" | "request"
+        | "output" | "variable" | "build" | "meaning" | "result" | "evaluation" => json!({}),
+        _ => field(key),
+    }
+}
+
 pub fn guide(args: &Value) -> Result<Value> {
     let name = text(args, "tool")?;
-    let tool = TOOLS
+    let t = TOOLS
         .iter()
         .find(|t| t.name == name)
         .ok_or("unknown tool")?;
-    let mut out = json!({"name":name,"description":tool.purpose,"inputSchema":tool.schema(),"read_only":tool.read,"effect":if tool.read{"read"}else{"write"}});
+    let mut schema = t.schema();
+    let mut out = json!({"name":name,"description":t.purpose,"read_only":t.read,"effect":if t.read{"read"}else{"write"},"authority":t.authority(),"limits":{"reply_bytes":65536}});
     if let Some(action) = args["action"].as_str() {
-        let allowed = if name == "hunin_measure" {
-            "one_off method observe import ordered"
-        } else {
-            tool.choices
-        };
-        if !allowed.split_whitespace().any(|a| a == action) {
-            return Err("unsupported guide action".into());
-        }
+        let b = actions::branch(name, action)?;
         let mut example = json!({"project":{"project":"example","store_id":"…","location":"…"}});
-        if !tool.read && name != "hunin_publish" {
+        if !t.read && name != "hunin_publish" {
             example["request_id"] = json!("00000000000000000000000000000001")
         }
-        if name == "hunin_measure" {
-            example["intent"] = json!({"kind":action});
-        } else {
-            example[tool.discriminator()] = json!(action);
-        }
-        if name == "hunin_publish" {
-            example["run"] = json!("R");
-            if matches!(action, "source" | "ready" | "deliver" | "gap" | "close") {
-                example["source"] = json!("S")
+        if name != "hunin_measure" {
+            example[t.discriminator()] = json!(action);
+            schema["properties"][t.discriminator()] = json!({"const":action});
+            if name == "hunin_open" {
+                schema["required"] = json!(["action"]);
             }
-            example["details"] = match action {
-                "target" => json!({"id":"screen","identity":{"kind":"display"}}),
-                "source" => {
-                    json!({"role":"renderer","interpretation":"frame","schemas":{"frame":{"$many":{"bytes":"unsigned"}}}})
+        }
+        let mut fields = json!({});
+        for k in b
+            .required
+            .split_whitespace()
+            .chain(b.optional.split_whitespace())
+        {
+            fields[k] = nested_field(name, action, k);
+        }
+        schema["properties"][b.key] = json!({"type":"object","additionalProperties":false,"properties":fields,"required":b.required.split_whitespace().collect::<Vec<_>>()});
+        if b.example != json!({}) || t.required.split_whitespace().any(|k| k == b.key) {
+            example[b.key] = b.example;
+        }
+        if !b.required.is_empty()
+            && !schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(b.key))
+            && !matches!(action, "note" | "question" | "delivery")
+        {
+            schema["required"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(b.key));
+        }
+        match name {
+            "hunin_publish" => {
+                example["run"] = json!("R");
+                if matches!(action, "source" | "ready" | "deliver" | "gap" | "close") {
+                    example["source"] = json!("S");
+                    schema["required"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("source"));
+                } else {
+                    schema["properties"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("source");
                 }
-                "ready" => json!({"coverage":{"population":"frames","boundary":"preview"}}),
-                "deliver" => {
-                    json!({"delivery":"D","records":[{"id":"1","schema":"frame","subject":"preview","payload":{"bytes":23}}]})
+                out["limits"]["records_per_batch"] = json!(256);
+                out["limits"]["bytes_per_batch"] = json!(4194304);
+            }
+            "hunin_open" => match action {
+                "storage" | "export" => {}
+                "stack" | "value" | "links" | "mapping" => {
+                    example["ref"] =
+                        json!({"kind":"record","run":"R","source":"S","id":"1","view":"7"})
                 }
-                "gap" => json!({"id":"gap1","detail":"buffer full"}),
-                "close" => {
-                    json!({"outcome":"complete","schemas":{"frame":{"retained":1,"dropped":0,"complete":true}}})
+                "resume" | "refresh" => example["lookup"] = json!({"investigation":"I"}),
+                "assess" => {
+                    example["ref"] = json!({"kind":"entry","id":"E","view":"7"});
+                    example["target"] = json!({"kind":"entry","id":"T","view":"7"});
+                    example["use"] = json!("frequency");
                 }
-                "context" => json!({"id":"note","subject":"preview","value":"fixed input"}),
-                "relationship" => {
-                    json!({"id":"edge","kind":"parent","from":{"kind":"record","run":"R","source":"S","id":"1","view":"1"},"to":{"kind":"record","run":"R","source":"S","id":"2","view":"1"}})
+                _ => example["lookup"] = json!({"run":"R"}),
+            },
+            "hunin_save" => match action {
+                "note" | "question" | "association" => {
+                    example["on"] = json!({"kind":"run","id":"R","view":"7"});
+                    if action == "association" {
+                        example["selectors"] = json!([{"kind":"test","key":"export"}]);
+                    }
+                    if action == "question" {
+                        example["investigation"] = json!("I")
+                    }
                 }
-                _ => json!({"id":"check","scope":"preview","outcome":"missing"}),
-            };
-            out["limits"] = json!({"records_per_batch":256,"bytes_per_batch":4194304});
+                "decision" => example["investigation"] = json!("I"),
+                _ => {}
+            },
+            "hunin_control" => match action {
+                "create_run" => {}
+                "stop_admission" | "continue" => example["coordination"] = json!("G"),
+                _ => {
+                    example["run"] = json!("R");
+                    example["launch"] = json!("00000000000000000000000000000002");
+                }
+            },
+            "hunin_configure" if action == "create_project" => {
+                example.as_object_mut().unwrap().remove("project");
+            }
+            "hunin_configure" => schema["required"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("project")),
+            _ => {}
         }
         out["example"] = json!({"name":name,"arguments":example});
         out["action"] = json!(action);
+        out["output"] = json!(b.output);
     }
+    out["inputSchema"] = schema;
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn listing() {
         let list = super::list();
         assert_eq!(list.len(), 11);
         assert!(serde_json::to_vec(&list).unwrap().len() <= 16384);
+    }
+
+    #[test]
+    fn each_action_has_a_closed_usable_guide() {
+        for tool in TOOLS {
+            let choices = if tool.name == "hunin_measure" {
+                "one_off method observe import ordered"
+            } else {
+                tool.choices
+            };
+            for action in choices.split_whitespace() {
+                let guide = guide(&json!({"tool":tool.name,"action":action})).unwrap();
+                let mut args = guide["example"]["arguments"].clone();
+                validate(tool.name, &args).unwrap_or_else(|e| panic!("{} {action} {e}", tool.name));
+                assert!(guide["output"].is_string());
+                assert!(guide["authority"].is_string());
+                let k = actions::branch(tool.name, action).unwrap().key;
+                assert_eq!(
+                    guide["inputSchema"]["properties"][k]["additionalProperties"],
+                    false
+                );
+                args[k]["unexpected"] = json!(true);
+                assert!(
+                    validate(tool.name, &args).is_err(),
+                    "{} {action}",
+                    tool.name
+                );
+            }
+        }
     }
 }
