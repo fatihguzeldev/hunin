@@ -6,6 +6,9 @@ mod validity;
 
 pub use validity::{assess, condition_identity, validate_snapshot};
 mod checks;
+mod groups;
+mod save;
+pub use save::save;
 mod selection;
 
 use crate::measurements::validate_quantity;
@@ -151,6 +154,21 @@ impl Calculation<'_> {
         let checks = self.checks(run, &launch, &definition, view)?;
         let snapshots = self.store.snapshots(run, view)?;
         self.charge(serde_json::to_vec(&snapshots)?.len())?;
+        let mut observed = json!({});
+        for s in &snapshots {
+            if s["origin"] == "observed"
+                && s["body"]["point"] == "execution"
+                && s["body"]["run"]["id"] == run.id
+            {
+                for fact in s["body"]["facts"].as_array().into_iter().flatten() {
+                    if fact["basis"] == "observed"
+                        && let Some(k) = fact["key"].as_str()
+                    {
+                        observed[k] = fact["value"].clone();
+                    }
+                }
+            }
+        }
         let snapshots = snapshots
             .iter()
             .filter(|s| s["origin"] == "observed" && s["body"]["run"]["id"] == run.id)
@@ -159,7 +177,7 @@ impl Calculation<'_> {
         for snapshot in &snapshots {
             self.authorize(snapshot)?;
         }
-        let conditions = json!({"declared":run_body["conditions"],"snapshots":snapshots,
+        let conditions = json!({"observed":observed,"declared":run_body["conditions"],"snapshots":snapshots,
             "expected":measurement["conditions"],"controls":definition["controls"],"variables":definition["variables"],
             "application_success":launch["result"]["application_success"],"parser_success":launch["result"]["parser_success"]});
         let meaning = json!({"quantity":quantity,"unit":spec["unit"],"method":spec["schema"],
