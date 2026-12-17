@@ -21,6 +21,7 @@ use crate::{
 mod annotations;
 mod catalog;
 mod checks;
+mod selection;
 pub use annotations::*;
 pub use catalog::*;
 

@@ -126,3 +126,76 @@ fn source_queries_keep_a_snapshot_and_page_large_values_without_materializing_th
     let actual: Record = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(actual, large);
 }
+
+#[test]
+fn source_scan_pins_membership_readiness_loss_and_closure() {
+    let data = tempfile::tempdir().unwrap();
+    let p = Project::create(data.path(), "p").unwrap();
+    let i = p.create_investigation("i", "scan", json!({})).unwrap();
+    let r = p.create_run(&i, "r", json!({})).unwrap();
+    let s = p
+        .register_source(
+            &r,
+            SourceDefinition {
+                id: "source".into(),
+                target: None,
+                clocks: vec![],
+                schemas: vec![RecordSchema {
+                    name: "event".into(),
+                    version: 1,
+                    description: "event".into(),
+                    fields: BTreeMap::from([(
+                        "n".to_string(),
+                        FieldSchema {
+                            kind: FieldType::Signed,
+                            required: false,
+                            unit: None,
+                            meaning: "n".into(),
+                        },
+                    )]),
+                }],
+                interpretation: "discrete".into(),
+                metadata: json!({}),
+            },
+        )
+        .unwrap();
+    let record = |id: &str| Record {
+        id: id.into(),
+        schema: "event".into(),
+        schema_version: 1,
+        subject: "operation".into(),
+        time: None,
+        function: None,
+        location: None,
+        operation: None,
+        payload: json!({}),
+    };
+    let first = s.append(&[record("b")]).unwrap().revision;
+    s.ready(json!({})).unwrap();
+    s.append(&[record("a")]).unwrap();
+    s.report_gap("loss", json!({})).unwrap();
+    let end = s.close(json!({"complete":false})).unwrap();
+    let scan = |at, expected: &[&str]| {
+        let mut ids = vec![];
+        let status = p
+            .visit_source(
+                &r,
+                "source",
+                "event",
+                at,
+                &Default::default(),
+                |row, bytes| {
+                    assert_eq!(serde_json::to_vec(&row)?.len(), bytes);
+                    ids.push(row.id);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(ids, expected);
+        status
+    };
+    let early = scan(first, &["b"]);
+    assert!(!early.ready && !early.closed && early.outcome.is_none());
+    assert_eq!(early.gap_count, 0);
+    assert_eq!(scan(end, &["b", "a"]), s.status().unwrap());
+}
