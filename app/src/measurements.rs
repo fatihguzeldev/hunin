@@ -180,6 +180,10 @@ fn selection(q: &Value, count: bool) -> Result<()> {
 
 /// Validate a portable definition before constructing a capability revision.
 pub fn validate(v: &Value) -> Result<()> {
+    require(
+        serde_json::to_vec(v)?.len() <= 65536,
+        "portable definition size",
+    )?;
     fields(
         v,
         &[

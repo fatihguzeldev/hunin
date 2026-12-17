@@ -64,6 +64,7 @@ impl Host<'_> {
     pub fn background(&self, root: &Path, id: String, request: Invocation) -> Result<Worker> {
         self.store.project().check_binding(self.project)?;
         let project = self.project.clone();
+        let selected = self.store.clone();
         let root = root.to_owned();
         let name = self.name.to_owned();
         let execute = self.execute;
@@ -73,7 +74,7 @@ impl Host<'_> {
             .name("hunin-capture".into())
             .spawn(move || {
                 let outcome = (|| -> Result<Worker> {
-                    let store = Store::new(Project::open_bound(root, &project)?);
+                    let store = selected.reopen(Project::open_bound(root, &project)?)?;
                     let (finish, finished) = mpsc::channel();
                     let owner = Background {
                         project: project.clone(),
@@ -95,9 +96,11 @@ impl Host<'_> {
                     let result = host.run(&id, &request, Some(&owner));
                     drop(finish);
                     // A replay returns the durable status and never becomes another owner.
+                    let launch = result?;
+                    store.authorize(&json!({"kind":"run","id":launch.run.id}))?;
                     Ok(Worker {
                         project,
-                        launch: result?,
+                        launch,
                         route: Weak::new(),
                     })
                 })();
@@ -122,12 +125,15 @@ impl Worker {
         }
         let launch = self.launch.clone();
         let route = self.route.upgrade();
+        let selected = store.clone();
         let project = store.project().clone();
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
             .name("hunin-cancel".into())
             .spawn(move || {
                 let result = (|| -> Result<Cancellation> {
+                    selected.authorize(&json!({"kind":"run","id":launch.run.id}))?;
+                    selected.authorize(&json!({"kind":"request","id":launch.request.id}))?;
                     let controller = match &route {
                         Some(r) => r.controller.clone(),
                         None => {

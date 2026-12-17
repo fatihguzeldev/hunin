@@ -82,6 +82,7 @@ impl Registry<'_> {
             run["kind"] == "run" && spec.additions.is_object(),
             "run and additions",
         )?;
+        self.store.authorize(run)?;
         self.store.resolve(run)?;
         let id = text(run, "id", 256)?;
         let view = run["view"]
@@ -94,6 +95,7 @@ impl Registry<'_> {
                 request["kind"] == "request" && request["view"] == view,
                 "request reference",
             )?;
+            self.store.authorize(request)?;
             let launch = self.store.resolve(request)?;
             require(
                 launch["run_id"] == id && launch["action"] == "launch",
@@ -106,14 +108,15 @@ impl Registry<'_> {
                 .store
                 .launch(&self.store.project().reference(id), view)?;
             if let Some(row) = &launch {
-                provenance["request"] =
-                    json!({"kind":"request","id":row["id"],"caller":row["caller"],"view":view});
+                self.store.authorize(&row["request"])?;
+                provenance["request"] = row["request"].clone();
             }
             launch
         };
         if let Some(launch) = launch {
             let args = &launch["arguments"];
             if let Some(reference) = args["measurement"].get("definition") {
+                self.store.authorize(reference)?;
                 let entry = self.store.resolve(reference)?;
                 portable = entry["body"]["definition"].clone();
                 portable["key"] = json!(spec.key);
@@ -145,16 +148,11 @@ impl Registry<'_> {
                     && reference["run"] == id,
                 "selected record",
             )?;
-            self.store.resolve(reference)?;
+            self.store.authorize(reference)?;
+            let record: hunin_core::records::Record =
+                serde_json::from_value(self.store.resolve(reference)?)?;
             let source = json!({"kind":"source","view":view,"run":id,"id":reference["source"]});
-            let handle = self.store.project().source(
-                &self.store.project().reference(id),
-                text(reference, "source", 256)?,
-            )?;
-            let record = self
-                .store
-                .project()
-                .record(&handle.record_ref(text(reference, "id", 256)?), Some(view))?;
+            self.store.authorize(&source)?;
             let mut q = json!({"schema":record.schema,"version":record.schema_version});
             if record.schema == "sdk.event" {
                 let p = &record.payload;
@@ -216,6 +214,7 @@ impl Registry<'_> {
                     (manifest(bytes)?, json!({"kind":"manifest","sha256":sha256}))
                 }
                 Origin::Artifact(reference) => {
+                    self.store.authorize(&reference)?;
                     let bytes = artifact_bytes(self.store, &reference)?;
                     (
                         manifest(&bytes)?,

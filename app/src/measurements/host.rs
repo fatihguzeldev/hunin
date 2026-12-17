@@ -313,6 +313,7 @@ impl Binding {
         case: &str,
         mut grant: Grant,
     ) -> Result<Self> {
+        store.authorize(definition)?;
         let entry = store.resolve(definition)?;
         let def = &entry["body"]["definition"];
         validate(def)?;
@@ -327,6 +328,10 @@ impl Binding {
         for root in &mut grant.protected_roots {
             ensure(root.is_absolute() && root.is_dir(), "approved root")?;
             *root = root.canonicalize()?;
+        }
+        if let Plan::Native(plan) = &mut grant.plan {
+            ensure(plan.directory.is_absolute(), "absolute working directory")?;
+            plan.directory = plan.directory.canonicalize()?;
         }
         let (files, plan) = grant.files()?;
         let mut pinned = BTreeMap::new();
@@ -436,6 +441,7 @@ impl Host<'_> {
     }
 
     fn binding(&self, definition: &Value, case: &str) -> Result<&Binding> {
+        self.store.authorize(definition)?;
         let entry = self.store.resolve(definition)?;
         let driver = &entry["body"]["definition"]["driver"];
         let mut choices = self.bindings.iter().filter(|b| {
@@ -467,6 +473,7 @@ impl Host<'_> {
 
     pub fn discover(&self, definition: &Value, case: &str, check_files: bool) -> Result<Value> {
         self.check()?;
+        self.store.authorize(definition)?;
         let entry = self.store.resolve(definition)?;
         ensure(
             entry["kind"] == "capability"
@@ -496,11 +503,15 @@ impl Host<'_> {
                 Err(error) => return Err(error),
             }
         }
+        self.store.authorize(definition)?;
         Ok(response)
     }
 
     pub fn invoke(&self, id: &str, request: &Invocation) -> Result<RequestOutcome> {
-        self.run(id, request, None)
+        let output = self.run(id, request, None)?;
+        self.store
+            .authorize(&json!({"kind":"run","id":output.run.id}))?;
+        Ok(output)
     }
 
     pub(super) fn run(
@@ -511,6 +522,16 @@ impl Host<'_> {
     ) -> Result<RequestOutcome> {
         self.check()?;
         let project = self.store.project();
+        let key = json!({"kind":"request","id":id});
+        self.store.authorize(&key)?;
+        self.store.authorize(&request.definition)?;
+        if let Some(artifact) = &request.artifact {
+            self.store.authorize(artifact)?;
+        }
+        if let Investigation::Existing(home) = &request.investigation {
+            self.store
+                .authorize(&json!({"kind":"investigation","id":home.id}))?;
+        }
         let controller = Controller::new(project.clone());
         let replay = || -> Result<Option<RequestOutcome>> {
             match controller.lookup_request(id) {
@@ -518,6 +539,8 @@ impl Host<'_> {
                     if prior.arguments["measurement"]["intent"] == json!(request)
                         && prior.arguments["measurement"]["background"] == owner.is_some() =>
                 {
+                    self.store
+                        .authorize(&json!({"kind":"run","id":prior.run.id}))?;
                     Ok(Some(prior))
                 }
                 Ok(_) => Err(CoreError::Conflict("different measurement intent".into()).into()),
@@ -540,6 +563,7 @@ impl Host<'_> {
             let input = match (&b.grant.plan, &request.artifact) {
                 (Plan::Import(decoder), Some(reference)) => {
                     ensure(self.artifact == Some(reference), "unauthorized artifact")?;
+                    self.store.authorize(reference)?;
                     let body = self.store.resolve(reference)?;
                     ensure(body["body"]["format"] == decoder.format, "artifact format")?;
                     Some((
@@ -561,6 +585,7 @@ impl Host<'_> {
         let mut arguments = b.arguments(request);
         arguments["measurement"]["background"] = json!(owner.is_some());
         let conditions = arguments["measurement"]["conditions"].clone();
+        self.store.authorize(&key)?;
         let submission = controller.submit(RunRequest {
             project: self.project.clone(),
             request_id: Some(id.into()),
@@ -579,9 +604,13 @@ impl Host<'_> {
         if !accepted.newly_accepted {
             return Ok(accepted.outcome);
         }
-        let stop = owner.map(|owner| owner.accept(&accepted.outcome));
+        let run_ref = json!({"kind":"run","id":accepted.outcome.run.id});
+        let authorized = self.store.authorize(&run_ref);
+        let stop = owner
+            .filter(|_| authorized.is_ok())
+            .map(|owner| owner.accept(&accepted.outcome));
         let dispatched = controller.dispatch(&accepted.outcome.request)?;
-        if b.verify().is_err() {
+        if authorized.is_err() || self.store.authorize(&key).is_err() || b.verify().is_err() {
             return Ok(controller.complete(
                 &dispatched.request,
                 dispatched.generation,
