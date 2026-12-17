@@ -126,7 +126,13 @@ fn field(k: &str) -> Value {
         "intent" => {
             json!({"type":"object","required":["kind"],"properties":{"kind":choice("one_off method observe import ordered")}})
         }
-        "controls" | "use" | "group_by" => json!({}),
+        "controls" => {
+            json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})
+        }
+        "group_by" => {
+            json!({"type":"string","description":"case or one condition key for retained quantities"})
+        }
+        "use" => json!({}),
         "filters" | "project" | "ref" | "on" | "new_investigation" | "lookup" | "details"
         | "requirements" | "method" | "from_run" | "proposal" | "target" | "body"
         | "attributes" => json!({"type":"object"}),

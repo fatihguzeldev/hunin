@@ -178,7 +178,13 @@ fn four_frozen_selections_compare_without_executing_or_changing_the_project() {
     let b = json!(p.binding());
     let i = p.create_investigation("i", "duration", json!({})).unwrap();
     for (r, n) in [("a", 10), ("b", 14), ("c", 6), ("d", 12), ("range", 20)] {
-        let run = p.create_run(&i, r, json!({"input":"fixed"})).unwrap();
+        let run = p
+            .create_run(
+                &i,
+                r,
+                json!({"input":"fixed","project.tier":matches!(r,"a"|"c")}),
+            )
+            .unwrap();
         let source = p
             .register_source(
                 &run,
@@ -278,6 +284,18 @@ fn four_frozen_selections_compare_without_executing_or_changing_the_project() {
             "{answer}"
         );
     }
+    let mut grouped = compare.clone();
+    grouped["group_by"] = json!("project.tier");
+    grouped["controls"] = json!(["host", "input"]);
+    let groups = c.ok("hunin_compare", grouped.clone());
+    let groups = groups["data"]["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["comparison"]["result"]["difference"], "-2.0");
+    assert_eq!(groups[1]["comparison"]["result"]["difference"], "-4.0");
+    assert_eq!(groups[1]["controls"]["host"], "unobserved");
+    grouped["changed"] = json!([entries[2]]);
+    let missing = c.ok("hunin_compare", grouped);
+    assert_eq!(missing["data"]["groups"][0]["missing"], "changed");
     let mut repeated = compare;
     repeated["changed"][0] = entries[0].clone();
     assert_eq!(c.call("hunin_compare", repeated)["status"], "error");

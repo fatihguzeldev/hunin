@@ -215,6 +215,10 @@ pub fn compare(project: &Project, a: &Value) -> Result<Value> {
     let quantity = text(a, "quantity")?;
     let arm = inputs(&a["baseline"])?;
     let other = inputs(&a["changed"])?;
+    let group = a.get("group_by").map(|_| text(a, "group_by")).transpose()?;
+    let controls: Vec<String> =
+        serde_json::from_value(a.get("controls").cloned().unwrap_or(json!([])))?;
+    let grouped = group.is_some() || !controls.is_empty();
     let revision = project.revision()?;
     for r in arm.iter().chain(&other) {
         reference(project, r, revision)?;
@@ -229,6 +233,9 @@ pub fn compare(project: &Project, a: &Value) -> Result<Value> {
     if matches!(quantity, "process_cpu" | "capture_elapsed")
         && arm.iter().chain(&other).all(|r| r["kind"] == "run")
     {
+        if grouped {
+            return Err("select a retained quantity to group by case or check controls".into());
+        }
         let metric = if quantity == "process_cpu" {
             crate::CaptureMetric::ProcessCpu
         } else {
@@ -258,7 +265,14 @@ pub fn compare(project: &Project, a: &Value) -> Result<Value> {
     let lhs = cells(project, &a["baseline"], quantity, view)?;
     let rhs = cells(project, &a["changed"], quantity, view)?;
     let mut calc = Calculation::new(project);
-    Ok(retained(view, calc.compare(&lhs, &rhs, view)?))
+    Ok(retained(
+        view,
+        if grouped {
+            calc.compare_cases(&lhs, &rhs, view, group, &controls)?
+        } else {
+            calc.compare(&lhs, &rhs, view)?
+        },
+    ))
 }
 pub fn calculate(project: &Project, a: &Value) -> Result<Value> {
     let d = &a["details"];

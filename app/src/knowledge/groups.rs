@@ -160,37 +160,88 @@ impl Calculation<'_> {
         let inputs = [baseline, changed].concat();
         let cells = self.cells(&inputs, view)?;
         distinct(&cells)?;
-        let (a, b) = cells.split_at(baseline.len());
-        let (a, b) = (series(a)?, series(b)?);
-        let excluded = cells
-            .iter()
-            .filter(|c| c["result"]["value"].is_null())
-            .map(|c| json!({"run":c["inputs"][0]["run"],"reason":c["result"]["reason"]}))
-            .collect::<Vec<_>>();
-        let mut result = json!({"attempted":cells.len(),"included":a.trials.len()+b.trials.len(),
-            "excluded":excluded,"incomplete":!excluded.is_empty(),"status":"incomplete"});
-        if !a.trials.is_empty() && !b.trials.is_empty() {
-            let summary = compare::compare(&a, &b).map_err(|e| invalid(e.0))?;
-            let status = match summary.status {
-                ComparisonStatus::Compatible => "compatible",
-                ComparisonStatus::Conditional => "conditional",
-                ComparisonStatus::Incompatible => "incompatible",
-                ComparisonStatus::UndefinedRatio => "undefined_ratio",
-            };
-            result["status"] = json!(status);
-            result["baseline_mean"] = json!(summary.baseline_mean);
-            result["changed_mean"] = json!(summary.changed_mean);
-            result["difference"] = json!(summary.difference);
-            result["ratio"] = json!(summary.ratio);
-            result["qualifications"] = json!(summary.conditions);
-            result["checks_preserved"] = json!(summary.declared_output_checks_preserved);
+        comparison(&inputs, &cells, baseline.len(), view)
+    }
+
+    /// Keep the exact same proof format for each case. Grouping is retrospective
+    /// and never overrides qualifications of the underlying comparison.
+    pub(crate) fn compare_cases(
+        &mut self,
+        baseline: &[Value],
+        changed: &[Value],
+        view: u64,
+        by: Option<&str>,
+        controls: &[String],
+    ) -> Result<Value> {
+        if by.is_some_and(|k| k != "case" && !condition_key(k))
+            || controls.len() > 64
+            || controls.iter().enumerate().any(|(i, k)| {
+                !condition_key(k) || Some(k.as_str()) == by || controls[..i].contains(k)
+            })
+        {
+            return Err(invalid("comparison conditions"));
         }
-        Ok(
-            json!({"method":"compare","version":1,"view":view,"inputs":inputs,
-            "conditions":{"baseline":baseline.len(),"changed":changed.len()},
-            "meaning":[cells[0]["meaning"],cells[baseline.len()]["meaning"]],
-            "checks":cells.iter().map(|c|&c["checks"]).collect::<Vec<_>>(),"result":result}),
-        )
+        let inputs = [baseline, changed].concat();
+        let cells = self.cells(&inputs, view)?;
+        distinct(&cells)?;
+        let mut groups = BTreeMap::<String, Vec<usize>>::new();
+        for (i, cell) in cells.iter().enumerate() {
+            let c = &cell["conditions"];
+            let key = match by {
+                None => &Value::Null,
+                Some("case") => &cell["inputs"][0]["case"],
+                Some(key) => c["expected"]
+                    .get(key)
+                    .or_else(|| c["observed"].get(key))
+                    .unwrap_or(&c["declared"][key]),
+            };
+            if by.is_some() && !condition_value(key) {
+                return Err(invalid("missing comparison binding"));
+            }
+            groups.entry(key.to_string()).or_default().push(i);
+        }
+        let mut proofs = Vec::new();
+        for (case, indices) in groups {
+            let split = indices.partition_point(|i| *i < baseline.len());
+            let inputs = indices
+                .iter()
+                .map(|&i| inputs[i].clone())
+                .collect::<Vec<_>>();
+            let cells = indices
+                .iter()
+                .map(|&i| cells[i].clone())
+                .collect::<Vec<_>>();
+            let mut group = json!({"case":serde_json::from_str::<Value>(&case)?,"controls":{}});
+            for k in controls {
+                let mut missing = false;
+                let mut values = BTreeSet::new();
+                for cell in &cells {
+                    let c = &cell["conditions"];
+                    missing |= c["observed"].get(k).is_none();
+                    for scope in ["expected", "declared", "observed"] {
+                        if let Some(value) = c[scope].get(k) {
+                            values.insert(value.to_string());
+                        }
+                    }
+                }
+                group["controls"][k] = json!(if values.len() > 1 {
+                    "different"
+                } else if missing {
+                    "unobserved"
+                } else {
+                    "matched"
+                });
+            }
+            group["trials"] = json!(cells.iter().map(|c| json!({"run":c["inputs"][0]["run"],"conditions":c["conditions"],"result":c["result"]})).collect::<Vec<_>>());
+            if split == 0 || split == cells.len() {
+                group["missing"] = json!(if split == 0 { "baseline" } else { "changed" });
+                group["inputs"] = json!(inputs);
+            } else {
+                group["comparison"] = comparison(&inputs, &cells, split, view)?;
+            }
+            proofs.push(group);
+        }
+        Ok(json!({"view":view,"group_by":by,"groups":proofs,"descriptive":true}))
     }
 
     /// Group by requested case order. Unplanned controls remain separate.
@@ -263,4 +314,38 @@ impl Calculation<'_> {
             "result":{"groups":groups}}),
         )
     }
+}
+
+fn comparison(inputs: &[Value], cells: &[Value], split: usize, view: u64) -> Result<Value> {
+    let (a, b) = cells.split_at(split);
+    let (a, b) = (series(a)?, series(b)?);
+    let excluded = cells
+        .iter()
+        .filter(|c| c["result"]["value"].is_null())
+        .map(|c| json!({"run":c["inputs"][0]["run"],"reason":c["result"]["reason"]}))
+        .collect::<Vec<_>>();
+    let mut result = json!({"attempted":cells.len(),"included":a.trials.len()+b.trials.len(),
+            "excluded":excluded,"incomplete":!excluded.is_empty(),"status":"incomplete"});
+    if !a.trials.is_empty() && !b.trials.is_empty() {
+        let summary = compare::compare(&a, &b).map_err(|e| invalid(e.0))?;
+        let status = match summary.status {
+            ComparisonStatus::Compatible => "compatible",
+            ComparisonStatus::Conditional => "conditional",
+            ComparisonStatus::Incompatible => "incompatible",
+            ComparisonStatus::UndefinedRatio => "undefined_ratio",
+        };
+        result["status"] = json!(status);
+        result["baseline_mean"] = json!(summary.baseline_mean);
+        result["changed_mean"] = json!(summary.changed_mean);
+        result["difference"] = json!(summary.difference);
+        result["ratio"] = json!(summary.ratio);
+        result["qualifications"] = json!(summary.conditions);
+        result["checks_preserved"] = json!(summary.declared_output_checks_preserved);
+    }
+    Ok(
+        json!({"method":"compare","version":1,"view":view,"inputs":inputs,
+            "conditions":{"baseline":split,"changed":cells.len()-split},
+            "meaning":[cells[0]["meaning"],cells[split]["meaning"]],
+            "checks":cells.iter().map(|c|&c["checks"]).collect::<Vec<_>>(),"result":result}),
+    )
 }
