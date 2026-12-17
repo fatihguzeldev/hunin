@@ -145,6 +145,22 @@ pub(super) fn stage(project: &Project, a: &Value, state: &State) -> Result<Value
     if !state.try_put("workspace", &id, &item)? {
         return Err("workspace identity conflict".into());
     }
+    // MinGW and MSBuild cannot reliably build from a verbatim working directory.
+    // Keep the canonical identity in state and shorten only a verified client path.
+    #[cfg(windows)]
+    let item = {
+        let mut item = item;
+        if let Some(raw) = item["path"].as_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+            let path = match raw.strip_prefix(r"UNC\") {
+                Some(share) => PathBuf::from(format!(r"\\{share}")),
+                None => PathBuf::from(raw),
+            };
+            if path.is_absolute() && path.canonicalize().ok().as_deref() == Some(area.path()) {
+                item["path"] = json!(path);
+            }
+        }
+        item
+    };
     let _ = area.keep();
     Ok(complete(item))
 }
@@ -279,6 +295,12 @@ mod tests {
         let p = &reply["data"]["producer"];
         let (_, file) = resolve(&state, p).unwrap();
         let root = file.parent().unwrap();
+        #[cfg(windows)]
+        {
+            let path = reply["data"]["path"].as_str().unwrap();
+            assert!(!path.starts_with(r"\\?\"));
+            assert_eq!(Path::new(path).canonicalize().unwrap(), root);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
