@@ -164,3 +164,52 @@ fn reject_invalid_control_and_observation_before_admission() {
     i["target"]["start_identity"] = json!("");
     assert!(validate_observe(&i).is_err());
 }
+
+#[test]
+fn losing_the_owner_requires_recovery_and_pinned_reconciliation() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Project::create(dir.path(), "test").unwrap();
+    let client = Project::open(dir.path(), "test").unwrap();
+    let mut state = State::writer(dir.path(), Some(&owner.binding())).unwrap();
+    let id = Project::new_id().unwrap();
+    state
+        .reserve("hunin_measure", &json!({"request_id":id}))
+        .unwrap();
+    let controller = Controller::new(owner.clone());
+    let Submission::Accepted(a) = controller
+        .submit(RunRequest {
+            project: owner.binding(),
+            request_id: Some(id.clone()),
+            intent: RunIntent::Capture {
+                run: new_run(&owner, &json!({})).unwrap(),
+                arguments: json!({}),
+            },
+        })
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    let launch = controller.dispatch(&a.outcome.request).unwrap();
+    phase(&owner, &state, &launch, "ready", &["release", "cancel"]).unwrap();
+    let job = state.receipt(&id).unwrap().unwrap();
+    assert_eq!(
+        job["control"]["arguments"]["project"],
+        json!(owner.binding())
+    );
+    assert_eq!(job["next"]["arguments"]["lookup"]["request_id"], id);
+    drop(controller);
+    drop(owner);
+    let reply = send(&client, &mut state, &job, "cancel");
+    assert_eq!(reply["phase"], "unconfirmed");
+    let recovered = send(&client, &mut state, &job, "recover");
+    assert_eq!(recovered["status"], "uncertain");
+    assert_eq!(state.receipt(&id).unwrap().unwrap()["status"], "uncertain");
+    let reconcile = json!({"action":"reconcile","run":launch.run.id,"launch":id,"request_id":Project::new_id().unwrap(),
+        "details":{"evidence":{"no_live_process":true},"generation":recovered["data"]["scope"]["generation"],
+            "view":recovered["view"],"cleanup_complete":true}});
+    assert_eq!(
+        control(&client, &reconcile, &state).unwrap()["phase"],
+        "succeeded"
+    );
+    assert_eq!(state.receipt(&id).unwrap().unwrap()["phase"], "reconciled");
+}

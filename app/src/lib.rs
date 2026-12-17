@@ -693,6 +693,22 @@ impl Capture {
         }
         result
     }
+    fn work_complete(&mut self) -> Result<bool, Error> {
+        if self.process.work_complete()? {
+            return Ok(true);
+        }
+        if !matches!(self.backend, Backend::Native(_))
+            && self.backend.profile_path().is_some_and(|path| {
+                std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 16 * 1024 * 1024)
+            })
+        {
+            return Err(Error::Invalid(
+                "runtime recording exceeds extraction input budget",
+            ));
+        }
+        Ok(false)
+    }
+
     fn finish_inner(
         &mut self,
         timeout: Duration,
@@ -706,20 +722,11 @@ impl Capture {
             .ok_or(Error::Invalid("invalid capture deadline"))?;
         loop {
             check_cancelled(&self.stop)?;
-            if self.process.work_complete()? {
+            if self.work_complete()? {
                 break;
             }
             if Instant::now() >= until {
                 return Err(Error::Invalid("work completion deadline exceeded"));
-            }
-            if !matches!(self.backend, Backend::Native(_))
-                && self.backend.profile_path().is_some_and(|path| {
-                    std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 16 * 1024 * 1024)
-                })
-            {
-                return Err(Error::Invalid(
-                    "runtime recording exceeds extraction input budget",
-                ));
             }
             self.sample()?;
             if self.process.wait_for_work(

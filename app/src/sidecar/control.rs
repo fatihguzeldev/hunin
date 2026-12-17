@@ -83,6 +83,7 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
             },
         );
     }
+    only(a, "action project request_id details run launch")?;
     let run = text(a, "run")?;
     let launch = text(a, "launch")?;
     let job = controller.lookup_request(launch)?;
@@ -91,7 +92,7 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
     }
     if action == "reconcile" {
         only(&d, "generation view evidence cleanup_complete")?;
-        return submitted(
+        let answer = submitted(
             &controller,
             project,
             key,
@@ -102,21 +103,43 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
                 evidence: d["evidence"].clone(),
                 cleanup_complete: d["cleanup_complete"].as_bool().ok_or("cleanup_complete")?,
             },
-        );
+        )?;
+        if state.receipt(launch)?.is_some() {
+            state.record(launch, &response(&controller.lookup_request(launch)?))?;
+        }
+        return Ok(answer);
     }
     only(&d, "")?;
     if action == "recover" {
         let mut answer = response(&job);
-        answer["receipt"] = json!({"request_id":key,"run":run,"launch":launch});
+        if answer["status"] != "pending"
+            && state.receipt(launch)?.is_some_and(|r| {
+                matches!(
+                    r["status"].as_str(),
+                    Some("pending" | "accepted" | "uncertain")
+                )
+            })
+        {
+            state.record(launch, &answer)?;
+        }
+        answer["view"] = json!(project.revision()?);
+        answer["receipt"] = json!({"request_id":key,"run":run,"launch":launch,"action":action});
         answer["data"] = json!({"request":response(&job),"scope":controller.run_state(&job.run)?});
+        state.record(key, &answer)?;
         return Ok(answer);
+    }
+    let unconfirmed = json!({"status":"uncertain","phase":"unconfirmed","receipt":{"request_id":key,"run":run,"launch":launch,"action":action}});
+    if job.state == "uncertain" {
+        state.record(key, &unconfirmed)?;
+        return Ok(unconfirmed);
     }
     if job.state != "dispatched" {
         return Err(format!("conflict: launch is {}", job.state).into());
     }
-    let phase = state
-        .get("phase", launch)?
-        .ok_or("unconfirmed owner route")?;
+    let Some(phase) = state.get("phase", launch)? else {
+        state.record(key, &unconfirmed)?;
+        return Ok(unconfirmed);
+    };
     if phase["run"] != run
         || phase["generation"] != job.generation
         || !phase["actions"]
@@ -143,12 +166,16 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
         }
         thread::sleep(POLL);
     }
-    Ok(
-        json!({"status":"uncertain","phase":"unconfirmed","receipt":{"request_id":key,"run":run,"launch":launch}}),
-    )
+    Ok(unconfirmed)
 }
 
-fn phase(state: &State, job: &RequestOutcome, stage: &str, actions: &[&str]) -> Result<()> {
+fn phase(
+    project: &Project,
+    state: &State,
+    job: &RequestOutcome,
+    stage: &str,
+    actions: &[&str],
+) -> Result<()> {
     let launch = &job.request.id;
     let run = &job.run.id;
     state.put(
@@ -156,8 +183,13 @@ fn phase(state: &State, job: &RequestOutcome, stage: &str, actions: &[&str]) -> 
         launch,
         &json!({"run":run,"phase":stage,"generation":job.generation,"actions":actions}),
     )?;
-    let controls=actions.iter().map(|action|json!({"name":"hunin_control","arguments":{"action":action,"run":run,"launch":launch}})).collect::<Vec<_>>();
-    state.record(launch,&json!({"status":"pending","receipt":{"request_id":launch,"run":run},"phase":stage,"control":controls}))
+    let binding = project.binding();
+    let controls=actions.iter().map(|action|json!({"name":"hunin_control","arguments":{"project":binding,"action":action,"run":run,"launch":launch}})).collect::<Vec<_>>();
+    state.record(launch,&json!({
+        "status":"pending","receipt":{"request_id":launch,"run":run},"phase":stage,
+        "control":controls[0],"data":{"controls":controls},
+        "next":{"name":"hunin_open","arguments":{"project":binding,"lookup":{"request_id":launch}}}
+    }))
 }
 
 fn command(state: &State, job: &RequestOutcome, slot: &str) -> Result<Option<Value>> {
@@ -174,7 +206,7 @@ fn command(state: &State, job: &RequestOutcome, slot: &str) -> Result<Option<Val
 fn ack(state: &State, job: &RequestOutcome, cmd: &Value, stage: &str) -> Result<()> {
     let key = text(cmd, "request_id")?;
     state.remove("command", &job.request.id)?;
-    state.record(key,&json!({"status":"committed","receipt":{"request_id":key,"run":job.run.id,"launch":job.request.id},"phase":stage}))
+    state.record(key,&json!({"status":"committed","receipt":{"request_id":key,"run":job.run.id,"launch":job.request.id,"action":cmd["action"]},"phase":stage}))
 }
 
 fn cancel(state: &State, worker: &Worker, store: &Store) -> Result<Option<String>> {
@@ -182,7 +214,7 @@ fn cancel(state: &State, worker: &Worker, store: &Store) -> Result<Option<String
         return Ok(None);
     };
     let id = text(&cmd, "request_id")?.to_owned();
-    let answer = match worker.cancel(store, id.clone(), Duration::from_millis(100))? {
+    let mut answer = match worker.cancel(store, id.clone(), Duration::from_millis(100))? {
         Cancellation::Recorded(r) => response(&r),
         Cancellation::Pending => {
             json!({"status":"pending","phase":"cancelling","receipt":{"request_id":id,"run":worker.launch().run.id}})
@@ -191,6 +223,7 @@ fn cancel(state: &State, worker: &Worker, store: &Store) -> Result<Option<String
             json!({"status":"uncertain","phase":"unconfirmed","receipt":{"request_id":id,"run":worker.launch().run.id}})
         }
     };
+    answer["receipt"]["action"] = json!("cancel");
     state.record(&id, &answer)?;
     Ok(Some(id))
 }
@@ -202,7 +235,9 @@ fn confirm(state: &State, controller: &Controller, id: Option<String>) -> Result
         if let Ok(control) = controller.lookup_request(&id)
             && !matches!(control.state.as_str(), "accepted" | "dispatched")
         {
-            state.record(&id, &response(&control))?;
+            let mut answer = response(&control);
+            answer["receipt"]["action"] = json!("cancel");
+            state.record(&id, &answer)?;
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -215,7 +250,7 @@ fn confirm(state: &State, controller: &Controller, id: Option<String>) -> Result
 pub(super) fn method(state: &State, worker: &Worker, store: &Store) -> Result<RequestOutcome> {
     let controller = Controller::new(store.project().clone());
     let job = worker.launch();
-    phase(state, job, "running", &["cancel"])?;
+    phase(store.project(), state, job, "running", &["cancel"])?;
     let mut pending = None;
     loop {
         let outcome = controller.lookup(&job.request)?;
@@ -264,7 +299,7 @@ pub(super) fn probe(
     let controller = Controller::new(project.clone());
     let job = controller.dispatch(&accepted.outcome.request)?;
     let store = Store::new(project.clone());
-    phase(state, &job, "preparing", &["cancel"])?;
+    phase(project, state, &job, "preparing", &["cancel"])?;
     let mut pending = None;
     let execution = Worker::scoped(project, &job, |worker, stop| {
         thread::scope(|scope| -> Result<()> {
@@ -282,10 +317,22 @@ pub(super) fn probe(
                         function.as_deref(),
                     )?;
                     if manual {
-                        phase(&peer, job, "ready", &["sample", "release", "cancel"])?;
+                        phase(
+                            project,
+                            &peer,
+                            job,
+                            "ready",
+                            &["release", "sample", "cancel"],
+                        )?;
                     } else {
                         capture.release()?;
-                        phase(&peer, job, "running", &["sample", "finish", "cancel"])?;
+                        phase(
+                            project,
+                            &peer,
+                            job,
+                            "running",
+                            &["cancel", "sample", "finish"],
+                        )?;
                     }
                     let mut sample = Instant::now() + Duration::from_millis(50);
                     loop {
@@ -299,7 +346,13 @@ pub(super) fn probe(
                             match text(&cmd, "action")? {
                                 "release" if !capture.released => {
                                     capture.release()?;
-                                    phase(&peer, job, "running", &["sample", "finish", "cancel"])?;
+                                    phase(
+                                        project,
+                                        &peer,
+                                        job,
+                                        "running",
+                                        &["cancel", "sample", "finish"],
+                                    )?;
                                     ack(&peer, job, &cmd, "released")?;
                                 }
                                 "sample" => {
@@ -314,7 +367,7 @@ pub(super) fn probe(
                             }
                         }
                         if capture.released {
-                            if capture.process.work_complete()? {
+                            if capture.work_complete()? {
                                 break;
                             }
                             if Instant::now() >= sample {
@@ -324,7 +377,7 @@ pub(super) fn probe(
                         }
                         thread::sleep(POLL);
                     }
-                    phase(&peer, job, "finishing", &["cancel"])?;
+                    phase(project, &peer, job, "finishing", &["cancel"])?;
                     capture.finish_for(
                         deadline.saturating_duration_since(Instant::now()),
                         function.as_deref(),
@@ -413,7 +466,13 @@ pub(super) fn observe(project: &Project, a: &Value, state: &State) -> Result<Val
         BeginObservation::Started(o) => o,
     };
     let job = observation.attachment().clone();
-    phase(state, &job, "observing", &["sample", "detach", "cancel"])?;
+    phase(
+        project,
+        state,
+        &job,
+        "observing",
+        &["detach", "sample", "cancel"],
+    )?;
     let interval = Duration::from_millis(interval);
     let mut next = Instant::now() + interval;
     let mut remaining = count - 1;
