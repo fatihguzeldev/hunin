@@ -1,0 +1,432 @@
+//! Host routing is keyed by the launch in this binding. The process handle and
+//! authority to advance its generation never leave the original worker.
+use super::{Result, only, state::State, text};
+use crate::{
+    borrowed::{self, BeginObservation},
+    measurements::{Cancellation, Worker},
+    probe::{ProbeInput, ProbePlan},
+};
+use hunin_core::{
+    control::{
+        Controller, Investigation, NewRun, RequestOutcome, RunIntent, RunRequest, Submission,
+    },
+    knowledge::Store,
+    project::Project,
+};
+use serde_json::{Value, json};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
+
+const POLL: Duration = Duration::from_millis(15);
+
+fn response(outcome: &RequestOutcome) -> Value {
+    let status = match outcome.state.as_str() {
+        "accepted" | "dispatched" => "pending",
+        "uncertain" => "uncertain",
+        _ => "terminal",
+    };
+    json!({"status":status,"receipt":{"request_id":outcome.request.id,"run":outcome.run.id},"phase":outcome.state,"data":outcome.result})
+}
+
+fn submitted(
+    controller: &Controller,
+    project: &Project,
+    key: &str,
+    intent: RunIntent,
+) -> Result<Value> {
+    let Submission::Accepted(accepted) = controller.submit(RunRequest {
+        project: project.binding(),
+        request_id: Some(key.into()),
+        intent,
+    })?
+    else {
+        unreachable!()
+    };
+    Ok(response(&accepted.outcome))
+}
+
+fn new_run(project: &Project, d: &Value) -> Result<NewRun> {
+    let investigation = match d.get("investigation") {
+        Some(Value::String(id)) => Investigation::Existing(project.reference(id)),
+        Some(v) => serde_json::from_value(v.clone())?,
+        None => Investigation::New {
+            name: "Measurement".into(),
+            metadata: json!({}),
+        },
+    };
+    Ok(NewRun {
+        investigation,
+        label: d
+            .get("label")
+            .map(|_| text(d, "label").map(String::from))
+            .transpose()?,
+        conditions: d.get("conditions").cloned().unwrap_or(json!({})),
+    })
+}
+
+pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Value> {
+    let action = text(a, "action")?;
+    let key = text(a, "request_id")?;
+    let controller = Controller::new(project.clone());
+    let d = a.get("details").cloned().unwrap_or(json!({}));
+    if action == "create_run" {
+        only(a, "action project request_id details")?;
+        only(&d, "label conditions investigation")?;
+        return submitted(
+            &controller,
+            project,
+            key,
+            RunIntent::Create {
+                run: new_run(project, &d)?,
+            },
+        );
+    }
+    let run = text(a, "run")?;
+    let launch = text(a, "launch")?;
+    let job = controller.lookup_request(launch)?;
+    if job.run.id != run || !matches!(job.action.as_str(), "launch" | "attach") {
+        return Err("launch does not belong to this run".into());
+    }
+    if action == "reconcile" {
+        only(&d, "generation view evidence cleanup_complete")?;
+        return submitted(
+            &controller,
+            project,
+            key,
+            RunIntent::Reconcile {
+                request: job.request,
+                generation: d["generation"].as_i64().ok_or("generation")?,
+                view: d["view"].as_u64().ok_or("view")?,
+                evidence: d["evidence"].clone(),
+                cleanup_complete: d["cleanup_complete"].as_bool().ok_or("cleanup_complete")?,
+            },
+        );
+    }
+    only(&d, "")?;
+    if action == "recover" {
+        let mut answer = response(&job);
+        answer["receipt"] = json!({"request_id":key,"run":run,"launch":launch});
+        answer["data"] = json!({"request":response(&job),"scope":controller.run_state(&job.run)?});
+        return Ok(answer);
+    }
+    if job.state != "dispatched" {
+        return Err(format!("conflict: launch is {}", job.state).into());
+    }
+    let phase = state
+        .get("phase", launch)?
+        .ok_or("unconfirmed owner route")?;
+    if phase["run"] != run
+        || phase["generation"] != job.generation
+        || !phase["actions"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|v| v == action))
+    {
+        return Err("conflict: action not available in this phase".into());
+    }
+    let slot = if action == "cancel" && job.action == "launch" {
+        "cancel"
+    } else {
+        "command"
+    };
+    let signal = json!({"action":action,"request_id":key,"run":run,"generation":job.generation});
+    if !state.try_put(slot, launch, &signal)? {
+        return Err("conflict: another control is in flight".into());
+    }
+    let deadline = Instant::now() + Duration::from_millis(1800);
+    while Instant::now() < deadline {
+        if let Some(answer) = state.receipt(key)?
+            && answer["phase"].is_string()
+        {
+            return Ok(answer);
+        }
+        thread::sleep(POLL);
+    }
+    Ok(
+        json!({"status":"uncertain","phase":"unconfirmed","receipt":{"request_id":key,"run":run,"launch":launch}}),
+    )
+}
+
+fn phase(state: &State, job: &RequestOutcome, stage: &str, actions: &[&str]) -> Result<()> {
+    let launch = &job.request.id;
+    let run = &job.run.id;
+    state.put(
+        "phase",
+        launch,
+        &json!({"run":run,"phase":stage,"generation":job.generation,"actions":actions}),
+    )?;
+    let controls=actions.iter().map(|action|json!({"name":"hunin_control","arguments":{"action":action,"run":run,"launch":launch}})).collect::<Vec<_>>();
+    state.record(launch,&json!({"status":"pending","receipt":{"request_id":launch,"run":run},"phase":stage,"control":controls}))
+}
+
+fn command(state: &State, job: &RequestOutcome, slot: &str) -> Result<Option<Value>> {
+    let command = state.get(slot, &job.request.id)?;
+    if command
+        .as_ref()
+        .is_some_and(|c| c["generation"] != job.generation || c["run"] != job.run.id)
+    {
+        return Err("conflict: stale owner route".into());
+    }
+    Ok(command)
+}
+
+fn ack(state: &State, job: &RequestOutcome, cmd: &Value, stage: &str) -> Result<()> {
+    let key = text(cmd, "request_id")?;
+    state.remove("command", &job.request.id)?;
+    state.record(key,&json!({"status":"committed","receipt":{"request_id":key,"run":job.run.id,"launch":job.request.id},"phase":stage}))
+}
+
+fn cancel(state: &State, worker: &Worker, store: &Store) -> Result<Option<String>> {
+    let Some(cmd) = command(state, worker.launch(), "cancel")? else {
+        return Ok(None);
+    };
+    let id = text(&cmd, "request_id")?.to_owned();
+    let answer = match worker.cancel(store, id.clone(), Duration::from_millis(100))? {
+        Cancellation::Recorded(r) => response(&r),
+        Cancellation::Pending => {
+            json!({"status":"pending","phase":"cancelling","receipt":{"request_id":id,"run":worker.launch().run.id}})
+        }
+        Cancellation::Unconfirmed => {
+            json!({"status":"uncertain","phase":"unconfirmed","receipt":{"request_id":id,"run":worker.launch().run.id}})
+        }
+    };
+    state.record(&id, &answer)?;
+    Ok(Some(id))
+}
+
+fn confirm(state: &State, controller: &Controller, id: Option<String>) -> Result<()> {
+    let Some(id) = id else { return Ok(()) };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Ok(control) = controller.lookup_request(&id)
+            && !matches!(control.state.as_str(), "accepted" | "dispatched")
+        {
+            state.record(&id, &response(&control))?;
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Ok(());
+        }
+        thread::sleep(POLL);
+    }
+}
+
+pub(super) fn method(state: &State, worker: &Worker, store: &Store) -> Result<RequestOutcome> {
+    let controller = Controller::new(store.project().clone());
+    let job = worker.launch();
+    phase(state, job, "running", &["cancel"])?;
+    let mut pending = None;
+    loop {
+        let outcome = controller.lookup(&job.request)?;
+        if !matches!(outcome.state.as_str(), "accepted" | "dispatched") {
+            confirm(state, &controller, pending)?;
+            return Ok(controller.lookup(&job.request)?);
+        }
+        if pending.is_none() {
+            pending = cancel(state, worker, store)?;
+        }
+        thread::sleep(POLL);
+    }
+}
+
+pub(super) fn probe(
+    project: &Project,
+    a: &Value,
+    state: &State,
+    plan: &ProbePlan,
+    input: ProbeInput,
+    intent: Value,
+) -> Result<RequestOutcome> {
+    let manual = match intent["release"].as_str() {
+        Some("manual") => true,
+        Some("automatic" | "auto") | None => false,
+        _ => return Err("invalid release policy".into()),
+    };
+    let collector = plan.select(input.collector, input.function.as_deref())?;
+    let function = input.function.clone();
+    let peer = state.peer()?;
+    let accepted = plan.submit_custom(
+        project,
+        project.binding(),
+        text(a, "request_id")?.into(),
+        input,
+        intent,
+    )?;
+    if !accepted.newly_accepted {
+        return Ok(accepted.outcome);
+    }
+    let controller = Controller::new(project.clone());
+    let job = controller.dispatch(&accepted.outcome.request)?;
+    let store = Store::new(project.clone());
+    phase(state, &job, "preparing", &["cancel"])?;
+    let mut pending = None;
+    let execution = Worker::scoped(project, &job, |worker, stop| {
+        thread::scope(|scope| -> Result<()> {
+            let job = &job;
+            let controller = &controller;
+            let owner = scope.spawn(move || -> std::result::Result<(), String> {
+                let execute = || -> Result<()> {
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    let mut capture = plan.prepare_sdk(
+                        project,
+                        controller,
+                        job,
+                        Some(stop.clone()),
+                        collector,
+                        function.as_deref(),
+                    )?;
+                    if manual {
+                        phase(&peer, job, "ready", &["sample", "release", "cancel"])?;
+                    } else {
+                        capture.release()?;
+                        phase(&peer, job, "running", &["sample", "finish", "cancel"])?;
+                    }
+                    let mut sample = Instant::now() + Duration::from_millis(50);
+                    loop {
+                        if stop.load(std::sync::atomic::Ordering::Acquire) {
+                            return Err("cancelled".into());
+                        }
+                        if Instant::now() >= deadline {
+                            return Err("probe deadline exceeded".into());
+                        }
+                        if let Some(cmd) = command(&peer, job, "command")? {
+                            match text(&cmd, "action")? {
+                                "release" if !capture.released => {
+                                    capture.release()?;
+                                    phase(&peer, job, "running", &["sample", "finish", "cancel"])?;
+                                    ack(&peer, job, &cmd, "released")?;
+                                }
+                                "sample" => {
+                                    capture.sample()?;
+                                    ack(&peer, job, &cmd, "sampled")?;
+                                }
+                                "finish" if capture.released => {
+                                    ack(&peer, job, &cmd, "finishing")?;
+                                    break;
+                                }
+                                _ => return Err("invalid owner command".into()),
+                            }
+                        }
+                        if capture.released {
+                            if capture.process.work_complete()? {
+                                break;
+                            }
+                            if Instant::now() >= sample {
+                                capture.sample()?;
+                                sample = Instant::now() + Duration::from_millis(50);
+                            }
+                        }
+                        thread::sleep(POLL);
+                    }
+                    phase(&peer, job, "finishing", &["cancel"])?;
+                    capture.finish_for(
+                        deadline.saturating_duration_since(Instant::now()),
+                        function.as_deref(),
+                    )?;
+                    Ok(())
+                };
+                execute().map_err(|e| e.to_string())
+            });
+            while !owner.is_finished() {
+                if pending.is_none() {
+                    pending = cancel(state, worker, &store)?;
+                }
+                thread::sleep(POLL);
+            }
+            owner.join().map_err(|_| "probe owner interrupted")??;
+            Ok(())
+        })
+    });
+    confirm(state, &controller, pending)?;
+    let result = controller.lookup(&job.request)?;
+    if matches!(result.state.as_str(), "dispatched" | "accepted") {
+        execution?;
+    }
+    Ok(result)
+}
+
+pub(super) fn observe(project: &Project, a: &Value, state: &State) -> Result<Value> {
+    let intent = &a["intent"];
+    only(
+        intent,
+        "kind target observations schedule investigation label lifetime",
+    )?;
+    let id = text(a, "request_id")?;
+    let schedule = &intent["schedule"];
+    only(schedule, "count interval_ms")?;
+    let count = schedule["count"]
+        .as_u64()
+        .filter(|n| (1..=1024).contains(n))
+        .ok_or("observation count must be 1..1024")?;
+    let interval = schedule["interval_ms"]
+        .as_u64()
+        .filter(|n| (10..=60000).contains(n) && (*n) * (count - 1) <= 60000)
+        .ok_or("observation interval or duration limit")?;
+    let p = crate::needs::proposal(&json!({"observations":intent["observations"]}))?;
+    for item in p["observations"].as_array().ok_or("observations")? {
+        let r = &item["requirements"];
+        let valid = match item["need"].as_str() {
+            Some("snapshot") => r.get("unit").is_none_or(|u| u == "bytes"),
+            Some("delta") => {
+                count >= 2
+                    && r.get("kind").is_none_or(|k| k == "counter")
+                    && r.get("unit").is_none_or(|u| u == "ns")
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err("borrowed process supports resident bytes and CPU counter deltas".into());
+        }
+    }
+    let mut run = new_run(project, intent)?;
+    run.conditions = json!({"schedule":schedule,"observations":intent["observations"]});
+    let instance: borrowed::ProcessInstance = serde_json::from_value(intent["target"].clone())?;
+    let started = borrowed::begin(project, project.binding(), id.into(), run, instance)?;
+    let mut observation = match started {
+        BeginObservation::Existing(outcome) => return Ok(response(&outcome)),
+        BeginObservation::Started(o) => o,
+    };
+    let job = observation.attachment().clone();
+    phase(state, &job, "observing", &["sample", "detach", "cancel"])?;
+    let interval = Duration::from_millis(interval);
+    let mut next = Instant::now() + interval;
+    let mut remaining = count - 1;
+    let mut control = None;
+    while remaining > 0 {
+        if let Some(cmd) = command(state, &job, "command")? {
+            if cmd["action"] == "sample" {
+                observation.snapshot()?;
+                ack(state, &job, &cmd, "sampled")?;
+            } else {
+                control = Some(cmd);
+                break;
+            }
+        }
+        if Instant::now() >= next {
+            observation.snapshot()?;
+            remaining -= 1;
+            next += interval;
+        } else {
+            thread::sleep(POLL.min(next.saturating_duration_since(Instant::now())));
+        }
+    }
+    let key = match &control {
+        Some(c) => text(c, "request_id")?.to_owned(),
+        None => Project::new_id()?,
+    };
+    let stopped = if control.as_ref().is_some_and(|c| c["action"] == "cancel") {
+        observation.cancel(key.clone())?
+    } else {
+        observation.stop(key.clone())?
+    };
+    if control.is_some() {
+        state.record(&key, &response(&stopped))?;
+    }
+    let mut answer = response(&stopped);
+    answer["receipt"] = json!({"request_id":id,"run":job.run.id,"detach":key});
+    Ok(answer)
+}
+
+#[cfg(test)]
+mod tests;

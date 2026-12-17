@@ -137,6 +137,28 @@ impl Host<'_> {
 }
 
 impl Worker {
+    /// The calling owner retains the live route until it has finished cleanup.
+    pub(crate) fn scoped<T>(
+        project: &Project,
+        launch: &RequestOutcome,
+        work: impl FnOnce(&Self, Arc<AtomicBool>) -> T,
+    ) -> T {
+        let (finish, finished) = mpsc::channel::<()>();
+        let live = Arc::new(Route {
+            controller: Controller::new(project.clone()),
+            stop: Arc::new(AtomicBool::new(false)),
+            finished: Mutex::new(finished),
+        });
+        let worker = Self {
+            project: project.binding(),
+            launch: launch.clone(),
+            route: Arc::downgrade(&live),
+        };
+        let result = work(&worker, live.stop.clone());
+        drop(finish);
+        result
+    }
+
     pub fn launch(&self) -> &RequestOutcome {
         &self.launch
     }

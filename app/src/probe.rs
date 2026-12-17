@@ -133,8 +133,39 @@ impl ProbePlan {
         binding: ProjectBinding,
         request_id: String,
         observation: ProbeInput,
-        mut intent: Value,
+        intent: Value,
     ) -> Result<RequestOutcome, Error> {
+        if intent["release"] == "manual" {
+            return Err(Error::Invalid(
+                "manual release requires a live control owner",
+            ));
+        }
+        let collector = self.select(observation.collector, observation.function.as_deref())?;
+        let function = observation.function.clone();
+        let accepted = self.submit_custom(project, binding, request_id, observation, intent)?;
+        if !accepted.newly_accepted {
+            return Ok(accepted.outcome);
+        }
+        let controller = Controller::new(project.clone());
+        let dispatched = controller.dispatch(&accepted.outcome.request)?;
+        self.execute(
+            project,
+            &controller,
+            &dispatched,
+            None,
+            collector,
+            function.as_deref(),
+        )
+    }
+
+    pub(crate) fn submit_custom(
+        &self,
+        project: &Project,
+        binding: ProjectBinding,
+        request_id: String,
+        observation: ProbeInput,
+        mut intent: Value,
+    ) -> Result<hunin_core::control::AcceptedRequest, Error> {
         let ProbeInput {
             input,
             collector: requested,
@@ -215,38 +246,43 @@ impl ProbePlan {
             return Err(Error::Invalid("observations require a subject"));
         }
         let controller = Controller::new(project.clone());
-        let submission = controller.submit(RunRequest {
-            project: binding,
-            request_id: Some(request_id),
-            intent: RunIntent::Capture {
+        let intent = if let Some(run) = arguments["intent"].get("run") {
+            if arguments["intent"].get("investigation").is_some() {
+                return Err(Error::Invalid(
+                    "existing run cannot select an investigation",
+                ));
+            }
+            RunIntent::Launch {
+                run: project.reference(run.as_str().ok_or(Error::Invalid("existing run id"))?),
+                arguments,
+            }
+        } else {
+            let investigation = match arguments["intent"].get("investigation") {
+                Some(Value::String(id)) => Investigation::Existing(project.reference(id)),
+                Some(value) => serde_json::from_value(value.clone())?,
+                None => Investigation::New {
+                    name: "SDK measurement".into(),
+                    metadata: json!({}),
+                },
+            };
+            RunIntent::Capture {
                 run: NewRun {
-                    investigation: Investigation::New {
-                        name: "SDK measurement".into(),
-                        metadata: json!({}),
-                    },
-                    label: Some(input.clone()),
+                    investigation,
+                    label: Some(input),
                     conditions,
                 },
                 arguments,
-            },
+            }
+        };
+        let submission = controller.submit(RunRequest {
+            project: binding,
+            request_id: Some(request_id),
+            intent,
         })?;
         let Submission::Accepted(accepted) = submission else {
-            unreachable!("request id supplied")
+            unreachable!("request supplied")
         };
-        let outcome = accepted.outcome;
-        if !accepted.newly_accepted {
-            return Ok(outcome);
-        }
-        let key = &outcome.request;
-        let dispatched = controller.dispatch(key)?;
-        self.execute(
-            project,
-            &controller,
-            &dispatched,
-            None,
-            collector,
-            function.as_deref(),
-        )
+        Ok(accepted)
     }
 
     pub(crate) fn execute(
@@ -258,6 +294,23 @@ impl ProbePlan {
         collector: Collector,
         function: Option<&str>,
     ) -> Result<RequestOutcome, Error> {
+        let mut capture =
+            self.prepare_sdk(project, controller, dispatched, stop, collector, function)?;
+        capture.release()?;
+        Ok(capture
+            .finish_for(Duration::from_secs(60), function)?
+            .request)
+    }
+
+    pub(crate) fn prepare_sdk(
+        &self,
+        project: &Project,
+        controller: &Controller,
+        dispatched: &RequestOutcome,
+        stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        collector: Collector,
+        function: Option<&str>,
+    ) -> Result<crate::Capture, Error> {
         let key = &dispatched.request;
         let mut artifacts = vec![("workload", self.workload.clone())];
         if self.runtime != Runtime::Executable {
@@ -274,7 +327,7 @@ impl ProbePlan {
                 artifacts.push(("driver", driver.clone()));
             }
         }
-        let mut capture = prepare_capture(
+        prepare_capture(
             project.clone(),
             controller,
             dispatched,
@@ -311,11 +364,7 @@ impl ProbePlan {
                 }
                 self.prepare_runtime(collector, function, area)
             },
-        )?;
-        capture.release()?;
-        Ok(capture
-            .finish_for(Duration::from_secs(60), function)?
-            .request)
+        )
     }
 }
 

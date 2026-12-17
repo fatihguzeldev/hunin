@@ -59,6 +59,24 @@ impl State {
             .map(|s| Ok(serde_json::from_str(&s?)?))
             .collect()
     }
+    pub fn peer(&self) -> Result<Self> {
+        let path = self.db.path().ok_or("host journal must be durable")?;
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.busy_timeout(std::time::Duration::from_secs(2))?;
+        Ok(Self {
+            db,
+            scope: self.scope.clone(),
+        })
+    }
+    pub fn try_put(&self, kind: &str, id: &str, body: &Value) -> Result<bool> {
+        Ok(self.db.execute(
+            "INSERT OR IGNORE INTO objects VALUES(?,?,?,?)",
+            params![self.scope, kind, id, body.to_string()],
+        )? == 1)
+    }
     pub fn put(&self, kind: &str, id: &str, body: &Value) -> Result<()> {
         self.db.execute("INSERT INTO objects VALUES(?,?,?,?) ON CONFLICT(scope,kind,id) DO UPDATE SET body=excluded.body",params![self.scope,kind,id,body.to_string()])?;
         Ok(())
