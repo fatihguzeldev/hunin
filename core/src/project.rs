@@ -814,6 +814,16 @@ mod tests {
         drop(project);
         let reopened = Project::open(directory.path(), "p").unwrap();
         assert_eq!(reopened.revision().unwrap(), before + 1);
+        let history = crate::knowledge::Store::new(reopened.clone());
+        assert!(
+            history
+                .resolve(&json!({"kind":"run","id":"r","view":0}))
+                .is_err()
+        );
+        let migrated = history
+            .resolve(&json!({"kind":"run","id":"r","view":before+1}))
+            .unwrap();
+        assert!(migrated["revision"].is_null());
         let page = reopened
             .investigations(crate::query::QueryLimits::default(), None)
             .unwrap();

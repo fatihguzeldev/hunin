@@ -33,9 +33,18 @@ fn one(db: &Connection, sql: &str, args: impl Params) -> Result<Option<Value>> {
 }
 fn many(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>> {
     let mut stmt = db.prepare(sql)?;
-    stmt.query_map(args, |r| r.get::<_, String>(0))?
-        .map(|row| Ok(serde_json::from_str(&row?)?))
-        .collect()
+    let mut rows = stmt.query(args)?;
+    let mut items = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = rows.next()? {
+        let raw: String = row.get(0)?;
+        bytes += raw.len();
+        if bytes > 4 * 1024 * 1024 || items.len() == 2048 {
+            return Err(Error::Limit("narrow the knowledge history".into()));
+        }
+        items.push(serde_json::from_str(&raw)?);
+    }
+    Ok(items)
 }
 fn check_view(db: &Connection, view: u64) -> Result<()> {
     if view > project::revision(db)? {
@@ -87,22 +96,22 @@ pub(crate) fn resolve(db: &Connection, r: &Value) -> Result<Value> {
         ),
         "investigation" => one(
             db,
-            "SELECT json_object('id',id,'name',name,'metadata',json(metadata),'revision',created_revision) FROM investigations WHERE id=? AND created_revision<=?",
+            "SELECT json_object('id',id,'name',name,'metadata',json(metadata),'revision',nullif(created_revision,0)) FROM investigations WHERE id=? AND coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta))<=?",
             params![id, view],
         ),
         "run" => one(
             db,
-            "SELECT json_object('id',id,'investigation',investigation,'conditions',json(conditions),'revision',created_revision,'created_at_ms',created_at_ms,'label',label) FROM runs WHERE id=? AND created_revision<=?",
+            "SELECT json_object('id',id,'investigation',investigation,'conditions',json(conditions),'revision',nullif(created_revision,0),'created_at_ms',created_at_ms,'label',label) FROM runs WHERE id=? AND coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta))<=?",
             params![id, view],
         ),
         "target" => one(
             db,
-            "SELECT json_object('id',id,'identity',json(identity),'owned',json(iif(owned,'true','false')),'revision',created_revision) FROM targets WHERE run=? AND id=? AND created_revision<=?",
+            "SELECT json_object('id',id,'identity',json(identity),'owned',json(iif(owned,'true','false')),'revision',nullif(created_revision,0)) FROM targets WHERE run=? AND id=? AND coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta))<=?",
             params![run()?, id, view],
         ),
         "source" => one(
             db,
-            "SELECT json_object('id',id,'definition',json(definition),'revision',created_revision,'closed',json(iif(cutoff<=?3,'true','false')),'cutoff',iif(cutoff<=?3,cutoff,NULL),'outcome',json(iif(cutoff<=?3,outcome,NULL))) FROM sources WHERE run=?1 AND id=?2 AND created_revision<=?3",
+            "SELECT json_object('id',id,'definition',json(definition),'revision',nullif(created_revision,0),'closed',json(iif(cutoff<=?3,'true','false')),'cutoff',iif(cutoff<=?3,cutoff,NULL),'outcome',json(iif(cutoff<=?3,outcome,NULL))) FROM sources WHERE run=?1 AND id=?2 AND coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta))<=?3",
             params![run()?, id, view],
         ),
         "source_event" => one(
@@ -137,6 +146,8 @@ pub(crate) fn resolve(db: &Connection, r: &Value) -> Result<Value> {
 }
 
 impl Store {
+    /// Trusted host access to a selected project. Use a scoped writer and
+    /// reader for calls on behalf of participants with restricted grants.
     pub fn new(project: Project) -> Self {
         Self {
             project,
