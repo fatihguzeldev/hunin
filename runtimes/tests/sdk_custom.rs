@@ -223,3 +223,34 @@ fn main() -> std::io::Result<()> {
         "probe",
     );
 }
+
+#[test]
+#[ignore = "requires cc and c++"]
+fn c_and_cpp() {
+    for (language, compiler, file) in [("c", "cc", "probe.c"), ("cpp", "c++", "probe.cpp")] {
+        check(
+            language,
+            "",
+            Runtime::Executable,
+            file,
+            r#"
+#define _POSIX_C_SOURCE 200809L
+#include "hunin.h"
+int run(hunin *h){
+    char x[]="original";
+    hunin_value a[]={hunin_string(x)};
+    hunin_field one[]={{"x",hunin_array(a,1)}};
+    for(int i=0;i<256;i++){
+        hunin_field row[]={{"i",hunin_unsigned(i)}};
+        if(hunin_record(h,"many",hunin_object(row,1))!=(i<255))return 0;
+        if(!i){hunin_record(h,"one",hunin_object(one,1));x[0]='!';}
+    }
+    return hunin_complete(h,"many") && hunin_complete(h,"empty");
+}
+int main(void){return hunin_run(run);}
+"#,
+            &[compiler, "-Wall", "-Werror", file, "-o", "probe"],
+            "probe",
+        );
+    }
+}
