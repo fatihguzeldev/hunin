@@ -175,3 +175,51 @@ end
         "probe.rb",
     );
 }
+
+#[test]
+#[ignore = "requires go"]
+fn go() {
+    check(
+        "go",
+        "",
+        Runtime::Executable,
+        "probe.go",
+        r#"package main
+func run(h *Hunin) any {
+    x:=[]any{"original"}
+    h.Record("many",map[string]any{"i":uint64(0)})
+    h.Record("one",map[string]any{"x":x})
+    x[0]="mutated"
+    for i:=1;i<256;i++ { if h.Record("many",map[string]any{"i":i})!=(i<255){return false} }
+    return h.Complete("many") && h.Complete("empty")
+}"#,
+        &["go", "build", "-o", "probe", "probe.go", "hunin.go"],
+        "probe",
+    );
+}
+
+#[test]
+#[ignore = "requires rustc"]
+fn rust() {
+    check(
+        "rust",
+        "",
+        Runtime::Executable,
+        "probe.rs",
+        r#"mod hunin;
+fn main() -> std::io::Result<()> {
+    hunin::run(|h|{
+        let mut x=String::from("original");
+        h.record("many",hunin::object([("i",0_u64.into())]));
+        h.record("one",hunin::object([("x",hunin::array([x.as_str().into()]))]));
+        x.clear();
+        for i in 1..256_u64 {
+            if h.record("many",hunin::object([("i",i.into())]))!=(i<255){return false}
+        }
+        h.complete("many") && h.complete("empty")
+    })
+}"#,
+        &["rustc", "--edition=2024", "probe.rs"],
+        "probe",
+    );
+}
