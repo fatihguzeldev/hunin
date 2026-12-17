@@ -51,7 +51,7 @@ pub struct StorageReport {
     pub scratch: Vec<ScratchArea>,
 }
 
-const UNRESOLVED: &str = "state IN ('accepted','dispatched','uncertain')
+pub(super) const UNRESOLVED: &str = "state IN ('accepted','dispatched','uncertain')
     OR json_extract(result,'$.cleanup_pending')=1";
 
 fn file_size(path: &Path) -> Result<u64> {
@@ -63,7 +63,7 @@ fn file_size(path: &Path) -> Result<u64> {
     }
 }
 
-fn scratch(directory: &Path) -> Result<Vec<ScratchArea>> {
+pub(super) fn scratch(directory: &Path) -> Result<Vec<ScratchArea>> {
     let root = directory.join("tmp");
     match fs::symlink_metadata(&root) {
         Ok(m) if m.is_dir() => {}

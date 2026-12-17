@@ -99,3 +99,39 @@ fn administrative_inventory_accounts_for_payloads_and_incomplete_work_without_re
         (0, 0, 0)
     );
 }
+
+#[test]
+fn cleanup_requires_exclusive_access_and_the_reviewed_area() {
+    let root = tempfile::tempdir().unwrap();
+    let p = Project::create(root.path(), "p").unwrap();
+    let path = p.directory().join("tmp/capture-test");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("probe"), "payload").unwrap();
+    let report = p.storage_report().unwrap();
+    let area = &report.scratch[0];
+    let clear = || Project::discard_scratch(root.path(), &report.binding, report.revision, area);
+    let reader = Project::open_read_only(root.path(), &p.binding()).unwrap();
+    assert!(clear().is_err());
+    drop(p);
+    assert!(clear().is_err());
+    drop(reader);
+    fs::write(path.join("probe"), "changed size").unwrap();
+    assert!(clear().is_err());
+    fs::write(path.join("probe"), "payload").unwrap();
+    let mut other = area.clone();
+    other.name = "capture-test/../../".into();
+    assert!(
+        Project::discard_scratch(root.path(), &report.binding, report.revision, &other).is_err()
+    );
+    assert!(path.exists());
+    clear().unwrap();
+    assert!(!path.exists());
+    assert!(
+        Project::open_bound(root.path(), &report.binding)
+            .unwrap()
+            .storage_report()
+            .unwrap()
+            .scratch
+            .is_empty()
+    );
+}

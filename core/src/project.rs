@@ -1,6 +1,7 @@
 mod storage;
 pub use storage::{ScratchArea, SourceUsage, StorageReport, UnresolvedEffect};
 mod discovery;
+mod maintenance;
 pub use discovery::{ProjectBinding, ProjectPage};
 
 use std::{
@@ -68,6 +69,8 @@ struct Inner {
     directory: PathBuf,
     connection: Mutex<Connection>,
     owner: crate::control::OwnerSession,
+    // Drop the connection and control locks before admitting maintenance.
+    _lease: Option<fs::File>,
 }
 
 impl std::fmt::Debug for Project {
@@ -149,6 +152,7 @@ impl Project {
         if !create && !database.is_file() {
             return Err(Error::NotFound(format!("project {id}")));
         }
+        let lease = maintenance::lease(&root.join("projects"), id, false)?;
         directory = fs::canonicalize(directory)?;
         let database = directory.join("project.sqlite");
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -238,6 +242,7 @@ impl Project {
                 directory,
                 connection: Mutex::new(connection),
                 owner: Default::default(),
+                _lease: lease,
             }),
         };
         project.recover_interrupted()?;

@@ -70,6 +70,7 @@ impl Project {
         if !fs::symlink_metadata(&projects)?.is_dir() {
             return Err(Error::ForeignProject);
         }
+        let lease = super::maintenance::lease(&projects, id, true)?;
         let directory = projects.join(id);
         let mut connection = inspect(&directory, id)?;
         let directory = fs::canonicalize(directory)?;
@@ -88,6 +89,7 @@ impl Project {
                 directory,
                 connection: std::sync::Mutex::new(connection),
                 owner: Default::default(),
+                _lease: lease,
             }),
         })
     }
@@ -192,7 +194,7 @@ impl Project {
 
 // A directory alone is not a project. Listing must not initialize, migrate,
 // recover owners or create a missing database.
-fn inspect(directory: &Path, id: &str) -> Result<Connection> {
+pub(super) fn inspect(directory: &Path, id: &str) -> Result<Connection> {
     let database = directory.join("project.sqlite");
     if !fs::symlink_metadata(directory)?.is_dir() || !fs::symlink_metadata(&database)?.is_file() {
         return Err(Error::ForeignProject);
