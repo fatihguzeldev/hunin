@@ -4,6 +4,22 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 impl Calculation<'_> {
+    fn authorize_changes(&mut self, changes: &[Value], view: u64) -> Result<()> {
+        self.charge(serde_json::to_vec(changes)?.len())?;
+        for entry in changes {
+            self.authorize(&json!({"kind":"entry","id":entry["entry_id"],"view":view}))?;
+            for link in entry["links"].as_array().into_iter().flatten() {
+                self.authorize(&link["ref"])?;
+            }
+        }
+        Ok(())
+    }
+    fn corrected(&mut self, reference: &Value, view: u64) -> Result<bool> {
+        let corrections = self.store.corrections(reference, view)?;
+        self.authorize_changes(&corrections, view)?;
+        Ok(!corrections.is_empty())
+    }
+
     /// Evaluate a saved finding or transient selection without refreshing its
     /// membership. Current corrections affect support, never the cited result.
     pub fn evaluate(
@@ -50,7 +66,7 @@ impl Calculation<'_> {
                 match node["kind"].as_str() {
                     Some("entry") => {
                         let leaves = self.store.leaves(node["id"].as_str().unwrap(), view)?;
-                        self.charge(serde_json::to_vec(&leaves)?.len())?;
+                        self.authorize_changes(&leaves, view)?;
                         if leaves.len() != 1
                             || leaves[0]["entry_id"] != node["id"]
                             || leaves[0]["withdrawn"] == true
@@ -82,7 +98,7 @@ impl Calculation<'_> {
                         node = entry["body"].clone();
                     }
                     Some("record") => {
-                        if !self.store.corrections(&node, view)?.is_empty() {
+                        if self.corrected(&node, view)? {
                             corrections.push(node);
                         }
                         continue;
@@ -157,7 +173,7 @@ impl Calculation<'_> {
                 } else {
                     &check["input"]["record"]
                 };
-                if !reference.is_null() && !self.store.corrections(reference, view)?.is_empty() {
+                if !reference.is_null() && self.corrected(reference, view)? {
                     corrections.push(reference.clone());
                 }
             }
@@ -170,13 +186,19 @@ impl Calculation<'_> {
                         v => v?,
                     };
                     let spec = &input["spec"];
-                    if row["schema"] == spec["schema"]
+                    if spec.get("subject").is_none_or(|s| *s == row["subject"])
+                        && spec.get("operation").is_none_or(|s| *s == row["operation"])
+                        && spec["records"]
+                            .as_array()
+                            .is_none_or(|r| r.contains(&record))
+                        && row["schema"] == spec["schema"]
                         && row["schema_version"] == spec["version"]
                         && spec["where"]
                             .as_object()
                             .unwrap()
                             .iter()
                             .all(|(k, v)| row["payload"].get(k) == Some(v))
+                        && self.corrected(&record, view)?
                     {
                         corrections.push(record);
                     }

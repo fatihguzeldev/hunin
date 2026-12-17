@@ -1,10 +1,11 @@
-use super::{Calculation, arithmetic::aggregate};
+use super::{Calculation, arithmetic::aggregate, invalid};
 use hunin_core::{
     project::{Error, Reference, Result},
     records::{FieldType, RecordSchema, SourceStatus},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 fn schema_check(schema: &RecordSchema, spec: &Value) -> Result<()> {
     for (name, expected) in spec["where"].as_object().unwrap() {
@@ -46,6 +47,17 @@ pub(super) struct Slice {
 }
 
 impl Calculation<'_> {
+    /// Return one page of exact record references after verifying the whole
+    /// pinned slice, including the membership digest and coverage.
+    pub fn members(&mut self, body: &Value, offset: usize, limit: usize) -> Result<Vec<Value>> {
+        if !(1..=256).contains(&limit) || offset > 100_000 {
+            return Err(invalid("member range"));
+        }
+        self.member_page = Some((offset..offset + limit, Vec::new()));
+        let result = self.verify_scalar(body);
+        let (_, rows) = self.member_page.take().unwrap();
+        result.map(|_| rows)
+    }
     pub(super) fn slice(
         &mut self,
         run: &Reference,
@@ -53,15 +65,20 @@ impl Calculation<'_> {
         spec: &Value,
         view: u64,
         check: bool,
+        ad_hoc: bool,
     ) -> Result<Slice> {
         let role = spec["source"].as_str().unwrap();
         let schema = spec["schema"].as_str().unwrap();
         let binding = &launch["arguments"]["measurement"]["roles"][role];
-        let source = match binding.as_str() {
-            Some("collection") => launch["result"]["collection_source"].as_str(),
-            Some("source") => launch["result"]["source"].as_str(),
-            Some(other) => Some(other),
-            None => Some(role),
+        let source = if ad_hoc {
+            Some(role)
+        } else {
+            match binding.as_str() {
+                Some("collection") => launch["result"]["collection_source"].as_str(),
+                Some("source") => launch["result"]["source"].as_str(),
+                Some(other) => Some(other),
+                None => None,
+            }
         };
         let mut input = json!({"run":{"kind":"run","id":run.id,"view":view},"spec":spec});
         let unobserved = |input| Slice {
@@ -71,6 +88,21 @@ impl Calculation<'_> {
         let Some(source) = source else {
             return Ok(unobserved(input));
         };
+        let mut selected = BTreeSet::new();
+        if let Some(rows) = spec.get("records") {
+            for r in rows
+                .as_array()
+                .filter(|a| !a.is_empty() && a.len() <= 256)
+                .ok_or_else(|| invalid("records"))?
+            {
+                let id = r["id"].as_str().ok_or_else(|| invalid("record"))?;
+                if *r != json!({"kind":"record","view":view,"id":id,"run":run.id,"source":source})
+                    || !selected.insert(id)
+                {
+                    return Err(invalid("record scope or duplicate"));
+                }
+            }
+        }
         let method = spec["derive"].as_str().unwrap_or("value");
         let field = spec["field"].as_str().unwrap_or("");
         let predicates = spec["where"].as_object().unwrap();
@@ -91,6 +123,14 @@ impl Calculation<'_> {
                 )?;
             }
             self.charge_record(bytes)?;
+            if (!selected.is_empty() && !selected.contains(row.id.as_str()))
+                || spec
+                    .get("operation")
+                    .is_some_and(|v| v.as_str() != row.operation.as_deref())
+                || spec.get("subject").is_some_and(|v| *v != row.subject)
+            {
+                return Ok(());
+            }
             if predicates
                 .iter()
                 .any(|(name, v)| !(dynamic && name == "unit") && row.payload.get(name) != Some(v))
@@ -111,6 +151,12 @@ impl Calculation<'_> {
             let encoded = serde_json::to_vec(&reference)?;
             members.update((encoded.len() as u64).to_be_bytes());
             members.update(encoded);
+            if !check
+                && let Some((range, page)) = &mut self.member_page
+                && range.contains(&count)
+            {
+                page.push(reference.clone());
+            }
             if count == 0 {
                 first = reference;
             }
@@ -128,6 +174,13 @@ impl Calculation<'_> {
             Err(Error::NotFound(_)) => return Ok(unobserved(input)),
             s => s?,
         };
+        if (!selected.is_empty() && selected.len() != count)
+            || spec.get("target").is_some_and(|v| {
+                v.as_str() != status.definition.target.as_ref().map(|t| t.id.as_str())
+            })
+        {
+            return Err(invalid("record or target outside the slice"));
+        }
         self.charge(serde_json::to_vec(&status)?.len())?;
         let mut exact = complete(&status, launch, spec);
         let mut signed = false;
@@ -185,6 +238,9 @@ impl Calculation<'_> {
                 .as_ref()
                 .map(|t| json!({"kind":"target","run":run.id,"id":t.id,"view":view}))
         );
+        if !input["target"].is_null() {
+            self.authorize(&input["target"])?;
+        }
         input["cutoff"] = json!(status.cutoff.unwrap_or(view));
         input["ready"] = json!(status.ready);
         input["closed"] = json!(status.closed);

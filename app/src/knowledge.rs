@@ -30,6 +30,7 @@ type Authorization<'a> = dyn Fn(&Value) -> Result<()> + 'a;
 pub struct Calculation<'a> {
     authorization: Option<&'a Authorization<'a>>,
     store: Store,
+    member_page: Option<(std::ops::Range<usize>, Vec<Value>)>,
     control: QueryControl,
     deadline: Instant,
     cells: usize,
@@ -68,6 +69,7 @@ impl Calculation<'_> {
         Self {
             store: Store::new(project.clone()),
             authorization: None,
+            member_page: None,
             control,
             deadline,
             cells: 0,
@@ -149,9 +151,27 @@ impl Calculation<'_> {
             self.read(reference)?["body"]["definition"].take()
         };
         let spec = adhoc.unwrap_or(&definition["quantities"][quantity]);
-        validate_quantity(quantity, spec)?;
+        if adhoc.is_some() {
+            let mut portable = spec.clone();
+            let m = portable
+                .as_object_mut()
+                .ok_or_else(|| invalid("quantity"))?;
+            for key in ["subject", "operation", "target"] {
+                if let Some(v) = m.remove(key)
+                    && !v
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty() && s.len() <= 4096)
+                {
+                    return Err(invalid("scope"));
+                }
+            }
+            m.remove("records");
+            validate_quantity(quantity, &portable)?;
+        } else {
+            validate_quantity(quantity, spec)?;
+        }
         self.charge(serde_json::to_vec(spec)?.len())?;
-        let mut slice = self.slice(run, &launch, spec, view, false)?;
+        let mut slice = self.slice(run, &launch, spec, view, false, adhoc.is_some())?;
         let checks = self.checks(run, &launch, &definition, view)?;
         let snapshots = self.store.snapshots(run, view)?;
         self.charge(serde_json::to_vec(&snapshots)?.len())?;

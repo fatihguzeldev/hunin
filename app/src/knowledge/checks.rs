@@ -19,7 +19,7 @@ impl Calculation<'_> {
         let report = &launch["result"]["application_report"];
         for check in definition["checks"].as_array().into_iter().flatten() {
             let (input, actual, reason) = if check["mode"] == "record_equals" {
-                let slice = self.slice(run, launch, check, view, true)?;
+                let slice = self.slice(run, launch, check, view, true, false)?;
                 let reason =
                     if slice.result["coverage"] != "complete" && slice.result["reason"].is_null() {
                         json!("incomplete")

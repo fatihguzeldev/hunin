@@ -481,3 +481,32 @@ fn an_evaluation_target_can_be_published_in_the_same_write_without_moving_the_ev
     assert_eq!(store.resolve(target).unwrap()["body"], snapshot);
     Calculation::new(&p).verify(&entry["body"]).unwrap();
 }
+
+#[test]
+fn reopening_a_member_page_verifies_all_rows_and_never_broadens_the_scope() {
+    let (_dir, p, i) = project();
+    let run = p.create_run(&i, "r", json!({})).unwrap();
+    let s = source(&p, &run, "trace");
+    s.append(&[record(3), record(1), record(2)]).unwrap();
+    let view = close(&s);
+    let mut q = spec("sum");
+    q["subject"] = json!("event");
+    let selected = select_ad_hoc(&p, &run, "duration", &q, view).unwrap();
+    let mut calc = Calculation::new(&p);
+    let page = calc.members(&selected, 1, 2).unwrap();
+    assert_eq!(page[0]["id"], "1");
+    assert_eq!(page[1]["id"], "2");
+    q["records"] = json!(page);
+    let subset = select_ad_hoc(&p, &run, "duration", &q, view).unwrap();
+    assert_eq!(subset["result"]["value"], 3);
+    assert_eq!(calc.members(&subset, 0, 256).unwrap(), page);
+    assert!(calc.members(&subset, 0, 257).is_err());
+    q["records"][0] = page[1].clone();
+    assert!(select_ad_hoc(&p, &run, "duration", &q, view).is_err());
+    q["records"][0] = page[0].clone();
+    q["records"][0]["source"] = json!("foreign");
+    assert!(select_ad_hoc(&p, &run, "duration", &q, view).is_err());
+    let mut tampered = selected;
+    tampered["inputs"][0]["sha256"] = json!("invalid");
+    assert!(calc.members(&tampered, 0, 1).is_err());
+}
