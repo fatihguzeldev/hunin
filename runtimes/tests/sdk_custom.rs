@@ -12,13 +12,22 @@ use std::{
     time::Duration,
 };
 
+const PROBE: &str = if cfg!(windows) { "probe.exe" } else { "probe" };
+
 fn executable(name: &str) -> PathBuf {
     let key = format!("HUNIN_{}", name.to_uppercase());
     std::env::var_os(&key)
+        .or_else(|| {
+            if name == "python3" {
+                std::env::var_os("HUNIN_PYTHON")
+            } else {
+                None
+            }
+        })
         .map(PathBuf::from)
         .or_else(|| {
             std::env::split_paths(&std::env::var_os("PATH")?)
-                .map(|p| p.join(name))
+                .map(|p| p.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
                 .find(|p| p.is_file())
         })
         .unwrap_or_else(|| panic!("set {key}"))
@@ -199,8 +208,8 @@ func run(h *Hunin) any {
     for i:=1;i<256;i++ { if h.Record("many",map[string]any{"i":i})!=(i<255){return false} }
     return h.Complete("many") && h.Complete("empty")
 }"#,
-        &["go", "build", "-o", "probe", "probe.go", "hunin.go"],
-        "probe",
+        &["go", "build", "-o", PROBE, "probe.go", "hunin.go"],
+        PROBE,
     );
 }
 
@@ -226,7 +235,7 @@ fn main() -> std::io::Result<()> {
     })
 }"#,
         &["rustc", "--edition=2024", "probe.rs"],
-        "probe",
+        PROBE,
     );
 }
 
@@ -255,8 +264,8 @@ int run(hunin *h){
 }
 int main(void){return hunin_run(run);}
 "#,
-            &[compiler, "-Wall", "-Werror", file, "-o", "probe"],
-            "probe",
+            &[compiler, "-Wall", "-Werror", file, "-o", PROBE],
+            PROBE,
         );
     }
 }
