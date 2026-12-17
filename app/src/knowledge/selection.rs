@@ -78,6 +78,11 @@ impl Calculation<'_> {
         let binding = &launch["arguments"]["measurement"]["roles"][role];
         let source = if ad_hoc {
             Some(role)
+        } else if role == "import"
+            && launch["arguments"]["measurement"].is_null()
+            && launch["arguments"]["import"] == 1
+        {
+            launch["result"]["source"].as_str()
         } else if role == "probe"
             && launch["arguments"]["measurement"].is_null()
             && launch["arguments"]["sdk"] == 1

@@ -875,7 +875,7 @@ impl Decoder {
         })
     }
 
-    fn import(
+    pub(crate) fn import(
         &self,
         project: &Project,
         controller: &Controller,
@@ -884,7 +884,10 @@ impl Decoder {
         stop: &Option<Arc<AtomicBool>>,
         timeout: Duration,
     ) -> Result<RequestOutcome> {
-        let descriptor = &launch.arguments["measurement"];
+        let descriptor = launch
+            .arguments
+            .get("measurement")
+            .unwrap_or(&launch.arguments);
         let mut report = json!({
             "artifact":descriptor["intent"]["artifact"],"sha256":self.sha256,
             "parser_success":false,"collection_complete":false,"cleanup_pending":false,"timed_out":false
@@ -899,6 +902,7 @@ impl Decoder {
             check_cancelled(stop)?;
             let custom = descriptor
                 .get("custom_schemas")
+                .or_else(|| launch.arguments.get("schemas"))
                 .map(hunin_core::records::CustomSchemas::parse)
                 .transpose()?
                 .unwrap_or_default();

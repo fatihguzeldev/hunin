@@ -135,7 +135,11 @@ impl Registry<'_> {
                     .as_object()
                     .and_then(|m| m.keys().next())
                     .map(String::as_str)
-                    .unwrap_or("probe");
+                    .unwrap_or(if args["import"] == 1 {
+                        "import"
+                    } else {
+                        "probe"
+                    });
                 if let Some(source) = launch["result"]["collection_source"]
                     .as_str()
                     .or_else(|| launch["result"]["source"].as_str())
@@ -156,6 +160,13 @@ impl Registry<'_> {
                     spec.records.is_empty(),
                     "records already specified by inherited definition",
                 )?;
+            } else if args["import"] == 1 {
+                portable["driver"] = args["driver"].clone();
+                for key in ["quantities", "checks"] {
+                    if let Some(value) = args["intent"].get(key) {
+                        portable[key] = value.clone();
+                    }
+                }
             } else if args["sdk"] == 1 {
                 portable["driver"] = json!({"kind":"probe"});
                 for key in [
