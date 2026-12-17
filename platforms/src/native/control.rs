@@ -12,8 +12,9 @@ pub struct BorrowedProcess {
     closed: bool,
 }
 impl BorrowedProcess {
-    pub fn attach(instance: ProcessInstance) -> Result<Self> {
-        if !instance.same_instance(&inspect_process(instance.pid)?) {
+    pub fn attach(expected: ProcessInstance) -> Result<Self> {
+        let instance = inspect_process(expected.pid)?;
+        if !expected.same_instance(&instance) {
             return Err(Error::new(
                 ErrorKind::InstanceChanged,
                 "borrowed target instance changed",

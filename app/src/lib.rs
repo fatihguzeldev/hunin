@@ -15,6 +15,7 @@ use hunin_platforms::read_resources;
 use hunin_runtimes::RuntimeKind;
 
 mod backend;
+pub mod borrowed;
 mod comparison;
 pub mod direct;
 mod evidence;
