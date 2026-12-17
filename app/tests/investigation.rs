@@ -28,6 +28,11 @@ fn run_investigation(kind: RuntimeKind, variable: &str, fixture: &str) {
             json!({"input":"independently generated pixels"}),
         )
         .unwrap();
+    let (side, batches) = match kind {
+        RuntimeKind::CPython => (64, 128),
+        RuntimeKind::Node => (256, 4096),
+        _ => unreachable!(),
+    };
     let mut observed = Vec::new();
     let mut retained = Vec::new();
     for repetition in 0..4 {
@@ -50,7 +55,12 @@ fn run_investigation(kind: RuntimeKind, variable: &str, fixture: &str) {
             executable: executable.clone(),
             workload: workload.clone(),
             conditions: json!({"input":"fixed pixel vector"}),
-            environment: BTreeMap::new(),
+            // Seven Python batches can finish inside a single Linux CPU tick.
+            environment: if kind == RuntimeKind::CPython {
+                BTreeMap::from([("PREVIEW_REPETITIONS".into(), batches.to_string())])
+            } else {
+                BTreeMap::new()
+            },
             read_paths: vec![],
             write_paths: vec![],
             xdebug_extension: None,
@@ -72,7 +82,10 @@ fn run_investigation(kind: RuntimeKind, variable: &str, fixture: &str) {
         let report = capture.finish(Duration::from_secs(30)).unwrap();
         assert_eq!(report.application["outcome"], "completed");
         let pixels = report.application["output"]["pixels"].as_array().unwrap();
-        assert!(!pixels.is_empty());
+        assert_eq!(report.application["output"]["width"], side);
+        assert_eq!(report.application["output"]["height"], side);
+        assert_eq!(report.application["output"]["batches"], batches);
+        assert_eq!(pixels.len(), side * side);
         for (i, pixel) in pixels.iter().enumerate() {
             assert_eq!(
                 pixel.as_u64().unwrap(),
