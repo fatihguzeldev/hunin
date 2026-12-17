@@ -44,6 +44,16 @@ pub struct ProbePlan {
     pub workload: PathBuf,
 }
 
+/// Trusted host observations for a one-off probe. Paths and environment are not
+/// retained as evidence of build or fixture identity.
+pub struct ProbeInput {
+    pub input: String,
+    pub collector: Option<Collector>,
+    pub function: Option<String>,
+    pub selectors: Vec<Value>,
+    pub verified: std::collections::BTreeMap<String, Value>,
+}
+
 impl ProbePlan {
     pub fn measure(
         &self,
@@ -64,6 +74,34 @@ impl ProbePlan {
         requested: Option<Collector>,
         function: Option<String>,
     ) -> Result<RequestOutcome, Error> {
+        self.measure_input(
+            project,
+            binding,
+            request_id,
+            ProbeInput {
+                input,
+                collector: requested,
+                function,
+                selectors: vec![],
+                verified: Default::default(),
+            },
+        )
+    }
+
+    pub fn measure_input(
+        &self,
+        project: &Project,
+        binding: ProjectBinding,
+        request_id: String,
+        observation: ProbeInput,
+    ) -> Result<RequestOutcome, Error> {
+        let ProbeInput {
+            input,
+            collector: requested,
+            function,
+            selectors,
+            verified,
+        } = observation;
         let collector = self.select(requested, function.as_deref())?;
         if !self.executable.is_absolute()
             || !self.workload.is_absolute()
@@ -90,6 +128,34 @@ impl ProbePlan {
             if collector == Collector::Monitor {
                 conditions["function"] = json!(function);
             }
+        }
+        if selectors.len() > 16 {
+            return Err(Error::Invalid("selector limit"));
+        }
+        for (n, s) in selectors.iter().enumerate() {
+            hunin_core::knowledge::retrieval::validate_selector(s)?;
+            if selectors[..n].contains(s) {
+                return Err(Error::Invalid("duplicate selector"));
+            }
+        }
+        if let Some(subject) = selectors.first() {
+            let mut facts = vec![];
+            for (key, value) in &verified {
+                if !crate::measurements::condition_key(key)
+                    || !crate::measurements::condition_value(value)
+                    || value.get("sha256").is_none()
+                {
+                    return Err(Error::Invalid("expected verified file digest"));
+                }
+                facts.push(json!({"key":key,"value":value,"basis":"observed","source":{"method":"file-sha256/1","role":key}}));
+            }
+            arguments["selectors"] = json!(selectors);
+            conditions["selectors"] = json!(selectors);
+            conditions["verified"] = json!(verified);
+            arguments["preparation"] =
+                json!({"subject":subject,"point":"preparation","facts":facts,"missing":[]});
+        } else if !verified.is_empty() {
+            return Err(Error::Invalid("observations require a subject"));
         }
         let controller = Controller::new(project.clone());
         let submission = controller.submit(RunRequest {
@@ -175,7 +241,8 @@ impl ProbePlan {
                     let Backend::Browser(prepared) = &mut backend else {
                         unreachable!()
                     };
-                    prepared.sdk_output = true;
+                    prepared.sdk_output =
+                        dispatched.arguments["measurement"]["driver"]["kind"] != "capture";
                     return Ok(backend);
                 }
                 self.prepare_runtime(collector, function, area)

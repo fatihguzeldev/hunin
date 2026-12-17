@@ -235,16 +235,6 @@ impl Report {
         source: &mut Option<SourceHandle>,
     ) -> Result<(), Error> {
         let run = &dispatched.run;
-        self.execute(project, &controller, &dispatched, on_exit)
-    }
-
-    pub(crate) fn execute(
-        &self,
-        project: &Project,
-        controller: &Controller,
-        dispatched: &RequestOutcome,
-        on_exit: impl FnOnce(serde_json::Value),
-    ) -> Result<RequestOutcome, Error> {
         let key = &dispatched.request;
         let profile = outcome.profile?;
         let instance = outcome.instance.ok_or(Error::Invalid(
