@@ -279,6 +279,14 @@ fn manual_approval_is_checked_again_on_release_and_stale_projects_are_rejected()
     let a = json!({"request_id":id,"intent":i});
     f.call("hunin_measure", a.clone());
     let live = f.until(&id, "ready");
+    // The launch stays gated. A retry can wait longer without changing the intent.
+    let mut retry = a.clone();
+    retry["wait_ms"] = json!(100);
+    let start = Instant::now();
+    let replay = f.call("hunin_measure", retry);
+    assert_eq!(replay["phase"], "ready");
+    assert!(start.elapsed() >= Duration::from_millis(100));
+    assert_eq!(f.starts(), 0);
     let mut release = live["data"]["controls"]
         .as_array()
         .unwrap()
