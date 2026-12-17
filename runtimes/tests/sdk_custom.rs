@@ -129,7 +129,9 @@ fn check(
                 "{language} {loader} {case}"
             );
             for (row, n) in delivery.records.iter().zip(lengths) {
-                assert_eq!(row.payload["i"].as_str().unwrap().len(), n);
+                let text = row.payload["i"].as_str().unwrap();
+                assert_eq!(text.len(), n);
+                assert!(text == "é".repeat(n / 2) + &"a".repeat(n % 2));
             }
         }
     }
@@ -153,6 +155,13 @@ fn run(
             .launch
             .environment
             .insert("SDK_CASE".into(), case.into());
+    }
+    if matches!(runtime, Runtime::Python | Runtime::Pypy) {
+        probe.launch.environment.extend([
+            ("LC_ALL".into(), "C".into()),
+            ("PYTHONCOERCECLOCALE".into(), "0".into()),
+            ("PYTHONUTF8".into(), "0".into()),
+        ]);
     }
     let mut process = PreparedProcess::spawn(&probe.launch).unwrap();
     let timeout = Duration::from_secs(20);
@@ -190,7 +199,7 @@ import {readFileSync} from "node:fs"
 export function run(h) {
   const mode = readFileSync(new URL("./case", import.meta.url), "utf8")
   if (mode.includes(",")) {
-    for (const n of mode.split(",")) h.record("many", {i:"a".repeat(+n)})
+    for (const n of mode.split(",")) h.record("many", {i:"é".repeat(+n/2)+"a".repeat(+n%2)})
     h.complete("many")
     return true
   }
@@ -226,7 +235,8 @@ import os
 def run(h):
     mode = os.environ["SDK_CASE"]
     if "," in mode:
-        for n in mode.split(","): h.record("many", {"i": "a"*int(n)})
+        for n in map(int, mode.split(",")):
+            h.record("many", {"i": "é"*(n//2) + "a"*(n%2)})
         h.complete("many")
         return True
     x = ["original"]
@@ -259,7 +269,7 @@ fn php_and_ruby() {
 function run(Hunin $h) {
     $mode = getenv("SDK_CASE");
     if (str_contains($mode, ",")) {
-        foreach (explode(",", $mode) as $n) $h->record("many", ["i"=>str_repeat("a",(int)$n)]);
+        foreach (explode(",", $mode) as $n) $h->record("many", ["i"=>str_repeat("é",intdiv((int)$n,2)).str_repeat("a",$n%2)]);
         $h->complete("many");
         return true;
     }
@@ -286,7 +296,7 @@ function run(Hunin $h) {
 def run(h)
   mode = ENV.fetch("SDK_CASE")
   if mode.include?(",")
-    mode.split(",").each { |n| h.record("many", {"i"=>"a"*n.to_i}) }
+    mode.split(",").map(&:to_i).each { |n| h.record("many", {"i"=>"é"*(n/2)+"a"*(n%2)}) }
     h.complete("many")
     return true
   end
@@ -322,7 +332,7 @@ func run(h *Hunin) any {
     if strings.Contains(mode,",") {
         for _,s:=range strings.Split(mode,",") {
             n,_:=strconv.Atoi(s)
-            h.Record("many",map[string]any{"i":strings.Repeat("a",n)})
+            h.Record("many",map[string]any{"i":strings.Repeat("é",n/2)+strings.Repeat("a",n%2)})
         }
         h.Complete("many")
         return true
@@ -361,7 +371,9 @@ fn main() -> std::io::Result<()> {
         let mode=std::env::var("SDK_CASE").unwrap();
         if mode.contains(',') {
             for n in mode.split(','){
-                h.record("many",hunin::object([("i","a".repeat(n.parse().unwrap()).into())]));
+                let n=n.parse::<usize>().unwrap();
+                let text="é".repeat(n/2)+&"a".repeat(n%2);
+                h.record("many",hunin::object([("i",text.into())]));
             }
             h.complete("many");
             return true;
@@ -409,7 +421,8 @@ int run(hunin *h){
             char *end;
             long n=strtol(mode,&end,10);
             if(n<1 || n>=65530)return 0;
-            memset(data,'a',n);
+            for(long i=0;i+1<n;i+=2){data[i]=(char)0xc3;data[i+1]=(char)0xa9;}
+            if(n%2)data[n-1]='a';
             data[n]=0;
             hunin_field row[]={{"i",hunin_string(data)}};
             hunin_record(h,"many",hunin_object(row,1));
@@ -460,7 +473,10 @@ public class Probe {
         Hunin.run(h -> {
             var mode=System.getenv("SDK_CASE");
             if (mode.contains(",")){
-                for(String n:mode.split(","))h.record("many",Map.of("i","a".repeat(Integer.parseInt(n))));
+                for(String part:mode.split(",")){
+                    int n=Integer.parseInt(part);
+                    h.record("many",Map.of("i","\u00e9".repeat(n/2)+"a".repeat(n%2)));
+                }
                 h.complete("many");
                 return true;
             }
@@ -495,7 +511,10 @@ using System.Collections.Generic;
 Hunin.Run(h => {
     var mode=System.Environment.GetEnvironmentVariable("SDK_CASE");
     if (mode.Contains(",")){
-        foreach(string n in mode.Split(','))h.Record("many",new Dictionary<string,object>{{"i",new string('a',int.Parse(n))}});
+        foreach(string part in mode.Split(',')){
+            int n=int.Parse(part);
+            h.Record("many",new Dictionary<string,object>{{"i",new string('é',n/2)+new string('a',n%2)}});
+        }
         h.Complete("many");
         return true;
     }

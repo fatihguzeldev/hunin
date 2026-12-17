@@ -25,6 +25,6 @@ recorder = Hunin()
 result = recorder.finish(sampler.invoke(run, recorder) if sampler else run(recorder))
 if sampler:
     sampler.export()
-with open(report, "x") as stream:
+with open(report, "x", encoding="utf-8") as stream:
     json.dump(result, stream, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 gate("HUNIN_WORK_COMPLETE", "HUNIN_EXIT")

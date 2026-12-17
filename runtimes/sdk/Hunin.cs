@@ -16,6 +16,10 @@ public sealed class Hunin {
     private int remaining = 960 * 1024;
     private bool invalid, finished;
     private static readonly System.Text.UTF8Encoding Utf8 = new(false, true);
+    // Count and export with the same escaping so a retained row cannot grow on disk.
+    private static readonly JsonSerializerOptions Json = new() {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
     public Hunin() {
         var declarations = Environment.GetEnvironmentVariable("HUNIN_RECORDS");
         if (!string.IsNullOrEmpty(declarations))
@@ -75,12 +79,11 @@ public sealed class Hunin {
         try {
             using var stream = new MemoryStream();
             using (
-                var writer = new Utf8JsonWriter(stream, new JsonWriterOptions {
-                    Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-                })) Encode(writer, payload, 1);
+                var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Encoder = Json.Encoder }))
+                Encode(writer, payload, 1);
             if (stream.Length > 65536)
                 return Fail();
-            int size = (int)stream.Length + JsonSerializer.SerializeToUtf8Bytes(name).Length + 4;
+            int size = (int)stream.Length + JsonSerializer.SerializeToUtf8Bytes(name, Json).Length + 4;
             if (rows.Count == 256 || size > remaining) {
                 s.dropped = checked(s.dropped + 1);
                 return false;
@@ -158,7 +161,7 @@ public sealed class Hunin {
         else if (h.status.Count > 0)
             report["custom"] = new { h.rows, h.status };
         using (var file = File.Open(Environment.GetEnvironmentVariable("HUNIN_SDK_REPORT"),
-                                    FileMode.CreateNew)) JsonSerializer.Serialize(file, report);
+                                    FileMode.CreateNew)) JsonSerializer.Serialize(file, report, Json);
         Gate("HUNIN_WORK_COMPLETE", "HUNIN_EXIT");
     }
 }

@@ -127,7 +127,7 @@ def main():
         json.dump(export(profiler), stream, allow_nan=False)
         stream.flush()
         os.fsync(stream.fileno())
-    with report_path.open("x") as stream:
+    with report_path.open("x", encoding="utf-8") as stream:
         json.dump({"outcome": outcome, "output": output, "application_error": application_error,
                    "helper_clock": "time.monotonic_ns", "start_before_ns": start_before_ns,
                    "start_after_ns": start_after_ns, "stop_ns": stop_ns,
