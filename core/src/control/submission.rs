@@ -262,6 +262,7 @@ impl Controller {
                         "launch no longer active, inspect its recorded outcome".into(),
                     ));
                 }
+                self.check_execution_owner(tx, launch)?;
                 // Terminal control fences the whole run. Never cancel a sibling
                 // launch or a concurrent attachment by naming only one launch.
                 let ambiguous: bool = tx.query_row(

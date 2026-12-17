@@ -216,3 +216,51 @@ fn only_the_attachment_owner_can_detach_and_replays_do_not_take_ownership() {
         ));
     }
 }
+
+#[test]
+fn a_peer_cannot_accept_cancellation_on_behalf_of_a_managed_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "p").unwrap();
+    let owner = Controller::new(p.clone());
+    let peer = Controller::new(Project::open_bound(dir.path(), &p.binding()).unwrap());
+    let Submission::Accepted(launch) = owner.submit(request(&p)).unwrap() else {
+        panic!()
+    };
+    let run = launch.outcome.run;
+    let key = launch.outcome.request;
+    let cancel = RunRequest {
+        project: p.binding(),
+        request_id: Some(Project::new_id().unwrap()),
+        intent: RunIntent::Cancel {
+            run: run.clone(),
+            launch: key.clone(),
+        },
+    };
+    let legacy = RequestId {
+        project: p.id().into(),
+        caller: "legacy".into(),
+        id: "other".into(),
+    };
+    assert!(matches!(
+        peer.accept(&legacy, &run, Action::Cancel, Value::Null),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        peer.submit(cancel.clone()),
+        Err(Error::Conflict(_))
+    ));
+    owner.dispatch(&key).unwrap();
+    assert!(matches!(
+        peer.submit(cancel.clone()),
+        Err(Error::Conflict(_))
+    ));
+    let Submission::Accepted(first) = owner.submit(cancel.clone()).unwrap() else {
+        panic!()
+    };
+    assert!(first.newly_accepted);
+    let Submission::Accepted(replay) = peer.submit(cancel).unwrap() else {
+        panic!()
+    };
+    assert!(!replay.newly_accepted);
+    assert_eq!(replay.outcome.request, first.outcome.request);
+}

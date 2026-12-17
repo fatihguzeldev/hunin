@@ -147,18 +147,18 @@ impl Controller {
             "INSERT INTO control_scopes(run_id,generation,terminal) VALUES (?1,1,NULL) ON CONFLICT DO NOTHING",
             [&run.id],
         )?;
-        // Detaching fences the entire run. A managed attachment must have
-        // an exclusive run, including when a legacy client tries to join it.
+        // Terminal controls fence the entire run. Keep managed attachments
+        // exclusive and prevent legacy controls from bypassing a live worker.
         if (intent_hash.is_none() || action == Action::Launch)
             && tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1
-                 AND action='attach' AND intent_hash IS NOT NULL)",
-                [&run.id],
+                 AND (action='attach' OR (?2 AND action='launch')) AND intent_hash IS NOT NULL)",
+                params![run.id, action.terminal()],
                 |row| row.get::<_, bool>(0),
             )?
         {
             return Err(Error::Conflict(
-                "run belongs to a borrowed observation".into(),
+                "use the run's managed capture owner".into(),
             ));
         }
         // Legacy callers can have multiple launches. Once a run uses the
@@ -239,6 +239,23 @@ impl Controller {
         })
     }
 
+    fn check_execution_owner(&self, tx: &Transaction<'_>, key: &RequestId) -> Result<()> {
+        let owner: Option<i64> = tx
+            .query_row(
+                "SELECT o.slot FROM control_requests r LEFT JOIN control_owners o USING(caller,id)
+                 WHERE r.caller=?1 AND r.id=?2 AND r.intent_hash IS NOT NULL",
+                params![key.caller, key.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if owner.is_some() && self.project.active_owner_slot() != owner {
+            return Err(Error::Conflict(
+                "request belongs to a different execution owner".into(),
+            ));
+        }
+        Ok(())
+    }
+
     // This compare-and-set must commit before issuing the external effect, even on a retry.
     pub fn dispatch(&self, key: &RequestId) -> Result<RequestOutcome> {
         self.check(key)?;
@@ -259,14 +276,7 @@ impl Controller {
                     "request cannot be dispatched again or after terminal control".into(),
                 ));
             }
-            let owner: Option<i64> = tx.query_row(
-                "SELECT o.slot FROM control_requests r LEFT JOIN control_owners o USING(caller,id)
-                 WHERE r.caller=?1 AND r.id=?2 AND r.intent_hash IS NOT NULL",
-                params![key.caller,key.id], |row| row.get(0),
-            ).optional()?;
-            if owner.is_some() && self.project.active_owner_slot() != owner {
-                return Err(Error::Conflict("request belongs to a different execution owner".into()));
-            }
+            self.check_execution_owner(tx, key)?;
             tx.execute(
                 "UPDATE control_requests SET state='dispatched' WHERE caller=?1 AND id=?2",
                 params![key.caller, key.id],
