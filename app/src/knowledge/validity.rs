@@ -124,6 +124,9 @@ fn observed<'a>(snapshot: &'a Value, key: &str) -> std::result::Result<&'a Value
             .unwrap_or("absent");
         return Err(reason);
     };
+    if key == "consumer" && fact["basis"] == "declared" {
+        return Ok(fact);
+    }
     if fact["basis"] != "observed" || snapshot["point"] == "preparation" {
         return Err("unverified");
     }
@@ -221,6 +224,19 @@ pub fn assess(
             let reason = match (a, b) {
                 _ if key.starts_with("project.") && !same_definition => "unverified",
                 (Err(reason), _) | (_, Err(reason)) => reason,
+                // A changed requirement invalidates the old premise. Equal
+                // declarations alone cannot establish actual consumer identity.
+                (Ok(a), Ok(b))
+                    if key == "consumer"
+                        && (a["basis"] == "declared" || b["basis"] == "declared") =>
+                {
+                    if a["value"] == b["value"] {
+                        "unverified"
+                    } else {
+                        changed.push(key);
+                        "different"
+                    }
+                }
                 (Ok(a), Ok(b))
                     if a["source"]["method"] != b["source"]["method"]
                         || a["source"]["role"] != b["source"]["role"] =>

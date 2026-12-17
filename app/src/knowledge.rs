@@ -6,6 +6,7 @@ mod validity;
 
 pub use validity::{assess, condition_identity, validate_snapshot};
 mod checks;
+mod evaluation;
 mod groups;
 mod save;
 pub use save::save;

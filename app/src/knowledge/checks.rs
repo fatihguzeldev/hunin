@@ -1,7 +1,7 @@
 use super::{Calculation, invalid, limit};
 use hunin_core::{
     project::{Reference, Result},
-    query::{Origin, QueryLimits},
+    query::{Context, Origin, QueryLimits},
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,8 +69,7 @@ impl Calculation<'_> {
         Ok(checks)
     }
 
-    fn independent(&mut self, run: &Reference, view: u64) -> Result<Vec<Value>> {
-        let mut roots = BTreeMap::new();
+    pub(super) fn independent(&mut self, run: &Reference, view: u64) -> Result<Vec<Value>> {
         let mut leaves = BTreeMap::new();
         let mut cursor = None;
         loop {
@@ -89,25 +88,27 @@ impl Calculation<'_> {
                 )?;
                 self.charge(row.value.bytes)?;
                 let ctx = row.context.ok_or_else(|| limit("check size"))?;
-                let scope = if let Some(parent) = ctx.corrects.as_ref() {
-                    let Some(scope) = roots.get(parent).cloned() else {
-                        continue;
-                    };
-                    leaves.remove(parent);
-                    scope
-                } else if ctx.subject == "hunin.output-check"
-                    || (ctx.id == "output-check"
-                        && ctx.origin == Origin::Contributed
-                        && ctx.value.get("scope").is_some())
+                // Context pages contain effective leaves only. The original
+                // check owns the scope even when a correction changes its name.
+                let mut root = ctx.clone();
+                let mut valid = true;
+                while let Some(id) = &root.corrects {
+                    let r = json!({"kind":"context","run":run.id,"id":id,"view":view});
+                    let parent: Context = serde_json::from_value(self.read(&r)?)?;
+                    valid &= parent.origin == Origin::Contributed
+                        && parent.value["scope"] == root.value["scope"];
+                    root = parent;
+                }
+                if !(root.subject == "hunin.output-check"
+                    || (root.id == "output-check"
+                        && root.origin == Origin::Contributed
+                        && root.value.get("scope").is_some()))
                 {
-                    ctx.value["scope"]
-                        .as_str()
-                        .unwrap_or("invalid check")
-                        .to_owned()
-                } else {
                     continue;
-                };
-                let outcome = if ctx.origin == Origin::Contributed
+                }
+                let scope = root.value["scope"].as_str().unwrap_or("invalid check");
+                let outcome = if valid
+                    && ctx.origin == Origin::Contributed
                     && ctx.value["scope"] == scope
                     && matches!(
                         ctx.value["outcome"].as_str(),
@@ -117,7 +118,6 @@ impl Calculation<'_> {
                 } else {
                     json!("missing")
                 };
-                roots.insert(ctx.id.clone(), scope.clone());
                 leaves.insert(
                     ctx.id.clone(),
                     json!({"scope":scope,"outcome":outcome,"mechanism":"reported",

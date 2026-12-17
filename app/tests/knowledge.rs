@@ -382,3 +382,74 @@ fn saved_selection_replays_exact_membership_and_rejects_tampering_atomically() {
         6
     );
 }
+
+#[test]
+fn current_check_branches_and_record_corrections_block_a_saved_comparison() {
+    use hunin_core::query::{Context, Origin};
+    let (_dir, p, i) = project();
+    let store = Store::new(p.clone());
+    let mut runs = vec![];
+    for name in ["a", "b"] {
+        let r = p.create_run(&i, name, json!({})).unwrap();
+        let s = source(&p, &r, "trace");
+        s.append(&[record(1), record(2)]).unwrap();
+        close(&s);
+        p.record_output_check(&r, "output", "pixels", CheckOutcome::Passed)
+            .unwrap();
+        runs.push(r);
+    }
+    let at = p.revision().unwrap();
+    let cells = runs
+        .iter()
+        .map(|r| select_ad_hoc(&p, r, "per-frame", &spec("sum"), at).unwrap())
+        .collect::<Vec<_>>();
+    let comparison = Calculation::new(&p)
+        .compare(&cells[..1], &cells[1..], at)
+        .unwrap();
+    let receipt = save(
+        &store,
+        &p.binding(),
+        &Project::new_id().unwrap(),
+        json!({"entries":[{"version":1,"kind":"selection","body":comparison}]}),
+    )
+    .unwrap();
+    let initial = receipt["revision"].as_u64().unwrap();
+    let saved = json!({"kind":"entry","id":receipt["entries"][0]["id"],"view":initial});
+    for (id, result) in [("first", "failed"), ("second", "passed")] {
+        p.add_context(
+            &runs[0],
+            Context {
+                id: id.into(),
+                subject: "hunin.output-check".into(),
+                origin: Origin::Contributed,
+                value: json!({"scope":"pixels","outcome":result}),
+                corrects: Some("output".into()),
+            },
+        )
+        .unwrap();
+    }
+    let corrected = source(&p, &runs[0], "replacement");
+    corrected.append(&[record(42)]).unwrap();
+    let end = close(&corrected);
+    let record_ref = |source: &str, id: &str| json!({"kind":"record","run":"a","source":source,"id":id,"view":end});
+    store.write(&p.binding(),&Project::new_id().unwrap(),json!({"entries":[{"version":1,"kind":"association",
+        "body":{"relation":"correction","reason":"clock recalibrated"},
+        "links":[{"role":"on","ref":record_ref("replacement","42")},{"role":"corrects_record","ref":record_ref("trace","2")}]}]})).unwrap();
+    let evaluate = |view| {
+        Calculation::new(&p)
+            .evaluate(&saved, &Value::Null, &["cost"], view)
+            .unwrap()
+    };
+    assert_eq!(evaluate(initial)["corrections"], json!([]));
+    let now = evaluate(p.revision().unwrap());
+    assert_eq!(now["verified"], false);
+    assert_eq!(
+        now["corrections"][0]["effective_checks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(now["corrections"][1]["id"], "2");
+    assert_eq!(store.resolve(&saved).unwrap()["body"], comparison);
+}
