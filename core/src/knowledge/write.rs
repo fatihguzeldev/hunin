@@ -1,0 +1,203 @@
+use super::*;
+use crate::project::{ProjectBinding, bump_revision, encode_bounded};
+use rusqlite::Transaction;
+use sha2::{Digest, Sha256};
+
+fn key(id: &str) -> Result<()> {
+    if id.len() != 32
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+    {
+        return Err(invalid("request key"));
+    }
+    Ok(())
+}
+
+fn digest(intent: &Value) -> Result<[u8; 32]> {
+    let mut normalized = intent.clone();
+    input::normalize(&mut normalized, 0)?;
+    Ok(Sha256::new()
+        .chain_update(b"hunin.knowledge/1\0")
+        .chain_update(encode_bounded(&normalized)?)
+        .finalize()
+        .into())
+}
+
+fn prior(db: &Connection, id: &str, hash: &[u8]) -> Result<Option<Value>> {
+    let row = db
+        .query_row(
+            "SELECT body,digest=?2 AND normalization=1 FROM knowledge_receipts WHERE id=?1",
+            params![id, hash],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    if let Some((body, true)) = row {
+        return Ok(Some(serde_json::from_str(&body)?));
+    }
+    if row.is_some()
+        || db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM control_requests WHERE caller=? AND id=?)",
+            params![CALLER, id],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(Error::Conflict("request key already bound".into()));
+    }
+    Ok(None)
+}
+
+fn defaults(batch: &mut Value) -> Result<()> {
+    input::normalize(batch, 0)?;
+    let entries = batch
+        .get_mut("entries")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| invalid("entries"))?;
+    if entries.len() > 32 {
+        return Err(Error::Limit("entries".into()));
+    }
+    for item in entries {
+        let m = item.as_object_mut().ok_or_else(|| invalid("entry"))?;
+        for k in ["links", "replaces", "selectors"] {
+            m.entry(k).or_insert(json!([]));
+        }
+        m.entry("withdrawn").or_insert(json!(false));
+    }
+    Ok(())
+}
+
+impl Store {
+    pub fn receipt(&self, id: &str) -> Result<Option<Value>> {
+        key(id)?;
+        self.read(|db| one(db, "SELECT body FROM knowledge_receipts WHERE id=?", [id]))
+    }
+    /// The next page starts strictly before the last returned revision.
+    pub fn receipts(
+        &self,
+        home: Option<&str>,
+        entry: Option<&str>,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        if !(1..=64).contains(&limit) {
+            return Err(invalid("receipt limit"));
+        }
+        self.read(|db|{
+            let mut s=db.prepare("SELECT body FROM knowledge_receipts r WHERE revision<?1
+             AND (?2 IS NULL OR json_extract(body,'$.investigation')=?2 OR EXISTS(SELECT 1 FROM knowledge_entries WHERE revision=r.revision AND home=?2))
+             AND (?3 IS NULL OR revision=(SELECT revision FROM knowledge_entries WHERE id=?3)) ORDER BY revision DESC LIMIT ?4")?;
+            let mut rows=s.query(params![before.unwrap_or(i64::MAX as u64),home,entry,limit])?;
+            let mut out=vec![];
+            let mut bytes=2;
+            while let Some(r)=rows.next()?{
+                let raw:String=r.get(0)?;
+                bytes+=raw.len()+1;
+                if bytes>65536{break}
+                out.push(serde_json::from_str(&raw)?);
+            }
+            Ok(out)
+        })
+    }
+    /// Submit participant statements. Only app-owned paths can publish derived entries.
+    pub fn write(&self, binding: &ProjectBinding, id: &str, mut batch: Value) -> Result<Value> {
+        defaults(&mut batch)?;
+        let intent = json!({"action":"contribute","batch":batch});
+        self.commit(binding, id, &intent, batch, false)
+    }
+    /// Host API for already validated, immutable app results.
+    pub fn publish(&self, binding: &ProjectBinding, id: &str, mut batch: Value) -> Result<Value> {
+        defaults(&mut batch)?;
+        let intent = json!({"action":"publish","batch":batch});
+        self.commit(binding, id, &intent, batch, true)
+    }
+    /// Check the frozen intent before accessing mutable material.
+    pub fn prepare_write(
+        &self,
+        binding: &ProjectBinding,
+        id: &str,
+        intent: &Value,
+    ) -> Result<Option<Value>> {
+        key(id)?;
+        self.project.check_binding(binding)?;
+        let hash = digest(intent)?;
+        self.read(|db| prior(db, id, &hash))
+    }
+    /// Trusted app publication after preparation. Never accept a participant's
+    /// choice of digest input separately from their submitted operation.
+    pub fn commit_write(
+        &self,
+        binding: &ProjectBinding,
+        id: &str,
+        intent: &Value,
+        mut batch: Value,
+    ) -> Result<Value> {
+        defaults(&mut batch)?;
+        self.commit(binding, id, intent, batch, true)
+    }
+    fn commit(
+        &self,
+        binding: &ProjectBinding,
+        id: &str,
+        intent: &Value,
+        batch: Value,
+        trusted: bool,
+    ) -> Result<Value> {
+        key(id)?;
+        self.project.check_binding(binding)?;
+        let hash = digest(intent)?;
+        encode_bounded(&batch)?;
+        self.project.transaction(|tx|{
+            if let Some(receipt)=prior(tx,id,&hash)?{return Ok(receipt)}
+            let revision=bump_revision(tx)?;
+            let (home,entries)=append(tx,binding,batch,revision,trusted)?;
+            let receipt=json!({"project":binding,"revision":revision,"request_id":id,"investigation":home,"entries":entries});
+            tx.execute("INSERT INTO knowledge_receipts(id,revision,body,digest) VALUES(?,?,?,?)",params![id,revision,encode_bounded(&receipt)?,hash])?;
+            Ok(receipt)
+        })
+    }
+}
+
+fn append(
+    tx: &Transaction<'_>,
+    binding: &ProjectBinding,
+    mut batch: Value,
+    revision: u64,
+    trusted: bool,
+) -> Result<(Option<String>, Vec<Value>)> {
+    entry::fields(&batch, &["entries", "new_investigation"])?;
+    let home = if let Some(new) = batch.get("new_investigation") {
+        entry::fields(new, &["name", "metadata"])?;
+        let name = string(new, "name")?;
+        project::validate_name(name)?;
+        let metadata = encode_bounded(new.get("metadata").ok_or_else(|| invalid("metadata"))?)?;
+        let id = Project::new_id()?;
+        project::insert_investigation(tx, &id, name, &metadata, revision)?;
+        Some(id)
+    } else {
+        None
+    };
+    let items = batch["entries"]
+        .as_array_mut()
+        .ok_or_else(|| invalid("entries"))?;
+    if items.is_empty() && home.is_none() {
+        return Err(invalid("empty batch"));
+    }
+    let mut used = items.is_empty();
+    let mut refs = vec![];
+    for (slot, item) in items.iter_mut().enumerate() {
+        if item["investigation"] == json!({"new":true}) {
+            item["investigation"] = json!(home.as_ref().ok_or_else(|| invalid("new home"))?);
+            used = true;
+        }
+        entry::insert(tx, binding, item, revision, &refs, trusted, false).map_err(|e| match e {
+            Error::Invalid(msg) => Error::Invalid(format!("slot {slot}: {msg}")),
+            other => other,
+        })?;
+        refs.push(json!({"id":item["entry_id"],"kind":item["kind"]}));
+    }
+    if home.is_some() && !used {
+        return Err(invalid("unused investigation"));
+    }
+    encode_bounded(&batch)?;
+    Ok((home, refs))
+}
