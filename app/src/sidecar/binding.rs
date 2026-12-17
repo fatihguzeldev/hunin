@@ -114,7 +114,10 @@ pub fn validate_probe(plan: &ProbePlan, i: &Value) -> Result<()> {
 }
 
 fn method(store: &Store, b: &Value, driver: Producer) -> Result<Binding> {
+    let entry = store.resolve(&b["definition"])?;
+    let definition = &entry["body"]["definition"];
     let mut roots = vec![];
+    let mut effects = "run one approved case with the bound host driver";
     let plan = match driver {
         Producer::Probe(p) => {
             for path in [&p.executable, &p.workload]
@@ -145,6 +148,42 @@ fn method(store: &Store, b: &Value, driver: Producer) -> Result<Binding> {
             }
             Plan::Probe(*p)
         }
+        Producer::Import { parser } => {
+            let driver = &definition["driver"];
+            if parser != super::import::parser()
+                || ["name", "version", "sha256"]
+                    .iter()
+                    .any(|key| driver[*key] != parser[*key])
+            {
+                return Err("unapproved parser identity".into());
+            }
+            effects = "decode a retained hunin.records/1 artifact in-process";
+            Plan::Import(super::import::decoder(&definition["schemas"])?)
+        }
+        Producer::Capture {
+            capture,
+            executable,
+            workload,
+            xdebug_extension,
+        } => {
+            for path in [&executable, &workload]
+                .into_iter()
+                .chain(xdebug_extension.iter())
+            {
+                roots.push(
+                    path.canonicalize()?
+                        .parent()
+                        .ok_or("file parent")?
+                        .to_owned(),
+                );
+            }
+            Plan::Capture {
+                runtime: capture,
+                executable,
+                workload,
+                xdebug_extension,
+            }
+        }
         Producer::Native(n) => {
             roots.push(n.directory.clone());
             roots.push(
@@ -157,6 +196,18 @@ fn method(store: &Store, b: &Value, driver: Producer) -> Result<Binding> {
             Plan::Native(n)
         }
     };
+    let role = definition["quantities"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .chain(definition["checks"].as_array().into_iter().flatten())
+        .find_map(|q| q["source"].as_str())
+        .unwrap_or(match plan {
+            Plan::Probe(_) => "probe",
+            Plan::Native(_) => "native",
+            Plan::Import(_) => "import",
+            Plan::Capture { .. } => "capture",
+        });
     Ok(Binding::approve(
         store,
         "local",
@@ -164,11 +215,11 @@ fn method(store: &Store, b: &Value, driver: Producer) -> Result<Binding> {
         text(b, "case")?,
         Grant {
             plan,
-            source_role: "probe".into(),
+            source_role: role.into(),
             protected_roots: roots,
             inputs: Default::default(),
             conditions: Default::default(),
-            effects: "run one approved case with the bound host driver".into(),
+            effects: effects.into(),
         },
     )?)
 }
@@ -238,7 +289,7 @@ pub fn configure(config: &Config, store: &Store, state: &State, a: &Value) -> Re
             m.revision().to_owned()
         } else {
             let Producer::Probe(p) = driver else {
-                return Err("native command requires a method".into());
+                return Err("this producer requires a method".into());
             };
             let proposal = needs::proposal(&json!({"proposal":d["proposal"]}))?;
             let mut i = intent(&proposal, &p)?;
@@ -267,3 +318,6 @@ pub fn configure(config: &Config, store: &Store, state: &State, a: &Value) -> Re
     }
     result
 }
+
+#[cfg(test)]
+mod tests;

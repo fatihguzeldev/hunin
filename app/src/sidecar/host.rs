@@ -14,10 +14,19 @@ use std::{
 };
 
 #[derive(Deserialize, Clone)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub(super) enum Producer {
     Probe(Box<ProbePlan>),
     Native(NativeCommand),
+    Capture {
+        capture: hunin_runtimes::RuntimeKind,
+        executable: PathBuf,
+        workload: PathBuf,
+        xdebug_extension: Option<PathBuf>,
+    },
+    Import {
+        parser: Value,
+    },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

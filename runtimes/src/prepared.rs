@@ -15,17 +15,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum RuntimeKind {
     Node,
     Deno,
     Bun,
+    #[serde(alias = "python")]
     CPython,
     PyPy,
+    #[serde(alias = "ruby")]
     CRuby,
+    #[serde(alias = "java")]
     HotSpot,
     Go,
     PHP,
+    #[serde(alias = "csharp")]
     CoreCLR,
 }
 
