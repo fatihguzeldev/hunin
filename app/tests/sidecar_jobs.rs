@@ -232,3 +232,82 @@ fn stop_admission_then_resume_only_unstarted_trials() {
     f.until(id, "succeeded");
     assert_eq!(f.starts(), 3);
 }
+
+#[test]
+fn borrowed_identity_is_inspected_only_when_authorized_and_never_launched() {
+    let f = Fixture::new(0);
+    let file = f.root.path().join("host.json");
+    let pid = std::process::id();
+    let instance = hunin_app::borrowed::inspect_process(pid).unwrap();
+    let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    config["targets"] = json!([instance]);
+    fs::write(&file, config.to_string()).unwrap();
+    let mut q = json!({"target":{"pid":pid,"mode":"observe"},"need":"delta","requirements":{"unit":"ns","kind":"counter"}});
+    let unchecked = f.call("hunin_plan", q.clone());
+    assert_eq!(unchecked["status"], "incomplete");
+    assert!(!unchecked.to_string().contains(&instance.start_identity));
+    q["verify_inputs"] = json!(true);
+    let plan = f.call("hunin_plan", q.clone());
+    assert_eq!(plan["next"]["name"], "hunin_measure", "{plan}");
+    let mut a = plan["next"]["arguments"].clone();
+    a["wait_ms"] = json!(2000);
+    let r = f.call("hunin_measure", a);
+    let r = if r["status"] == "terminal" {
+        r
+    } else {
+        f.until(&r["receipt"]["request_id"], "succeeded")
+    };
+    assert_eq!(r["data"]["ownership"], "borrowed", "{r}");
+    assert_eq!(r["observations"]["result"]["coverage"], "observed");
+    assert!(instance.same_instance(&hunin_app::borrowed::inspect_process(pid).unwrap()));
+    q["need"] = json!("profile");
+    q["requirements"] = json!({"basis":"cpu_samples"});
+    let unsupported = f.call("hunin_plan", q);
+    assert_ne!(unsupported["next"]["name"], "hunin_measure");
+    assert_eq!(f.starts(), 0);
+}
+
+#[test]
+fn manual_approval_is_checked_again_on_release_and_stale_projects_are_rejected() {
+    let f = Fixture::new(0);
+    let file = f.root.path().join("host.json");
+    let original = fs::read(&file).unwrap();
+    let mut cfg: Value = serde_json::from_slice(&original).unwrap();
+    let mut i = f.intent.clone();
+    i["release"] = json!("manual");
+    let id = json!(key());
+    let a = json!({"request_id":id,"intent":i});
+    f.call("hunin_measure", a.clone());
+    let live = f.until(&id, "ready");
+    let mut release = live["data"]["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["arguments"]["action"] == "release")
+        .unwrap()["arguments"]
+        .clone();
+    release["request_id"] = json!(key());
+    cfg["grants"] = json!(["hunin_open"]);
+    fs::write(&file, cfg.to_string()).unwrap();
+    let restricted = f.call("hunin_open", json!({"lookup":{"request_id":id}}));
+    assert!(restricted.get("control").is_none());
+    assert_eq!(restricted["data"]["controls"], json!([]));
+    let denied = f.call("hunin_control", release.clone());
+    assert_eq!(denied["error"]["code"], "unavailable", "{denied}");
+    assert_eq!(f.starts(), 0);
+    fs::write(&file, original).unwrap();
+    let ack = f.call("hunin_control", release.clone());
+    assert_eq!(ack["phase"], "released", "{ack}");
+    f.until(&id, "succeeded");
+    assert_eq!(f.call("hunin_control", release), ack);
+    assert_eq!(f.starts(), 1);
+    let mut wrong = f.project.clone();
+    wrong["store_id"] = json!(key());
+    let mut wrong_call = a;
+    wrong_call["project"] = wrong;
+    assert_eq!(
+        invoke(&file, "hunin_measure", &wrong_call)["error"]["code"],
+        "stale_binding"
+    );
+    assert_eq!(f.starts(), 1);
+}
