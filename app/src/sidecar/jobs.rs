@@ -28,12 +28,9 @@ pub fn wait(s: &State, id: &str, ms: u64) -> Result<Option<Value>> {
         thread::sleep(Duration::from_millis(10))
     }
 }
-fn spawn(path: &Path, s: &State, a: &Value) -> Result<()> {
+fn spawn(path: &Path, s: &State, a: &Value, queued: Option<&Value>) -> Result<()> {
     let id = text(a, "request_id")?;
     let token = Project::new_id()?;
-    if !s.try_put("dispatch", id, &json!({"token":token,"args":a}))? {
-        return Err("busy".into());
-    }
     let mut cmd = Command::new(std::env::current_exe()?);
     #[cfg(unix)]
     {
@@ -47,17 +44,28 @@ fn spawn(path: &Path, s: &State, a: &Value) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    {
-        let mut pipe = child.stdin.take().ok_or("owner pipe")?;
-        pipe.write_all(
-            json!({"project":a["project"],"request_id":id,"token":token})
-                .to_string()
-                .as_bytes(),
-        )?;
-    }
+    let pid = child.id();
+    let mut pipe = child.stdin.take().ok_or("owner pipe")?;
     thread::spawn(move || {
         let _ = child.wait();
     });
+    // The child cannot claim dispatch before the recorded identity and token agree.
+    let worker = hunin_platforms::process::inspect_identity(pid)?;
+    if !s.try_put(
+        "dispatch",
+        id,
+        &json!({"token":token,"args":a,"worker":worker}),
+    )? {
+        return Err("busy".into());
+    }
+    if let Some(answer) = queued {
+        s.record(id, answer)?;
+    }
+    pipe.write_all(
+        json!({"project":a["project"],"request_id":id,"token":token})
+            .to_string()
+            .as_bytes(),
+    )?;
     Ok(())
 }
 
@@ -74,8 +82,7 @@ pub fn submit(path: &Path, s: &State, a: &Value) -> Result<Value> {
         answer["receipt"]["coordination"] = json!(id);
         answer["data"] = json!({"trials":keys});
     }
-    s.record(id, &answer)?;
-    if spawn(path, s, a).is_err() {
+    if spawn(path, s, a, Some(&answer)).is_err() {
         answer["status"] = json!("uncertain");
         answer["phase"] = json!("owner_unconfirmed");
         s.record(id, &answer)?;
@@ -149,7 +156,7 @@ pub fn control(path: &Path, s: &State, a: &Value) -> Result<Value> {
         if s.get("stop", id)?.is_some() {
             s.remove("stop", id)?
         }
-        spawn(path, s, &submitted)?;
+        spawn(path, s, &submitted, None)?;
     }
     Ok(json!({"status":"committed","receipt":{"coordination":id,"action":a["action"]}}))
 }
@@ -225,7 +232,13 @@ pub fn owner(path: &Path) -> Result<()> {
     let s = State::writer(&config.data_root, Some(&b))?;
     let id = text(&token, "request_id")?;
     let message = s.get("dispatch", id)?.ok_or("no pending admission")?;
-    if message["token"] != token["token"] {
+    let worker: hunin_platforms::ProcessInstance =
+        serde_json::from_value(message["worker"].clone())?;
+    if message["token"] != token["token"]
+        || !worker.same_instance(&hunin_platforms::process::inspect_identity(
+            std::process::id(),
+        )?)
+    {
         return Err("denied".into());
     }
     let a = &message["args"];

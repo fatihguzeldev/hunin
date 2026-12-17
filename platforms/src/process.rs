@@ -176,6 +176,11 @@ pub(crate) fn validate_pid(pid: u32) -> Result<()> {
     }
     Ok(())
 }
+/// Check one process identity without enumerating other processes for parent metadata.
+pub fn inspect_identity(pid: u32) -> Result<ProcessInstance> {
+    validate_pid(pid)?;
+    crate::os::inspect_identity(pid)
+}
 pub fn inspect_process(pid: u32) -> Result<ProcessInstance> {
     validate_pid(pid)?;
     crate::os::inspect(pid)

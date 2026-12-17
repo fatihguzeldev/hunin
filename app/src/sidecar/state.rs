@@ -148,6 +148,35 @@ impl State {
             && !matches!(v["phase"].as_str(), Some("stopped" | "unstarted"))
         {
             let owner = group.as_deref().unwrap_or(id);
+            // The stdio client and its worker can both disappear before the
+            // first lease. Confirm the token is still unconsumed after inspection.
+            if v["phase"] == "queued"
+                && let Some(dispatch) = self.get("dispatch", owner)?
+            {
+                let worker = serde_json::from_value::<hunin_platforms::ProcessInstance>(
+                    dispatch["worker"].clone(),
+                )
+                .ok();
+                let gone = worker.and_then(|expected| {
+                    match hunin_platforms::process::inspect_identity(expected.pid) {
+                        Ok(found) => Some(!expected.same_instance(&found)),
+                        Err(e) if e.kind == hunin_platforms::process::ErrorKind::ProcessGone => {
+                            Some(true)
+                        }
+                        Err(_) => None,
+                    }
+                });
+                if gone != Some(false) && self.get("dispatch", owner)?.as_ref() == Some(&dispatch) {
+                    if gone == Some(true) {
+                        v["status"] = json!("terminal");
+                        v["phase"] = json!("cancelled");
+                    } else {
+                        v["status"] = json!("uncertain");
+                        v["phase"] = json!("owner_unconfirmed");
+                    }
+                }
+                return Ok(Some(v));
+            }
             // A visible file alone proves nothing. The owner consumes dispatch
             // only after locking it. A terminal answer can also race this read.
             if let Ok(file) = std::fs::File::open(self.owner_path(owner)?)
@@ -264,7 +293,9 @@ mod tests {
             .unwrap();
         s.record("x", &json!({"status":"accepted","phase":"queued"}))
             .unwrap();
-        s.put("dispatch", "x", &json!({"token":"token"})).unwrap();
+        let worker = hunin_platforms::process::inspect_identity(std::process::id()).unwrap();
+        s.put("dispatch", "x", &json!({"token":"token","worker":worker}))
+            .unwrap();
         let file = std::fs::File::create(s.owner_path("x").unwrap()).unwrap();
         assert_eq!(reader.receipt("x").unwrap().unwrap()["phase"], "queued");
         file.try_lock().unwrap();
@@ -275,6 +306,28 @@ mod tests {
         s.record("x", &json!({"status":"terminal","phase":"succeeded"}))
             .unwrap();
         assert_eq!(reader.receipt("x").unwrap().unwrap()["phase"], "succeeded");
+    }
+
+    #[test]
+    fn a_queued_worker_must_still_be_the_original_process() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = State::writer(tmp.path(), None).unwrap();
+        let request = json!({"request_id":"x"});
+        s.reserve("hunin_measure", &request).unwrap();
+        s.record("x", &json!({"status":"accepted","phase":"queued"}))
+            .unwrap();
+        s.put("dispatch", "x", &json!({"token":"token"})).unwrap();
+        assert_eq!(s.receipt("x").unwrap().unwrap()["status"], "uncertain");
+        let mut worker = hunin_platforms::process::inspect_identity(std::process::id()).unwrap();
+        worker.start_identity.push_str("-earlier");
+        s.put("dispatch", "x", &json!({"token":"token","worker":worker}))
+            .unwrap();
+        let status = s.receipt("x").unwrap().unwrap();
+        assert_eq!(status["phase"], "cancelled");
+        assert_eq!(
+            s.reserve("hunin_measure", &request).unwrap().unwrap(),
+            status
+        );
     }
 
     #[test]
