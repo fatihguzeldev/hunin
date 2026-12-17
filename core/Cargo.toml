@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+base64 = "0.22"
+hmac = "0.12"
 getrandom = "=0.4.3"
 libsqlite3-sys = { version = "=0.39.1", features = ["bundled"] }
 rusqlite = { version = "=0.41.1", features = ["bundled", "blob", "hooks", "limits", "fallible_uint"] }
