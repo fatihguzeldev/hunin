@@ -1,3 +1,5 @@
+mod storage;
+pub use storage::{ScratchArea, SourceUsage, StorageReport, UnresolvedEffect};
 mod discovery;
 pub use discovery::{ProjectBinding, ProjectPage};
 
