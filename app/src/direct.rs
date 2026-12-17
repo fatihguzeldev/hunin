@@ -1,5 +1,5 @@
 //! A host-defined native command runs once, even when its profile cannot be imported.
-use crate::{Error, cleanup_area, publish};
+use crate::{Error, check_cancelled, cleanup_area, measurements::finish_launch, publish};
 use hunin_core::{
     control::{
         Controller, Investigation, NewRun, RequestOutcome, RunIntent, RunRequest, Submission,
@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{
     path::PathBuf,
     process::{Command, Stdio},
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -118,7 +119,7 @@ impl NativeCommand {
             return Ok(accepted.outcome);
         }
         let dispatched = controller.dispatch(&accepted.outcome.request)?;
-        self.execute(project, &controller, &dispatched, on_exit)
+        self.execute(project, &controller, &dispatched, None, on_exit)
     }
 
     pub(crate) fn execute(
@@ -126,6 +127,7 @@ impl NativeCommand {
         project: &Project,
         controller: &Controller,
         dispatched: &RequestOutcome,
+        stop: Option<Arc<AtomicBool>>,
         on_exit: impl FnOnce(serde_json::Value),
     ) -> Result<RequestOutcome, Error> {
         let key = &dispatched.request;
@@ -133,6 +135,7 @@ impl NativeCommand {
         let mut source = None;
         let mut report = Report::default();
         let capture = (|| -> Result<(), Error> {
+            check_cancelled(&stop)?;
             let tmp = tempfile::Builder::new()
                 .prefix("capture-")
                 .tempdir_in(project.directory().join("tmp"))?;
@@ -152,12 +155,13 @@ impl NativeCommand {
             let pdb = self.pdb.as_deref();
             #[cfg(not(windows))]
             let pdb = None;
-            let outcome = direct::run_with_exit(
+            let outcome = direct::run_controlled(
                 &mut command,
                 self.language,
                 Duration::from_millis(self.timeout_ms),
                 path,
                 pdb,
+                stop.as_deref(),
                 |status, timed_out, elapsed| {
                     // Capture the wait result before any fallible profile or storage work.
                     report.application_success = Some(status.success() && !timed_out);
@@ -177,10 +181,11 @@ impl NativeCommand {
                     );
                 },
             )?;
-            report.import(project, dispatched, outcome, &mut source)
+            report.import(project, dispatched, outcome, &mut source, &stop)
         })();
 
         if let Err(error) = capture {
+            report.cleanup_pending = matches!(&error, Error::Platform(e) if e.kind == hunin_platforms::process::ErrorKind::CleanupPending);
             report.warnings.push(error.to_string());
         }
         if let Some(source) = source
@@ -193,13 +198,16 @@ impl NativeCommand {
             report.cleanup_pending = true;
             report.warnings.push(error.to_string());
         }
-        if let Err(error) = cleanup_area(&mut area, &mut report.temporary_area, false) {
+        if let Err(error) = cleanup_area(
+            &mut area,
+            &mut report.temporary_area,
+            report.cleanup_pending,
+        ) {
             report.cleanup_pending = true;
             report.warnings.push(error.to_string());
         }
         if report.cleanup_pending {
             report.collection_complete = false;
-            controller.interrupted(key)?;
         }
         // Raw profile records keep the full issues. Bound the control reply so
         // repeated warnings cannot prevent persisting the actual exit status.
@@ -211,18 +219,12 @@ impl NativeCommand {
         for warning in &mut report.warnings {
             warning.truncate(warning.floor_char_boundary(2048));
         }
-        Ok(controller
-            .complete(
-                key,
-                dispatched.generation,
-                report.application_success == Some(true) && report.collection_complete,
-                serde_json::to_value(report)?,
-            )
-            .inspect_err(|_| {
-                // A client may already have received an exit status. Leave an
-                // explicit interruption if the final result cannot be published.
-                let _ = controller.interrupted(key);
-            })?)
+        finish_launch(
+            controller,
+            dispatched,
+            report.application_success == Some(true) && report.collection_complete,
+            serde_json::to_value(report)?,
+        )
     }
 }
 
@@ -233,10 +235,12 @@ impl Report {
         dispatched: &RequestOutcome,
         outcome: direct::Outcome,
         source: &mut Option<SourceHandle>,
+        stop: &Option<Arc<AtomicBool>>,
     ) -> Result<(), Error> {
         let run = &dispatched.run;
         let key = &dispatched.request;
         let profile = outcome.profile?;
+        check_cancelled(stop)?;
         let instance = outcome.instance.ok_or(Error::Invalid(
             "native profile has no verified process identity",
         ))?;
@@ -254,6 +258,7 @@ impl Report {
             json!({"basis":"post-exit import of native samples","scope":"main process only"}),
         )?;
         let records = profile.records(&target.id)?;
+        check_cancelled(stop)?;
         publish(
             handle,
             &records,

@@ -1,4 +1,4 @@
-use super::{condition_key, condition_value, name, text, validate};
+use super::{condition_key, condition_value, finish_launch, name, text, validate};
 use crate::{
     Backend, CapturePlan, Error,
     direct::NativeCommand,
@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 type Result<T> = std::result::Result<T, Error>;
 
@@ -160,7 +160,12 @@ fn schemas(plan: &Plan, driver: &Value) -> Result<Vec<RecordSchema>> {
         }
         Plan::Native(plan) => {
             ensure(
-                kind == "native" && plan.timeout_ms > 0 && plan.directory.is_absolute(),
+                kind == "native"
+                    && plan.timeout_ms > 0
+                    && plan.directory.is_absolute()
+                    && Instant::now()
+                        .checked_add(Duration::from_millis(plan.timeout_ms))
+                        .is_some(),
                 "native driver",
             )?;
             Ok(hunin_platforms::native::Profile::schemas())
@@ -387,7 +392,14 @@ impl Binding {
             Plan::Import(_) => 0,
             _ => 60000,
         };
-        let effects = json!({"boundary":grant.effects,"timeout_ms":timeout,"cost":"unknown","preparation":"verify protected inputs","writes":"project evidence and scratch","cleanup":"release scratch or retain pending recovery","interference":"collector and workload dependent"});
+        let mut effects = json!({"boundary":grant.effects,"timeout_ms":timeout,"cost":"unknown","preparation":"verify protected inputs","writes":"project evidence and scratch","cleanup":"release scratch or retain pending recovery","interference":"collector and workload dependent"});
+        if matches!(grant.plan, Plan::Native(_)) {
+            effects["timeout_scope"] =
+                json!("spawn through application exit, excluding profile export");
+            effects["cleanup"] = json!(
+                "reap main process, stop owned process group or job and collector, release scratch or report pending cleanup. descendants escaping the group are outside scope"
+            );
+        }
         let digest = fingerprint(
             &json!({"plan":plan,"files":pinned,"effects":effects,"conditions":conditions,"schemas":schemas}),
         )?;
@@ -556,8 +568,8 @@ impl Host<'_> {
             let b = self.binding(&request.definition, &request.case)?;
             ensure(b.revision() == request.binding_revision, "stale binding")?;
             ensure(
-                owner.is_none() || matches!(b.grant.plan, Plan::Probe(_) | Plan::Capture { .. }),
-                "background requires a prepared driver",
+                owner.is_none() || !matches!(b.grant.plan, Plan::Import(_)),
+                "background import unavailable",
             )?;
             b.verify()?;
             let input = match (&b.grant.plan, &request.artifact) {
@@ -611,12 +623,20 @@ impl Host<'_> {
             .map(|owner| owner.accept(&accepted.outcome));
         let dispatched = controller.dispatch(&accepted.outcome.request)?;
         if authorized.is_err() || self.store.authorize(&key).is_err() || b.verify().is_err() {
-            return Ok(controller.complete(
-                &dispatched.request,
-                dispatched.generation,
+            return finish_launch(
+                &controller,
+                &dispatched,
                 false,
-                json!({"reason":"binding changed before execution","collection_complete":false}),
-            )?);
+                json!({"reason":"binding changed before execution","collection_complete":false,"cleanup_pending":false}),
+            );
+        }
+        if controller.lookup(&dispatched.request)?.state != "dispatched" {
+            return finish_launch(
+                &controller,
+                &dispatched,
+                false,
+                json!({"reason":"launch fenced before execution","collection_complete":false,"cleanup_pending":false}),
+            );
         }
         match &b.grant.plan {
             Plan::Probe(plan) => {
@@ -635,7 +655,7 @@ impl Host<'_> {
                     driver["function"].as_str(),
                 )
             }
-            Plan::Native(plan) => plan.execute(project, &controller, &dispatched, |_| {}),
+            Plan::Native(plan) => plan.execute(project, &controller, &dispatched, stop, |_| {}),
             Plan::Capture {
                 runtime,
                 executable,

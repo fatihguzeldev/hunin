@@ -299,4 +299,5 @@ mod host;
 pub use host::{Binding, Decoder, Grant, Host, Invocation, Plan};
 
 mod owner;
+pub(crate) use owner::finish_launch;
 pub use owner::{Cancellation, Worker};

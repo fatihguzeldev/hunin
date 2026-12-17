@@ -7,7 +7,7 @@ use hunin_core::{
     knowledge::Store,
     project::{Error as CoreError, Project, ProjectBinding},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     path::Path,
     sync::{
@@ -20,6 +20,30 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Error>;
+
+/// A control may have fenced the launch during finalization. Only the owner
+/// can confirm cleanup, and late evidence cannot complete a fenced run.
+pub(crate) fn finish_launch(
+    controller: &Controller,
+    launch: &RequestOutcome,
+    success: bool,
+    report: Value,
+) -> Result<RequestOutcome> {
+    let key = &launch.request;
+    let clean = report["cleanup_pending"] == false;
+    if !clean {
+        controller.interrupted(key)?;
+    }
+    let outcome = controller
+        .complete(key, launch.generation, success, report.clone())
+        .inspect_err(|_| {
+            let _ = controller.interrupted(key);
+        })?;
+    if outcome.state == "uncertain" && clean {
+        return Ok(controller.reconcile(key, report, true)?);
+    }
+    Ok(outcome)
+}
 
 struct Route {
     controller: Controller,
@@ -60,7 +84,7 @@ pub enum Cancellation {
 
 impl Host<'_> {
     /// The embedding host must outlive its clients and keep this grant valid until
-    /// finalization. Only prepared drivers have cooperative cancellation.
+    /// finalization. Stop requests stay pending through uninterruptible calls.
     pub fn background(&self, root: &Path, id: String, request: Invocation) -> Result<Worker> {
         self.store.project().check_binding(self.project)?;
         let project = self.project.clone();
@@ -134,6 +158,7 @@ impl Worker {
                 let result = (|| -> Result<Cancellation> {
                     selected.authorize(&json!({"kind":"run","id":launch.run.id}))?;
                     selected.authorize(&json!({"kind":"request","id":launch.request.id}))?;
+                    selected.authorize(&json!({"kind":"request","id":id}))?;
                     let controller = match &route {
                         Some(r) => r.controller.clone(),
                         None => {

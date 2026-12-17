@@ -16,6 +16,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "measurements/jobs.rs"]
+mod jobs;
+
 #[path = "measurements/journey.rs"]
 mod journey;
 
