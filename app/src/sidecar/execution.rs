@@ -71,7 +71,11 @@ impl Execution<'_> {
                     if verify {
                         binding::restore(self.store, self.config, self.state.unwrap(), &b)?;
                     }
-                } else if verify {
+                } else {
+                    control::manual_release(i)?;
+                    if !verify {
+                        return Ok(());
+                    }
                     let plan = binding::approved(self.config, self.state.unwrap(), &b)?;
                     binding::validate_probe(&plan, i)?;
                 }
@@ -80,7 +84,7 @@ impl Execution<'_> {
                 if !self.config.targets.contains(&i["target"]) {
                     return Err("denied".into());
                 }
-                needs::proposal(&json!({"observations":i["observations"]}))?;
+                control::validate_observe(i)?;
             }
             "import" => import::validate(self.store, i)?,
             "ordered" => {

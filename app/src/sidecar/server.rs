@@ -41,6 +41,14 @@ impl Server {
             return Ok(r);
         }
         let b = c.select(a)?;
+        let offline = matches!(action, "purge_retired" | "retire_project")
+            || matches!(
+                a["lookup"]["action"].as_str(),
+                Some("purge_retired" | "retire_project")
+            );
+        if !offline && Project::discover_binding(root, b.project_id())? != b {
+            return Err("stale_binding".into());
+        }
         if let Some(reply) = prepared {
             return Ok(reply);
         }
@@ -82,6 +90,23 @@ impl Server {
             }
             _ => self.write(&c, &b, name, a)?,
         };
+        if let Some(controls) = reply["control"].as_array_mut() {
+            controls.retain(|x| {
+                x["arguments"]["action"]
+                    .as_str()
+                    .is_some_and(|action| c.permits("hunin_control", action))
+            });
+            for item in controls {
+                item["arguments"]["project"] = json!(b);
+            }
+        }
+        if matches!(
+            reply["status"].as_str(),
+            Some("accepted" | "pending" | "uncertain")
+        ) && reply["receipt"]["request_id"].is_string()
+        {
+            reply["next"] = json!({"name":"hunin_open","arguments":{"project":b,"lookup":{"request_id":reply["receipt"]["request_id"]}}});
+        }
         reply["project"] = json!(b);
         Ok(reply)
     }

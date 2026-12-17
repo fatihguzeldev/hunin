@@ -44,14 +44,25 @@ fn tool_error(code: &str, message: &str) -> Value {
 
 fn error(e: Box<dyn std::error::Error>) -> Value {
     let message = e.to_string();
-    let code = if message.contains("conflict") {
-        "conflict"
-    } else if message.contains("denied") || message.contains("foreign project") {
-        "denied"
-    } else if message.contains("limit") {
-        "limit"
-    } else if message.contains("not found") {
-        "not_found"
+    let code = if message.contains("denied")
+        || message.contains("foreign project")
+        || message.contains("not found")
+        || message.contains("unavailable")
+    {
+        return tool_error("unavailable", "unavailable in this host or project");
+    } else if let Some(code) = [
+        "binding_required",
+        "stale_binding",
+        "conflict",
+        "busy",
+        "limit",
+        "closed",
+        "unconfirmed",
+    ]
+    .into_iter()
+    .find(|c| message.contains(c))
+    {
+        code
     } else {
         "invalid_argument"
     };
@@ -69,7 +80,7 @@ fn render(mut v: Value) -> Value {
             "reply exceeds 64 KiB. Narrow the selection or retrieve the receipt.",
         );
         if let Some(id) = v.get("receipt").and_then(|r| r.get("request_id")) {
-            small["error"]["commit"] = json!("check_receipt");
+            small["error"]["commit"] = json!("confirmed");
             small["request_id"] = id.clone();
         }
         v = small;
