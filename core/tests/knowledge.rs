@@ -354,3 +354,51 @@ fn publication_requires_the_home_and_every_cited_premise_under_one_generation() 
     assert!(restricted.receipt(&k).is_err());
     assert_eq!(s.project().revision().unwrap(), 2);
 }
+
+#[test]
+fn write_limits_cover_expansion_and_all_outgoing_references() {
+    let (_root, s) = fresh();
+    let p = s.project();
+    let b = p.binding();
+    let mut refs = vec![];
+    for n in 0..9 {
+        let entries=(0..32).map(|i|json!({"version":1,"kind":"note","selectors":[{"kind":"subject","key":format!("seed-{n}-{i}")}],"body":{"text":"source"}})).collect::<Vec<_>>();
+        let r = s.write(&b, &key(), json!({"entries":entries})).unwrap();
+        refs.extend((0..32).map(|i| json!({"role":"on","ref":reference(&r,i)})));
+    }
+    for n in [256, 257] {
+        let batch = json!({"entries":[{"version":1,"kind":"note","links":&refs[..n],"body":{"text":"large evidence set"}}]});
+        assert_eq!(s.write(&b, &key(), batch).is_ok(), n == 256);
+    }
+    for n in [65536, 65537] {
+        let requires: Vec<_> = (0..255).map(|i| format!("project.{i:0244}")).collect();
+        let mut body = json!({"basis":"hypothesis","text":"a","requires":requires});
+        body["text"] = json!("s".repeat(1 + n - body.to_string().len()));
+        assert_eq!(body.to_string().len(), n);
+        let batch = json!({"entries":[{"version":1,"kind":"claim","links":[refs[0]],"body":body}]});
+        assert_eq!(s.write(&b, &key(), batch).is_ok(), n == 65536);
+    }
+    let bytes = 1024 * 1024;
+    for n in [bytes, bytes + 1] {
+        let intent = json!({"value":"x".repeat(n-12)});
+        assert_eq!(intent.to_string().len(), n);
+        assert_eq!(s.prepare_write(&b, &key(), &intent).is_ok(), n == bytes);
+    }
+    let mut batch = json!({"entries":[{"version":1,"kind":"note","links":[refs[0]],"body":{"text":"size"},"attributes":{"value":""}}]});
+    let mut expanded = batch.clone();
+    let item = &mut expanded["entries"][0];
+    item["selectors"] = json!([]);
+    item["withdrawn"] = json!(false);
+    item["replaces"] = json!([]);
+    item["revision"] = json!(p.revision().unwrap() + 1);
+    item["entry_id"] = json!(key());
+    item["origin"] = json!("contributed");
+    item["slot"] = json!(0);
+    let padding = bytes - expanded.to_string().len();
+    for n in [padding + 1, padding] {
+        batch["entries"][0]["attributes"]["value"] = json!("a".repeat(n));
+        let before = p.revision().unwrap();
+        assert_eq!(s.write(&b, &key(), batch.clone()).is_ok(), n == padding);
+        assert_eq!(p.revision().unwrap(), before + u64::from(n == padding));
+    }
+}

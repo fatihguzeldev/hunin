@@ -772,3 +772,54 @@ fn losing_the_projection_preserves_citations_and_retires_cursors() {
         assert_eq!(s.project().revision().unwrap(), view);
     }
 }
+
+#[test]
+fn the_catalog_can_start_with_a_question_and_pick_up_an_existing_run_later() {
+    let root = tempfile::tempdir().unwrap();
+    let p = Project::create(root.path(), "project").unwrap();
+    let s = Store::new(p.clone());
+    let q = json!({"new_investigation":{"name":"export","metadata":{}},"entries":[{"version":1,"kind":"question","investigation":{"new":true},"body":{"state":"open","text":"is a preview required?"}}]});
+    let first = s
+        .write(&p.binding(), &Project::new_id().unwrap(), q)
+        .unwrap();
+    let home = &first["investigation"];
+    let question = first["entries"][0]["id"].as_str().unwrap();
+    let access = Grant::default();
+    let ro = Store::new(Project::open_read_only(root.path(), &p.binding()).unwrap());
+    let reader = ro.reader([7; 32], &access);
+    let catalog = reader
+        .search(&json!({"scope":"investigations","mode":"browse"}))
+        .unwrap();
+    assert_eq!(catalog["items"][0]["ref"]["id"], *home);
+    let query = json!({"investigation":home,"section":"questions","mode":"browse"});
+    let initial = reader.resume(&query).unwrap();
+    assert_eq!(initial["items"][0]["ref"]["id"], question);
+    assert!(
+        p.all_runs(Default::default(), None)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    let other = p
+        .create_investigation("other", "export", json!({}))
+        .unwrap();
+    let run = p.create_run(&other, "earlier", json!({})).unwrap();
+    let attachment = json!({"version":1,"kind":"association","investigation":home,"body":{"relation":"includes"},"links":[{"role":"on","ref":{"kind":"run","id":run.id,"view":p.revision().unwrap()}}]});
+    s.write(
+        &p.binding(),
+        &Project::new_id().unwrap(),
+        json!({"entries":[attachment]}),
+    )
+    .unwrap();
+    let after = reader.resume(&query).unwrap();
+    assert_eq!(after["items"][0]["ref"]["id"], question);
+    let evidence = reader
+        .resume(&json!({"investigation":home,"section":"evidence","mode":"browse"}))
+        .unwrap();
+    assert!(evidence.to_string().contains("earlier"), "{evidence}");
+    assert_eq!(
+        s.resolve(&json!({"kind":"run","id":run.id,"view":p.revision().unwrap()}))
+            .unwrap()["investigation"],
+        "other"
+    );
+}
