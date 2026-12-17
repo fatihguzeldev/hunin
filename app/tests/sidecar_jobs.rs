@@ -1,0 +1,228 @@
+//! A fresh stdio process for every operation. The workload's own file is
+//! independent of the control journal and tells us how many starts occurred.
+use hunin_core::project::Project;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+fn key() -> String {
+    Project::new_id().unwrap()
+}
+fn invoke(config: &Path, name: &str, args: &Value) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"))
+        .arg(config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = json!({"jsonrpc":"2.0","id":key(),"method":"tools/call","params":{"name":name,"arguments":args,
+        "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}});
+    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let msg: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let reply: Value = serde_json::from_str(
+        msg["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{msg}")),
+    )
+    .unwrap();
+    assert_eq!(msg["result"]["isError"], reply["status"] == "error");
+    reply
+}
+
+struct Fixture {
+    root: tempfile::TempDir,
+    project: Value,
+    intent: Value,
+}
+impl Fixture {
+    fn new(fail: usize) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let workload = dir.join("trial.py");
+        fs::write(
+            &workload,
+            format!(
+                r#"from pathlib import Path
+import time
+def run(h):
+    log=Path(__file__).with_name('starts')
+    with log.open('a') as f:
+        f.write('x')
+    time.sleep(0.15)
+    if len(log.read_text())=={fail}:
+        raise ValueError('stop')
+    h.record("sample",{{"ok":True}})
+    return True
+"#
+            ),
+        )
+        .unwrap();
+        let exe = std::env::var_os("HUNIN_PYTHON")
+            .map(Into::into)
+            .or_else(|| {
+                std::env::split_paths(&std::env::var_os("PATH")?)
+                    .map(|dir| {
+                        dir.join(if cfg!(windows) {
+                            "python.exe"
+                        } else {
+                            "python3"
+                        })
+                    })
+                    .find(|p| p.is_file())
+            })
+            .unwrap();
+        let config = dir.join("host.json");
+        fs::write(&config,json!({"data_root":dir,"project":"jobs","grants":["*"],"producers":{"fixed":{"runtime":"python","executable":exe,"workload":workload}}}).to_string()).unwrap();
+        let p = Project::create(dir, "jobs").unwrap();
+        let project = json!(p.binding());
+        let preview = invoke(
+            &config,
+            "hunin_plan",
+            &json!({"project":project,"boundary":"one run","details":{"producer":"fixed","input":"sample","schemas":{"sample":{"ok":"boolean"}}}}),
+        );
+        assert_eq!(preview["next"]["name"], "hunin_configure", "{preview}");
+        let grant = invoke(&config, "hunin_configure", &preview["next"]["arguments"]);
+        assert_eq!(grant["status"], "committed", "{grant}");
+        Self {
+            root,
+            project,
+            intent: grant["data"]["intent"].clone(),
+        }
+    }
+    fn call(&self, name: &str, mut a: Value) -> Value {
+        a["project"] = self.project.clone();
+        invoke(&self.root.path().join("host.json"), name, &a)
+    }
+    fn starts(&self) -> usize {
+        fs::read(self.root.path().join("starts"))
+            .unwrap_or_default()
+            .len()
+    }
+    fn until(&self, id: &Value, phase: &str) -> Value {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let r = self.call(
+                "hunin_open",
+                json!({"lookup":{"request_id":id},"wait_ms":100}),
+            );
+            if r["phase"] == phase {
+                return r;
+            }
+            assert!(
+                !matches!(r["status"].as_str(), Some("error" | "terminal"))
+                    && Instant::now() < until,
+                "{r}"
+            );
+        }
+    }
+    fn ordered(&self, n: usize) -> Value {
+        let t = vec![json!({"intent":self.intent}); n];
+        let v = self.call("hunin_plan", json!({"trials":t}));
+        assert_eq!(v["next"]["name"], "hunin_measure", "{v}");
+        v["next"]["arguments"].clone()
+    }
+}
+
+#[test]
+fn concurrent_submissions_recover_after_disconnect_and_file_loss() {
+    let f = Fixture::new(0);
+    let prepared = f.call("hunin_measure", json!({"intent":f.intent}));
+    assert_eq!(
+        prepared["error"]["code"], "request_id_required",
+        "{prepared}"
+    );
+    assert_eq!(f.starts(), 0);
+    let a = &prepared["next"]["arguments"];
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                let reply = f.call("hunin_measure", a.clone());
+                assert_ne!(reply["status"], "error", "{reply}");
+            });
+        }
+    });
+    let first = f.until(&a["request_id"], "succeeded");
+    assert_eq!(f.starts(), 1);
+    let mut changed = a.clone();
+    changed["intent"]["input"] = json!("replacement");
+    assert_eq!(
+        f.call("hunin_measure", changed)["error"]["code"],
+        "conflict"
+    );
+    let second = f.call(
+        "hunin_measure",
+        json!({"intent":f.intent,"request_id":key()}),
+    );
+    let other = f.until(&second["receipt"]["request_id"], "succeeded");
+    assert_ne!(other["receipt"]["run"], first["receipt"]["run"]);
+    fs::remove_file(f.root.path().join("trial.py")).unwrap();
+    assert_eq!(f.call("hunin_measure", a.clone()), first);
+    assert_eq!(f.starts(), 2);
+}
+
+#[test]
+fn ordered_failure_is_a_barrier_and_children_cannot_escape() {
+    let f = Fixture::new(4);
+    let a = f.ordered(5);
+    let id = &a["request_id"];
+    let children = &a["intent"]["trials"];
+    let submitted = f.call("hunin_measure", a.clone());
+    assert_ne!(submitted["status"], "error", "{submitted}");
+    assert_eq!(
+        f.call("hunin_measure", children[4].clone())["error"]["code"],
+        "conflict"
+    );
+    f.until(id, "stopped");
+    assert_eq!(f.starts(), 4);
+    let view = f.call("hunin_open", json!({"lookup":{"coordination":id}}));
+    for n in 0..5 {
+        assert_eq!(
+            view["data"]["trials"][n]["request_id"], children[n]["request_id"],
+            "{view}"
+        );
+    }
+    assert_eq!(view["data"]["trials"][4]["phase"], "unstarted");
+    assert_eq!(f.call("hunin_measure", a.clone())["phase"], "stopped");
+    assert_eq!(
+        f.call(
+            "hunin_control",
+            json!({"request_id":key(),"action":"continue","coordination":id})
+        )["status"],
+        "error"
+    );
+    assert_eq!(f.starts(), 4);
+}
+
+#[test]
+fn stop_admission_then_resume_only_unstarted_trials() {
+    let f = Fixture::new(0);
+    let a = f.ordered(3);
+    let id = &a["request_id"];
+    f.call("hunin_measure", a.clone());
+    let end = Instant::now() + Duration::from_secs(15);
+    while f.starts() == 0 {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5))
+    }
+    let stop = f.call(
+        "hunin_control",
+        json!({"request_id":key(),"action":"stop_admission","coordination":id}),
+    );
+    assert_eq!(stop["status"], "committed", "{stop}");
+    f.until(id, "stopped");
+    assert!(f.starts() < 3);
+    let resume = f.call(
+        "hunin_control",
+        json!({"request_id":key(),"action":"continue","coordination":id}),
+    );
+    assert_eq!(resume["status"], "committed", "{resume}");
+    f.until(id, "succeeded");
+    assert_eq!(f.starts(), 3);
+}
