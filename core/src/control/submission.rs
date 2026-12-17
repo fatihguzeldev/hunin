@@ -10,7 +10,7 @@ use crate::project::{
     insert_investigation, insert_run, require_id, validate_id, validate_name,
 };
 
-pub(super) const CALLER: &str = "hunin-sidecar-v1";
+pub(crate) const CALLER: &str = "hunin-sidecar-v1";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

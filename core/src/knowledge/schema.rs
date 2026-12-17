@@ -20,6 +20,7 @@ END;
 CREATE TRIGGER request_update AFTER UPDATE ON control_requests BEGIN
  INSERT OR IGNORE INTO changed_requests VALUES(new.caller,new.id);
 END;")?;
+    tx.execute_batch(super::retrieval::SCHEMA)?;
     let revision = if legacy {
         tx.execute(
             "INSERT INTO changed_requests SELECT caller,id FROM control_requests",
