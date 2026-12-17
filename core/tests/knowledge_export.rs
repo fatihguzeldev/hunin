@@ -205,7 +205,12 @@ fn includes_the_original_record_and_source_or_refuses_the_selection() {
     big.payload["padding"] = json!("x".repeat(40_000));
     let view = source.append(&[row.clone(), big]).unwrap().revision;
     let citation = json!({"kind":"record","run":"run","source":"source","id":"frame","view":view});
-    let event = json!({"kind":"source_event","run":"run","source":"source","id":"loss","event_kind":"gap","view":source.report_gap("loss",json!({"missed":3})).unwrap()});
+    let ready = json!({"kind":"source_event","run":"run","source":"source","id":"ready","event_kind":"ready","view":source.ready(json!({})).unwrap()});
+    let event = json!({"kind":"source_event","run":"run","source":"source","id":"ready","event_kind":"gap","view":source.report_gap("ready",json!({"missed":3})).unwrap()});
+    contribute(
+        &store,
+        json!({"kind":"note","version":1,"body":{"text":"missed three frames"},"links":[{"role":"on","ref":event}]}),
+    );
     let grant = Grant::default();
     let reader = store.reader([0; 32], &grant);
     let result = reader
@@ -218,6 +223,8 @@ fn includes_the_original_record_and_source_or_refuses_the_selection() {
         "ms"
     );
     assert_eq!(result["items"][1]["original"]["missed"], 3);
+    assert_eq!(result["items"][1]["related"][0]["kind"], "note");
+    assert!(reader.open(&ready).unwrap().get("related").is_none());
     let limited = Grant {
         denied: json!("source"),
         ..Grant::default()
@@ -250,4 +257,47 @@ fn includes_the_original_record_and_source_or_refuses_the_selection() {
         reader.export(&binding, &[many_sources]),
         Err(Error::Limit(_))
     ));
+}
+
+#[test]
+fn same_request_id_from_another_caller_cannot_dispute_the_selected_request() {
+    use hunin_core::control::{Action, Controller, RequestId};
+    let (_dir, store) = fresh();
+    let p = store.project();
+    let home = p.create_investigation("task", "why?", json!({})).unwrap();
+    let controller = Controller::new(p.clone());
+    let request = |caller: &str| {
+        let run = p.create_run(&home, caller, json!({})).unwrap();
+        let key = RequestId {
+            project: p.id().into(),
+            caller: caller.into(),
+            id: "request".into(),
+        };
+        controller
+            .accept(&key, &run, Action::Launch, json!({}))
+            .unwrap();
+        json!({"kind":"request","caller":caller,"id":"request","view":p.revision().unwrap()})
+    };
+    let first = request("first");
+    let second = request("second");
+    contribute(
+        &store,
+        json!({"kind":"note","version":1,"body":{"text":"second launch used a different build"},"links":[{"role":"contradicts","ref":second}]}),
+    );
+    let grant = Grant::default();
+    let reader = store.reader([0; 32], &grant);
+    let answer = reader
+        .export(&p.binding(), &[first.clone(), second.clone()])
+        .unwrap();
+    assert_eq!(answer["items"][0]["original"]["run_id"], "first");
+    assert!(answer["items"][0].get("related").is_none(), "{answer}");
+    assert_eq!(answer["items"][1]["disputed"], true);
+    contribute(
+        &store,
+        json!({"kind":"note","version":1,"body":{"text":"the first build differs from the second"},
+            "links":[{"role":"supports","ref":first},{"role":"contradicts","ref":second}]}),
+    );
+    let linked = reader.open(&first).unwrap();
+    assert_eq!(linked["related"].as_array().unwrap().len(), 1);
+    assert!(linked.get("disputed").is_none());
 }

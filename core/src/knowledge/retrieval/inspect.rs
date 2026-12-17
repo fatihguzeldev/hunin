@@ -1,6 +1,6 @@
 use super::page::{Key, Page};
 use super::*;
-use crate::project::ProjectBinding;
+use crate::{control::CALLER, project::ProjectBinding};
 use rusqlite::OptionalExtension;
 
 fn pair_matches(pairs: &Keys, q: &Value) -> bool {
@@ -27,6 +27,27 @@ fn slice_matches(body: &Value, r: &Value, data: &Value, rev: u64) -> bool {
                 })
         })
     })
+}
+
+// The reverse index omits caller and event_kind. Check these candidates
+// against the typed citations before following an unrelated item's links.
+fn cites(value: &Value, r: &Value) -> bool {
+    match value {
+        Value::Object(_)
+            if value["kind"].is_string() && value["id"].is_string() && value["view"].is_u64() =>
+        {
+            value["kind"] == r["kind"]
+                && value["id"] == r["id"]
+                && value["run"] == r["run"]
+                && value["source"] == r["source"]
+                && value["event_kind"] == r["event_kind"]
+                && value["caller"].as_str().unwrap_or(CALLER)
+                    == r["caller"].as_str().unwrap_or(CALLER)
+        }
+        Value::Object(map) => map.values().any(|v| cites(v, r)),
+        Value::Array(items) => items.iter().any(|v| cites(v, r)),
+        _ => false,
+    }
 }
 
 impl Frame<'_> {
@@ -87,9 +108,14 @@ impl Frame<'_> {
         let run = r["run"].as_str().unwrap_or_default();
         let source = r["source"].as_str().unwrap_or_default();
         let mut keys = Keys::new();
-        let mut links=self.collect("SELECT DISTINCT e.body FROM knowledge_edges x JOIN knowledge_entries e ON x.entry=e.id
-            WHERE x.kind=?1 AND x.run=?2 AND x.source=?3 AND x.id=?4 AND e.revision<=?5 AND x.role!='replaces' ORDER BY e.revision DESC,e.id",
-            params![r["kind"].as_str(),run,source,r["id"].as_str(),view])?;
+        let scoped = matches!(r["kind"].as_str(), Some("request" | "source_event"));
+        let mut links = self.collect_matching(
+            "SELECT DISTINCT e.body FROM knowledge_edges x JOIN knowledge_entries e ON x.entry=e.id
+             WHERE x.kind=?1 AND x.run=?2 AND x.source=?3 AND x.id=?4 AND e.revision<=?5
+               AND x.role!='replaces' ORDER BY e.revision DESC,e.id",
+            params![r["kind"].as_str(), run, source, r["id"].as_str(), view],
+            |entry| !scoped || cites(&entry["links"], r) || cites(&entry["body"], r),
+        )?;
         if r["kind"] == "record" {
             for group in self.collect("SELECT e.body FROM knowledge_edges x JOIN knowledge_entries e ON x.entry=e.id WHERE x.kind='source' AND x.run=?1 AND x.id=?2 AND e.kind='selection' AND e.revision<=?3 AND x.view>=?4",params![run,source,view,rev])?{
                 if slice_matches(&group["body"],r,data,rev){links.push(group);}
@@ -112,9 +138,10 @@ impl Frame<'_> {
                     keys.extend(super::keys("entry", &e));
                 }
                 if e["body"]["relation"] == "correction"
-                    || e["links"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|l| l["role"] == "contradicts"))
+                    || e["links"].as_array().is_some_and(|a| {
+                        a.iter()
+                            .any(|l| l["role"] == "contradicts" && (!scoped || cites(&l["ref"], r)))
+                    })
                 {
                     out["disputed"] = json!(true);
                 }

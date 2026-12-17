@@ -310,6 +310,14 @@ impl Frame<'_> {
         result
     }
     pub fn collect(&self, sql: &str, args: impl Params) -> Result<Vec<Value>> {
+        self.collect_matching(sql, args, |_| true)
+    }
+    pub fn collect_matching(
+        &self,
+        sql: &str,
+        args: impl Params,
+        matches: impl Fn(&Value) -> bool,
+    ) -> Result<Vec<Value>> {
         self.check()?;
         let mut stmt = self.db.prepare_cached(sql)?;
         let mut rows = stmt.query(args)?;
@@ -318,8 +326,10 @@ impl Frame<'_> {
             let raw = r.get_ref(0)?.as_str().map_err(|_| invalid())?;
             self.charge(raw.len())?;
             let item: Value = serde_json::from_str(raw)?;
-            self.authorize(&item)?;
-            values.push(item);
+            if matches(&item) {
+                self.authorize(&item)?;
+                values.push(item);
+            }
         }
         Ok(values)
     }
