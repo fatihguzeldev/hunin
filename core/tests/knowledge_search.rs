@@ -743,3 +743,32 @@ fn a_host_indexer_wakes_for_commits_from_reopened_execution_owners() {
         assert_eq!(store.project().revision().unwrap(), view);
     }
 }
+
+#[test]
+fn losing_the_projection_preserves_citations_and_retires_cursors() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    let (_root, s, source) = setup();
+    source.append(&[record(0, 1)]).unwrap();
+    sync(&s);
+    let access = Grant::default();
+    let reader = s.reader([5; 32], &access);
+    let before = reader.search(&query()).unwrap();
+    let view = s.project().revision().unwrap();
+    let db = rusqlite::Connection::open(s.project().directory().join("project.sqlite")).unwrap();
+    for table in ["search_postings", "search_state"] {
+        let mut next = query();
+        next["continuation"] = reader.search(&query()).unwrap()["browse"].clone();
+        db.execute_batch(&format!("DROP TABLE {table}")).unwrap();
+        let reference = &before["items"][0]["ref"];
+        assert_eq!(
+            reader.open(reference).unwrap()["original"]["payload"]["count"],
+            0
+        );
+        assert_eq!(reader.search(&query()).unwrap()["search"], "partial");
+        assert!(reader.search(&next).is_err());
+        sync(&s);
+        assert!(reader.search(&next).is_err());
+        assert_eq!(reader.search(&query()).unwrap()["items"], before["items"]);
+        assert_eq!(s.project().revision().unwrap(), view);
+    }
+}

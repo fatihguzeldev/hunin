@@ -64,11 +64,14 @@ impl Frame<'_> {
         Ok(B64.encode(bytes))
     }
     pub fn page(&self, q: &Value) -> Result<Page> {
-        let (generation, cutoff): (u64, u64) =
+        let (generation, cutoff): (u64, u64) = if index::available(self.db)? {
             self.db
                 .query_row("SELECT generation,cutoff FROM search_state", [], |r| {
                     Ok((r.get(0)?, r.get(1)?))
-                })?;
+                })?
+        } else {
+            (0, 0)
+        };
         if let Some(c) = q.get("continuation") {
             let token = c
                 .as_str()

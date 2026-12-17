@@ -55,7 +55,24 @@ impl Store {
     }
 }
 
+// Derived tables may be discarded independently of the authority. A read
+// cannot recreate them or treat their absence as evidence of no matches.
+pub(super) fn available(db: &Connection) -> Result<bool> {
+    let present:bool=db.query_row("SELECT count(*)=2 FROM sqlite_schema WHERE type='table' AND name IN ('search_state','search_postings')",[],|r|r.get(0))?;
+    Ok(present
+        && db.query_row("SELECT EXISTS(SELECT 1 FROM search_state)", [], |r| {
+            r.get::<_, bool>(0)
+        })?)
+}
+
 fn advance(tx: &Connection, rebuild: bool) -> Result<Progress> {
+    if !available(tx)? {
+        tx.execute_batch(SCHEMA)?;
+        tx.execute(
+            "UPDATE search_state SET generation=0,cutoff=0,building=0,skip=0",
+            [],
+        )?;
+    }
     let now = revision(tx)?;
     let (
         mut generation,
@@ -93,7 +110,9 @@ fn advance(tx: &Connection, rebuild: bool) -> Result<Progress> {
             });
         }
         building = if rebuild || generation == 0 {
-            generation + 1
+            // Losing the projection must invalidate previously issued cursors,
+            // even when the new pass covers the exact same revisions.
+            tx.query_row("SELECT 1 + abs(random() >> 1)", [], |r| r.get(0))?
         } else {
             generation
         };
