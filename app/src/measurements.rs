@@ -276,3 +276,17 @@ pub fn validate_quantity(key: &str, q: &Value) -> Result<()> {
     }
     Ok(())
 }
+
+mod register;
+pub use register::{FromRun, Origin};
+
+use hunin_core::{knowledge::Store, project::ProjectBinding};
+
+/// The host holds the policy grant for the entire call, including publication.
+/// Registration cannot install an executable or authorize a launch.
+pub struct Registry<'a> {
+    pub store: &'a Store,
+    pub project: &'a ProjectBinding,
+    pub register: bool,
+    pub artifacts: bool,
+}
