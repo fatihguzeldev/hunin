@@ -69,7 +69,13 @@ fn defaults(batch: &mut Value) -> Result<()> {
 impl Store {
     pub fn receipt(&self, id: &str) -> Result<Option<Value>> {
         key(id)?;
-        self.read(|db| one(db, "SELECT body FROM knowledge_receipts WHERE id=?", [id]))
+        self.read(|db| {
+            let item = one(db, "SELECT body FROM knowledge_receipts WHERE id=?", [id])?;
+            if let Some(receipt) = &item {
+                self.authorize_receipt(db, receipt)?
+            }
+            Ok(item)
+        })
     }
     /// The next page starts strictly before the last returned revision.
     pub fn receipts(
@@ -93,7 +99,7 @@ impl Store {
                 let raw:String=r.get(0)?;
                 bytes+=raw.len()+1;
                 if bytes>65536{break}
-                out.push(serde_json::from_str(&raw)?);
+                let item=serde_json::from_str(&raw)?;self.authorize_receipt(db,&item)?;out.push(item);
             }
             Ok(out)
         })
@@ -120,7 +126,27 @@ impl Store {
         key(id)?;
         self.project.check_binding(binding)?;
         let hash = digest(intent)?;
-        self.read(|db| prior(db, id, &hash))
+        self.read(|db| {
+            let receipt = prior(db, id, &hash)?;
+            if let Some(item) = &receipt {
+                self.authorize_receipt(db, item)?
+            } else {
+                self.require(if intent["action"] == "register" {
+                    Permission::Register
+                } else {
+                    Permission::Contribute
+                })?;
+                if matches!(intent["action"].as_str(), Some("retain" | "materialize"))
+                    || intent["source"]["kind"] == "manifest"
+                {
+                    self.require(Permission::Artifact)?
+                }
+                if let Some(batch) = intent.get("batch") {
+                    self.authorize_write(db, batch)?
+                }
+            }
+            Ok(receipt)
+        })
     }
     /// Trusted app publication after preparation. Never accept a participant's
     /// choice of digest input separately from their submitted operation.
@@ -146,14 +172,22 @@ impl Store {
         self.project.check_binding(binding)?;
         let hash = digest(intent)?;
         encode_bounded(&batch)?;
-        self.project.transaction(|tx|{
-            if let Some(receipt)=prior(tx,id,&hash)?{return Ok(receipt)}
+        self.authorized()?;
+        let receipt=self.project.transaction(|tx| {
+            if let Some(receipt)=prior(tx,id,&hash)?{
+                self.authorize_receipt(tx,&receipt)?;
+                return Ok(receipt)
+            }
+            self.authorize_write(tx,&batch)?;
             let revision=bump_revision(tx)?;
             let (home,entries)=append(tx,binding,batch,revision,trusted)?;
             let receipt=json!({"project":binding,"revision":revision,"request_id":id,"investigation":home,"entries":entries});
             tx.execute("INSERT INTO knowledge_receipts(id,revision,body,digest) VALUES(?,?,?,?)",params![id,revision,encode_bounded(&receipt)?,hash])?;
+            self.authorized()?;
             Ok(receipt)
-        })
+        })?;
+        self.authorized()?;
+        Ok(receipt)
     }
 }
 

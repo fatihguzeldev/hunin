@@ -302,3 +302,55 @@ fn exact_control_history_and_keyed_reconciliation() {
     );
     assert_eq!(p.revision().unwrap(), 4);
 }
+
+#[test]
+fn publication_requires_the_home_and_every_cited_premise_under_one_generation() {
+    use hunin_core::knowledge::{Permission, WriteAccess, retrieval::Access};
+    use hunin_core::project::ProjectBinding;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+    struct Grant {
+        epoch: AtomicU64,
+        hidden: Value,
+    }
+    impl Access for Grant {
+        fn generation(&self, _: &ProjectBinding) -> Option<u64> {
+            Some(self.epoch.load(Ordering::SeqCst))
+        }
+        fn permits(&self, item: &Value) -> bool {
+            item["id"] != self.hidden
+        }
+    }
+    impl WriteAccess for Grant {
+        fn allows(&self, permission: Permission) -> bool {
+            permission == Permission::Contribute
+        }
+    }
+    let (_root, s) = fresh();
+    let binding = s.project().binding();
+    let original = key();
+    let receipt = s.write(&binding, &original, inquiry()).unwrap();
+    let grant = Arc::new(Grant {
+        epoch: AtomicU64::new(0),
+        hidden: receipt["entries"][0]["id"].clone(),
+    });
+    let restricted = Store::writer(s.project().clone(), grant.clone()).unwrap();
+    let k = key();
+    assert!(restricted.receipt(&original).is_err());
+    assert!(restricted.write(&binding, &original, inquiry()).is_err());
+    assert!(restricted.maintain(false).is_err());
+    assert!(restricted.write(&binding,&k,json!({"entries":[{"kind":"note","version":1,"body":{"text":"linked"},"links":[{"role":"on","ref":reference(&receipt,1)}]}]})).is_err());
+    assert_eq!(s.project().revision().unwrap(), 1);
+    assert!(
+        restricted
+            .prepare_write(&binding, &k, &json!({"action":"retain"}))
+            .is_err()
+    );
+    restricted.write(&binding, &k, inquiry()).unwrap();
+    grant.epoch.store(1, Ordering::SeqCst);
+    assert!(restricted.write(&binding, &key(), inquiry()).is_err());
+    assert!(restricted.receipt(&k).is_err());
+    assert_eq!(s.project().revision().unwrap(), 2);
+}

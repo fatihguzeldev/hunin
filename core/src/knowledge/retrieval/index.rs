@@ -46,7 +46,12 @@ impl Store {
     /// Set rebuild on the initial call only. Subsequent slices resume the
     /// pending pass, even when new evidence has arrived in the meantime.
     pub fn maintain(&self, rebuild: bool) -> Result<Progress> {
-        self.project.transaction(|tx| advance(tx, rebuild))
+        self.require(super::super::Permission::Maintain)?;
+        self.project.transaction(|tx| {
+            let result = advance(tx, rebuild)?;
+            self.authorized()?;
+            Ok(result)
+        })
     }
 }
 

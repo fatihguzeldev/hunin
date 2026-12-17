@@ -1,4 +1,6 @@
 //! Project-scoped evidence and contributions.
+mod grant;
+pub use grant::{Permission, WriteAccess};
 mod input;
 pub mod retrieval;
 pub(crate) mod schema;
@@ -10,8 +12,9 @@ pub use input::parse;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde_json::{Value, json};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Store {
+    grant: Option<grant::Grant>,
     pub(crate) project: Project,
 }
 
@@ -135,17 +138,23 @@ pub(crate) fn resolve(db: &Connection, r: &Value) -> Result<Value> {
 
 impl Store {
     pub fn new(project: Project) -> Self {
-        Self { project }
+        Self {
+            project,
+            grant: None,
+        }
     }
     pub fn project(&self) -> &Project {
         &self.project
     }
     fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.authorized()?;
         self.project.check_binding(&self.project.binding())?;
         self.project.with_connection(|db| {
             let tx = db.transaction()?;
             self.project.check_store(&tx)?;
-            f(&tx)
+            let output = f(&tx)?;
+            self.authorized()?;
+            Ok(output)
         })
     }
     pub fn resolve(&self, reference: &Value) -> Result<Value> {
@@ -154,6 +163,7 @@ impl Store {
         {
             return Err(Error::ForeignProject);
         }
+        self.authorize(reference)?;
         self.read(|db| resolve(db, reference))
     }
     pub fn entry(&self, id: &str, view: u64) -> Result<Value> {
