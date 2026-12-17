@@ -6,6 +6,10 @@ use hunin_core::{
 use serde_json::{Value, json};
 use std::cell::Cell;
 
+// Avoid spending a 50 ms summary deadline contending with the other
+// SQLite stress fixtures running in the same integration-test process.
+static TIMED_READ: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Default)]
 struct Grant {
     generation: Cell<u64>,
@@ -89,6 +93,7 @@ fn query() -> Value {
 
 #[test]
 fn publication_intervals_exact_keys_and_cold_fallback() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
     let (_dir, s, source) = setup();
     let access = Grant::default();
     let reader = s.reader([8; 32], &access);
@@ -132,6 +137,7 @@ fn publication_intervals_exact_keys_and_cold_fallback() {
 
 #[test]
 fn checkpoint_pages_ignore_interleaved_writes_and_reject_changed_grants() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
     let (_dir, s, source) = setup();
     let access = Grant::default();
     let reader = s.reader([8; 32], &access);
@@ -192,6 +198,7 @@ fn checkpoint_pages_ignore_interleaved_writes_and_reject_changed_grants() {
 
 #[test]
 fn oversized_record_is_a_bounded_value_read() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
     let (_dir, s, source) = setup();
     let mut row = record(0, 1);
     row.payload["long"] = json!("x".repeat(300_000));
@@ -204,4 +211,287 @@ fn oversized_record_is_a_bounded_value_read() {
     let v = serde_json::from_value(opened["original"]["value_ref"].clone()).unwrap();
     s.project().read_value(&v, 0, 256).unwrap();
     assert!(item.to_string().len() <= 4096);
+}
+
+fn contribute(s: &Store, entries: Value) -> Value {
+    s.write(
+        &s.project().binding(),
+        &Project::new_id().unwrap(),
+        json!({"entries":entries}),
+    )
+    .unwrap()
+}
+
+fn entry(receipt: &Value, slot: usize) -> Value {
+    json!({"kind":"entry","id":receipt["entries"][slot]["id"],"view":receipt["revision"]})
+}
+
+#[test]
+fn independent_reader_finds_an_orphan_and_a_late_withdrawal_without_reindexing() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::create(dir.path(), "orphan").unwrap();
+    let binding = project.binding();
+    let s = Store::new(project);
+    let body = json!({"text":"not the hot path","basis":"hypothesis","requires":[]});
+    let selector = json!({"kind":"operation","key":"refresh"});
+    let receipt = contribute(
+        &s,
+        json!([{"version":1,"kind":"claim","body":body,"selectors":[selector]}]),
+    );
+    let citation = entry(&receipt, 0);
+    drop(s);
+    let s = Store::new(Project::open_read_only(dir.path(), &binding).unwrap());
+    let grant = Grant::default();
+    let reader = s.reader([1; 32], &grant);
+    let found = reader.search(&json!({})).unwrap();
+    assert_eq!(found["items"][0]["ref"], citation);
+    assert_eq!(found["items"][0]["selectors"][0], selector);
+    assert_eq!(reader.open(&citation).unwrap()["original"]["body"], body);
+    let writer = Store::new(Project::open_bound(dir.path(), &binding).unwrap());
+    sync(&writer);
+    let withdrawal = contribute(
+        &writer,
+        json!([{"version":1,"kind":"claim","body":body,"withdrawn":true,"replaces":[citation],"revision_reason":"counterexample"}]),
+    );
+    let q = json!({"selector":selector});
+    let found = reader.search(&q).unwrap();
+    assert_eq!(found["search"], "partial");
+    assert_eq!(found["items"][0]["status"], "withdrawn");
+    assert_eq!(
+        reader.open(&citation).unwrap()["at_citation"]["status"],
+        "current"
+    );
+    assert_eq!(reader.open(&citation).unwrap()["status"], "withdrawn");
+    let limited = Grant {
+        deny: withdrawal["entries"][0]["id"].clone(),
+        ..Grant::default()
+    };
+    assert!(s.reader([1; 32], &limited).search(&q).is_err());
+    sync(&writer);
+    let found = reader.search(&q).unwrap();
+    assert_eq!(found["search"], "complete");
+    assert_eq!(found["items"][0]["status"], "withdrawn");
+}
+
+#[test]
+fn effective_labels_and_shared_slices_are_not_collapsed() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, s, source) = setup();
+    source.append(&[record(0, 0)]).unwrap();
+    let view = s.project().revision().unwrap();
+    let r = json!({"kind":"record","run":"run","source":"source","id":"event-0000","view":view});
+    let selector = json!({"kind":"test","key":"case"});
+    let label = json!({"version":1,"kind":"association","body":{"relation":"labels"},"selectors":[selector],"links":[{"role":"on","ref":r}]});
+    let receipt = contribute(&s, json!([label]));
+    let selection = json!({"version":1,"kind":"selection","body":{"method":"count","version":1,"inputs":[{"source":{"kind":"source","run":"run","id":"source","view":view},"run":{"kind":"run","id":"run","view":view},"cutoff":view,"spec":{"schema":"counter","version":1,"where":{"count":0}}}],"result":{"coverage":"complete","value":1}}});
+    s.publish(
+        &s.project().binding(),
+        &Project::new_id().unwrap(),
+        json!({"entries":[selection,selection]}),
+    )
+    .unwrap();
+    sync(&s);
+    let grant = Grant::default();
+    let reader = s.reader([1; 32], &grant);
+    let q = json!({"selector":selector});
+    let found = reader.search(&q).unwrap();
+    assert_eq!(found["items"][0]["kind"], "record", "{found}");
+    assert_eq!(found["items"][0]["related"].as_array().unwrap().len(), 3);
+    let mut change = label;
+    change["selectors"][0]["key"] = json!("renamed");
+    change["replaces"] = json!([entry(&receipt, 0)]);
+    change["revision_reason"] = json!("renamed");
+    contribute(&s, json!([change]));
+    let old = reader.search(&q).unwrap();
+    assert_eq!(old["items"].as_array().unwrap().len(), 1);
+    assert_eq!(old["items"][0]["status"], "superseded");
+    sync(&s);
+    assert_eq!(
+        reader.search(&q).unwrap()["items"][0]["status"],
+        "superseded"
+    );
+}
+
+#[test]
+fn resume_and_refresh_are_pinned_and_only_refresh_includes_late_deliveries() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, s, source) = setup();
+    let receipt = contribute(
+        &s,
+        json!([
+            {"version":1,"kind":"question","body":{"text":"how many?","state":"open"},"investigation":"task"},
+            {"version":1,"kind":"decision","body":{"text":"measure","state":"proposed","requires":[]},"investigation":"task"}
+        ]),
+    );
+    let grant = Grant::default();
+    let reader = s.reader([5; 32], &grant);
+    let q = json!({"investigation":"task","view":receipt["revision"]});
+    let before = reader.resume(&q).unwrap();
+    assert_eq!(
+        before["effects"]["items"][0]["state"], "unclaimed",
+        "{before}"
+    );
+    assert_eq!(before["disposition"]["items"][0]["state"], "proposed");
+    assert_eq!(before["questions"]["items"][0]["state"], "open");
+    let batch: Vec<_> = (0..100).map(|n| record(n, n as i64)).collect();
+    source.append(&batch).unwrap();
+    let mut refresh = json!({"investigation":"task","since":receipt["revision"]});
+    let first = reader.refresh(&refresh).unwrap();
+    assert_eq!(first["items"].as_array().unwrap().len(), 64);
+    assert_eq!(first["items"][0]["ref"]["id"], "event-0000");
+    source.append(&[record(100, 1)]).unwrap();
+    assert_eq!(reader.resume(&q).unwrap(), before);
+    refresh["continuation"] = first["continuation"].clone();
+    let second = reader.refresh(&refresh).unwrap();
+    assert_eq!(second["items"].as_array().unwrap().len(), 36);
+    assert_eq!(second["items"][35]["ref"]["id"], "event-0099");
+    let section=reader.resume(&json!({"investigation":"task","section":"evidence","view":q["view"],"continuation":before["evidence"]["browse"]})).unwrap();
+    assert_eq!(section["items"].as_array().unwrap().len(), 1);
+    assert!(
+        reader
+            .refresh(&json!({"investigation":"task","since":0}))
+            .is_err()
+    );
+}
+
+#[test]
+#[ignore = "large project acceptance, inserts and indexes one million records"]
+fn million_unrelated_records_do_not_require_a_read_side_scan() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, s, source) = setup();
+    source.append(&[record(0, 0)]).unwrap();
+    let db = rusqlite::Connection::open(s.project().directory().join("project.sqlite")).unwrap();
+    // Seed independent publication batches directly so the stress test measures
+    // projection and reads, without the cost of a million producer calls.
+    db.execute_batch(
+        "
+    BEGIN;
+    WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<1000000),
+    data AS (SELECT n,json_object('id','other-'||n,'schema','counter','schema_version',1,
+        'subject','background','payload',json_object('count',n)) body FROM ids)
+    INSERT INTO records(run,source,id,schema_name,schema_version,subject,body,body_bytes,revision)
+    SELECT 'run','source','other-'||n,'counter',1,'background',body,length(body),
+        (SELECT revision FROM project_info)+1+(n-1)/256 FROM data;
+    UPDATE project_info SET revision=revision+3907;
+    COMMIT;",
+    )
+    .unwrap();
+    sync(&s);
+    let binding = s.project().binding();
+    drop(source);
+    drop(s);
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |r| r.get::<_, u64>(0))
+            .unwrap()
+    };
+    let before = version();
+    let read = Store::new(Project::open_read_only(dir.path(), &binding).unwrap());
+    let grant = Grant::default();
+    let reader = read.reader([1; 32], &grant);
+    let result = reader.search(&query()).unwrap();
+    if result["search"] == "partial" {
+        assert!(
+            result["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("deadline"))
+        );
+    } else {
+        assert_eq!(result["items"][0]["ref"]["id"], "event-0000");
+    }
+    assert!(reader.hint(&query(), &mut Default::default()).is_none());
+    assert_eq!(version(), before);
+}
+
+#[test]
+fn failed_without_records_stays_visible_beside_older_measurements() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    use hunin_core::control::{Action, Controller, RequestId};
+    let (_dir, s, source) = setup();
+    source.append(&[record(1, 10)]).unwrap();
+    sync(&s);
+    let p = s.project();
+    let inquiry = p
+        .create_investigation("failure", "failed attempt", json!({}))
+        .unwrap();
+    let run = p
+        .create_run(
+            &inquiry,
+            "failed",
+            json!({"selectors":[query()["selector"]]}),
+        )
+        .unwrap();
+    let owner = Controller::new(p.clone());
+    let key = RequestId {
+        project: p.id().into(),
+        caller: "test".into(),
+        id: "bad".into(),
+    };
+    owner.accept(&key, &run, Action::Launch, json!({})).unwrap();
+    let launch = owner.dispatch(&key).unwrap();
+    let grant = Grant::default();
+    let reader = s.reader([0; 32], &grant);
+    let pending = reader.resume(&json!({"investigation":"failure"})).unwrap();
+    assert_eq!(pending["effects"]["items"][0]["state"], "dispatched");
+    owner
+        .complete(
+            &key,
+            launch.generation,
+            false,
+            json!({"error":"unavailable"}),
+        )
+        .unwrap();
+    let diff = reader
+        .refresh(&json!({"investigation":"failure","since":pending["view"]}))
+        .unwrap();
+    assert_eq!(diff["items"][0]["state"], "failed");
+    sync(&s);
+    let both = reader.search(&query()).unwrap();
+    assert_eq!(both["items"][0]["kind"], "record");
+    assert_eq!(both["items"][1]["failed"], true, "{both}");
+    let catalog = reader
+        .search(&json!({"scope":"investigations","selector":query()["selector"]}))
+        .unwrap();
+    assert_eq!(catalog["items"].as_array().unwrap().len(), 2, "{catalog}");
+    let one = reader
+        .search(&json!({"selector":query()["selector"],"investigation":"failure"}))
+        .unwrap();
+    assert_eq!(one["items"].as_array().unwrap().len(), 1);
+    assert_eq!(one["items"][0]["failed"], true);
+}
+
+#[test]
+fn foreign_binding_and_access_changes_are_checked_before_delivery() {
+    let _guard = TIMED_READ.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, s, source) = setup();
+    source.append(&[record(1, 10)]).unwrap();
+    sync(&s);
+    let (_other, t, _) = setup();
+    let grant = Grant::default();
+    let reader = s.reader([1; 32], &grant);
+    let page = reader.search(&query()).unwrap();
+    let mut q = query();
+    q["continuation"] = page["browse"].clone();
+    assert!(t.reader([1; 32], &grant).search(&q).is_err());
+    assert!(
+        reader
+            .open(&json!({"kind":"run","id":"run","project":t.project().binding()}))
+            .is_err()
+    );
+    struct Revoked(Cell<u64>);
+    impl Access for Revoked {
+        fn generation(&self, _: &ProjectBinding) -> Option<u64> {
+            self.0.set(self.0.get() + 1);
+            Some(self.0.get())
+        }
+        fn permits(&self, _: &Value) -> bool {
+            true
+        }
+    }
+    assert!(
+        s.reader([1; 32], &Revoked(Cell::new(0)))
+            .search(&query())
+            .is_err()
+    );
 }

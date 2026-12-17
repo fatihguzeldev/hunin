@@ -114,8 +114,10 @@ const CATALOG:&str="
  SELECT coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta)), 'run','','','',id FROM runs WHERE created_revision<=?1
  UNION ALL SELECT revision,'entry','','','',id FROM knowledge_entries WHERE revision<=?1";
 const POSTINGS: &str = "
- SELECT max(revision),kind,run,source,'',id FROM search_postings
- WHERE generation=?3 AND tag=?4 AND key=?5 AND revision<=?1 GROUP BY kind,run,source,id";
+ SELECT revision,kind,run,source,'',id FROM search_postings p
+ WHERE generation=?3 AND tag=?4 AND key=?5 AND revision<=?1 AND
+ (kind!='run' OR NOT EXISTS(SELECT 1 FROM search_postings x WHERE x.generation=?3 AND x.kind='run'
+ AND x.run='' AND x.source='' AND x.id=p.id AND x.tag=?4 AND x.key=?5 AND x.revision>p.revision AND x.revision<=?1))";
 const LOCAL:&str="
  SELECT revision,'record',run,source,'',id FROM records WHERE run=?6 AND revision<=?1
  UNION ALL SELECT revision,'context',run,'','',id FROM contexts WHERE run=?6 AND revision<=?1
@@ -165,7 +167,8 @@ impl Frame<'_> {
         } else {
             POSTINGS
         };
-        let labels = if keyed && p.generation != 0 {
+        let labels = if keyed && p.generation != 0 && self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM knowledge_entries WHERE kind='association' AND revision<=?)",[p.cutoff],|r|r.get::<_,bool>(0))? {
             LABELS
         } else {
             ""
@@ -191,11 +194,26 @@ impl Frame<'_> {
                 selection.push_str(BOUNDARY);
             }
         }
-        let sql=format!("WITH base(rev,kind,run,source,extra,id) AS ({base}),assoc AS ({ASSOCIATIONS}),
+        let sql = if keyed
+            && p.generation != 0
+            && labels.is_empty()
+            && q.get("investigation").is_none()
+            && q.get("run").is_none()
+            && q.get("scope").is_none_or(|v| v == "history")
+        {
+            format!(
+                "WITH hits(rev,kind,run,source,extra,id) AS ({POSTINGS})
+                SELECT -rev,kind,run,source,extra,id FROM hits WHERE rev<=?18 {stream}
+                AND (-rev,kind,run,source,extra,id)>(?11,?12,?13,?14,?15,?16)
+                ORDER BY rev DESC,kind,run,source,id LIMIT ?17"
+            )
+        } else {
+            format!("WITH base(rev,kind,run,source,extra,id) AS ({base}),assoc AS ({ASSOCIATIONS}),
         hits AS (SELECT * FROM base {labels}),selected(rev,kind,run,source,extra,id) AS ({selection})
-        SELECT -rev,kind,run,source,extra,id FROM selected WHERE rev<=?1 {stream}
+        SELECT -rev,kind,run,source,extra,id FROM selected WHERE rev<=?18 {stream}
         AND (-rev,kind,run,source,extra,id)>(?11,?12,?13,?14,?15,?16)
-        ORDER BY rev DESC,kind,run,source,extra,id LIMIT ?17");
+        ORDER BY rev DESC,kind,run,source,extra,id LIMIT ?17")
+        };
         let start = Key(
             i64::MIN,
             String::new(),
@@ -223,7 +241,8 @@ impl Frame<'_> {
             k.3,
             k.4,
             k.5,
-            max
+            max,
+            p.after.as_ref().map(|k| k.0.unsigned_abs()).or(p.cutoff)
         ])?;
         let mut found = Vec::new();
         while let Some(r) = rows.next()? {
