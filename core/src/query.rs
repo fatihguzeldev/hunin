@@ -206,6 +206,30 @@ pub struct ValueRef {
     kind: StoredKind,
 }
 
+impl ValueRef {
+    pub(crate) fn record(
+        binding: &project::ProjectBinding,
+        run: &str,
+        source: &str,
+        id: &str,
+        bytes: usize,
+        revision: u64,
+        row: i64,
+    ) -> Self {
+        Self {
+            binding: binding.clone(),
+            project: binding.project_id().into(),
+            run: run.into(),
+            source: Some(source.into()),
+            id: id.into(),
+            bytes,
+            revision,
+            row,
+            kind: StoredKind::Record,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RecordEntry {
     pub reference: RecordRef,

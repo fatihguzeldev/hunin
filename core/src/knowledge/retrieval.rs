@@ -118,6 +118,9 @@ fn keys(kind: &str, data: &Value) -> Keys {
 }
 
 mod reader;
-pub use reader::{Access, Reader};
+pub use reader::{Access, CalculationBudget, Reader};
 mod page;
 use reader::{Frame, invalid, size};
+mod inspect;
+mod rank;
+mod search;
