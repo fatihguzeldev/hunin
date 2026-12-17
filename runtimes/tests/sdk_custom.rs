@@ -254,3 +254,61 @@ int main(void){return hunin_run(run);}
         );
     }
 }
+
+#[test]
+#[ignore = "requires javac and java"]
+fn java() {
+    check(
+        "java",
+        "java",
+        Runtime::Java,
+        "Probe.java",
+        r#"
+import java.util.*;
+public class Probe {
+    public static void main(String[] args) throws Exception {
+        Hunin.run(h -> {
+            var x=new ArrayList<>(List.of("original"));
+            h.record("many",Map.of("i",0L));
+            h.record("one",Map.of("x",x));
+            x.clear();
+            for(int i=1;i<256;i++) if(h.record("many",Map.of("i",i))!=(i<255))return false;
+            return h.complete("many") && h.complete("empty");
+        });
+    }
+}"#,
+        &["javac", "Probe.java", "Hunin.java"],
+        "Probe.class",
+    );
+}
+
+#[test]
+#[ignore = "requires dotnet 10"]
+fn csharp() {
+    check(
+        "csharp",
+        "dotnet",
+        Runtime::Dotnet,
+        "Probe.cs",
+        r#"
+using System.Collections.Generic;
+Hunin.Run(h => {
+    var x = new List<string>{"original"};
+    h.Record("many",new Dictionary<string,object>{{"i",0UL}});
+    h.Record("one",new Dictionary<string,object>{{"x",x}});
+    x.Clear();
+    for(int i=1;i<256;i++) if(h.Record("many",new Dictionary<string,object>{{"i",i}})!=(i<255))return false;
+    return h.Complete("many") && h.Complete("empty");
+});"#,
+        &[
+            "dotnet",
+            "build",
+            "Probe.csproj",
+            "-o",
+            "result",
+            "--disable-build-servers",
+            "-p:NuGetAudit=false",
+        ],
+        "result/Probe.dll",
+    );
+}
