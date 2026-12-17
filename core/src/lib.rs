@@ -3,6 +3,7 @@ pub mod clocks;
 pub mod compare;
 pub mod control;
 pub mod execution;
+pub mod knowledge;
 pub mod project;
 pub mod query;
 pub mod records;

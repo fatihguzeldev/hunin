@@ -77,7 +77,7 @@ impl std::fmt::Debug for Project {
 }
 
 const APPLICATION_ID: i64 = 0x4855_4e49;
-const DATABASE_VERSION: i64 = 4;
+const DATABASE_VERSION: i64 = 5;
 
 fn validate_project_id(id: &str) -> Result<()> {
     if id.is_empty()
@@ -208,9 +208,15 @@ impl Project {
                  CREATE INDEX requests_in_run ON control_requests(run_id);",
             )?;
             transaction.execute("UPDATE project_info SET store_id=?1", [Self::new_id()?])?;
-            transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
         }
         let binding = discovery::bind(&transaction, &directory, id, expected)?;
+        if version < 5 {
+            if version > 0 {
+                crate::control::verify_stopped(&transaction, &directory)?;
+            }
+            crate::knowledge::schema::migrate(&transaction, version > 0)?;
+            transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
+        }
         transaction.commit()?;
         configure(&connection)?;
         let temporary = directory.join("tmp");
@@ -296,6 +302,7 @@ impl Project {
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             self.check_store(&transaction)?;
             let result = action(&transaction)?;
+            crate::knowledge::schema::checkpoint(&transaction)?;
             transaction.commit()?;
             Ok(result)
         })
@@ -677,7 +684,12 @@ mod tests {
 
     fn remove_v4(db: &Connection) -> Result<()> {
         db.execute_batch(
-            "DROP INDEX runs_by_investigation;
+            "DROP TRIGGER request_insert; DROP TRIGGER request_update;
+             DROP TABLE changed_requests; DROP TABLE knowledge_controls;
+             DROP TABLE knowledge_meta; DROP TABLE knowledge_edges;
+             DROP TABLE knowledge_heads; DROP TABLE knowledge_receipts;
+             DROP TABLE knowledge_entries;
+             DROP INDEX runs_by_investigation;
              DROP INDEX requests_in_run;
              ALTER TABLE project_info DROP COLUMN store_id;
              ALTER TABLE runs DROP COLUMN created_at_ms;
@@ -705,10 +717,16 @@ mod tests {
         c.accept(&key, &run, Action::Launch, json!({})).unwrap();
         c.dispatch(&key).unwrap();
         p.with_connection(|db| remove_v4(db)).unwrap();
+        assert!(matches!(
+            Project::open(dir.path(), "p"),
+            Err(Error::Conflict(_))
+        ));
+        drop(c);
+        drop(p);
         let migrated = Project::open(dir.path(), "p").unwrap();
         let status = Controller::new(migrated.clone()).lookup(&key).unwrap();
-        assert!(status.result.is_none());
-        assert_eq!(status.state, "dispatched");
+        assert_eq!(status.state, "uncertain");
+        assert_eq!(status.result.unwrap()["cleanup_pending"], true);
         migrated
             .with_connection(|db| {
                 let old: bool = db.query_row(
@@ -770,7 +788,7 @@ mod tests {
         }).unwrap();
         drop(project);
         let reopened = Project::open(directory.path(), "p").unwrap();
-        assert_eq!(reopened.revision().unwrap(), before);
+        assert_eq!(reopened.revision().unwrap(), before + 1);
         let page = reopened
             .investigations(crate::query::QueryLimits::default(), None)
             .unwrap();

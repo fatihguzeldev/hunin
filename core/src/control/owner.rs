@@ -229,3 +229,17 @@ fn a_duplicate_descriptor_does_not_extend_capture_ownership() {
     assert!(lock_slot(&dir, slot).unwrap().is_some());
     drop(duplicate);
 }
+
+// The immediate migration transaction excludes new admissions. An existing
+// worker can still be outside SQLite operating on its target.
+pub(crate) fn verify_stopped(tx: &Transaction<'_>, directory: &Path) -> Result<()> {
+    let mut slots = tx.prepare("SELECT DISTINCT slot FROM control_owners")?;
+    for slot in slots.query_map([], |r| r.get(0))? {
+        if lock_slot(directory, slot?)?.is_none() {
+            return Err(Error::Conflict(
+                "stop execution owners before migration".into(),
+            ));
+        }
+    }
+    Ok(())
+}

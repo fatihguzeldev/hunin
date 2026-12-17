@@ -62,6 +62,35 @@ pub struct ProjectPage {
 }
 
 impl Project {
+    /// Open only an existing, current store. Never recover owners or allocate scratch.
+    pub fn open_read_only(root: impl AsRef<Path>, binding: &ProjectBinding) -> Result<Self> {
+        let id = binding.project_id();
+        validate_project_id(id)?;
+        let projects = root.as_ref().join("projects");
+        if !fs::symlink_metadata(&projects)?.is_dir() {
+            return Err(Error::ForeignProject);
+        }
+        let directory = projects.join(id);
+        let mut connection = inspect(&directory, id)?;
+        let directory = fs::canonicalize(directory)?;
+        let tx = connection.transaction()?;
+        if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? != DATABASE_VERSION
+        {
+            return Err(Error::Invalid("project requires migration".into()));
+        }
+        let selected = bind(&tx, &directory, id, Some(binding))?;
+        tx.commit()?;
+        Ok(Self {
+            inner: Arc::new(super::Inner {
+                binding: selected,
+                id: id.into(),
+                directory,
+                connection: std::sync::Mutex::new(connection),
+                owner: Default::default(),
+            }),
+        })
+    }
+
     pub fn binding(&self) -> ProjectBinding {
         self.inner.binding.clone()
     }
