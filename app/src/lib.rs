@@ -27,6 +27,7 @@ pub mod needs;
 pub mod probe;
 pub mod publication;
 mod resources;
+pub mod sidecar;
 use backend::Backend;
 pub use backend::BrowserCapturePlan;
 pub use native::{NativeCapturePlan, begin_native};
