@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::project::{Error, Project, Reference, Result, TargetRef};
 
+mod coverage;
 mod custom;
 pub use custom::{CustomSchema, CustomSchemas};
 
@@ -280,6 +281,7 @@ impl SourceHandle {
                 outcome.inserted+=1;
             }
             if let Some(delivery)=delivery {
+                if outcome.inserted==0 && !custom.is_empty() {outcome.revision=crate::project::bump_revision(transaction)?;}
                 transaction.execute("INSERT INTO delivery_batches(run,source,id,digest,record_count,revision) VALUES (?1,?2,?3,?4,?5,?6)",params![self.run,self.id,delivery,digest,records.len(),outcome.revision])?;
             }
             Ok(outcome)
@@ -304,6 +306,9 @@ impl SourceHandle {
                         "source already closed with another outcome".into(),
                     ))
                 };
+            }
+            if outcome.get("schemas").is_some() {
+                coverage::validate_close(transaction, &self.run, &self.id, &outcome)?;
             }
             let revision = crate::project::bump_revision(transaction)?;
             transaction.execute(
