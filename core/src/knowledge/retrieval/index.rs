@@ -136,9 +136,9 @@ fn advance(tx: &Connection, rebuild: bool) -> Result<Progress> {
                     key,
                     publication,
                     kind,
-                    row.get_ref(2)?,
-                    row.get_ref(3)?,
-                    row.get_ref(4)?
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?
                 ])?;
                 skip += 1;
                 slots -= 1;
