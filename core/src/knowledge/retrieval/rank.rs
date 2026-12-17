@@ -108,6 +108,7 @@ impl Reader<'_> {
         }
         let item = &result["items"][0];
         if item["applicability"]["state"] != "matched"
+            || item["applicability"]["verified"] != true
             || item["status"] != "current"
             || item["coverage"] != "complete"
             || item["result"]["value"].is_null()
@@ -117,7 +118,7 @@ impl Reader<'_> {
             || item["checks"]
                 .as_array()?
                 .iter()
-                .any(|c| c["verdict"] != "passed" && c["state"] != "passed")
+                .any(|c| c["outcome"] != "passed")
         {
             return None;
         }

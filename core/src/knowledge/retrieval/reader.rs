@@ -25,13 +25,13 @@ pub trait Access {
     fn cancellation(&self) -> Option<Arc<AtomicBool>> {
         None
     }
-    fn assess(
+    fn evaluate(
         &self,
-        _original: &Value,
+        _finding: &Value,
         _target: &Value,
         _uses: &[&str],
-        _required: &[&str],
         _view: u64,
+        _remaining: &mut CalculationBudget,
     ) -> Result<Value> {
         Ok(json!({"state":"unknown","reasons":["assessment unavailable"]}))
     }
@@ -218,7 +218,10 @@ impl Frame<'_> {
         );
         Ok(())
     }
-    pub fn quantities(&self, r: &Value, view: u64) -> Result<Value> {
+    pub fn calculate(
+        &self,
+        action: impl FnOnce(&mut CalculationBudget) -> Result<Value>,
+    ) -> Result<Value> {
         let mut remaining = CalculationBudget {
             rows: self.rows.get(),
             bytes: self.bytes.get(),
@@ -227,7 +230,7 @@ impl Frame<'_> {
                 cancel: self.cancel.clone().unwrap_or_default(),
             },
         };
-        let result = self.access().quantities(r, view, &mut remaining);
+        let result = action(&mut remaining);
         self.rows.set(remaining.rows.min(self.rows.get()));
         self.bytes.set(remaining.bytes.min(self.bytes.get()));
         self.check()?;

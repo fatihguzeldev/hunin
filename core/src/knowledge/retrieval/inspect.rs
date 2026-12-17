@@ -136,40 +136,18 @@ impl Frame<'_> {
         FROM knowledge_controls c WHERE json_extract(c.body,'$.run_id')=?1 AND c.revision<=?2 AND c.revision=(SELECT max(revision) FROM knowledge_controls WHERE caller=c.caller AND id=c.id AND revision<=?2) ORDER BY c.revision DESC,c.caller,c.id",params![run,view])
     }
 
-    pub fn assessment(&self, data: &Value, q: &Value, view: u64) -> Result<Value> {
-        let body = &data["body"];
-        let mut unknown = json!({"state":"unknown"});
-        if q.get("use").is_none() || q.get("target").is_none() {
-            return Ok(unknown);
+    pub fn assessment(&self, r: &Value, q: &Value, view: u64) -> Result<Value> {
+        if q.get("target").is_none() {
+            return Ok(json!({"state":"unknown","missing":["target"]}));
         }
-        let target = if q["target"]["kind"] == "entry" {
-            self.resolve(&q["target"])?["body"].take()
-        } else {
-            q["target"].clone()
-        };
-        let original = if data["kind"] == "snapshot" {
-            body.clone()
-        } else if let Some(snaps) = body["conditions"]["snapshots"]
-            .as_array()
-            .filter(|s| s.len() == 1)
-        {
-            self.resolve(&snaps[0])?["body"].take()
-        } else {
-            unknown["missing"] = json!(["snapshot"]);
-            return Ok(unknown);
-        };
         let uses = q["use"]
             .as_array()
             .map_or_else(|| vec![&q["use"]], |l| l.iter().collect());
         let uses: Vec<_> = uses.into_iter().filter_map(Value::as_str).collect();
-        let required: Vec<_> = body["requires"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        self.access()
-            .assess(&original, &target, &uses, &required, view)
+        self.calculate(|remaining| {
+            self.access()
+                .evaluate(r, &q["target"], &uses, view, remaining)
+        })
     }
 
     pub fn item(
@@ -206,10 +184,10 @@ impl Frame<'_> {
                             out[name] = body[name].clone();
                         }
                         out["coverage"] = body["result"]["coverage"].clone();
-                        if body["checks"].as_array().is_some_and(|a| {
-                            a.iter()
-                                .any(|x| x["state"] == "failed" || x["verdict"] == "failed")
-                        }) {
+                        if body["checks"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|x| x["outcome"] == "failed"))
+                        {
                             out["failed"] = json!(true);
                         }
                     }
@@ -251,7 +229,9 @@ impl Frame<'_> {
                     if effect["action"] == "launch" {
                         pairs.extend(index::pinned_keys(self.db,&json!({"capability":effect["measurement"],"selectors":effect["selectors"]}),view)?);
                         if self.summary && !effect["measurement"].is_null() {
-                            let quantities = self.quantities(r, view)?;
+                            let quantities = self.calculate(|remaining| {
+                                self.access().quantities(r, view, remaining)
+                            })?;
                             self.charge(size(&quantities))?;
                             self.authorize(&quantities)?;
                             out["quantities"] = quantities;
@@ -296,7 +276,7 @@ impl Frame<'_> {
             }
         }
         if q.get("use").is_some() {
-            out["applicability"] = self.assessment(data, q, view)?;
+            out["applicability"] = self.assessment(r, q, view)?;
         }
         Ok(Some(out))
     }

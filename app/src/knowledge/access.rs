@@ -24,15 +24,29 @@ impl Access for Evaluator<'_> {
     fn cancellation(&self) -> Option<Arc<AtomicBool>> {
         self.grant.cancellation()
     }
-    fn assess(
+    fn evaluate(
         &self,
-        original: &Value,
+        finding: &Value,
         target: &Value,
         uses: &[&str],
-        required: &[&str],
         view: u64,
+        remaining: &mut CalculationBudget,
     ) -> Result<Value> {
-        super::assess(original, target, uses, required, view)
+        if target["kind"] != "entry" {
+            super::validate_snapshot(target, false)?;
+        }
+        let mut result =
+            self.calculate(remaining, |calc| calc.evaluate(finding, target, uses, view))?;
+        let cells = result["assessments"].as_array().unwrap();
+        let state = if cells.iter().any(|cell| cell["state"] == "changed") {
+            "changed"
+        } else if !cells.is_empty() && cells.iter().all(|cell| cell["state"] == "matched") {
+            "matched"
+        } else {
+            "unknown"
+        };
+        result["state"] = Value::from(state);
+        Ok(result)
     }
     fn quantities(
         &self,
@@ -43,6 +57,24 @@ impl Access for Evaluator<'_> {
         let id = run["id"]
             .as_str()
             .ok_or_else(|| Error::Invalid("missing run id".into()))?;
+        self.calculate(remaining, |calc| {
+            calc.quantities(
+                &Reference {
+                    project: self.project.id().to_owned(),
+                    id: id.to_owned(),
+                },
+                view,
+            )
+        })
+    }
+}
+
+impl Evaluator<'_> {
+    fn calculate(
+        &self,
+        remaining: &mut CalculationBudget,
+        action: impl FnOnce(&mut super::Calculation<'_>) -> Result<Value>,
+    ) -> Result<Value> {
         let authorize = |r: &Value| {
             if self.grant.permits(r) {
                 Ok(())
@@ -55,13 +87,7 @@ impl Access for Evaluator<'_> {
         let max_bytes = 64 * 1024 * 1024usize;
         calc.records = 100_000usize.saturating_sub(remaining.rows);
         calc.bytes = max_bytes.saturating_sub(remaining.bytes);
-        let result = calc.quantities(
-            &Reference {
-                project: self.project.id().to_owned(),
-                id: id.to_owned(),
-            },
-            view,
-        );
+        let result = action(&mut calc);
         remaining.rows = 100_000usize.saturating_sub(calc.records);
         remaining.bytes = max_bytes.saturating_sub(calc.bytes);
         result
