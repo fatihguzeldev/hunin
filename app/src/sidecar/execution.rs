@@ -417,6 +417,7 @@ fn coverage(answer: &mut Value, intent: &Value) {
         .unwrap_or_else(|| std::slice::from_ref(intent));
     let data = &answer["data"];
     let outputs = &answer["checks"]["outputs"];
+    let quality = &data["evidence_quality"];
     let mut results = json!({});
     for item in items {
         let key = item["key"].as_str().unwrap_or("result");
@@ -441,17 +442,79 @@ fn coverage(answer: &mut Value, intent: &Value) {
                         && (need == "snapshot" || data["cpu_ns"].is_string())
                 }
                 "elapsed" => data.get("elapsed_ns").is_some_and(|v| !v.is_null()),
+                "exact_count" => {
+                    item.get("quantity").is_none()
+                        && source.is_some_and(Value::is_string)
+                        && data["collection_complete"] == true
+                        && quality["schema"] == "php.monitor"
+                        && quality["function"].is_string()
+                        && quality["function"] == intent["function"]
+                        && matches!(
+                            quality["status"].as_str(),
+                            Some("target_observed" | "target_not_observed")
+                        )
+                        && quality["matches"].is_u64()
+                }
                 "profile" | "events" | "intervals" => {
-                    source.is_some() && data["collection_complete"] == true
+                    source.is_some_and(Value::is_string)
+                        && data["collection_complete"] == true
+                        && !matches!(
+                            quality["status"].as_str(),
+                            Some("empty" | "partial" | "not_profiled" | "target_not_observed")
+                        )
                 }
                 _ => false,
             };
             results[key] = json!({"need":need,"coverage":if available{"observed"}else{"unknown"},"source":if matches!(need,"snapshot"|"delta")&&intent["kind"]!="observe"{&data["resource_sources"]}else{source.unwrap_or(&Value::Null)}});
+            if available && need == "exact_count" {
+                results[key]["value"] = quality["matches"].clone();
+                results[key]["function"] = quality["function"].clone();
+            }
         } else if item.get("quantity").is_some() {
             results[key] = json!({"quantity":item["quantity"],"coverage":"unknown"});
         }
     }
     if results != json!({}) {
         answer["observations"] = results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_complete_monitor_can_report_the_named_total_including_zero() {
+        let intent = json!({"function":"fold","need":"exact_count"});
+        for (status, total) in [("target_observed", 13), ("target_not_observed", 0)] {
+            let mut answer = json!({"data":{"collection_source":"code","collection_complete":true,
+                "evidence_quality":{"schema":"php.monitor","function":"fold","status":status,"matches":total}}});
+            coverage(&mut answer, &intent);
+            assert_eq!(answer["observations"]["result"]["value"], total);
+            for (field, bad) in [
+                ("schema", "v8.sample"),
+                ("function", "other"),
+                ("status", "empty"),
+                ("status", "partial"),
+            ] {
+                let mut invalid = answer.clone();
+                invalid["data"]["evidence_quality"][field] = json!(bad);
+                coverage(&mut invalid, &intent);
+                assert_eq!(invalid["observations"]["result"]["coverage"], "unknown");
+                assert!(invalid["observations"]["result"].get("value").is_none());
+            }
+            answer["data"]["collection_complete"] = json!(false);
+            coverage(&mut answer, &intent);
+            assert_eq!(answer["observations"]["result"]["coverage"], "unknown");
+        }
+    }
+
+    #[test]
+    fn completing_a_capture_does_not_prove_a_profile_observed_the_target() {
+        for status in ["empty", "partial", "target_not_observed", "not_profiled"] {
+            let mut answer = json!({"data":{"collection_source":"code","collection_complete":true,"evidence_quality":{"status":status}}});
+            coverage(&mut answer, &json!({"need":"profile"}));
+            assert_eq!(answer["observations"]["result"]["coverage"], "unknown");
+        }
     }
 }

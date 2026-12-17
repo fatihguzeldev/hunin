@@ -127,6 +127,7 @@ fn count<'a>(
     schema: &str,
     function: Option<&str>,
 ) -> Value {
+    let mut monitor_total = false;
     let mut observed = 0u128;
     let mut hits = 0u128;
     let mut unresolved = 0u128;
@@ -145,6 +146,9 @@ fn count<'a>(
             "ruby.event" if row.payload["event"] != "call" => continue,
             _ => 1,
         } as u128;
+        if schema == "php.monitor" && row.function.as_deref() == function {
+            monitor_total = row.payload["calls"].is_u64();
+        }
         observed += n;
         if row.function.as_deref().is_none_or(str::is_empty) {
             unresolved += n;
@@ -163,7 +167,7 @@ fn count<'a>(
             }
         }
     }
-    let status = if observed == 0 && schema != "php.monitor" {
+    let status = if observed == 0 && !monitor_total {
         "empty"
     } else if function.is_none() {
         "unassessed"
@@ -248,6 +252,7 @@ mod tests {
     #[test]
     fn zero_calls_is_a_valid_monitor_result() {
         let rows = [item("php.monitor", "fold", json!({"calls":0}))];
+        assert_eq!(count(&[], "php.monitor", Some("fold"))["status"], "empty");
         let result = count(&rows, "php.monitor", Some("fold"));
         assert_eq!(result["status"], "target_not_observed");
         assert_eq!(result["matches"], 0);
