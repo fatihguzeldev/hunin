@@ -245,3 +245,121 @@ pub fn guide(a: &Value) -> Result<Value> {
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sidecar::{state::State, workspace};
+    use hunin_core::{execution::PreparedProcess, project::Project, records::CustomSchemas};
+    use std::{fs, path::PathBuf, process::Command, time::Duration};
+
+    #[test]
+    fn loader_choices_and_topics() {
+        let js = guide(&json!({"language":"javascript"})).unwrap();
+        assert!(js["next"]["arguments"]["details"].get("runtime").is_none());
+        assert!(
+            js["next"]["missing"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("runtime"))
+        );
+        assert!(guide(&json!({"language":"python","runtime":"node"})).is_err());
+        assert!(guide(&json!({"language":"javascript","browser":"safari"})).is_err());
+        for lang in LANGUAGES {
+            for topic in ["api", "build", "records", "verify", "troubleshoot"] {
+                let r = guide(&json!({"language":lang,"topic":topic})).unwrap();
+                assert!(r.to_string().len() <= 65536);
+                assert_eq!(r["bundle"], digest(lang).unwrap());
+                if topic == "records" {
+                    CustomSchemas::parse(&r["records"]["schemas"]).unwrap();
+                    assert!(r["example"].as_str().unwrap().contains("cache_retention"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires all SDK compilers and loaders on PATH or HUNIN_<RUNTIME>"]
+    fn execute_staged_record_examples() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::create(tmp.path(), "guides").unwrap();
+        let state = State::writer(tmp.path(), Some(&p.binding())).unwrap();
+        for language in LANGUAGES.iter().filter(|lang| **lang != "browser") {
+            let options = guide(&json!({"language":language})).unwrap();
+            for runtime in options["runtimes"].as_array().unwrap() {
+                let g = guide(&json!({"language":language,"runtime":runtime,"topic":"records"}))
+                    .unwrap();
+                let stage = workspace::stage(&p, &g["next"]["arguments"], &state).unwrap();
+                let data = &stage["data"];
+                let dir = PathBuf::from(data["path"].as_str().unwrap());
+                fs::write(
+                    dir.join(g["entry"].as_str().unwrap()),
+                    g["example"].as_str().unwrap(),
+                )
+                .unwrap();
+                if matches!(runtime.as_str().unwrap(), "java" | "dotnet" | "executable") {
+                    let mut build = g["build"].as_str().unwrap().split_whitespace();
+                    let mut command = Command::new(build.next().unwrap());
+                    command.args(build).current_dir(&dir);
+                    if runtime == "dotnet" {
+                        command.args(["--disable-build-servers", "-p:NuGetAudit=false"]);
+                    }
+                    let output = command.output().unwrap();
+                    assert!(output.status.success(), "{language} {output:?}");
+                }
+                let producer = &data["producer"];
+                let digest = workspace::fingerprint(&state, producer).unwrap();
+                let (loader, entry) = workspace::snapshot(&p, &state, producer, &digest).unwrap();
+                let exe = if loader == "executable" {
+                    entry.clone()
+                } else {
+                    std::env::var_os(format!("HUNIN_{}", loader.to_uppercase()))
+                        .map(PathBuf::from)
+                        .or_else(|| {
+                            std::env::split_paths(&std::env::var_os("PATH")?)
+                                .map(|dir| dir.join(&loader))
+                                .find(|exe| exe.is_file())
+                        })
+                        .unwrap()
+                };
+                let scratch = tempfile::tempdir().unwrap();
+                let mut probe = sdk::prepare(
+                    serde_json::from_value(runtime.clone()).unwrap(),
+                    &exe,
+                    &entry,
+                    scratch.path(),
+                )
+                .unwrap();
+                let schemas = CustomSchemas::parse(&g["records"]["schemas"]).unwrap();
+                sdk::configure_custom(&mut probe.launch, &schemas);
+                let mut process = PreparedProcess::spawn(&probe.launch).unwrap();
+                let timeout = Duration::from_secs(20);
+                process.await_ready(timeout).unwrap();
+                process.release().unwrap();
+                assert!(process.wait_for_work(timeout).unwrap());
+                process.finish().unwrap();
+                assert!(process.wait(timeout).unwrap().success);
+                let report = probe.extract("target", Default::default()).unwrap();
+                let delivery = report.custom.unwrap().unwrap();
+                delivery.validate(&schemas).unwrap();
+                assert!(delivery.complete());
+                assert_eq!(delivery.records.len(), 3);
+                assert_eq!(
+                    delivery.records[0].payload,
+                    json!({"runtime":runtime,"trials":[{"cleared":[],"released":false},{"cleared":["images"],"released":true}],"minimal_clear_sets":[["images"]]})
+                );
+                assert_eq!(
+                    delivery.records[1].payload,
+                    json!({"cache":"images","bytes":4096})
+                );
+                assert_eq!(
+                    delivery.records[2].payload,
+                    json!({"cache":"fonts","bytes":2048})
+                );
+                assert_eq!(report.records[0].payload["output"], g["expected_output"]);
+                workspace::verified_snapshot(&state, &entry).unwrap();
+                workspace::cleanup(&state, &entry).unwrap();
+            }
+        }
+    }
+}
