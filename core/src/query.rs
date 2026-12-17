@@ -167,6 +167,7 @@ enum StoredKind {
     Relationship,
     Investigation,
     Run,
+    Target,
     Source,
     SourceEvent,
 }
@@ -179,6 +180,7 @@ impl StoredKind {
             Self::Relationship => "relationships",
             Self::Investigation => "investigations",
             Self::Run => "runs",
+            Self::Target => "targets",
             Self::Source => "sources",
             Self::SourceEvent => "source_events",
         }
@@ -187,6 +189,7 @@ impl StoredKind {
         match self {
             Self::Investigation => "metadata",
             Self::Run => "conditions",
+            Self::Target => "identity",
             Self::Source => "definition",
             _ => "body",
         }
@@ -555,6 +558,7 @@ impl Project {
                 "SELECT '',id,NULL,created_revision FROM investigations WHERE rowid=?1"
             }
             StoredKind::Run => "SELECT id,id,NULL,created_revision FROM runs WHERE rowid=?1",
+            StoredKind::Target => "SELECT run,id,NULL,created_revision FROM targets WHERE rowid=?1",
             StoredKind::Source => "SELECT run,id,id,created_revision FROM sources WHERE rowid=?1",
             StoredKind::SourceEvent => {
                 "SELECT run,id,source,revision FROM source_events WHERE seq=?1"

@@ -136,3 +136,45 @@ fn reopened_catalogs_keep_snapshot_scope_status_and_bounded_values() {
         Err(Error::ForeignProject)
     ));
 }
+
+#[test]
+fn targets_include_borrowed_instances_without_sources_and_preserve_the_first_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "p").unwrap();
+    let (run, _) = prepared_source(&p);
+    let large = json!({"instance":"a".repeat(9000)});
+    let target = p
+        .register_target(&run, "borrowed", large.clone(), false)
+        .unwrap();
+    let limits = QueryLimits {
+        max_rows: 1,
+        max_bytes: 2048,
+    };
+    let reader = Project::open_read_only(dir.path(), &p.binding()).unwrap();
+    let first = reader.targets(&run, limits, None).unwrap();
+    let cursor = first.continuation.unwrap();
+    assert!(first.items[0].owned);
+    assert_eq!(first.items[0].identity.value.as_ref().unwrap()["pid"], 42);
+    p.register_target(&run, "late", json!({}), true).unwrap();
+    let next = reader.targets(&run, limits, Some(&cursor)).unwrap();
+    assert!(next.continuation.is_none());
+    assert_eq!(next.revision, first.revision);
+    let b = &next.items[0];
+    assert_eq!(b.reference, target);
+    assert!(!b.owned);
+    assert!(b.identity.value.is_none());
+    let data = reader.read_value(&b.identity.reference, 0, 16000).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&data.bytes).unwrap(),
+        large
+    );
+    assert!(reader.requests(&run, limits, Some(&cursor)).is_err());
+    assert_eq!(
+        reader
+            .targets(&run, Default::default(), None)
+            .unwrap()
+            .items
+            .len(),
+        3
+    );
+}

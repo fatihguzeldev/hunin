@@ -10,6 +10,7 @@ enum CatalogScope {
     Runs { investigation: String },
     Run { run: String },
     Requests { run: String },
+    Targets { run: String },
     Sources { run: String },
     Events { run: String, source: String },
 }
@@ -60,6 +61,13 @@ pub struct RequestInfo {
     pub run: Reference,
     pub action: String,
     pub created_revision: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TargetInfo {
+    pub reference: project::TargetRef,
+    pub identity: StoredValue<Value>,
+    pub owned: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -231,6 +239,58 @@ impl Project {
         )
     }
 
+    /// List registered instances even if collection failed before source registration.
+    pub fn targets(
+        &self,
+        run: &Reference,
+        limits: QueryLimits,
+        cursor: Option<&CatalogCursor>,
+    ) -> Result<CatalogPage<TargetInfo>> {
+        self.check_reference(run)?;
+        self.catalog(
+            CatalogScope::Targets {
+                run: run.id.clone(),
+            },
+            limits,
+            cursor,
+            "SELECT rowid,id,owned,length(CAST(identity AS BLOB))
+             FROM targets WHERE created_revision<=?1 AND rowid>?2 AND run=?4
+             ORDER BY rowid LIMIT ?3",
+            vec![SqlValue::Text(run.id.clone())],
+            |tx, row, view, remaining| {
+                let seq = row.get(0)?;
+                let id: String = row.get(1)?;
+                let bytes = row.get(3)?;
+                let mut item = TargetInfo {
+                    reference: project::TargetRef {
+                        project: self.id().into(),
+                        run: run.id.clone(),
+                        id: id.clone(),
+                    },
+                    owned: row.get(2)?,
+                    identity: StoredValue {
+                        value: None,
+                        reference: self.catalog_value(
+                            StoredKind::Target,
+                            seq,
+                            (&run.id, None),
+                            id,
+                            bytes,
+                            view,
+                        ),
+                    },
+                };
+                if encoded_size(&item)? + bytes <= remaining {
+                    item.identity.value = Some(read_json(tx, "targets", "identity", seq)?);
+                    if encoded_size(&item)? > remaining {
+                        item.identity.value = None;
+                    }
+                }
+                Ok(item)
+            },
+        )
+    }
+
     pub fn sources(
         &self,
         run: &Reference,
@@ -322,9 +382,9 @@ impl Project {
                 CatalogScope::Runs { investigation } => {
                     project::require_id(&transaction, "investigations", investigation)?
                 }
-                CatalogScope::Sources { run } | CatalogScope::Requests { run } => {
-                    project::require_id(&transaction, "runs", run)?
-                }
+                CatalogScope::Targets { run }
+                | CatalogScope::Sources { run }
+                | CatalogScope::Requests { run } => project::require_id(&transaction, "runs", run)?,
                 CatalogScope::Events { run, source } => {
                     if transaction
                         .query_row(
