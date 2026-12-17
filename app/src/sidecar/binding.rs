@@ -258,9 +258,7 @@ pub fn configure(config: &Config, store: &Store, state: &State, a: &Value) -> Re
         only(d, "binding_revision")?;
         let rev = text(d, "binding_revision")?;
         let b = state.get("binding", rev)?.ok_or("stale_binding")?;
-        if state.get("in_use", rev)?.is_some() {
-            return Err("busy".into());
-        }
+        let _lease = state.binding_lease(rev, true)?;
         state.remove("binding", rev)?;
         if let Some(path) = b["workload"].as_str() {
             workspace::cleanup(state, path.as_ref())?

@@ -44,13 +44,14 @@ fn tool_error(code: &str, message: &str) -> Value {
 
 fn error(e: Box<dyn std::error::Error>) -> Value {
     let message = e.to_string();
-    let code = if message.contains("denied")
+    if message.contains("denied")
         || message.contains("foreign project")
         || message.contains("not found")
         || message.contains("unavailable")
     {
         return tool_error("unavailable", "unavailable in this host or project");
-    } else if let Some(code) = [
+    }
+    let code = [
         "binding_required",
         "stale_binding",
         "conflict",
@@ -61,11 +62,7 @@ fn error(e: Box<dyn std::error::Error>) -> Value {
     ]
     .into_iter()
     .find(|c| message.contains(c))
-    {
-        code
-    } else {
-        "invalid_argument"
-    };
+    .unwrap_or("invalid_argument");
     let mut v = tool_error(code, &message);
     if let Some(err) = e.downcast_ref::<crate::needs::Invalid>() {
         v["error"]["field"] = json!(err.field)

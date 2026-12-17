@@ -31,7 +31,9 @@ pub fn wait(s: &State, id: &str, ms: u64) -> Result<Option<Value>> {
 fn spawn(path: &Path, s: &State, a: &Value) -> Result<()> {
     let id = text(a, "request_id")?;
     let token = Project::new_id()?;
-    s.put("dispatch", id, &json!({"token":token,"args":a}))?;
+    if !s.try_put("dispatch", id, &json!({"token":token,"args":a}))? {
+        return Err("busy".into());
+    }
     let mut cmd = Command::new(std::env::current_exe()?);
     #[cfg(unix)]
     {
@@ -67,9 +69,8 @@ pub fn submit(path: &Path, s: &State, a: &Value) -> Result<Value> {
         for t in trials {
             let key = text(t, "request_id")?;
             keys.push(key);
-            s.record(key,&json!({"status":"pending","phase":"unstarted","receipt":{"request_id":key,"coordination":id}}))?;
         }
-        s.put("group", id, a)?;
+
         answer["receipt"]["coordination"] = json!(id);
         answer["data"] = json!({"trials":keys});
     }
@@ -118,6 +119,10 @@ pub fn control(path: &Path, s: &State, a: &Value) -> Result<Value> {
     if a["action"] == "stop_admission" {
         s.put("stop", id, &json!(true))?;
     } else {
+        let prior = s.receipt(id)?.ok_or("unknown coordination")?;
+        if prior["phase"] != "stopped" && prior["status"] != "uncertain" {
+            return Err("busy".into());
+        }
         let trials = submitted["intent"]["trials"].as_array().ok_or("trials")?;
         let mut remaining = false;
         for t in trials {
@@ -155,17 +160,11 @@ fn single(path: &Path, s: &State, store: &Store, a: &Value) -> Result<Value> {
         store,
         state: Some(s),
     };
-    let rev = a["intent"]["binding_revision"].as_str();
-    if let Some(rev) = rev
-        && !s.try_put("in_use", rev, &a["request_id"])?
-    {
-        return Err("busy".into());
-    }
-    let r = execution.run(a);
-    if let Some(rev) = rev {
-        s.remove("in_use", rev)?;
-    }
-    r
+    let _lease = a["intent"]["binding_revision"]
+        .as_str()
+        .map(|id| s.binding_lease(id, false))
+        .transpose()?;
+    execution.run(a)
 }
 
 fn group(path: &Path, s: &State, store: &Store, a: &Value) -> Result<Value> {
@@ -222,15 +221,13 @@ pub fn owner(path: &Path) -> Result<()> {
         return Err("denied".into());
     }
     let a = &message["args"];
+    let lock = s.owner_path(id)?;
     let file = std::fs::File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(config.data_root.join(format!(
-            ".owner-{}",
-            super::state::fingerprint(&json!([b, id]))
-        )))?;
+        .open(&lock)?;
     file.try_lock()?;
     s.remove("dispatch", id)?;
     let r = (|| -> Result<Value> {
@@ -244,5 +241,7 @@ pub fn owner(path: &Path) -> Result<()> {
     let mut answer = r.unwrap_or_else(super::error);
     answer["receipt"]["request_id"] = json!(id);
     s.record(id, &answer)?;
+    drop(file);
+    let _ = std::fs::remove_file(lock);
     Ok(())
 }

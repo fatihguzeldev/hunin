@@ -91,20 +91,68 @@ impl State {
         }
         Ok(())
     }
+    fn lock_path(&self, kind: &str, id: &str) -> Result<std::path::PathBuf> {
+        let path = self.db.path().ok_or("missing journal path")?;
+        Ok(Path::new(path)
+            .with_file_name(format!(".{kind}-{}", fingerprint(&json!([self.scope, id])))))
+    }
+    pub fn owner_path(&self, id: &str) -> Result<std::path::PathBuf> {
+        self.lock_path("owner", id)
+    }
+    /// Shared across simultaneous trials, exclusive for removal. A dead
+    /// process cannot strand a producer in a permanently busy state.
+    pub fn binding_lease(&self, id: &str, exclusive: bool) -> Result<std::fs::File> {
+        let path = self.lock_path("binding", id)?;
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        if exclusive {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        }
+        .map_err(|_| "busy")?;
+        Ok(file)
+    }
     pub fn receipt(&self, id: &str) -> Result<Option<Value>> {
-        let row: Option<(String, Option<String>)> = self
+        let row: Option<(String, Option<String>, Option<String>)> = self
             .db
             .query_row(
-                "SELECT kind,answer FROM requests WHERE scope=? AND id=?",
+                "SELECT kind,answer,group_id FROM requests WHERE scope=? AND id=?",
                 params![self.scope, id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        row.map(|(kind, s)| match s {
-            Some(s) => Ok(serde_json::from_str(&s)?),
-            None => Ok(json!({"status":"uncertain","receipt":{"request_id":id,"kind":kind}})),
-        })
-        .transpose()
+        let Some((kind, answer, group)) = row else {
+            return Ok(None);
+        };
+        let Some(body) = answer else {
+            return Ok(Some(
+                json!({"status":"uncertain","receipt":{"request_id":id,"kind":kind}}),
+            ));
+        };
+        let mut v: Value = serde_json::from_str(&body)?;
+        if kind == "hunin_measure"
+            && matches!(v["status"].as_str(), Some("accepted" | "pending"))
+            && !matches!(v["phase"].as_str(), Some("stopped" | "unstarted"))
+        {
+            let owner = group.as_deref().unwrap_or(id);
+            if let Ok(file) = std::fs::File::open(self.owner_path(owner)?)
+                && file.try_lock_shared().is_ok()
+            {
+                v["status"] = json!("uncertain");
+                v["phase"] = json!("owner_lost");
+                v.as_object_mut().unwrap().remove("control");
+                v.as_object_mut().unwrap().remove("data");
+                if let Some(run) = v["receipt"].get("run").cloned() {
+                    v["control"] = json!([{"name":"hunin_control","arguments":{"launch":id,"run":run,"action":"recover"}}]);
+                }
+            }
+        }
+        Ok(Some(v))
     }
     /// Reserve all keys before dispatch. Never execute a child through the
     /// public single-trial path, even while its coordinator is stopped.
@@ -135,15 +183,21 @@ impl State {
             params![self.scope, id, kind, digest],
         )?;
         if kind == "hunin_measure" && a["intent"]["kind"] == "ordered" {
+            tx.execute(
+                "INSERT INTO objects VALUES(?,?,?,?)",
+                params![self.scope, "group", id, a.to_string()],
+            )?;
             for trial in a["intent"]["trials"].as_array().ok_or("missing trials")? {
+                let key = super::text(trial, "request_id")?;
+                let pending = json!({"status":"pending","phase":"unstarted","receipt":{"request_id":key,"coordination":id}});
                 tx.execute(
-                    "INSERT INTO requests(scope,id,kind,digest,group_id) VALUES(?,?,?,?,?)",
+                    "INSERT INTO requests(scope,id,kind,digest,group_id,answer) VALUES(?,?,?,?,?,?)",
                     params![
                         self.scope,
                         super::text(trial, "request_id")?,
                         kind,
                         fingerprint(trial),
-                        id
+                        id, pending.to_string()
                     ],
                 )?;
             }

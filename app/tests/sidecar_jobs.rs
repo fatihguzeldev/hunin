@@ -55,7 +55,10 @@ def run(h):
     log=Path(__file__).with_name('starts')
     with log.open('a') as f:
         f.write('x')
-    time.sleep(0.15)
+    deadline=time.monotonic()+20
+    while log.with_name('gate').exists() and time.monotonic()<deadline:
+        time.sleep(0.01)
+    time.sleep(0.02)
     if len(log.read_text())=={fail}:
         raise ValueError('stop')
     h.record("sample",{{"ok":True}})
@@ -203,6 +206,8 @@ fn ordered_failure_is_a_barrier_and_children_cannot_escape() {
 #[test]
 fn stop_admission_then_resume_only_unstarted_trials() {
     let f = Fixture::new(0);
+    let gate = f.root.path().join("gate");
+    fs::write(&gate, "hold").unwrap();
     let a = f.ordered(3);
     let id = &a["request_id"];
     f.call("hunin_measure", a.clone());
@@ -215,6 +220,7 @@ fn stop_admission_then_resume_only_unstarted_trials() {
         "hunin_control",
         json!({"request_id":key(),"action":"stop_admission","coordination":id}),
     );
+    fs::remove_file(gate).unwrap();
     assert_eq!(stop["status"], "committed", "{stop}");
     f.until(id, "stopped");
     assert!(f.starts() < 3);

@@ -90,15 +90,27 @@ impl Server {
             }
             _ => self.write(&c, &b, name, a)?,
         };
-        if let Some(controls) = reply["control"].as_array_mut() {
+        if reply.get("control").is_some() {
+            let mut controls = reply
+                .pointer("/data/controls")
+                .or_else(|| reply.get("control"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             controls.retain(|x| {
                 x["arguments"]["action"]
                     .as_str()
                     .is_some_and(|action| c.permits("hunin_control", action))
             });
-            for item in controls {
+            for item in &mut controls {
                 item["arguments"]["project"] = json!(b);
             }
+            if let Some(first) = controls.first() {
+                reply["control"] = first.clone()
+            } else {
+                reply.as_object_mut().unwrap().remove("control");
+            }
+            reply["data"]["controls"] = json!(controls);
         }
         if matches!(
             reply["status"].as_str(),
