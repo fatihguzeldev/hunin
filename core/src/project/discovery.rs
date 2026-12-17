@@ -62,6 +62,26 @@ pub struct ProjectPage {
 }
 
 impl Project {
+    /// Resolve a host-authorized project id without migration, recovery or writes.
+    /// A later operation must still present this binding to open_bound/open_read_only.
+    pub fn discover_binding(root: impl AsRef<Path>, id: &str) -> Result<ProjectBinding> {
+        validate_project_id(id)?;
+        let projects = root.as_ref().join("projects");
+        if !fs::symlink_metadata(&projects)?.is_dir() {
+            return Err(Error::ForeignProject);
+        }
+        let _lease = super::maintenance::lease(&projects, id, true)?;
+        let directory = projects.join(id);
+        let db = inspect(&directory, id)?;
+        if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? != DATABASE_VERSION
+        {
+            return Err(Error::Invalid("project requires migration".into()));
+        }
+        let store: String =
+            db.query_row("SELECT store_id FROM project_info", [], |row| row.get(0))?;
+        ProjectBinding::new(&fs::canonicalize(directory)?, id, &store)
+    }
+
     /// Open only an existing, current store. Never recover owners or allocate scratch.
     pub fn open_read_only(root: impl AsRef<Path>, binding: &ProjectBinding) -> Result<Self> {
         let id = binding.project_id();
@@ -211,4 +231,21 @@ pub(super) fn inspect(directory: &Path, id: &str) -> Result<Connection> {
         return Err(Error::ForeignProject);
     }
     Ok(connection)
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+    #[test]
+    fn selection_does_not_create_or_rebind_a_missing_store() {
+        let data = tempfile::tempdir().unwrap();
+        assert!(Project::discover_binding(data.path(), "missing").is_err());
+        assert!(!data.path().join("projects").exists());
+        let project = Project::create(data.path(), "demo").unwrap();
+        let binding = Project::discover_binding(data.path(), "demo").unwrap();
+        assert_eq!(binding, project.binding());
+        assert!(Project::discover_binding(data.path(), "../demo").is_err());
+        let snapshot = Project::open_read_only(data.path(), &binding).unwrap();
+        assert_eq!(snapshot.revision().unwrap(), project.revision().unwrap());
+    }
 }
