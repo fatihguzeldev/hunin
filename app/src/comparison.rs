@@ -1,5 +1,5 @@
 //! Compare measurements from finalized captures in a retained project.
-use crate::Error;
+use crate::{Error, knowledge::Calculation};
 use hunin_core::{
     compare::{Comparison, ComparisonStatus, MeasurementMeaning, Series, Trial, compare},
     control::Controller,
@@ -63,12 +63,19 @@ pub fn compare_runs(
     }
     let revision = project.revision()?;
     let mut qualifications = std::collections::BTreeSet::new();
+    let mut calculation = Calculation::new(project);
     let mut read_group = |runs: &[Reference]| -> Result<Series, Error> {
         let mut trials = Vec::with_capacity(runs.len());
         let mut group_meaning = None;
         for run in runs {
-            let (trial, meaning) =
-                recorded_trial(project, run, revision, metric, &mut qualifications)?;
+            let (trial, meaning) = recorded_trial(
+                project,
+                run,
+                revision,
+                metric,
+                &mut qualifications,
+                &mut calculation,
+            )?;
             if group_meaning
                 .as_ref()
                 .is_some_and(|first| first != &meaning)
@@ -131,6 +138,7 @@ fn recorded_trial(
     revision: u64,
     metric: CaptureMetric,
     qualifications: &mut std::collections::BTreeSet<&'static str>,
+    calculation: &mut Calculation<'_>,
 ) -> Result<(Trial, MeasurementMeaning), Error> {
     let launch = Controller::new(project.clone()).launch_for_run(run)?;
     if !matches!(launch.state.as_str(), "succeeded" | "failed") {
@@ -141,6 +149,22 @@ fn recorded_trial(
     let result = launch
         .result
         .ok_or(Error::Invalid("missing capture result"))?;
+    let args = &launch.arguments;
+    if args.get("import").is_some() || result.get("parser_success").is_some() {
+        return Err(Error::Invalid(
+            "a decoder does not measure historical workload cost",
+        ));
+    }
+    if args.get("sdk").is_some_and(|v| *v != 1)
+        || args.get("native_command").is_some_and(|v| *v != 1)
+        || args.get("measurement").is_some_and(|m| m["version"] != 1)
+    {
+        return Err(Error::Invalid("unsupported measurement plan"));
+    }
+    let direct = args["native_command"] == 1;
+    if direct && matches!(metric, CaptureMetric::ProcessCpu) {
+        return Err(Error::Invalid("direct capture did not measure process CPU"));
+    }
     let string = |key: &str| {
         result[key]
             .as_str()
@@ -169,44 +193,98 @@ fn recorded_trial(
         .ok_or(Error::Invalid(
             "selected run has no retained measurement in nanoseconds",
         ))?;
-    let family = ["runtime", "browser_kind", "native"]
-        .into_iter()
-        .find_map(|key| launch.arguments[key].as_str())
+    if value as f64 as u128 != u128::from(value) {
+        return Err(Error::Invalid(
+            "nanosecond value loses precision in comparison",
+        ));
+    }
+    let code = project
+        .source(
+            run,
+            string(if direct {
+                "source"
+            } else {
+                "collection_source"
+            })?,
+        )?
+        .definition()?;
+    let (host, population, method) = if direct {
+        qualifications
+            .insert("direct command elapsed time includes collector startup and process reaping");
+        qualifications.insert("a comparable host boot identity was not recorded");
+        let language = args["language"]
+            .as_str()
+            .ok_or(Error::Invalid("missing direct language"))?;
+        (
+            Value::Null,
+            format!("one direct {language} command"),
+            "command spawn through reap".to_owned(),
+        )
+    } else {
+        let family = if args["sdk"] == 1 {
+            qualifications.insert("SDK capture includes instrumentation and export work");
+            args["plan"]["runtime"].as_str()
+        } else {
+            ["runtime", "browser_kind", "native"]
+                .into_iter()
+                .find_map(|key| args[key].as_str())
+        }
         .ok_or(Error::Invalid(
             "retained launch lacks the capture family needed to establish measurement scope",
         ))?;
-    let resources = result["resource_sources"]
-        .as_array()
-        .filter(|ids| !ids.is_empty())
-        .ok_or(Error::Invalid("capture resource population is unavailable"))?;
-    let primary = resources[0]
-        .as_str()
-        .ok_or(Error::Invalid("missing primary resource source"))?;
-    let resource = project.source(run, primary)?.definition()?;
-    let platform = resource.metadata["platform"]
-        .as_str()
-        .ok_or(Error::Invalid("resource platform is unavailable"))?;
-    let code = project
-        .source(run, string("collection_source")?)?
-        .definition()?;
-    let policy = &code.metadata["resource_population"];
-    let population = policy["scope"]
-        .as_str()
-        .or_else(|| policy["resource_scope"].as_str())
-        .ok_or(Error::Invalid("resource collection scope is unavailable"))?;
-    if matches!(metric, CaptureMetric::ProcessCpu) && launch.arguments.get("browser_kind").is_some()
-    {
-        qualifications.insert(if family == "Safari" {
-            "Safari process CPU includes a shared application and can contain unrelated work"
-        } else {
-            "browser process membership is selected independently for each capture"
-        });
-    }
+        let resources = result["resource_sources"]
+            .as_array()
+            .filter(|ids| !ids.is_empty())
+            .ok_or(Error::Invalid("capture resource population is unavailable"))?;
+        let primary = resources[0]
+            .as_str()
+            .ok_or(Error::Invalid("missing primary resource source"))?;
+        let resource = project.source(run, primary)?.definition()?;
+        let platform = resource.metadata["platform"]
+            .as_str()
+            .ok_or(Error::Invalid("resource platform is unavailable"))?;
+        let policy = &code.metadata["resource_population"];
+        let population = policy["scope"]
+            .as_str()
+            .or_else(|| policy["resource_scope"].as_str())
+            .ok_or(Error::Invalid("resource collection scope is unavailable"))?;
+        if matches!(metric, CaptureMetric::ProcessCpu)
+            && launch.arguments.get("browser_kind").is_some()
+        {
+            qualifications.insert(if family == "Safari" {
+                "Safari process CPU includes a shared application and can contain unrelated work"
+            } else {
+                "browser process membership is selected independently for each capture"
+            });
+        }
+        let instance = &resource.metadata["instance"];
+        if !instance["boot_identity"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+        {
+            qualifications.insert("a comparable host boot identity was not recorded");
+        }
+        let host = serde_json::json!([platform, instance["boot_identity"], instance["namespace"]]);
+        let population = match metric {
+            CaptureMetric::ProcessCpu => format!(
+                "{family} on {platform}; {population}; {} selected process(es)",
+                resources.len()
+            ),
+            CaptureMetric::CaptureElapsed => {
+                format!("one {family} controller interval on {platform}")
+            }
+        };
+        (host, population, string(scope)?.to_owned())
+    };
     let run_conditions = project.run_conditions(run)?;
     let mut inputs = BTreeMap::new();
     for (origin, values) in [
         ("run", &run_conditions),
         ("capture", &launch.arguments["conditions"]),
+        (
+            "measurement",
+            &launch.arguments["measurement"]["conditions"],
+        ),
     ] {
         for key in ["input", "inputs", "input_sha256"] {
             if let Some(value) = values.get(key)
@@ -227,14 +305,6 @@ fn recorded_trial(
     // Keep comparison inputs bounded and avoid returning target environment values.
     // The original values are retained on the run, launch and collection source.
     let fingerprint = |v: &Value| format!("{:x}", Sha256::digest(v.to_string().as_bytes()));
-    let instance = &resource.metadata["instance"];
-    if !instance["boot_identity"]
-        .as_str()
-        .is_some_and(|id| !id.is_empty())
-    {
-        qualifications.insert("a comparable host boot identity was not recorded");
-    }
-    let host = serde_json::json!([platform, instance["boot_identity"], instance["namespace"]]);
     let mut conditions = BTreeMap::from([
         ("host boot and namespace".into(), fingerprint(&host)),
         ("run conditions".into(), fingerprint(&run_conditions)),
@@ -258,19 +328,16 @@ fn recorded_trial(
         value: value as f64,
         conditions,
         complete_coverage: result["collection_complete"] == true,
-        required_output_checks: project.output_checks(run, revision)?,
-    };
-    let population = match metric {
-        CaptureMetric::ProcessCpu => format!(
-            "{family} on {platform}; {population}; {} selected process(es)",
-            resources.len()
-        ),
-        CaptureMetric::CaptureElapsed => format!("one {family} controller interval on {platform}"),
+        required_output_checks: if args.get("measurement").is_some() {
+            calculation.capture_checks(run, revision)?
+        } else {
+            project.output_checks(run, revision)?
+        },
     };
     let meaning = MeasurementMeaning {
         quantity: name.into(),
         unit: "ns".into(),
-        method: string(scope)?.into(),
+        method,
         population,
         denominator: "one declared workload execution".into(),
         aggregation: aggregation.into(),

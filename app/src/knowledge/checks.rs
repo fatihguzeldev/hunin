@@ -1,5 +1,6 @@
 use super::{Calculation, invalid, limit};
 use hunin_core::{
+    compare::CheckOutcome,
     project::{Reference, Result},
     query::{Context, Origin, QueryLimits},
 };
@@ -134,4 +135,33 @@ impl Calculation<'_> {
         }
         Ok(leaves.into_values().collect())
     }
+}
+
+impl Calculation<'_> {
+    pub(crate) fn capture_checks(
+        &mut self,
+        run: &Reference,
+        view: u64,
+    ) -> Result<BTreeMap<String, CheckOutcome>> {
+        let launch = self.launch(run, view)?;
+        let reference = &launch["arguments"]["measurement"]["definition"];
+        let entry = self.read(reference)?;
+        let checks = self.checks(run, &launch, &entry["body"]["definition"], view)?;
+        Ok(trial_checks(&checks))
+    }
+}
+pub(super) fn trial_checks(checks: &[Value]) -> BTreeMap<String, CheckOutcome> {
+    let mut required_output_checks = BTreeMap::new();
+    for check in checks {
+        let scope = json!([check["scope"], check["expectation"]["id"]]).to_string();
+        let verdict = match check["outcome"].as_str() {
+            Some("failed") => CheckOutcome::Failed,
+            Some("passed") if check["mechanism"] == "computed" && check["conflict"] == false => {
+                CheckOutcome::Passed
+            }
+            _ => CheckOutcome::Missing,
+        };
+        required_output_checks.insert(scope, verdict);
+    }
+    required_output_checks
 }

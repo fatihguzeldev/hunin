@@ -5,7 +5,7 @@ use super::{
 };
 use crate::measurements::{condition_key, condition_value};
 use hunin_core::{
-    compare::{self, CheckOutcome, ComparisonStatus, MeasurementMeaning, Series, Trial},
+    compare::{self, ComparisonStatus, MeasurementMeaning, Series, Trial},
     project::Result,
 };
 use serde_json::{Value, json};
@@ -55,20 +55,8 @@ fn series(trials: &[Value]) -> Result<Series> {
         if cell["result"]["value"].is_null() {
             continue;
         }
-        let mut required_output_checks = BTreeMap::new();
-        for check in cell["checks"].as_array().unwrap() {
-            let scope = json!([check["scope"], check["expectation"]["id"]]).to_string();
-            let verdict = match check["outcome"].as_str() {
-                Some("failed") => CheckOutcome::Failed,
-                Some("passed")
-                    if check["mechanism"] == "computed" && check["conflict"] == false =>
-                {
-                    CheckOutcome::Passed
-                }
-                _ => CheckOutcome::Missing,
-            };
-            required_output_checks.insert(scope, verdict);
-        }
+        let required_output_checks =
+            super::checks::trial_checks(cell["checks"].as_array().unwrap());
         let controls = &cell["conditions"];
         let conditions = BTreeMap::from([
             ("declared".into(), controls["declared"].to_string()),
