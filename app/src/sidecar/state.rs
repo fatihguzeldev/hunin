@@ -173,6 +173,15 @@ impl State {
     }
 }
 
+impl State {
+    // Admission and a concurrent stop have one order across stdio clients.
+    pub fn admit(&self, group: &str, id: &str) -> Result<bool> {
+        let body = json!({"status":"pending","phase":"starting","receipt":{"request_id":id,"coordination":group}});
+        Ok(self.db.execute("UPDATE requests SET answer=? WHERE scope=? AND id=? AND group_id=? AND json_extract(answer,'$.phase')='unstarted' AND NOT EXISTS (SELECT 1 FROM objects WHERE scope=? AND kind='stop' AND id=?)",
+          params![body.to_string(),self.scope,id,group,self.scope,group])?==1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,14 +204,5 @@ mod tests {
             s.reserve("hunin_measure", &a).unwrap().unwrap()["status"],
             "pending"
         );
-    }
-}
-
-impl State {
-    // Admission and a concurrent stop have one order across stdio clients.
-    pub fn admit(&self, group: &str, id: &str) -> Result<bool> {
-        let body = json!({"status":"pending","phase":"starting","receipt":{"request_id":id,"coordination":group}});
-        Ok(self.db.execute("UPDATE requests SET answer=? WHERE scope=? AND id=? AND group_id=? AND json_extract(answer,'$.phase')='unstarted' AND NOT EXISTS (SELECT 1 FROM objects WHERE scope=? AND kind='stop' AND id=?)",
-          params![body.to_string(),self.scope,id,group,self.scope,group])?==1)
     }
 }

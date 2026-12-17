@@ -89,6 +89,12 @@ impl Execution<'_> {
                     .as_array()
                     .filter(|t| (1..=64).contains(&t.len()))
                     .ok_or("trial limit")?;
+                if let Some(limits) = i.get("limits") {
+                    only(limits, "runs")?;
+                    if limits["runs"].as_u64() != Some(trials.len() as u64) {
+                        return Err("ordered budget must match the number of trials".into());
+                    }
+                }
                 let mut keys = std::collections::BTreeSet::new();
                 for t in trials {
                     only(t, "request_id intent")?;
@@ -106,12 +112,40 @@ impl Execution<'_> {
                             "ordered trials must be independent automatic measurements".into()
                         );
                     }
+                    super::tools::validate(
+                        "hunin_measure",
+                        &json!({"project":self.store.project().binding(),"request_id":key,"intent":t["intent"]}),
+                    )?;
                     self.validate(&t["intent"], verify)?;
                 }
             }
             _ => return Err("unknown measurement kind".into()),
         }
         Ok(())
+    }
+
+    fn preview_binding(&self, mut v: Value, mut details: Value, verify: bool) -> Result<Value> {
+        if !self.config.permits("hunin_configure", "bind") {
+            return Ok(v);
+        }
+        let source = &details["producer"];
+        if source.is_object() {
+            if !verify {
+                v["missing"] = json!(["verify_inputs"]);
+                return Ok(v);
+            }
+            let state = self.state.ok_or("binding_required")?;
+            details["digest"] = json!(workspace::fingerprint(state, source)?);
+        } else if !source
+            .as_str()
+            .is_some_and(|s| self.config.producers.contains_key(s))
+        {
+            return Ok(v);
+        }
+        v["status"] = json!("incomplete");
+        v["missing"] = json!(["binding"]);
+        v["next"] = json!({"name":"hunin_configure","arguments":{"project":self.store.project().binding(),"action":"bind","request_id":Project::new_id()?,"details":details}});
+        Ok(v)
     }
 
     pub fn plan(&self, a: &Value) -> Result<Value> {
@@ -122,9 +156,11 @@ impl Execution<'_> {
             only(&p, "from_run key")?;
             let data = evidence::registry(self.store, &b, false)
                 .preview(&evidence::derive(text(&p, "key")?, from)?)?;
-            return Ok(
-                json!({"status":if data["missing"].as_array().is_some_and(|v|!v.is_empty()){"incomplete"}else{"complete"},"missing":data["missing"],"data":data}),
-            );
+            return Ok(if data["invalid"].is_null() {
+                super::complete(data)
+            } else {
+                json!({"status":"incomplete","missing":[data["invalid"]],"data":{"proposal":p,"portable":data["portable"],"provenance":data["provenance"]}})
+            });
         }
         let methods = read::active_methods(&self.config.data_root, &b, &p)?;
         let mut v = needs::plan(&p, &methods)?;
@@ -151,6 +187,13 @@ impl Execution<'_> {
             };
             if !p["case"].is_string() {
                 return Ok(v);
+            }
+            if source.is_object() || source.is_string() {
+                return self.preview_binding(
+                    v,
+                    json!({"producer":source,"definition":m["ref"],"case":p["case"]}),
+                    verify,
+                );
             }
             let found = self
                 .state
@@ -206,24 +249,14 @@ impl Execution<'_> {
                     v["missing"] = json!(["boundary"]);
                     return Ok(v);
                 }
-                if !self.config.permits("hunin_configure", "bind") {
+                if let Some(super::host::Producer::Probe(plan)) =
+                    source.as_str().and_then(|s| self.config.producers.get(s))
+                    && let Err(e) = binding::intent(&p, plan)
+                {
+                    v["missing"] = json!([e.to_string()]);
                     return Ok(v);
                 }
-                let mut details = json!({"producer":source,"proposal":p});
-                if source.is_object() {
-                    if !verify {
-                        v["missing"] = json!(["verify_inputs"]);
-                        return Ok(v);
-                    }
-                    let state = self.state.ok_or("binding_required")?;
-                    details["digest"] = json!(workspace::fingerprint(state, source)?);
-                } else if !self.config.producers.contains_key(source.as_str().unwrap()) {
-                    return Ok(v);
-                }
-                v["status"] = json!("incomplete");
-                v["missing"] = json!(["binding"]);
-                v["next"] = json!({"name":"hunin_configure","arguments":{"project":b,"action":"bind","request_id":Project::new_id()?,"details":details}});
-                return Ok(v);
+                return self.preview_binding(v, json!({"producer":source,"proposal":p}), verify);
             }
         } else {
             return Ok(v);

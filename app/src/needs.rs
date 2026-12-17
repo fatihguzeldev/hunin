@@ -159,7 +159,7 @@ pub fn proposal(args: &Value) -> Result<Value> {
         return Err(error(&[], "case", "case requires method"));
     }
     if p.get("method").is_some()
-        && ["producer", "quantities", "schemas", "checks", "input"]
+        && ["quantities", "schemas", "checks", "input"]
             .iter()
             .any(|k| p["details"].get(k).is_some())
     {
