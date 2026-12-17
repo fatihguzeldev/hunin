@@ -135,3 +135,103 @@ fn cleanup_requires_exclusive_access_and_the_reviewed_area() {
             .is_empty()
     );
 }
+
+#[test]
+fn retirement_is_pinned_to_the_reviewed_revision_and_purge_never_follows_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    let p = Project::create(root.path(), "p").unwrap();
+    let binding = p.binding();
+    let directory = p.directory().to_owned();
+    p.set_metadata(json!({"a":1})).unwrap();
+    let rev = p.revision().unwrap();
+    let retire = || Project::retire(root.path(), &binding, rev);
+    let purge = || Project::purge_retired(root.path(), &binding, rev);
+    assert!(retire().is_err());
+    drop(p);
+    assert!(purge().is_err());
+    assert!(Project::retire(root.path(), &binding, 0).is_err());
+    fs::write(directory.join("unmanaged"), "other").unwrap();
+    assert!(retire().is_err());
+    fs::remove_file(directory.join("unmanaged")).unwrap();
+    fs::create_dir(directory.join("tmp/capture-a")).unwrap();
+    assert!(retire().is_err());
+    fs::remove_dir(directory.join("tmp/capture-a")).unwrap();
+    retire().unwrap();
+    assert!(
+        Project::discover(root.path(), None, 10, |_| true)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(Project::open_bound(root.path(), &binding).is_err());
+    assert!(!directory.exists());
+    let q = Project::create(root.path(), "p").unwrap();
+    let fresh = q.binding();
+    assert_ne!(fresh, binding);
+    drop(q);
+    retire().unwrap();
+    assert!(Project::purge_retired(root.path(), &binding, rev + 1).is_err());
+    purge().unwrap();
+    assert!(purge().is_err());
+    assert!(retire().is_err());
+    assert!(Project::open_bound(root.path(), &fresh).is_ok());
+    assert!(Project::open_read_only(root.path(), &binding).is_err());
+}
+
+#[test]
+fn unresolved_dispatch_blocks_retirement_until_reconciled() {
+    let root = tempfile::tempdir().unwrap();
+    let p = Project::create(root.path(), "p").unwrap();
+    let binding = p.binding();
+    let i = p.create_investigation("i", "test", json!({})).unwrap();
+    let r = p.create_run(&i, "r", json!({})).unwrap();
+    let key = RequestId {
+        project: "p".into(),
+        caller: "tester".into(),
+        id: "launch".into(),
+    };
+    let c = Controller::new(p.clone());
+    c.accept(&key, &r, Action::Launch, json!({})).unwrap();
+    c.dispatch(&key).unwrap();
+    let rev = p.revision().unwrap();
+    drop((p, c));
+    assert!(Project::retire(root.path(), &binding, rev).is_err());
+    let p = Project::open_bound(root.path(), &binding).unwrap();
+    let rev = p.revision().unwrap();
+    drop(p);
+    assert!(Project::retire(root.path(), &binding, rev).is_err());
+    let p = Project::open_bound(root.path(), &binding).unwrap();
+    Controller::new(p.clone())
+        .reconcile(&key, json!({"exited":true}), true)
+        .unwrap();
+    let rev = p.revision().unwrap();
+    drop(p);
+    Project::retire(root.path(), &binding, rev).unwrap();
+    Project::purge_retired(root.path(), &binding, rev).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_scratch_and_retirement_destinations_are_rejected() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let p = Project::create(root.path(), "p").unwrap();
+    let binding = p.binding();
+    let link = p.directory().join("tmp/capture-linked");
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("safe"), b"ok").unwrap();
+    symlink(outside.path(), &link).unwrap();
+    assert!(p.storage_report().is_err());
+    drop(p);
+    assert!(Project::retire(root.path(), &binding, 0).is_err());
+    fs::remove_file(link).unwrap();
+    let store = serde_json::to_value(&binding).unwrap();
+    let dst = root.path().join("projects").join(format!(
+        ".retired-p-{}",
+        store["store_id"].as_str().unwrap()
+    ));
+    symlink(outside.path(), dst).unwrap();
+    assert!(Project::retire(root.path(), &binding, 0).is_err());
+    assert!(Project::purge_retired(root.path(), &binding, 0).is_err());
+    assert_eq!(fs::read(outside.path().join("safe")).unwrap(), b"ok");
+}

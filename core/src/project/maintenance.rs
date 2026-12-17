@@ -112,3 +112,78 @@ impl Project {
         Ok(())
     }
 }
+
+impl Offline {
+    // Outside the project id grammar. A new store may reuse the public name
+    // without sharing the old store's retirement or deletion identity.
+    fn retired(&self, binding: &ProjectBinding) -> Result<PathBuf> {
+        let store = binding.store_id();
+        if store.len() != 32 || !store.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::ForeignProject);
+        }
+        Ok(self
+            .path
+            .with_file_name(format!(".retired-{}-{store}", binding.project_id())))
+    }
+}
+
+fn check_contents(directory: &Path) -> Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let kind = entry.file_type()?;
+        let known = match name.to_str() {
+            Some("tmp") if kind.is_dir() => fs::read_dir(entry.path())?.next().is_none(),
+            Some("project.sqlite" | "project.sqlite-wal" | "project.sqlite-shm") => kind.is_file(),
+            Some(n) if kind.is_file() => n
+                .strip_prefix("control-owner-")
+                .and_then(|x| x.strip_suffix(".lock"))
+                .is_some_and(|x| x.parse::<u64>().is_ok()),
+            _ => false,
+        };
+        if !known {
+            return Err(Error::Conflict(
+                "project contains scratch or unrecognized files".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl Project {
+    /// Host administration only. Atomically remove a reviewed project from discovery.
+    /// No implicit cleanup, cancellation, in-place pruning or restore.
+    pub fn retire(root: impl AsRef<Path>, binding: &ProjectBinding, expected: u64) -> Result<()> {
+        let offline = Offline::acquire(root.as_ref(), binding)?;
+        let retired = offline.retired(binding)?;
+        if retired.try_exists()? {
+            return offline.check(&retired, binding, expected);
+        }
+        offline.check(&offline.path, binding, expected)?;
+        check_contents(&offline.path)?;
+        fs::rename(&offline.path, retired)?;
+        Ok(())
+    }
+
+    /// Separately authorized, irreversible purge of the retired store only.
+    /// A retry never follows a replacement at the project's former path.
+    pub fn purge_retired(
+        root: impl AsRef<Path>,
+        binding: &ProjectBinding,
+        expected: u64,
+    ) -> Result<()> {
+        let offline = Offline::acquire(root.as_ref(), binding)?;
+        let retired = offline.retired(binding)?;
+        match fs::symlink_metadata(&retired) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(Error::NotFound("retired project".into()));
+            }
+            Ok(m) if m.is_dir() => (),
+            _ => return Err(Error::ForeignProject),
+        }
+        offline.check(&retired, binding, expected)?;
+        check_contents(&retired)?;
+        fs::remove_dir_all(retired)?;
+        Ok(())
+    }
+}
