@@ -10,7 +10,7 @@ pub trait Tools {
 const VERSION: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
-const MAX_LINE: u64 = 1024 * 1024;
+const MAX_LINE: u64 = hunin_core::knowledge::MAX_ENVELOPE_BYTES as u64;
 
 #[derive(PartialEq)]
 enum Phase {
@@ -131,9 +131,9 @@ pub fn serve(server: impl Tools) -> Result<()> {
             if !line.ends_with(b"\n") {
                 input.skip_until(b'\n')?;
             }
-            Some(error(&Value::Null, -32600, "request exceeds 1 MiB"))
+            Some(error(&Value::Null, -32600, "request exceeds 6 MiB"))
         } else {
-            match hunin_core::knowledge::parse(&line) {
+            match hunin_core::knowledge::parse_envelope(&line) {
                 Ok(msg) => respond(&server, &mut phase, msg),
                 Err(_) => Some(error(&Value::Null, -32700, "parse error")),
             }

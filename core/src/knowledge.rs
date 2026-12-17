@@ -8,7 +8,7 @@ use crate::{
     control::CALLER,
     project::{self, Error, Project, Reference, Result},
 };
-pub use input::parse;
+pub use input::{MAX_ENVELOPE_BYTES, parse, parse_envelope};
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde_json::{Value, json};
 

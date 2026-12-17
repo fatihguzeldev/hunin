@@ -60,6 +60,16 @@ pub fn parse(bytes: &[u8]) -> Result<Value> {
     if bytes.len() > project::MAX_VALUE_BYTES {
         return Err(Error::Limit("intent bytes".into()));
     }
+    parse_envelope(bytes)
+}
+
+/// Bound framing separately from the per-value and per-batch limits. A
+/// complete 4 MiB delivery can carry additional routing and numeric tags.
+pub const MAX_ENVELOPE_BYTES: usize = 6 * 1024 * 1024;
+pub fn parse_envelope(bytes: &[u8]) -> Result<Value> {
+    if bytes.len() > MAX_ENVELOPE_BYTES {
+        return Err(Error::Limit("envelope bytes".into()));
+    }
     let mut i = 0;
     let mut depth = 0_i32;
     while i < bytes.len() {
