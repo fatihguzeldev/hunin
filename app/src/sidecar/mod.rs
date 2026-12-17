@@ -1,6 +1,7 @@
 //! MCP argument and result boundary. Hosts supply project access and effect policy.
 mod guide;
 mod numbers;
+mod state;
 mod tools;
 use hunin_core::project::Project;
 use serde_json::{Value, json};

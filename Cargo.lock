@@ -351,6 +351,7 @@ dependencies = [
  "hunin-core",
  "hunin-platforms",
  "hunin-runtimes",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
