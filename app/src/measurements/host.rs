@@ -1,6 +1,6 @@
 use super::{condition_key, condition_value, finish_launch, name, text, validate};
 use crate::{
-    Backend, CapturePlan, Error,
+    Backend, CapturePlan, Error, check_cancelled,
     direct::NativeCommand,
     knowledge::artifact::artifact_bytes,
     prepare_capture,
@@ -24,11 +24,17 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool, mpsc},
+    thread,
     time::{Duration, Instant, SystemTime},
 };
 type Result<T> = std::result::Result<T, Error>;
 
+const IMPORT_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Installed by the host. A decoder is a trusted pure function of bounded bytes.
+/// It must return on its own. The deadline fences publication and a worker
+/// retains ownership until even an overdue callback has actually returned.
 #[derive(Clone)]
 pub struct Decoder {
     pub sha256: String,
@@ -389,7 +395,7 @@ impl Binding {
         }
         let timeout = match &grant.plan {
             Plan::Native(p) => p.timeout_ms,
-            Plan::Import(_) => 0,
+            Plan::Import(_) => IMPORT_TIMEOUT.as_millis() as u64,
             _ => 60000,
         };
         let mut effects = json!({"boundary":grant.effects,"timeout_ms":timeout,"cost":"unknown","preparation":"verify protected inputs","writes":"project evidence and scratch","cleanup":"release scratch or retain pending recovery","interference":"collector and workload dependent"});
@@ -399,6 +405,14 @@ impl Binding {
             effects["cleanup"] = json!(
                 "reap main process, stop owned process group or job and collector, release scratch or report pending cleanup. descendants escaping the group are outside scope"
             );
+        }
+        if matches!(grant.plan, Plan::Import(_)) {
+            effects["timeout_scope"] =
+                json!("decode and validate up to 256 records and 1 MiB. timeout discards output");
+            effects["cleanup"] = json!(
+                "wait for the trusted in-process decoder to return. cancellation and timeout cannot forcibly stop the callback"
+            );
+            effects["writes"] = json!("project evidence");
         }
         let digest = fingerprint(
             &json!({"plan":plan,"files":pinned,"effects":effects,"conditions":conditions,"schemas":schemas}),
@@ -567,10 +581,6 @@ impl Host<'_> {
             ensure(self.execute, "execution denied")?;
             let b = self.binding(&request.definition, &request.case)?;
             ensure(b.revision() == request.binding_revision, "stale binding")?;
-            ensure(
-                owner.is_none() || !matches!(b.grant.plan, Plan::Import(_)),
-                "background import unavailable",
-            )?;
             b.verify()?;
             let input = match (&b.grant.plan, &request.artifact) {
                 (Plan::Import(decoder), Some(reference)) => {
@@ -622,7 +632,14 @@ impl Host<'_> {
             .filter(|_| authorized.is_ok())
             .map(|owner| owner.accept(&accepted.outcome));
         let dispatched = controller.dispatch(&accepted.outcome.request)?;
-        if authorized.is_err() || self.store.authorize(&key).is_err() || b.verify().is_err() {
+        if authorized.is_err()
+            || self.store.authorize(&key).is_err()
+            || request
+                .artifact
+                .as_ref()
+                .is_some_and(|r| self.store.authorize(r).is_err())
+            || b.verify().is_err()
+        {
             return finish_launch(
                 &controller,
                 &dispatched,
@@ -692,19 +709,14 @@ impl Host<'_> {
                 capture.release()?;
                 Ok(capture.finish(Duration::from_secs(60))?.request)
             }
-            Plan::Import(decoder) => {
-                let (bytes, full) = input.unwrap();
-                let result = decoder.import(project, &dispatched, &bytes, full);
-                let mut report=result.as_ref().cloned().unwrap_or_else(|_|json!({"parser_success":false,"collection_complete":false,"reason":"decoder or publication failed"}));
-                report["artifact"] = json!(request.artifact);
-                report["sha256"] = json!(decoder.sha256);
-                Ok(controller.complete(
-                    &dispatched.request,
-                    dispatched.generation,
-                    result.is_ok(),
-                    report,
-                )?)
-            }
+            Plan::Import(decoder) => decoder.import(
+                project,
+                &controller,
+                &dispatched,
+                input.unwrap(),
+                &stop,
+                IMPORT_TIMEOUT,
+            ),
         }
     }
 }
@@ -739,13 +751,7 @@ impl Binding {
 }
 
 impl Decoder {
-    fn import(
-        &self,
-        project: &Project,
-        launch: &RequestOutcome,
-        bytes: &[u8],
-        full: bool,
-    ) -> Result<Value> {
+    fn rows(&self, bytes: &[u8]) -> Result<Vec<Record>> {
         let rows = (self.decode)(bytes)?;
         ensure(
             rows.len() <= 256 && serde_json::to_vec(&rows)?.len() <= 1024 * 1024,
@@ -768,19 +774,180 @@ impl Decoder {
                 "unknown decoded field",
             )?;
         }
+        Ok(rows)
+    }
+
+    // The callback can only return data. The owner retains the project and
+    // joins the scoped decoder even after a deadline fences its output.
+    fn decode_until(
+        &self,
+        bytes: &[u8],
+        controller: &Controller,
+        launch: &RequestOutcome,
+        stop: &Option<Arc<AtomicBool>>,
+        until: Instant,
+    ) -> Result<Option<Vec<Record>>> {
+        thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            let task = thread::Builder::new()
+                .name("hunin-decode".into())
+                .spawn_scoped(scope, move || {
+                    check_cancelled(stop)?;
+                    let rows = self.rows(bytes);
+                    let _ = tx.send(());
+                    rows
+                })?;
+            let _ = rx.recv_timeout(until.saturating_duration_since(Instant::now()));
+            let timeout = Instant::now() >= until;
+            let fence = timeout.then(|| controller.interrupted(&launch.request));
+            let rows = task.join();
+            if let Some(result) = fence {
+                result?;
+                return Ok(None);
+            }
+            rows.map_err(|_| Error::Invalid("decoder panicked"))?
+                .map(Some)
+        })
+    }
+
+    fn import(
+        &self,
+        project: &Project,
+        controller: &Controller,
+        launch: &RequestOutcome,
+        (bytes, full): (Vec<u8>, bool),
+        stop: &Option<Arc<AtomicBool>>,
+        timeout: Duration,
+    ) -> Result<RequestOutcome> {
         let descriptor = &launch.arguments["measurement"];
-        let source=project.register_capture_source(&launch.run,SourceDefinition{
-            id:format!("import-{}",launch.request.id),target:None,clocks:vec![],
-            schemas:self.schemas.clone(),interpretation:"measurement.import".into(),
-            metadata:json!({"artifact":descriptor["intent"]["artifact"],"parser":descriptor["driver"],"format":self.format}),
-        },&launch.request)?;
-        source.ready(json!({"validated":true}))?;
-        if !rows.is_empty() {
-            source.append_batch("decoded", &rows)?;
+        let mut report = json!({
+            "artifact":descriptor["intent"]["artifact"],"sha256":self.sha256,
+            "parser_success":false,"collection_complete":false,"cleanup_pending":false,"timed_out":false
+        });
+        let mut source = None;
+        let result = (|| -> Result<()> {
+            let until = Instant::now() + timeout;
+            let Some(rows) = self.decode_until(&bytes, controller, launch, stop, until)? else {
+                report["timed_out"] = json!(true);
+                return Err(Error::Invalid("decoder deadline exceeded"));
+            };
+            check_cancelled(stop)?;
+            let definition = SourceDefinition {
+                id: format!("import-{}", launch.request.id),
+                target: None,
+                clocks: vec![],
+                schemas: self.schemas.clone(),
+                interpretation: "measurement.import".into(),
+                metadata: json!({"artifact":descriptor["intent"]["artifact"],"parser":descriptor["driver"],"format":self.format}),
+            };
+            let handle = source.insert(project.register_capture_source(
+                &launch.run,
+                definition,
+                &launch.request,
+            )?);
+            report["source"] = json!(handle.id());
+            handle.ready(json!({"validated":true}))?;
+            if !rows.is_empty() {
+                handle.append_batch("decoded", &rows)?;
+            }
+            check_cancelled(stop)?;
+            handle.close(json!({"complete":full,"exhaustive":full,"rows":rows.len(),"empty":rows.is_empty()}))?;
+            report["parser_success"] = json!(true);
+            report["collection_complete"] = json!(full);
+            Ok(())
+        })();
+        if result.is_err() {
+            report["reason"] = json!(if report["timed_out"] == true {
+                "decoder deadline exceeded"
+            } else {
+                "decoder or publication failed"
+            });
+            if let Some(handle) = source
+                && handle
+                    .close(
+                        json!({"complete":false,"exhaustive":false,"reason":"import interrupted"}),
+                    )
+                    .is_err()
+            {
+                report["cleanup_pending"] = json!(true);
+            }
         }
-        source.close(
-            json!({"complete":full,"exhaustive":full,"rows":rows.len(),"empty":rows.is_empty()}),
-        )?;
-        Ok(json!({"source":source.id(),"collection_complete":full,"parser_success":true}))
+        finish_launch(controller, launch, result.is_ok(), report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hunin_core::control::{Action, RequestId};
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn overdue_decoder_stays_owned_until_return_and_never_publishes() {
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        let decoder = Decoder {
+            sha256: "0".repeat(64),
+            format: "test".into(),
+            schemas: vec![],
+            decode: |_| {
+                let until = Instant::now() + Duration::from_secs(10);
+                while !RELEASE.load(Ordering::Acquire) {
+                    assert!(Instant::now() < until);
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Ok(vec![])
+            },
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::create(dir.path(), "deadline").unwrap();
+        let owner = Controller::new(project.clone());
+        let reader = Controller::new(Project::open_bound(dir.path(), &project.binding()).unwrap());
+        let home = project
+            .create_investigation("test", "decode", json!({}))
+            .unwrap();
+        let run = project.create_run(&home, "trial", json!({})).unwrap();
+        let key = RequestId {
+            project: project.id().into(),
+            caller: "test".into(),
+            id: "import".into(),
+        };
+        owner.accept(&key, &run, Action::Launch, json!({})).unwrap();
+        let launch = owner.dispatch(&key).unwrap();
+        thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                decoder.import(
+                    &project,
+                    &owner,
+                    &launch,
+                    (vec![], true),
+                    &None,
+                    Duration::from_millis(30),
+                )
+            });
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                let state = reader.lookup(&key).unwrap();
+                if state.state == "uncertain" {
+                    assert_eq!(state.result.unwrap()["cleanup_pending"], true);
+                    assert!(!task.is_finished());
+                    break;
+                }
+                assert!(Instant::now() < until);
+                thread::sleep(Duration::from_millis(5));
+            }
+            RELEASE.store(true, Ordering::Release);
+            let out = task.join().unwrap().unwrap();
+            assert_eq!(out.state, "reconciled");
+            let report = out.result.unwrap();
+            assert_eq!(report["cleanup_pending"], false);
+            assert_eq!(report["reconciliation"]["timed_out"], true);
+            assert!(
+                project
+                    .sources(&run, Default::default(), None)
+                    .unwrap()
+                    .items
+                    .is_empty()
+            );
+        });
     }
 }
