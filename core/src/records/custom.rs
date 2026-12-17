@@ -126,7 +126,7 @@ impl Issue {
         self.path.push(key);
         self
     }
-    fn describe(self, name: &str) -> Error {
+    fn location(&self, name: &str) -> String {
         let mut path = name.to_owned();
         for part in self.path.iter().rev() {
             if let Some(key) = part.as_str() {
@@ -136,7 +136,10 @@ impl Issue {
                 path.push_str(&format!("[{part}]"));
             }
         }
-        invalid(&path, &self.expected)
+        path
+    }
+    fn describe(&self, name: &str) -> Error {
+        invalid(&self.location(name), &self.expected)
     }
 }
 fn expected(reason: &str) -> Issue {
@@ -207,13 +210,21 @@ impl CustomSchema {
         }
         validate_field(self.root(), payload).map_err(|issue| issue.describe(&path))
     }
-    pub(super) fn validate_row(&self, row: usize, payload: &Value) -> Result<()> {
+    pub(super) fn validate_row(
+        &self,
+        row: usize,
+        name: &str,
+        ordinal: usize,
+        payload: &Value,
+    ) -> Result<()> {
         if serde_json::to_vec(payload)?.len() > LIMIT {
             return Err(Error::Limit(format!("record {row} exceeds 64 KiB")));
         }
         validate_field(self.root(), payload).map_err(|mut issue| {
+            let location = issue.location(&format!("{name}[{ordinal}]"));
             issue.path.reverse();
             Error::RecordField {
+                location,
                 row,
                 path: issue.path,
                 expected: issue.expected,

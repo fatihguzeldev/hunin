@@ -47,6 +47,7 @@ fn error(e: Box<dyn std::error::Error>) -> Value {
         row,
         path,
         expected,
+        ..
     }) = e.downcast_ref::<hunin_core::project::Error>()
     {
         let mut field = vec![

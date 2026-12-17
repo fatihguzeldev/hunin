@@ -24,8 +24,9 @@ pub const MAX_VALUE_BYTES: usize = 1024 * 1024;
 pub enum Error {
     #[error("invalid input: {0}")]
     Invalid(String),
-    #[error("invalid record {row} at {path:?}: expected {expected}")]
+    #[error("invalid input: {location} expected {expected}")]
     RecordField {
+        location: String,
         row: usize,
         path: Vec<Value>,
         expected: String,
