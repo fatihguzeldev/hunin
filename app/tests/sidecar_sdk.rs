@@ -40,11 +40,8 @@ fn call(config: &Path, name: &str, args: &Value) -> Value {
     reply
 }
 
-#[test]
-fn guide_to_frozen_measurement_replay_and_reopened_rows() {
-    let tmp = tempfile::tempdir().unwrap();
-    let config = tmp.path().join("config.json");
-    let loader = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+fn python() -> std::path::PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .flat_map(|dir| {
             if cfg!(windows) {
                 [dir.join("python.exe"), dir.join("python3.exe")]
@@ -53,7 +50,14 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
             }
         })
         .find(|path| path.is_file())
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn guide_to_frozen_measurement_replay_and_reopened_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config.json");
+    let loader = python();
     let root = tmp.path().join("data");
     fs::write(
         &config,
@@ -212,4 +216,35 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
         again["data"]["custom"]["status"]["cache_release"]["retained"],
         2
     );
+}
+
+#[test]
+fn one_off_checks_output_without_requiring_a_metric() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("host.json");
+    let fixture = tmp.path().join("remainder.py");
+    fs::write(&fixture, "def run(h):\n    return sum([3,5,7,9][:3])\n").unwrap();
+    let loader = python();
+    fs::write(&config,json!({"data_root":tmp.path(),"project":"batch","grants":["*"],"producers":{"sum":{"runtime":"python","executable":loader,"workload":fixture}}}).to_string()).unwrap();
+    let project = Project::create(tmp.path(), "batch").unwrap().binding();
+    let preview = call(
+        &config,
+        "hunin_plan",
+        &json!({"project":project,"boundary":"last batch","runtime":"python","details":{"input":"remainder","producer":"sum","checks":[{"scope":"total","mode":"output_equals","expected":24}]}}),
+    );
+    let binding = call(&config, "hunin_configure", &preview["next"]["arguments"]);
+    let args = json!({"project":project,"request_id":Project::new_id().unwrap(),"intent":binding["data"]["intent"],"wait_ms":2000});
+    let mut reply = call(&config, "hunin_measure", &args);
+    for _ in 0..5 {
+        if reply["status"] == "terminal" {
+            break;
+        }
+        reply = call(&config, "hunin_measure", &args);
+    }
+    assert_eq!(reply["data"]["application_success"], true, "{reply}");
+    assert_eq!(
+        reply["checks"]["outputs"]["checks"][0]["outcome"], "failed",
+        "{reply}"
+    );
+    assert_eq!(reply["checks"]["outputs"]["quantities"], json!({}));
 }

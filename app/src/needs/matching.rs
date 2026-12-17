@@ -12,6 +12,9 @@ fn validate_outputs(d: &Value, path: &[Value]) -> Result<()> {
         let outputs = json!({"checks":d.get("checks").cloned().unwrap_or(json!([])), "quantities":d.get("quantities").cloned().unwrap_or(json!({}))});
         crate::measurements::validate_outputs(&outputs, &schemas)
             .map_err(|e| error(path, "quantities", e.to_string()))?;
+    } else if d.get("checks").is_some() {
+        crate::measurements::validate_checks(d, &schemas)
+            .map_err(|e| error(path, "checks", e.to_string()))?;
     }
     Ok(())
 }

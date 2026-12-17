@@ -276,6 +276,10 @@ pub fn validate_outputs(v: &Value, schemas: &CustomSchemas) -> Result<()> {
     for (key, q) in quantities {
         validate_quantity_with_schemas(key, q, schemas)?;
     }
+    validate_checks(v, schemas)
+}
+
+pub(crate) fn validate_checks(v: &Value, schemas: &CustomSchemas) -> Result<()> {
     let checks = array(v, "checks")?;
     require(checks.len() <= 64, "check limit")?;
     let mut scopes = BTreeSet::new();

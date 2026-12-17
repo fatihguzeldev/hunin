@@ -229,7 +229,12 @@ pub fn validate_probe_outputs(
 ) -> Result<()> {
     let custom = super::custom_schemas(intent)?;
     let outputs = json!({"quantities":intent.get("quantities").cloned().unwrap_or(json!({})), "checks":intent.get("checks").cloned().unwrap_or(json!([]))});
-    super::validate_outputs(&outputs, &custom)?;
+    // A one-off can check the application result without declaring a metric.
+    if intent.get("quantities").is_none() && custom.is_empty() {
+        super::validate_checks(&outputs, &custom)?;
+    } else {
+        super::validate_outputs(&outputs, &custom)?;
+    }
     for spec in outputs["quantities"]
         .as_object()
         .unwrap()
