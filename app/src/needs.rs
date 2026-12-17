@@ -14,7 +14,9 @@ pub const NEEDS: [&str; 8] = [
     "intervals",
 ];
 const ITEM: [&str; 5] = ["quantity", "population", "boundary", "need", "requirements"];
-const DETAILS: [&str; 9] = [
+const DETAILS: [&str; 11] = [
+    "collector",
+    "function",
     "producer",
     "input",
     "build",
@@ -133,6 +135,21 @@ pub fn proposal(args: &Value) -> Result<Value> {
         return Err(error(&[], "key", "destination key requires from_run"));
     }
     if let Some(d) = p.get("details") {
+        let path = [json!("details")];
+        if let Some(c) = d.get("collector") {
+            serde_json::from_value::<crate::probe::Collector>(c.clone())
+                .map_err(|e| error(&path, "collector", e.to_string()))?;
+        }
+        if let Some(f) = d.get("function") {
+            identifier(f, &path, "function", 256)?;
+            if d["collector"] == "metrics" {
+                return Err(error(
+                    &path,
+                    "function",
+                    "function requires a code collector",
+                ));
+            }
+        }
         for k in d
             .as_object()
             .ok_or_else(|| error(&[], "details", "expected object"))?
@@ -159,9 +176,16 @@ pub fn proposal(args: &Value) -> Result<Value> {
         return Err(error(&[], "case", "case requires method"));
     }
     if p.get("method").is_some()
-        && ["quantities", "schemas", "checks", "input"]
-            .iter()
-            .any(|k| p["details"].get(k).is_some())
+        && [
+            "quantities",
+            "schemas",
+            "checks",
+            "input",
+            "collector",
+            "function",
+        ]
+        .iter()
+        .any(|k| p["details"].get(k).is_some())
     {
         return Err(error(&[], "details", "cannot override a selected method"));
     }

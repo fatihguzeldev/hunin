@@ -466,15 +466,27 @@ pub fn plan(p: &Value, methods: &[Value]) -> Result<Value> {
     validate_outputs(d, &[json!("details")])?;
     let mut answer = json!({});
     let pinned = p.get("method").is_some();
-    let one_off =
-        d.get("producer").is_some() || d.get("schemas").is_some() || d.get("quantities").is_some();
+    let one_off = ["collector", "function", "producer", "schemas", "quantities"]
+        .iter()
+        .any(|k| d.get(*k).is_some());
     let mut joint: Option<BTreeSet<String>> = None;
     for (key, o) in items(p)? {
         let mut candidates = vec![];
         let mut eligible = BTreeSet::new();
         if !pinned {
-            candidates = builtins(p, o);
-            if one_off {
+            if d.get("collector").is_some() {
+                let mut context = p.clone();
+                context["kind"] = json!("one_off");
+                candidates = probe_signals(&context, o, d);
+                if d.get("producer").is_some()
+                    && candidates.iter().any(|c| c["match"] == "eligible")
+                {
+                    eligible.insert("one_off".to_owned());
+                }
+            } else {
+                candidates = builtins(p, o);
+            }
+            if one_off && (d.get("collector").is_none() || candidates.is_empty()) {
                 let mut c = project(
                     o,
                     d,

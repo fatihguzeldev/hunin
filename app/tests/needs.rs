@@ -72,6 +72,19 @@ fn structured_only_and_multi_question_plans() {
     q["details"]["quantities"] = one_off()["details"]["quantities"].clone();
     let answer = plan(&q, &[]).unwrap();
     assert_eq!(answer["data"]["joint"]["eligible"], false);
+    for (collector, expected) in [("metrics", false), ("cpu", true)] {
+        q["details"]["collector"] = json!(collector);
+        let p = proposal(&q).unwrap();
+        assert_eq!(
+            plan(&p, &[]).unwrap()["data"]["joint"]["eligible"],
+            expected
+        );
+    }
+    q["details"]["collector"] = json!("made_up");
+    assert_eq!(
+        proposal(&q).unwrap_err().field,
+        [json!("details"), json!("collector")]
+    );
     for k in ["calls", "cost"] {
         assert!(
             answer["data"]["observations"][k]["candidates"]
