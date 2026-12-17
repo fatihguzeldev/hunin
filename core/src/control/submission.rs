@@ -30,6 +30,15 @@ pub enum RunIntent {
         run: NewRun,
         arguments: Value,
     },
+    Attach {
+        run: NewRun,
+        arguments: Value,
+    },
+    Detach {
+        run: Reference,
+        attachment: RequestId,
+        cancel: bool,
+    },
     Launch {
         run: Reference,
         arguments: Value,
@@ -167,6 +176,42 @@ impl Controller {
                     Action::Launch,
                     &encode_bounded(arguments)?,
                 )
+            }
+            RunIntent::Attach { run, arguments } => {
+                let created = self.allocate_run(tx, run, revision)?;
+                self.accept_effect(
+                    tx,
+                    admission,
+                    &created,
+                    Action::Attach,
+                    &encode_bounded(arguments)?,
+                )
+            }
+            RunIntent::Detach {
+                run,
+                attachment,
+                cancel,
+            } => {
+                self.project.check_reference(run)?;
+                self.check(attachment)?;
+                let active: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM control_requests r JOIN control_owners o USING(caller,id)
+                     WHERE r.run_id=?1 AND r.caller=?2 AND r.id=?3 AND o.slot=?4
+                     AND r.action='attach' AND r.state='dispatched' AND r.intent_hash IS NOT NULL)",
+                    params![run.id, attachment.caller, attachment.id, self.project.active_owner_slot()],
+                    |row| row.get(0),
+                )?;
+                if !active {
+                    return Err(Error::Conflict(
+                        "expected a live attachment owned by this session".into(),
+                    ));
+                }
+                let action = if *cancel {
+                    Action::Cancel
+                } else {
+                    Action::Stop
+                };
+                self.accept_effect(tx, admission, run, action, &encode_bounded(attachment)?)
             }
             RunIntent::Launch { run, arguments } => {
                 self.project.check_reference(run)?;

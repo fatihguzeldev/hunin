@@ -147,3 +147,72 @@ fn mixed_clients_cannot_double_launch_or_cancel_unrelated_work() {
         assert_eq!(c.lookup(&other).unwrap().state, "accepted");
     }
 }
+
+#[test]
+fn only_the_attachment_owner_can_detach_and_replays_do_not_take_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "p").unwrap();
+    let c = Controller::new(p.clone());
+    let peer = Controller::new(Project::open_bound(dir.path(), &p.binding()).unwrap());
+    let mut attach = request(&p);
+    let RunIntent::Capture { run, .. } = attach.intent else {
+        panic!()
+    };
+    attach.intent = RunIntent::Attach {
+        run,
+        arguments: json!({"instance":"a"}),
+    };
+    let Submission::Accepted(accepted) = c.submit(attach.clone()).unwrap() else {
+        panic!()
+    };
+    let target = c.dispatch(&accepted.outcome.request).unwrap();
+    let mut second = RunRequest {
+        project: p.binding(),
+        request_id: Some(Project::new_id().unwrap()),
+        intent: RunIntent::Launch {
+            run: target.run.clone(),
+            arguments: Value::Null,
+        },
+    };
+    let legacy = RequestId {
+        project: p.id().into(),
+        caller: "legacy".into(),
+        id: "other".into(),
+    };
+    let before = p.revision().unwrap();
+    for action in [Action::Launch, Action::Attach, Action::Cancel] {
+        assert!(matches!(
+            c.accept(&legacy, &target.run, action, Value::Null),
+            Err(Error::Conflict(_))
+        ));
+    }
+    assert!(matches!(c.submit(second.clone()), Err(Error::Conflict(_))));
+    second.intent = RunIntent::Detach {
+        run: target.run.clone(),
+        attachment: target.request.clone(),
+        cancel: false,
+    };
+    assert!(matches!(
+        peer.submit(second.clone()),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(p.revision().unwrap(), before);
+    let Submission::Accepted(stop) = c.submit(second.clone()).unwrap() else {
+        panic!()
+    };
+    assert!(stop.newly_accepted);
+    assert_eq!(stop.outcome.action, "stop");
+    assert_eq!(stop.outcome.generation, target.generation + 1);
+    assert_eq!(c.lookup(&target.request).unwrap().state, "uncertain");
+    for request in [attach, second] {
+        let Submission::Accepted(replay) = peer.submit(request).unwrap() else {
+            panic!()
+        };
+        assert!(!replay.newly_accepted);
+        assert_eq!(replay.outcome.run, target.run);
+        assert!(matches!(
+            peer.dispatch(&replay.outcome.request),
+            Err(Error::Conflict(_))
+        ));
+    }
+}

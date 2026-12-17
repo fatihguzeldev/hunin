@@ -147,6 +147,20 @@ impl Controller {
             "INSERT INTO control_scopes(run_id,generation,terminal) VALUES (?1,1,NULL) ON CONFLICT DO NOTHING",
             [&run.id],
         )?;
+        // Detaching fences the entire run. A managed attachment must have
+        // an exclusive run, including when a legacy client tries to join it.
+        if (intent_hash.is_none() || action == Action::Launch)
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1
+                 AND action='attach' AND intent_hash IS NOT NULL)",
+                [&run.id],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(Error::Conflict(
+                "run belongs to a borrowed observation".into(),
+            ));
+        }
         // Legacy callers can have multiple launches. Once a run uses the
         // single-launch contract, enforce it across both entry points.
         if action == Action::Launch {
