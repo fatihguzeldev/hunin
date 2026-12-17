@@ -1,6 +1,32 @@
 use serde::{Deserialize, Serialize};
 use std::{fmt, io, path::PathBuf};
 
+/// Keep the server's pipe endpoints out of detached workers. Redirecting
+/// a child's three standard handles alone leaves the original inheritable
+/// handles open on Windows, delaying EOF until the last worker exits.
+#[cfg(windows)]
+pub fn isolate_stdio() -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    for handle in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        // SAFETY: These are borrowed standard handles of this process.
+        // Only the child-inheritance flag changes. Ownership is unchanged.
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
