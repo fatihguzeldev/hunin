@@ -582,7 +582,15 @@ pub fn plan(p: &Value, methods: &[Value]) -> Result<Value> {
             );
         }
         if !joint {
-            reply["next"] = json!({"name":"hunin_guide","arguments":{}})
+            let language = match p["runtime"].as_str() {
+                Some("python" | "pypy") => Some("python"),
+                Some("node" | "bun" | "deno") => Some("javascript"),
+                Some("dotnet") => Some("csharp"),
+                Some(name @ ("java" | "php" | "ruby")) => Some(name),
+                _ => None,
+            };
+            let args=language.map_or_else(||json!({}),|language|json!({"language":language,"runtime":p["runtime"],"topic":if d.get("schemas").is_some(){"records"}else{"quickstart"}}));
+            reply["next"] = json!({"name":"hunin_guide","arguments":args})
         }
     }
     Ok(reply)

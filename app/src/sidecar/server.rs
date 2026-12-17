@@ -40,7 +40,18 @@ impl Server {
             }
             return Ok(r);
         }
-        let b = c.select(a)?;
+        let b = match c.select(a) {
+            Ok(b) => b,
+            Err(_) if a.get("project").is_none() && c.permits("hunin_find", "") => {
+                let mut v = tool_error(
+                    "binding_required",
+                    "choose a project and resubmit with its binding",
+                );
+                v["data"] = c.projects(&json!({}))?["data"].clone();
+                return Ok(v);
+            }
+            Err(e) => return Err(e),
+        };
         let offline = matches!(action, "purge_retired" | "retire_project")
             || matches!(
                 a["lookup"]["action"].as_str(),
