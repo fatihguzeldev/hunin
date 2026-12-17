@@ -60,40 +60,115 @@ fn check(
     } else {
         executable(loader)
     };
-    run(&exe, &entry, runtime);
+    let normal = CustomSchemas::parse(&json!({
+        "one":{"x":["string"]},"many":{"$many":{"i":"unsigned"}},"empty":{"$many":{"i":"unsigned"}}
+    }))
+    .unwrap();
+    let bytes = CustomSchemas::parse(&json!({"many":{"$many":{"i":"string"}}})).unwrap();
+    for case in [
+        "missing",
+        "duplicate",
+        "late",
+        "invalid",
+        "full",
+        "overflow",
+    ] {
+        let result = run(&exe, &entry, runtime, &normal, case);
+        if matches!(case, "duplicate" | "late" | "invalid") {
+            assert!(result.is_err(), "{language} {loader} {case}");
+            continue;
+        }
+        let delivery = result.unwrap();
+        delivery.validate(&normal).unwrap();
+        let retained = if case == "missing" { 1 } else { 255 };
+        assert_eq!(
+            delivery.status(),
+            json!({
+                "one":{"retained":1,"dropped":0,"complete":true},
+                "many":{"retained":retained,"dropped":usize::from(case == "overflow"),"complete":case != "missing"},
+                "empty":{"retained":0,"dropped":0,"complete":true}
+            }),
+            "{language} {loader} {case}"
+        );
+        assert_eq!(delivery.complete(), case == "full");
+        assert_eq!(delivery.records[0].payload, json!({"i":0}));
+        assert_eq!(delivery.records[1].payload, json!({"x":["original"]}));
+        for i in 1..retained {
+            assert_eq!(delivery.records[i + 1].payload, json!({"i":i}));
+        }
+    }
+
+    // A numeric case lists string lengths. Each {"i":""} costs 8 bytes,
+    // plus 10 for ["many",...] and its separator in the recorder's buffer.
+    const WIDTH: usize = 65536 - 8;
+    for offset in [-1, 0, 1] {
+        for budget in [false, true] {
+            let mut lengths = if budget { vec![WIDTH; 14] } else { vec![1] };
+            let last = if budget { WIDTH - 15 * 10 } else { WIDTH };
+            lengths.push(last.checked_add_signed(offset).unwrap());
+            let case = lengths
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let result = run(&exe, &entry, runtime, &bytes, &case);
+            if !budget && offset > 0 {
+                assert!(result.is_err(), "{language} {loader} oversized row");
+                continue;
+            }
+            let delivery = result.unwrap();
+            delivery.validate(&bytes).unwrap();
+            if offset > 0 {
+                lengths.pop();
+            }
+            assert_eq!(
+                delivery.status(),
+                json!({"many":{
+                    "retained":lengths.len(), "dropped":usize::from(offset > 0), "complete":true
+                }}),
+                "{language} {loader} {case}"
+            );
+            for (row, n) in delivery.records.iter().zip(lengths) {
+                assert_eq!(row.payload["i"].as_str().unwrap().len(), n);
+            }
+        }
+    }
 }
 
-fn run(exe: &Path, entry: &Path, runtime: Runtime) {
+fn run(
+    exe: &Path,
+    entry: &Path,
+    runtime: Runtime,
+    schemas: &CustomSchemas,
+    case: &str,
+) -> hunin_runtimes::Result<sdk::Delivery> {
     let area = tempfile::tempdir().unwrap();
     let mut probe = sdk::prepare(runtime, exe, entry, area.path()).unwrap();
-    let schemas=CustomSchemas::parse(&json!({"one":{"x":["string"]},"many":{"$many":{"i":"unsigned"}},"empty":{"$many":{"i":"unsigned"}}})).unwrap();
-    sdk::configure_custom(&mut probe.launch, &schemas);
+    sdk::configure_custom(&mut probe.launch, schemas);
+    // Deno's scoped grants allow the fixture directory but no extra env keys.
+    if matches!(runtime, Runtime::Node | Runtime::Bun | Runtime::Deno) {
+        fs::write(entry.with_file_name("case"), case).unwrap();
+    } else {
+        probe
+            .launch
+            .environment
+            .insert("SDK_CASE".into(), case.into());
+    }
     let mut process = PreparedProcess::spawn(&probe.launch).unwrap();
     let timeout = Duration::from_secs(20);
     process.await_ready(timeout).unwrap();
     process.release().unwrap();
-    assert!(process.wait_for_work(timeout).unwrap());
+    assert!(
+        process
+            .wait_for_work(timeout)
+            .unwrap_or_else(|err| panic!("{exe:?} {case} {err}"))
+    );
     process.finish().unwrap();
     let result = process.wait(timeout).unwrap();
     assert!(result.success, "{result:?}");
     let extraction = probe.extract("target", Limits::default()).unwrap();
     assert_eq!(extraction.records[0].payload["output"], true);
-    let delivery = extraction.custom.unwrap().unwrap();
-    delivery.validate(&schemas).unwrap();
-    assert_eq!(
-        delivery.status(),
-        json!({"one":{"retained":1,"dropped":0,"complete":true},"many":{"retained":255,"dropped":1,"complete":true},"empty":{"retained":0,"dropped":0,"complete":true}})
-    );
-    assert!(!delivery.complete());
-    assert_eq!(delivery.records[0].payload, json!({"i":0}));
-    // The Java status keys are written after a full 64 KiB singleton.
-    let original = if runtime == Runtime::Java {
-        "a".repeat(65526)
-    } else {
-        "original".to_owned()
-    };
-    assert_eq!(delivery.records[1].payload, json!({"x":[original]}));
-    assert_eq!(delivery.records[255].payload, json!({"i":254}));
+    extraction.custom.unwrap()
 }
 
 #[test]
@@ -111,12 +186,23 @@ fn javascript_and_typescript() {
                 runtime,
                 file,
                 r#"
+import {readFileSync} from "node:fs"
 export function run(h) {
+  const mode = readFileSync(new URL("./case", import.meta.url), "utf8")
+  if (mode.includes(",")) {
+    for (const n of mode.split(",")) h.record("many", {i:"a".repeat(+n)})
+    h.complete("many")
+    return true
+  }
   const x = ["original"]
   h.record("many", {i:0})
   h.record("one", {x})
   x[0] = "mutated"
-  for (let i=1;i<256;i++) if(h.record("many", {i}) !== (i<255)) return false
+  if (mode==="missing") return h.complete("empty")
+  if (mode==="duplicate") return !h.record("one", {x})
+  if (mode==="late") return h.complete("many") && !h.record("many", {i:1})
+  if (mode==="invalid") return !h.record("many", {i:NaN})
+  for (let i=1;i<(mode==="full"?255:256);i++) if(h.record("many", {i}) !== (i<255)) return false
   return h.complete("many") && h.complete("empty")
 }"#,
                 &[],
@@ -136,12 +222,22 @@ fn python_and_pypy() {
             runtime,
             "probe.py",
             r#"
+import os
 def run(h):
+    mode = os.environ["SDK_CASE"]
+    if "," in mode:
+        for n in mode.split(","): h.record("many", {"i": "a"*int(n)})
+        h.complete("many")
+        return True
     x = ["original"]
     h.record("many", {"i": 0})
     h.record("one", {"x": x})
     x[0] = "mutated"
-    for i in range(1, 256):
+    if mode == "missing": return h.complete("empty")
+    if mode == "duplicate": return not h.record("one", {"x":x})
+    if mode == "late": return h.complete("many") and not h.record("many", {"i":1})
+    if mode == "invalid": return not h.record("many", {"i":float("nan")})
+    for i in range(1, 255 if mode == "full" else 256):
         assert h.record("many", {"i": i}) == (i < 255)
     return h.complete("many") and h.complete("empty")
 "#,
@@ -161,11 +257,21 @@ fn php_and_ruby() {
         "probe.php",
         r#"<?php
 function run(Hunin $h) {
+    $mode = getenv("SDK_CASE");
+    if (str_contains($mode, ",")) {
+        foreach (explode(",", $mode) as $n) $h->record("many", ["i"=>str_repeat("a",(int)$n)]);
+        $h->complete("many");
+        return true;
+    }
     $x = ["original"];
     $h->record("many", ["i"=>0]);
     $h->record("one", ["x"=>&$x]);
     $x[0] = "mutated";
-    for ($i=1; $i<256; $i++) if ($h->record("many", ["i"=>$i]) !== ($i<255)) return false;
+    if ($mode==="missing") return $h->complete("empty");
+    if ($mode==="duplicate") return !$h->record("one", ["x"=>$x]);
+    if ($mode==="late") return $h->complete("many") && !$h->record("many", ["i"=>1]);
+    if ($mode==="invalid") return !$h->record("many", ["i"=>NAN]);
+    for ($i=1; $i<($mode==="full"?255:256); $i++) if ($h->record("many", ["i"=>$i]) !== ($i<255)) return false;
     return $h->complete("many") && $h->complete("empty");
 }"#,
         &[],
@@ -178,11 +284,21 @@ function run(Hunin $h) {
         "probe.rb",
         r#"
 def run(h)
+  mode = ENV.fetch("SDK_CASE")
+  if mode.include?(",")
+    mode.split(",").each { |n| h.record("many", {"i"=>"a"*n.to_i}) }
+    h.complete("many")
+    return true
+  end
   x = ["original"]
   h.record("many", {"i"=>0})
   h.record("one", {"x"=>x})
   x[0] = "mutated"
-  (1..255).each { |i| raise unless h.record("many", {"i"=>i}) == (i < 255) }
+  return h.complete("empty") if mode=="missing"
+  return !h.record("one", {"x"=>x}) if mode=="duplicate"
+  return h.complete("many") && !h.record("many", {"i"=>1}) if mode=="late"
+  return !h.record("many", {"i"=>Float::NAN}) if mode=="invalid"
+  (1..(mode=="full" ? 254 : 255)).each { |i| raise unless h.record("many", {"i"=>i}) == (i < 255) }
   h.complete("many") && h.complete("empty")
 end
 "#,
@@ -200,12 +316,30 @@ fn go() {
         Runtime::Executable,
         "probe.go",
         r#"package main
+import ("strings";"os";"strconv";"math")
 func run(h *Hunin) any {
+    mode:=os.Getenv("SDK_CASE")
+    if strings.Contains(mode,",") {
+        for _,s:=range strings.Split(mode,",") {
+            n,_:=strconv.Atoi(s)
+            h.Record("many",map[string]any{"i":strings.Repeat("a",n)})
+        }
+        h.Complete("many")
+        return true
+    }
     x:=[]any{"original"}
     h.Record("many",map[string]any{"i":uint64(0)})
     h.Record("one",map[string]any{"x":x})
     x[0]="mutated"
-    for i:=1;i<256;i++ { if h.Record("many",map[string]any{"i":i})!=(i<255){return false} }
+    limit:=256
+    switch mode {
+    case "missing":return h.Complete("empty")
+    case "duplicate":return !h.Record("one",map[string]any{"x":x})
+    case "late":return h.Complete("many") && !h.Record("many",map[string]any{"i":1})
+    case "invalid":return !h.Record("many",map[string]any{"i":math.NaN()})
+    case "full":limit=255
+    }
+    for i:=1;i<limit;i++ { if h.Record("many",map[string]any{"i":i})!=(i<255){return false} }
     return h.Complete("many") && h.Complete("empty")
 }"#,
         &["go", "build", "-o", PROBE, "probe.go", "hunin.go"],
@@ -224,11 +358,27 @@ fn rust() {
         r#"mod hunin;
 fn main() -> std::io::Result<()> {
     hunin::run(|h|{
+        let mode=std::env::var("SDK_CASE").unwrap();
+        if mode.contains(',') {
+            for n in mode.split(','){
+                h.record("many",hunin::object([("i","a".repeat(n.parse().unwrap()).into())]));
+            }
+            h.complete("many");
+            return true;
+        }
         let mut x=String::from("original");
         h.record("many",hunin::object([("i",0_u64.into())]));
         h.record("one",hunin::object([("x",hunin::array([x.as_str().into()]))]));
         x.clear();
-        for i in 1..256_u64 {
+        let limit=match mode.as_str() {
+            "missing"=>return h.complete("empty"),
+            "duplicate"=>return !h.record("one",hunin::object([("x",hunin::array([x.into()]))])),
+            "late"=>return h.complete("many") && !h.record("many",hunin::object([("i",1_u64.into())])),
+            "invalid"=>return !h.record("many",hunin::object([("i",f64::NAN.into())])),
+            "full"=>255_u64,
+            _=>256,
+        };
+        for i in 1..limit {
             if h.record("many",hunin::object([("i",i.into())]))!=(i<255){return false}
         }
         h.complete("many") && h.complete("empty")
@@ -252,13 +402,38 @@ fn c_and_cpp() {
 #define _POSIX_C_SOURCE 200809L
 #include "hunin.h"
 int run(hunin *h){
+    const char *mode=getenv("SDK_CASE");
+    if(strchr(mode,',')){
+        char data[65530];
+        while(*mode){
+            char *end;
+            long n=strtol(mode,&end,10);
+            if(n<1 || n>=65530)return 0;
+            memset(data,'a',n);
+            data[n]=0;
+            hunin_field row[]={{"i",hunin_string(data)}};
+            hunin_record(h,"many",hunin_object(row,1));
+            mode=*end?end+1:end;
+        }
+        hunin_complete(h,"many");
+        return 1;
+    }
     char x[]="original";
     hunin_value a[]={hunin_string(x)};
     hunin_field one[]={{"x",hunin_array(a,1)}};
-    for(int i=0;i<256;i++){
+    for(int i=0;i<(strcmp(mode,"full")?256:255);i++){
         hunin_field row[]={{"i",hunin_unsigned(i)}};
         if(hunin_record(h,"many",hunin_object(row,1))!=(i<255))return 0;
-        if(!i){hunin_record(h,"one",hunin_object(one,1));x[0]='!';}
+        if(!i){
+            hunin_record(h,"one",hunin_object(one,1));x[0]='!';
+            if(!strcmp(mode,"missing"))return hunin_complete(h,"empty");
+            if(!strcmp(mode,"duplicate"))return !hunin_record(h,"one",hunin_object(one,1));
+            if(!strcmp(mode,"late"))return hunin_complete(h,"many") && !hunin_record(h,"many",hunin_object(row,1));
+            if(!strcmp(mode,"invalid")){
+                row[0].value=hunin_float(NAN);
+                return !hunin_record(h,"many",hunin_object(row,1));
+            }
+        }
     }
     return hunin_complete(h,"many") && hunin_complete(h,"empty");
 }
@@ -283,11 +458,21 @@ import java.util.*;
 public class Probe {
     public static void main(String[] args) throws Exception {
         Hunin.run(h -> {
-            var x=new ArrayList<>(List.of("a".repeat(65526)));
+            var mode=System.getenv("SDK_CASE");
+            if (mode.contains(",")){
+                for(String n:mode.split(","))h.record("many",Map.of("i","a".repeat(Integer.parseInt(n))));
+                h.complete("many");
+                return true;
+            }
+            var x=new ArrayList<>(List.of("original"));
             h.record("many",Map.of("i",0L));
             h.record("one",Map.of("x",x));
             x.clear();
-            for(int i=1;i<256;i++) if(h.record("many",Map.of("i",i))!=(i<255))return false;
+            if(mode.equals("missing"))return h.complete("empty");
+            if(mode.equals("duplicate"))return !h.record("one",Map.of("x",x));
+            if(mode.equals("late"))return h.complete("many") && !h.record("many",Map.of("i",1));
+            if(mode.equals("invalid"))return !h.record("many",Map.of("i",Double.NaN));
+            for(int i=1;i<(mode.equals("full")?255:256);i++) if(h.record("many",Map.of("i",i))!=(i<255))return false;
             return h.complete("many") && h.complete("empty");
         });
     }
@@ -308,11 +493,21 @@ fn csharp() {
         r#"
 using System.Collections.Generic;
 Hunin.Run(h => {
+    var mode=System.Environment.GetEnvironmentVariable("SDK_CASE");
+    if (mode.Contains(",")){
+        foreach(string n in mode.Split(','))h.Record("many",new Dictionary<string,object>{{"i",new string('a',int.Parse(n))}});
+        h.Complete("many");
+        return true;
+    }
     var x = new List<string>{"original"};
     h.Record("many",new Dictionary<string,object>{{"i",0UL}});
     h.Record("one",new Dictionary<string,object>{{"x",x}});
     x.Clear();
-    for(int i=1;i<256;i++) if(h.Record("many",new Dictionary<string,object>{{"i",i}})!=(i<255))return false;
+    if(mode=="missing")return h.Complete("empty");
+    if(mode=="duplicate")return !h.Record("one",new Dictionary<string,object>{{"x",x}});
+    if(mode=="late")return h.Complete("many") && !h.Record("many",new Dictionary<string,object>{{"i",1}});
+    if(mode=="invalid")return !h.Record("many",new Dictionary<string,object>{{"i",double.NaN}});
+    for(int i=1;i<(mode=="full"?255:256);i++) if(h.Record("many",new Dictionary<string,object>{{"i",i}})!=(i<255))return false;
     return h.Complete("many") && h.Complete("empty");
 });"#,
         &[

@@ -273,7 +273,8 @@ static inline int hunin_record(hunin *h, const char *name, hunin_value value) {
         c->invalid = 1;
         return 0;
     }
-    if (c->rows == 256 || c->used + w.used > 960 * 1024) {
+    /* Every row costs one separator, including the first one omitted on export. */
+    if (c->rows == 256 || c->used + w.used + 1 > 960 * 1024) {
         if (++s->dropped == 0)
             c->invalid = 1;
         return 0;
