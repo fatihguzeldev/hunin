@@ -24,7 +24,7 @@ impl Client {
         let config = root.join("read-config.json");
         std::fs::write(
             &config,
-            json!({"data_root":root,"project":"abc","grants":["*"]}).to_string(),
+            json!({"data_root":root,"project":project["project"],"grants":["*"]}).to_string(),
         )
         .unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_hunin"))
@@ -451,4 +451,70 @@ fn pinned_sample_stack_and_map_do_not_require_a_live_target() {
         json!({"action":"value","ref":row,"details":{"offset":0,"length":10}}),
     );
     assert_eq!(p.revision().unwrap().to_string(), view);
+}
+
+#[test]
+fn zero_baseline_uses_the_same_undefined_ratio_status_for_run_comparisons() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::create(dir.path(), "comparison").unwrap();
+    let investigation = project
+        .create_investigation("i", "elapsed", json!({}))
+        .unwrap();
+    let controller = Controller::new(project.clone());
+    for (id, elapsed) in [("baseline", 0), ("changed", 42)] {
+        let run = project.create_run(&investigation, id, json!({})).unwrap();
+        let request = RequestId {
+            project: project.id().into(),
+            caller: "fixture".into(),
+            id: id.into(),
+        };
+        controller
+            .accept(
+                &request,
+                &run,
+                Action::Launch,
+                json!({
+                    "native_command": 1, "language": "rust"
+                }),
+            )
+            .unwrap();
+        let effect = controller.dispatch(&request).unwrap();
+        let source = project
+            .register_source(
+                &run,
+                SourceDefinition {
+                    id: "code".into(),
+                    target: None,
+                    schemas: vec![],
+                    clocks: vec![],
+                    interpretation: "fixture".into(),
+                    metadata: json!({}),
+                },
+            )
+            .unwrap();
+        source.close(json!({"complete": true})).unwrap();
+        controller
+            .complete(
+                &request,
+                effect.generation,
+                true,
+                json!({
+                    "elapsed_ns": elapsed, "source": "code", "application_success": true,
+                    "collection_complete": true
+                }),
+            )
+            .unwrap();
+    }
+    let mut client = Client::new(dir.path(), &json!(project.binding()));
+    let view = project.revision().unwrap().to_string();
+    let result = client.ok(
+        "hunin_compare",
+        json!({
+            "quantity": "capture_elapsed",
+            "baseline": [{"kind": "run", "id": "baseline", "view": view}],
+            "changed": [{"kind": "run", "id": "changed", "view": view}]
+        }),
+    );
+    assert_eq!(result["data"]["result"]["status"], "undefined_ratio");
+    assert_eq!(result["data"]["result"]["ratio"], Value::Null);
 }

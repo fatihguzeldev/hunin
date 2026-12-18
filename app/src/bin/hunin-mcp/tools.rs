@@ -1,10 +1,6 @@
 use super::{Result, Server, profiles};
 use hunin_app::{BeginCapture, CaptureMetric, CapturePlan, DeclaredInputs, compare_runs};
-use hunin_core::{
-    compare::{CheckOutcome, ComparisonStatus},
-    control::RequestId,
-    project::Project,
-};
+use hunin_core::{compare::CheckOutcome, control::RequestId, project::Project};
 use hunin_runtimes::RuntimeKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -227,10 +223,7 @@ fn execute(server: &Server, name: &str, args: Value) -> Result<Value> {
                     DeclaredInputs::Match=>"match", DeclaredInputs::Differ=>"differ", DeclaredInputs::Unknown=>"unknown"
                 },
                 "scope":"input identity is caller-declared. the executable and workload entry are hashed, imported modules are not.",
-                "status": match s.status {
-                    ComparisonStatus::Compatible=>"compatible", ComparisonStatus::Conditional=>"conditional",
-                    ComparisonStatus::Incompatible=>"incompatible", ComparisonStatus::UndefinedRatio=>"undefined_ratio"
-                },
+                "status": s.status,
                 "output_checks_preserved":s.declared_output_checks_preserved
             }))
         }

@@ -49,7 +49,8 @@ pub struct Series {
     pub trials: Vec<Trial>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ComparisonStatus {
     Compatible,
     Conditional,

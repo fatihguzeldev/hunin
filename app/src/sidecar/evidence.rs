@@ -233,8 +233,21 @@ pub fn compare(project: &Project, a: &Value) -> Result<Value> {
         }
         return Ok(retained(
             view,
-            json!({"quantity":quantity,"view":view,"baseline":arm,"changed":other,
-            "result":{"difference":c.summary.difference,"ratio":c.summary.ratio,"status":format!("{:?}",c.summary.status).to_lowercase(),"baseline_mean":c.summary.baseline_mean,"changed_mean":c.summary.changed_mean,"qualifications":c.summary.conditions,"checks_preserved":c.summary.declared_output_checks_preserved}}),
+            json!({
+                "quantity": quantity,
+                "view": view,
+                "baseline": arm,
+                "changed": other,
+                "result": {
+                    "difference": c.summary.difference,
+                    "ratio": c.summary.ratio,
+                    "status": c.summary.status,
+                    "baseline_mean": c.summary.baseline_mean,
+                    "changed_mean": c.summary.changed_mean,
+                    "qualifications": c.summary.conditions,
+                    "checks_preserved": c.summary.declared_output_checks_preserved
+                }
+            }),
         ));
     }
     let result = Calculation::new(project)

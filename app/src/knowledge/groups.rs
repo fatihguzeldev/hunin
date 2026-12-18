@@ -5,7 +5,7 @@ use super::{
 };
 use crate::measurements::{condition_key, condition_value};
 use hunin_core::{
-    compare::{self, ComparisonStatus, MeasurementMeaning, Series, Trial},
+    compare::{self, MeasurementMeaning, Series, Trial},
     project::Result,
 };
 use serde_json::{Value, json};
@@ -358,13 +358,7 @@ fn comparison(inputs: &[Value], cells: &[Value], split: usize, view: u64) -> Res
             "excluded":excluded,"incomplete":!excluded.is_empty(),"status":"incomplete"});
     if !a.trials.is_empty() && !b.trials.is_empty() {
         let summary = compare::compare(&a, &b).map_err(|e| invalid(e.0))?;
-        let status = match summary.status {
-            ComparisonStatus::Compatible => "compatible",
-            ComparisonStatus::Conditional => "conditional",
-            ComparisonStatus::Incompatible => "incompatible",
-            ComparisonStatus::UndefinedRatio => "undefined_ratio",
-        };
-        result["status"] = json!(status);
+        result["status"] = json!(summary.status);
         result["baseline_mean"] = json!(summary.baseline_mean);
         result["changed_mean"] = json!(summary.changed_mean);
         result["difference"] = json!(summary.difference);
