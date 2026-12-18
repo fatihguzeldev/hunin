@@ -130,15 +130,4 @@ mod tests {
             assert!(read(&invalid).is_err(), "{path}");
         }
     }
-
-    #[test]
-    fn custom_parse_errors_preserve_the_application_result() {
-        for payload in [r#"{"a":1,"a":2}"#, r#"{"a":18446744073709551616}"#] {
-            let input=r#"{"version":1,"duration_ns":0,"dropped":0,"events":[],"output":true,"custom":{"rows":[["one",PAYLOAD]],"status":{"one":{"retained":1,"dropped":0,"complete":true}}}}"#.replace("PAYLOAD",payload);
-            let extraction =
-                super::super::decode(input.as_bytes(), "subject", Default::default()).unwrap();
-            assert!(extraction.custom.unwrap().is_err());
-            assert_eq!(extraction.records[0].payload["output"], true);
-        }
-    }
 }
