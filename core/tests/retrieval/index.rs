@@ -98,6 +98,7 @@ fn million_unrelated_records_do_not_require_a_read_side_scan() {
 
 #[test]
 fn a_host_indexer_wakes_for_commits_from_reopened_execution_owners() {
+    let _guard = timed_read();
     let (root, store, _source) = setup();
     let store = store.with_indexer().unwrap();
     let owner = store
