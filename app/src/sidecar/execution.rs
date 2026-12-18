@@ -103,12 +103,7 @@ impl Execution<'_> {
                 for t in trials {
                     only(t, "request_id intent")?;
                     let key = text(t, "request_id")?;
-                    if key.len() != 32
-                        || !key
-                            .bytes()
-                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-                        || !keys.insert(key)
-                    {
+                    if !hunin_core::control::is_sidecar_request_id(key) || !keys.insert(key) {
                         return Err("invalid or duplicate trial key".into());
                     }
                     if t["intent"]["kind"] == "ordered" || t["intent"]["release"] == "manual" {

@@ -48,6 +48,15 @@ pub struct RequestId {
     pub id: String,
 }
 
+/// Managed runs and knowledge receipts share the sidecar request namespace.
+/// Explicit callers can still supply their own project-local identifiers.
+pub fn is_sidecar_request_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RequestOutcome {
     pub request: RequestId,

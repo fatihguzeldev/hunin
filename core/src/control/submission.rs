@@ -83,11 +83,7 @@ pub enum Submission {
 
 impl Controller {
     fn request_key(&self, id: &str) -> Result<RequestId> {
-        if id.len() != 32
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-        {
+        if !super::is_sidecar_request_id(id) {
             return Err(Error::Invalid(
                 "request id requires 32 lowercase hexadecimal digits".into(),
             ));

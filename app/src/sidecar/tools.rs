@@ -202,10 +202,7 @@ pub fn validate(name: &str, args: &Value) -> Result<bool> {
         }
     }
     if let Some(id) = args["request_id"].as_str()
-        && (id.len() != 32
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
+        && !hunin_core::control::is_sidecar_request_id(id)
     {
         return Err(bad(
             "request_id",

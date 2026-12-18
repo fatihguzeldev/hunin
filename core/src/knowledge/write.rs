@@ -4,11 +4,7 @@ use rusqlite::Transaction;
 use sha2::{Digest, Sha256};
 
 fn key(id: &str) -> Result<()> {
-    if id.len() != 32
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
-    {
+    if !crate::control::is_sidecar_request_id(id) {
         return Err(invalid("request key"));
     }
     Ok(())
