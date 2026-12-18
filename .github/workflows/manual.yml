@@ -79,18 +79,6 @@ jobs:
       - if: inputs.suite == 'safari'
         run: |
           sudo /usr/bin/safaridriver --enable
-          # establish the first automation session before the timed capture.
-          /usr/bin/safaridriver --port 4444 &
-          driver=$!
-          trap 'kill "$driver" 2>/dev/null || true' EXIT
-          base=http://127.0.0.1:4444
-          curl -fsS --max-time 10 --retry 5 --retry-connrefused "$base/status"
-          /usr/sbin/lsof -nP -iTCP:4444 -sTCP:LISTEN -Fp | while read -r listener; do
-            /bin/ps -p "${listener#p}" -o comm=
-          done
-          session=$(curl -sS --fail-with-body --max-time 60 -H 'Content-Type: application/json' \
-            -d '{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}' "$base/session" | jq -er .value.sessionId)
-          curl -fsS --max-time 15 -X DELETE "$base/session/$session"
           echo "HUNIN_SAFARI=/Applications/Safari.app/Contents/MacOS/Safari" >> "$GITHUB_ENV"
       - if: inputs.suite == 'runtime' || inputs.suite == 'browser' || inputs.suite == 'safari'
         run: python .github/scripts/javascript.py
