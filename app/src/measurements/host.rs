@@ -1,9 +1,9 @@
 use super::{condition_key, condition_value, finish_launch, name, text, validate};
 use crate::{
-    Backend, CapturePlan, Error, check_cancelled,
+    CapturePlan, Error,
+    capture::{Backend, check_cancelled, prepare_capture},
     direct::NativeCommand,
     knowledge::artifact::artifact_bytes,
-    prepare_capture,
     probe::{Collector, ProbePlan},
 };
 use hunin_core::{
@@ -392,7 +392,7 @@ impl Binding {
         let mut verified = json!({});
         for (key, path) in files {
             let resolved = metadata(&path, &grant.protected_roots)?;
-            let digest = crate::file_digest(&resolved)?;
+            let digest = crate::inputs::file_digest(&resolved)?;
             if condition_key(&key) {
                 verified[&key] = json!({"sha256":digest});
             }
@@ -508,7 +508,7 @@ impl Binding {
             let resolved = metadata(&path, &self.grant.protected_roots)?;
             let (approved, digest) = &self.pinned[&role];
             ensure(
-                approved == &resolved && *digest == crate::file_digest(&resolved)?,
+                approved == &resolved && *digest == crate::inputs::file_digest(&resolved)?,
                 "stale file identity",
             )?;
         }

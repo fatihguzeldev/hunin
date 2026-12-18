@@ -1,4 +1,5 @@
-use crate::{CapturePlan, Error};
+use super::CapturePlan;
+use crate::Error;
 use hunin_core::{
     control::RequestId,
     execution::PreparedLaunch,
@@ -38,7 +39,7 @@ pub(crate) enum Backend {
     Runtime(PreparedRuntime),
     Probe(hunin_runtimes::sdk::Probe),
     Browser(PreparedBrowser),
-    Native(Box<crate::native::Native>),
+    Native(Box<super::native::Native>),
 }
 pub(crate) struct Extracted {
     pub records: Vec<Record>,

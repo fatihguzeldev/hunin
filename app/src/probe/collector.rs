@@ -1,5 +1,5 @@
 use super::{Error, ProbePlan, Runtime, sdk};
-use crate::Backend;
+use crate::capture::Backend;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;

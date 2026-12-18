@@ -51,7 +51,7 @@ fn files(p: &ProbePlan) -> Result<Value> {
         if !path.is_absolute() || !path.is_file() {
             return Err("stale_binding".into());
         }
-        hashes.push(crate::file_digest(path)?);
+        hashes.push(crate::inputs::file_digest(path)?);
     }
     Ok(json!({"plan":fingerprint(&json!(p)),"files":hashes}))
 }

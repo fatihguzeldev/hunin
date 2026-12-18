@@ -1,5 +1,5 @@
 //! Count observations before publication, never by scanning a live store on retry.
-use crate::backend::{Backend, Extracted};
+use super::backend::{Backend, Extracted};
 use hunin_core::records::Record;
 use hunin_runtimes::{RuntimeKind, browser::BrowserKind, sdk};
 use serde_json::{Value, json};

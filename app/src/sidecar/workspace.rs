@@ -197,7 +197,7 @@ fn workspace(state: &State, producer: &Value) -> Result<(Value, PathBuf)> {
         let info = fs::symlink_metadata(&file)?;
         if !info.is_file()
             || info.len() != data.len() as u64
-            || crate::file_digest(&file)? != format!("{:x}", Sha256::digest(data))
+            || crate::inputs::file_digest(&file)? != format!("{:x}", Sha256::digest(data))
         {
             return Err("conflict: SDK helper changed".into());
         }

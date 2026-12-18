@@ -1,5 +1,9 @@
 //! A host-defined native command runs once, even when its profile cannot be imported.
-use crate::{Error, check_cancelled, cleanup_area, measurements::finish_launch, publish};
+use crate::{
+    Error,
+    capture::{check_cancelled, cleanup_area, publish},
+    measurements::finish_launch,
+};
 use hunin_core::{
     control::{
         Controller, Investigation, NewRun, RequestOutcome, RunIntent, RunRequest, Submission,

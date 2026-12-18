@@ -1,10 +1,11 @@
 //! Native workloads use the prepared stdin/stdout gates. On macOS an instrumented
 //! build flushes LLVM counters before acknowledging readiness and completion.
-use crate::{
-    BeginCapture, Error,
+use super::{
+    BeginCapture,
     backend::{Backend, Extracted},
-    begin_with,
+    begin::begin_with,
 };
+use crate::Error;
 use hunin_core::{
     control::RequestId,
     execution::{ExecutionOutcome, PreparedLaunch},

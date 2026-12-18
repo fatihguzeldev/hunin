@@ -344,7 +344,7 @@ pub(super) fn probe(
                         }
                         if let Some(cmd) = command(&peer, job, "command")? {
                             match text(&cmd, "action")? {
-                                "release" if !capture.released => {
+                                "release" if !capture.is_released() => {
                                     capture.release()?;
                                     phase(
                                         project,
@@ -359,14 +359,14 @@ pub(super) fn probe(
                                     capture.sample()?;
                                     ack(&peer, job, &cmd, "sampled")?;
                                 }
-                                "finish" if capture.released => {
+                                "finish" if capture.is_released() => {
                                     ack(&peer, job, &cmd, "finishing")?;
                                     break;
                                 }
                                 _ => return Err("invalid owner command".into()),
                             }
                         }
-                        if capture.released {
+                        if capture.is_released() {
                             if capture.work_complete()? {
                                 break;
                             }

@@ -3,7 +3,10 @@
 mod collector;
 pub use collector::Collector;
 
-use crate::{Backend, Error, prepare_capture};
+use crate::{
+    Error,
+    capture::{Backend, prepare_capture},
+};
 use hunin_core::{
     control::{
         Controller, Investigation, NewRun, RequestOutcome, RunIntent, RunRequest, Submission,
