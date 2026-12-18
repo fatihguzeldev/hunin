@@ -1,19 +1,30 @@
-hunin sdk LANGUAGE NEW_DIRECTORY
-hunin mcp [CONFIG.json]
-hunin run CONFIG.json INPUT
+project sidecar
 
-create an editable measurement outside the application tree with "hunin sdk".
-choose javascript, typescript, browser, python, ruby, php, go, java, csharp, c,
-cpp or rust. the destination must be new. the SDK ships inside hunin.
+hunin mcp serves tools over stdio. without a path it reads HUNIN_CONFIG,
+then ~/.config/hunin/config.json as a fallback. use a private data root and
+absolute paths. this example grants read access to an existing project.
 
-example
+{
+  "data_root": "/path/to/hunin-data",
+  "project": "exporter",
+  "grants": ["hunin_find", "hunin_open", "hunin_compare"]
+}
+
+call hunin_guide with {} for the tool directory or {"tool":"hunin_plan"}
+for a worked request. hunin_find with {"catalog":"projects"} lists project
+bindings. pass the selected binding as project. the host controls which
+actions and producers are available.
+
+single probe
+
+a top-level probe selects the dedicated probe tools in hunin mcp. hunin run
+uses the same configuration for one invocation. only run trusted code. it
+executes with your permissions. create the probe in a new directory outside
+the application tree. the sdk ships with hunin.
+
   hunin sdk typescript /tmp/export-probe
-  hunin run /path/to/config.json image-set-1
-  hunin mcp /path/to/config.json
-
-the mcp server reads HUNIN_CONFIG or ~/.config/hunin/config.json when the
-config path is omitted. use absolute paths and only trusted code. a probe
-runs locally with your permissions. use a private data directory.
+  hunin run /path/to/probe.json image-set-1
+  hunin mcp /path/to/probe.json
 
 {
   "data_root": "/path/to/hunin-data",
@@ -28,46 +39,47 @@ runs locally with your permissions. use a private data directory.
 
 runtime         executable                  workload
 node, bun, deno selected runtime            probe.mjs or probe.mts
-python          CPython                     probe.py
-pypy            PyPy                        probe.py (use hunin sdk python)
+python          cpython                     probe.py
+pypy            pypy                        probe.py (use hunin sdk python)
 ruby, php       selected runtime            probe.rb or probe.php
-executable      compiled C/C++/Rust/Go      same path as executable
+executable      compiled c/c++/rust/go      same path as executable
 java            java                        Probe.class
 dotnet          dotnet                      Probe.dll
 
-use a runtime that supports the selected file. Node runs .mts with type
+use a runtime that supports the selected file. node runs .mts with type
 stripping. build the compiled probes in the generated directory, for example
 with "go build -o probe probe.go hunin.go", "rustc --edition=2024 probe.rs",
 "cc probe.c -o probe", "c++ probe.cpp -o probe", "javac Hunin.java Probe.java"
-or "dotnet build -c Release". regenerate and rebuild after SDK changes.
+or "dotnet build -c Release". regenerate and rebuild after sdk changes.
 
-profile defaults to false (metrics only). true selects cpu for Node, calls
-for CPython or PyPy, events for Ruby or costs for PHP. for PHP profiling
-set xdebug_extension inside probe to the absolute path of a matching Xdebug
-extension. hunin runs PHP with -n for these collectors, ignoring php.ini.
-existing python probes using PyPy can still collect metrics. select pypy
+profile defaults to false (metrics only). true selects cpu for node, calls
+for cpython or pypy, events for ruby or costs for php. for php profiling
+set xdebug_extension inside probe to the absolute path of a matching xdebug
+extension. hunin runs php with -n for these collectors, ignoring php.ini.
+existing python probes using pypy can still collect metrics. select pypy
 for code attribution.
+
 for a browser use node, profile=true, probe.html and a browser field inside
 probe, e.g. {"kind":"chromium","executable":"/path/to/chrome"}.
 
 one probe invocation owns its recorder. use a single writer. measure records
 a number and unit. counter aggregates by name. mark reports an offset from
 probe start. span reports duration. both times use nanoseconds. keep labels
-short, counters integral and output small and JSON-compatible. at most 1024
+short, counters integral and output small and json-compatible. at most 1024
 entries are retained. overflow is reported as incomplete. data is exported
 after work, so a crash can lose the in-memory batch.
 
-INPUT identifies the dataset. the probe supplies the actual input. over MCP,
+INPUT identifies the dataset. the probe supplies the actual input. over mcp,
 call prepare, then measure with its project and request_id plus input. retry
 with those same arguments or recover with request. use runs, measurements,
 sources and records to read retained evidence.
 
 prepare lists collectors and their limits. measure can override the default
 with collector and check an exact reported function name with function.
-for example, add "collector":"wall","function":"fold" for Python or Ruby.
+for example, add "collector":"wall","function":"fold" for python or ruby.
 wall requests snapshots every 10 ms, including waiting threads. short runs
-can yield none. PHP monitor requires one case-sensitive function name and
-buffers every match. use an SDK counter for frequent calls.
+can yield none. php monitor requires one case-sensitive function name and
+buffers every match. use an sdk counter for frequent calls.
 
 check evidence_quality alongside application_success and collection_complete.
 a missing name can mean a missed sample. check the reported scope and unit.
@@ -87,8 +99,8 @@ the command runs with empty stdin and discarded stdout and stderr. check
 application_success and exit_code separately from collection_complete and
 warnings. hunin never repeats a command to recover a missing profile.
 
-macOS uses a bundled launch library for compatible executables. Linux needs
-perf access and Windows needs ETW access. on Windows add an absolute "pdb"
-path for function names. with MCP, pass wait_for_profile=false to measure to
+macos uses a bundled launch library for compatible executables. linux needs
+perf access and windows needs etw access. on windows add an absolute "pdb"
+path for function names. with mcp, pass wait_for_profile=false to measure to
 get the exit status early. call request with the same project and request_id
 until profile_pending is false. the next measure waits for finalization.

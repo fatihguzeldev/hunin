@@ -5,8 +5,17 @@ mod probe;
 use std::{env, path::PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const USAGE: &str =
-    "hunin sdk LANGUAGE NEW_DIRECTORY | hunin mcp [CONFIG.json] | hunin run CONFIG.json INPUT";
+const USAGE: &str = "hunin mcp [CONFIG.json]
+hunin sdk LANGUAGE NEW_DIRECTORY
+hunin run PROBE.json INPUT";
+
+fn help() {
+    let languages = hunin_runtimes::sdk::languages()
+        .collect::<Vec<_>>()
+        .join(", ");
+    println!("{USAGE}\n\nsdk languages\n{languages}\n");
+    print!("{}", include_str!("help.txt"));
+}
 
 fn serve(path: PathBuf) -> Result<()> {
     match probe::Server::configured(&path)? {
@@ -27,8 +36,8 @@ fn main() -> Result<()> {
         [command, path, input] if command == "run" => {
             probe::run(path.as_ref(), input.to_str().ok_or(USAGE)?)?
         }
-        [] => print!("{}", include_str!("help.txt")),
-        [flag] if flag == "--help" => print!("{}", include_str!("help.txt")),
+        [] => help(),
+        [flag] if flag == "--help" => help(),
         [flag] if flag == "--version" => println!("hunin {}", env!("CARGO_PKG_VERSION")),
         _ => return Err(USAGE.into()),
     }
