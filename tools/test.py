@@ -134,7 +134,7 @@ def main(root):
     os.chdir(Path(__file__).resolve().parents[1])
     prepare(args.suite, root)
     build = ["--locked", "--workspace"]
-    if args.suite in ("scale", "benchmark"):
+    if args.suite in ("scale", "benchmark", "browser"):
         build.append("--release")
     tests = list(inventory(build))
     if args.suite == "list":
