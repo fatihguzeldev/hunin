@@ -221,7 +221,10 @@ impl State {
                 return Err("conflict: request key already reserved".into());
             }
             drop(tx);
-            return self.receipt(id);
+            return self
+                .receipt(id)?
+                .map(Some)
+                .ok_or_else(|| "conflict: request reservation changed".into());
         }
         tx.execute(
             "INSERT INTO requests(scope,id,kind,digest) VALUES(?,?,?,?)",
@@ -235,16 +238,21 @@ impl State {
             for trial in a["intent"]["trials"].as_array().ok_or("missing trials")? {
                 let key = super::text(trial, "request_id")?;
                 let pending = json!({"status":"pending","phase":"unstarted","receipt":{"request_id":key,"coordination":id}});
-                tx.execute(
-                    "INSERT INTO requests(scope,id,kind,digest,group_id,answer) VALUES(?,?,?,?,?,?)",
+                let inserted = tx.execute(
+                    "INSERT INTO requests(scope,id,kind,digest,group_id,answer)
+                     VALUES(?,?,?,?,?,?) ON CONFLICT(scope,id) DO NOTHING",
                     params![
                         self.scope,
-                        super::text(trial, "request_id")?,
+                        key,
                         kind,
                         fingerprint(trial),
-                        id, pending.to_string()
+                        id,
+                        pending.to_string()
                     ],
                 )?;
+                if inserted == 0 {
+                    return Err("conflict: trial key already reserved".into());
+                }
             }
         }
         tx.commit()?;
@@ -335,8 +343,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut s = State::writer(tmp.path(), None).unwrap();
         let mut a = json!({"request_id":"group","intent":{"kind":"ordered","trials":[{"request_id":"x"},{"request_id":"x"}]}});
-        assert!(s.reserve("hunin_measure", &a).is_err());
-        assert!(s.receipt("x").unwrap().is_none());
+        s.reserve("hunin_measure", &json!({"request_id":"old"}))
+            .unwrap();
+        s.record("old", &json!({"status":"terminal"})).unwrap();
+        for collision in ["x", "group", "old"] {
+            a["intent"]["trials"][1]["request_id"] = json!(collision);
+            let conflict = s.reserve("hunin_measure", &a).unwrap_err();
+            assert_eq!(crate::sidecar::error(conflict)["error"]["code"], "conflict");
+            assert!(s.receipt("x").unwrap().is_none());
+            assert!(s.receipt("group").unwrap().is_none());
+            assert!(s.get("group", "group").unwrap().is_none());
+            assert_eq!(s.receipt("old").unwrap().unwrap()["status"], "terminal");
+        }
         a["intent"]["trials"][1]["request_id"] = json!("y");
         assert!(s.reserve("hunin_measure", &a).unwrap().is_none());
         assert!(

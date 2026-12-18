@@ -171,6 +171,24 @@ fn concurrent_submissions_recover_after_disconnect_and_file_loss() {
 }
 
 #[test]
+fn group_child_collision_is_a_conflict_and_reserves_nothing() {
+    let f = Fixture::new(0);
+    let original = f.ordered(2);
+    let mut invalid = original.clone();
+    invalid["intent"]["trials"][1]["request_id"] = original["request_id"].clone();
+    let rejected = f.call("hunin_measure", invalid);
+    assert_eq!(rejected["error"]["code"], "conflict", "{rejected}");
+    assert_eq!(rejected["error"]["commit"], "none");
+    assert_eq!(f.starts(), 0);
+    let groups = f.call("hunin_find", json!({"catalog":"groups"}));
+    assert_eq!(groups["data"]["groups"], json!([]), "{groups}");
+    let submitted = f.call("hunin_measure", original.clone());
+    assert_ne!(submitted["status"], "error", "{submitted}");
+    f.until(&original["request_id"], "succeeded");
+    assert_eq!(f.starts(), 2);
+}
+
+#[test]
 fn ordered_failure_is_a_barrier_and_children_cannot_escape() {
     let f = Fixture::new(4);
     let a = f.ordered(5);
