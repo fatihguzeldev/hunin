@@ -62,64 +62,8 @@ pub struct ProjectPage {
 }
 
 impl Project {
-    /// Resolve a host-authorized project id without migration, recovery or writes.
-    /// A later operation must still present this binding to open_bound/open_read_only.
-    pub fn discover_binding(root: impl AsRef<Path>, id: &str) -> Result<ProjectBinding> {
-        validate_project_id(id)?;
-        let projects = root.as_ref().join("projects");
-        if !fs::symlink_metadata(&projects)?.is_dir() {
-            return Err(Error::ForeignProject);
-        }
-        let _lease = super::maintenance::lease(&projects, id, true)?;
-        let directory = projects.join(id);
-        let db = inspect(&directory, id)?;
-        schema::require_current(&db)?;
-        let store: String =
-            db.query_row("SELECT store_id FROM project_info", [], |row| row.get(0))?;
-        ProjectBinding::new(&fs::canonicalize(directory)?, id, &store)
-    }
-
-    /// Open only an existing, current store. Never recover owners or allocate scratch.
-    pub fn open_read_only(root: impl AsRef<Path>, binding: &ProjectBinding) -> Result<Self> {
-        let id = binding.project_id();
-        validate_project_id(id)?;
-        let projects = root.as_ref().join("projects");
-        if !fs::symlink_metadata(&projects)?.is_dir() {
-            return Err(Error::ForeignProject);
-        }
-        let lease = super::maintenance::lease(&projects, id, true)?;
-        let directory = projects.join(id);
-        let mut connection = inspect(&directory, id)?;
-        let directory = fs::canonicalize(directory)?;
-        let tx = connection.transaction()?;
-        schema::require_current(&tx)?;
-        let selected = bind(&tx, &directory, id, Some(binding))?;
-        tx.commit()?;
-        Ok(Self {
-            publications: None,
-            inner: Arc::new(super::Inner {
-                binding: selected,
-                id: id.into(),
-                directory,
-                connection: std::sync::Mutex::new(connection),
-                owner: Default::default(),
-                _lease: lease,
-            }),
-        })
-    }
-
     pub fn binding(&self) -> ProjectBinding {
         self.inner.binding.clone()
-    }
-
-    /// Reopen an existing selection without creating a missing project.
-    pub fn open_bound(root: impl AsRef<Path>, binding: &ProjectBinding) -> Result<Self> {
-        Self::load(
-            root.as_ref(),
-            binding.project_id(),
-            super::OpenMode::Existing,
-            Some(binding),
-        )
     }
 
     /// Recheck the store at its current location, even for a long-lived handle.

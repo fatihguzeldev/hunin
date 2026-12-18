@@ -11,18 +11,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn gate(projects: &Path, id: &str, create: bool, exclusive: bool) -> Result<FileLease> {
+enum Access {
+    Reader,
+    Writer,
+    Offline,
+}
+
+fn gate(projects: &Path, id: &str, access: Access) -> Result<FileLease> {
     let path = projects.join(format!(".{id}.lock"));
     if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
         return Err(Error::ForeignProject);
     }
     let file = File::options()
         .read(true)
-        .write(create || exclusive)
-        .create(create)
+        .write(!matches!(access, Access::Reader))
+        .create(matches!(access, Access::Writer))
         .truncate(false)
         .open(path)?;
-    let locked = if exclusive {
+    let locked = if matches!(access, Access::Offline) {
         FileLease::exclusive(file)
     } else {
         FileLease::shared(file)
@@ -34,11 +40,15 @@ fn gate(projects: &Path, id: &str, create: bool, exclusive: bool) -> Result<File
     }
 }
 
-pub(super) fn lease(projects: &Path, id: &str, read_only: bool) -> Result<Option<FileLease>> {
-    match gate(projects, id, !read_only, false) {
+pub(super) fn writer_lease(projects: &Path, id: &str) -> Result<FileLease> {
+    gate(projects, id, Access::Writer)
+}
+
+pub(super) fn reader_lease(projects: &Path, id: &str) -> Result<Option<FileLease>> {
+    match gate(projects, id, Access::Reader) {
         // Pre-lease stores remain readable without creating files. As for
         // migrations, stop legacy readers before the first writable open.
-        Err(Error::Io(e)) if read_only && e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
         r => r.map(Some),
     }
 }
@@ -57,7 +67,7 @@ impl Offline {
             return Err(Error::ForeignProject);
         }
         let projects = projects.canonicalize()?;
-        let lock = gate(&projects, id, false, true)?;
+        let lock = gate(&projects, id, Access::Offline)?;
         Ok(Self {
             path: projects.join(id),
             _lock: lock,

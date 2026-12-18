@@ -2,19 +2,16 @@ mod storage;
 pub use storage::{ScratchArea, SourceUsage, StorageReport, UnresolvedEffect};
 mod discovery;
 mod maintenance;
+mod open;
 mod schema;
 pub use discovery::{ProjectBinding, ProjectPage};
 
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
-use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
-};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -73,7 +70,6 @@ pub struct Project {
 
 struct Inner {
     binding: ProjectBinding,
-    id: String,
     directory: PathBuf,
     connection: Mutex<Connection>,
     owner: crate::control::OwnerSession,
@@ -104,13 +100,6 @@ fn validate_project_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum OpenMode {
-    Existing,
-    Create,
-    New,
-}
-
 impl Project {
     pub fn new_id() -> Result<String> {
         let mut bytes = [0_u8; 16];
@@ -118,113 +107,12 @@ impl Project {
         Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
-    pub fn create(data_root: impl AsRef<Path>, id: &str) -> Result<Self> {
-        Self::load(data_root.as_ref(), id, OpenMode::Create, None)
-    }
-
-    /// Explicit project creation cannot implicitly adopt an existing store.
-    pub fn create_new(data_root: impl AsRef<Path>, id: &str) -> Result<Self> {
-        Self::load(data_root.as_ref(), id, OpenMode::New, None)
-    }
-
-    pub fn open(data_root: impl AsRef<Path>, id: &str) -> Result<Self> {
-        Self::load(data_root.as_ref(), id, OpenMode::Existing, None)
-    }
-
-    fn load(
-        root: &Path,
-        id: &str,
-        mode: OpenMode,
-        expected: Option<&ProjectBinding>,
-    ) -> Result<Self> {
-        validate_project_id(id)?;
-        if rusqlite::version() != "3.54.1" {
-            return Err(Error::Invalid(format!(
-                "sqlite 3.54.1 is required, found {}",
-                rusqlite::version()
-            )));
-        }
-        let root = if root.is_absolute() {
-            root.to_path_buf()
-        } else {
-            std::env::current_dir()?.join(root)
-        };
-        let projects = root.join("projects");
-        let directory = projects.join(id);
-        let database = directory.join("project.sqlite");
-        for path in [&projects, &directory, &database] {
-            match fs::symlink_metadata(path) {
-                Ok(metadata) if metadata.file_type().is_symlink() => {
-                    return Err(Error::Invalid(
-                        "project data cannot be a symbolic link".into(),
-                    ));
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        let create = mode != OpenMode::Existing;
-        if create {
-            fs::create_dir_all(&projects)?;
-        } else if !database.is_file() {
-            return Err(Error::NotFound(format!("project {id}")));
-        }
-        let lease = maintenance::lease(&projects, id, false)?;
-        if create {
-            match fs::create_dir(&directory) {
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if mode == OpenMode::New {
-                        return Err(Error::Conflict("project name already in use".into()));
-                    }
-                    if !fs::symlink_metadata(&directory)?.is_dir() {
-                        return Err(Error::ForeignProject);
-                    }
-                }
-                result => result?,
-            }
-        }
-        let directory = fs::canonicalize(directory)?;
-        let database = directory.join("project.sqlite");
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-            | if create {
-                OpenFlags::SQLITE_OPEN_CREATE
-            } else {
-                OpenFlags::empty()
-            };
-        let mut connection = Connection::open_with_flags(&database, flags)?;
-        connection.busy_timeout(Duration::from_secs(2))?;
-        let binding = schema::initialize(&mut connection, &directory, id, mode, expected)?;
-        schema::configure(&connection)?;
-        let temporary = directory.join("tmp");
-        if fs::symlink_metadata(&temporary).is_ok_and(|metadata| metadata.file_type().is_symlink())
-        {
-            return Err(Error::Invalid(
-                "project temporary directory cannot be a symbolic link".into(),
-            ));
-        }
-        fs::create_dir_all(&temporary)?;
-        let project = Self {
-            publications: None,
-            inner: Arc::new(Inner {
-                binding,
-                id: id.to_owned(),
-                directory,
-                connection: Mutex::new(connection),
-                owner: Default::default(),
-                _lease: lease,
-            }),
-        };
-        project.recover_interrupted()?;
-        Ok(project)
-    }
-
     pub(crate) fn owner_session(&self) -> &crate::control::OwnerSession {
         &self.inner.owner
     }
 
     pub fn id(&self) -> &str {
-        &self.inner.id
+        self.inner.binding.project_id()
     }
     pub fn directory(&self) -> &Path {
         &self.inner.directory

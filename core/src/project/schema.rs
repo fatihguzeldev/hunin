@@ -1,7 +1,7 @@
 use rusqlite::{Connection, TransactionBehavior};
 use std::path::Path;
 
-use super::{Error, OpenMode, Project, ProjectBinding, Result, discovery};
+use super::{Error, Project, ProjectBinding, Result, discovery, open::OpenMode};
 
 const APPLICATION_ID: i64 = 0x4855_4e49;
 pub(super) const DATABASE_VERSION: i64 = 5;
