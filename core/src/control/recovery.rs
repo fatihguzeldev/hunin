@@ -119,12 +119,7 @@ fn recover_slot(
                 "UPDATE control_requests SET state=?3,result=?4 WHERE caller=?1 AND id=?2",
                 params![caller, id, outcome, details],
             )?;
-            if matches!(action.as_str(), "stop" | "cancel" | "finalize") {
-                tx.execute(
-                    "UPDATE control_scopes SET terminal=?3 WHERE run_id=?1 AND generation=?2",
-                    params![run, generation, format!("{action}:interrupted")],
-                )?;
-            }
+            super::scope::finish_terminal(tx, &run, generation, &action, "interrupted")?;
         }
     }
     tx.execute("DELETE FROM control_owners WHERE slot=?1", [slot])?;

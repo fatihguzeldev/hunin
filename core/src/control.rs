@@ -1,6 +1,7 @@
 mod owner;
 mod recovery;
 mod request;
+mod scope;
 mod submission;
 pub(crate) use owner::{OwnerSession, migrate_owners, verify_stopped};
 pub(crate) use submission::CALLER;
@@ -11,8 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::project::{
-    Error, Project, Reference, Result, bump_revision, encode_bounded, ensure_run_active,
-    validate_id,
+    Error, Project, Reference, Result, bump_revision, encode_bounded, validate_id,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -134,64 +134,21 @@ impl Controller {
             revision,
             intent_hash,
         } = admission;
-        ensure_run_active(tx, &run.id)?;
+        let generation = scope::admit(tx, &run.id, action, intent_hash.is_some())?;
         tx.execute(
-            "INSERT INTO control_scopes(run_id,generation,terminal) VALUES (?1,1,NULL) ON CONFLICT DO NOTHING",
-            [&run.id],
-        )?;
-        // Terminal controls fence the entire run. Keep managed attachments
-        // exclusive and prevent legacy controls from bypassing a live worker.
-        if (intent_hash.is_none() || action == Action::Launch)
-            && tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1
-                 AND (action='attach' OR (?2 AND action='launch')) AND intent_hash IS NOT NULL)",
-                params![run.id, action.terminal()],
-                |row| row.get::<_, bool>(0),
-            )?
-        {
-            return Err(Error::Conflict(
-                "use the run's managed capture owner".into(),
-            ));
-        }
-        // Legacy callers can have multiple launches. Once a run uses the
-        // single-launch contract, enforce it across both entry points.
-        if action == Action::Launch {
-            let conflict: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1
-                 AND action='launch') AND (?2 OR EXISTS(
-                 SELECT 1 FROM control_requests WHERE run_id=?1 AND intent_hash IS NOT NULL))",
-                params![run.id, intent_hash.is_some()],
-                |row| row.get(0),
-            )?;
-            if conflict {
-                return Err(Error::Conflict("run already has a launch".into()));
-            }
-        }
-        let mut generation: i64 = tx.query_row(
-            "SELECT generation FROM control_scopes WHERE run_id=?1",
-            [&run.id],
-            |row| row.get(0),
-        )?;
-        if action.terminal() {
-            generation = generation
-                .checked_add(1)
-                .ok_or_else(|| Error::Limit("control generation exhausted".into()))?;
-            tx.execute(
-                "UPDATE control_scopes SET generation=?3,terminal=?2 WHERE run_id=?1",
-                params![run.id, format!("{}:accepted", action.name()), generation],
-            )?;
-            tx.execute(
-                "UPDATE control_requests
-                 SET result=CASE WHEN state='accepted' THEN ?2 ELSE ?3 END,
-                     state=CASE WHEN state='accepted' THEN 'cancelled' ELSE 'uncertain' END
-                 WHERE run_id=?1 AND state IN ('accepted','dispatched')",
-                params![run.id,encode_bounded(&json!({"reason":"terminal control accepted before dispatch","cleanup_pending":false}))?,encode_bounded(&json!({"reason":"terminal control accepted after dispatch","cleanup_pending":true}))?],
-            )?;
-        }
-        tx.execute(
-            "INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,created_revision,intent_hash)
-             VALUES (?1,?2,?3,?4,?5,?6,'accepted',?7,?8)",
-            params![key.caller,key.id,run.id,action.name(),arguments,generation,revision,intent_hash],
+            "INSERT INTO control_requests(
+                 caller,id,run_id,action,arguments,generation,state,created_revision,intent_hash
+             ) VALUES (?1,?2,?3,?4,?5,?6,'accepted',?7,?8)",
+            params![
+                key.caller,
+                key.id,
+                run.id,
+                action.name(),
+                arguments,
+                generation,
+                revision,
+                intent_hash
+            ],
         )?;
         self.project.claim_control(tx, key)?;
         key.accepted(tx)
@@ -208,12 +165,7 @@ impl Controller {
                     "only an accepted request can be dispatched".into(),
                 ));
             }
-            let generation: i64 = tx.query_row(
-                "SELECT generation FROM control_scopes WHERE run_id=?1",
-                [&request.run.id],
-                |row| row.get(0),
-            )?;
-            if request.generation != generation {
+            if request.generation != scope::generation(tx, &request.run.id)? {
                 return Err(Error::Conflict(
                     "request cannot be dispatched again or after terminal control".into(),
                 ));
@@ -241,11 +193,6 @@ impl Controller {
         let encoded = encode_bounded(&result)?;
         self.project.transaction(|tx| {
             let request = key.require(tx)?;
-            let current: i64 = tx.query_row(
-                "SELECT generation FROM control_scopes WHERE run_id=?1",
-                [&request.run.id],
-                |row| row.get(0),
-            )?;
             if request.generation != generation {
                 return Err(Error::Conflict("completion generation mismatch".into()));
             }
@@ -260,7 +207,8 @@ impl Controller {
                 return Err(Error::Conflict("request has no dispatched effect".into()));
             }
             self.check_execution_owner(tx, key)?;
-            let stale = generation != current || request.state == "uncertain";
+            let stale = request.state == "uncertain"
+                || generation != scope::generation(tx, &request.run.id)?;
             let state = if stale {
                 "uncertain"
             } else if succeeded {
@@ -280,15 +228,13 @@ impl Controller {
                 "UPDATE control_requests SET state=?3,result=?4 WHERE caller=?1 AND id=?2",
                 params![key.caller, key.id, state, body],
             )?;
-            if !stale && matches!(request.action.as_str(), "stop" | "cancel" | "finalize") {
-                let terminal = if succeeded {
-                    format!("{}:completed", request.action)
-                } else {
-                    format!("{}:failed", request.action)
-                };
-                tx.execute(
-                    "UPDATE control_scopes SET terminal=?2 WHERE run_id=?1",
-                    params![request.run.id, terminal],
+            if !stale {
+                scope::finish_terminal(
+                    tx,
+                    &request.run.id,
+                    generation,
+                    &request.action,
+                    if succeeded { "completed" } else { "failed" },
                 )?;
             }
             owner::release_control_owner(tx, key)?;
