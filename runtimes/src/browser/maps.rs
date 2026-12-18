@@ -32,19 +32,13 @@ pub fn project_chromium(
     let id = scripts[0].payload["script_id"]
         .as_str()
         .ok_or_else(|| Error("chromium script id missing".into()))?;
-    let projected = map.project_v8(
-        id,
-        &map.binding().generated_sha256,
-        &stream.extraction.records,
-        "source-mapping",
-    )?;
-    let mut metadata = projected.metadata;
-    metadata["generated_source"] = json!(stream.key);
-    metadata["session_id"] = json!(session);
-    metadata["subject_scope"] =
+    let mut result = map.project_frames(id, &stream.extraction.records, None, limits, |row| {
+        row.payload["generated_source"] = json!(stream.key);
+    })?;
+    result.metadata["generated_source"] = json!(stream.key);
+    result.metadata["session_id"] = json!(session);
+    result.metadata["subject_scope"] =
         json!("preserved from generated node; no page or operation ownership inferred");
-    let mut result = Extraction::new(limits, metadata);
-    result.schemas = projected.schemas;
     for definition in &mut result.schemas {
         definition.fields.insert(
             "generated_source".into(),
@@ -55,25 +49,6 @@ pub fn project_chromium(
                 meaning: "stream owning the source-local generated record".into(),
             },
         );
-    }
-    let subjects: std::collections::BTreeMap<_, _> = stream
-        .extraction
-        .records
-        .iter()
-        .filter(|r| r.schema == "v8.node")
-        .map(|r| (r.id.as_str(), r.subject.as_str()))
-        .collect();
-    for mut row in projected.records {
-        row.subject = subjects
-            .get(
-                row.payload["generated_record"]
-                    .as_str()
-                    .ok_or_else(|| Error("mapped node reference missing".into()))?,
-            )
-            .ok_or_else(|| Error("mapped node is outside profiler stream".into()))?
-            .to_string();
-        row.payload["generated_source"] = json!(stream.key);
-        result.push(row)?;
     }
     Ok(result)
 }
