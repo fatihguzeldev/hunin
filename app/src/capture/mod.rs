@@ -8,6 +8,7 @@ mod finish;
 mod native;
 mod prepare;
 mod resources;
+mod retention;
 
 pub(crate) use backend::Backend;
 pub use backend::BrowserCapturePlan;
