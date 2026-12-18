@@ -13,7 +13,7 @@ struct Tool {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "hunin_find",
-        purpose: "Find prior evidence, methods and investigations by selector, or browse accessible projects and history.",
+        purpose: "before adding repeated work, blocking a caller or retaining data, look up prior measurements if they could change your edit or test. search by symbol, location, operation or test. browse projects or methods by catalog. reading starts nothing.",
         keys: "selector scope catalog match use target filters mode cursor",
         choices: "",
         required: "",
@@ -21,7 +21,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_open",
-        purpose: "Inspect a citation, recover a request or resume work. Waiting never starts a run.",
+        purpose: "open a citation by ref, resume an investigation or check a request by lookup.request_id. waiting never starts work.",
         keys: "action ref lookup cursor use target wait_ms details",
         choices: "detail resume refresh assess targets sources events records value links stack mapping select series ratio checks delivery storage export",
         required: "",
@@ -29,7 +29,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_plan",
-        purpose: "Choose a measurement, check a proposal or inspect prerequisites without execution.",
+        purpose: "describe what to observe, compare available methods or preview a run. verify_inputs requests a host check. no execution.",
         keys: "target runtime quantity population boundary need requirements observations proposal method case key from_run trials details verify_inputs",
         choices: "",
         required: "",
@@ -37,7 +37,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_measure",
-        purpose: "Execute an approved measurement, observe an instance or decode an artifact. Keep request_id to recover.",
+        purpose: "run an approved workload, observe an instance or decode retained evidence. keep request_id to recover the same submission. a fresh key starts separate work.",
         keys: "request_id intent wait_ms",
         choices: "",
         required: "project intent",
@@ -45,7 +45,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_compare",
-        purpose: "Compare retained trials with a common quantity. Never rerun them.",
+        purpose: "compare retained runs or selections on a common quantity. inspect checks and conditions without rerunning trials.",
         keys: "quantity baseline changed controls group_by",
         choices: "",
         required: "quantity baseline changed",
@@ -53,7 +53,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_save",
-        purpose: "Record a decision, selection or reusable measurement with its evidence.",
+        purpose: "save a question, decision, correction, selection or reusable measurement with its evidence in the project.",
         keys: "kind request_id text on investigation new_investigation body selectors links replaces revision_reason withdrawn attributes",
         choices: "inquiry note question requirement claim decision association snapshot selection artifact materialize method retire_method batch",
         required: "project kind",
@@ -61,7 +61,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_guide",
-        purpose: "Get a bundled probe by language or the input, effects and example for one tool action.",
+        purpose: "get SDK examples by language and topic, or arguments and effects by tool and action. use action for a save kind or measurement intent. omit arguments for the directory. no project required.",
         keys: "language runtime browser topic tool action",
         choices: "",
         required: "",
@@ -69,7 +69,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_control",
-        purpose: "Coordinate or recover a specific owned measurement. Stopping observation leaves the target alive.",
+        purpose: "release, sample, finish, cancel or recover specific work. detaching from an observed process leaves it running.",
         keys: "action request_id run launch coordination details",
         choices: "create_run release sample finish detach cancel stop_admission continue recover reconcile",
         required: "project action",
@@ -77,7 +77,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_publish",
-        purpose: "Contribute an independent source, check or annotation. SDK probes deliver automatically.",
+        purpose: "publish an independent source, output check or annotation to a run. SDK probes deliver their own records automatically.",
         keys: "action run source details",
         choices: "target source ready deliver gap close check context relationship",
         required: "project run action details",
@@ -85,7 +85,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_configure",
-        purpose: "Manage project metadata, bundled helpers and explicitly authorized measurement bindings.",
+        purpose: "create or edit a project, stage SDK files or manage approved local measurement bindings.",
         keys: "action request_id details",
         choices: "create_project edit_project stage_sdk release_sdk bind unbind",
         required: "action details",
@@ -93,7 +93,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_maintain",
-        purpose: "Maintain indexes or remove explicitly reviewed project data. Purge is irreversible.",
+        purpose: "maintain the project index or remove explicitly reviewed data. purge is irreversible.",
         keys: "action request_id details",
         choices: "advance_index rebuild_index discard_scratch retire_project purge_retired",
         required: "project action",

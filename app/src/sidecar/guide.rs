@@ -49,7 +49,7 @@ pub fn guide(a: &Value) -> Result<Value> {
     if a["topic"] == "host" {
         super::only(a, "topic project")?;
         return Ok(json!({
-            "purpose":"Pass a trusted host configuration to hunin mcp. Keep the private data root separate from editable workloads. Use absolute paths and grant only the tools and effects required.",
+            "purpose":"pass a trusted host configuration to hunin mcp. keep the private data root separate from editable workloads. use absolute paths and grant only the tools and effects required.",
             "example":{
                 "data_root":"/srv/hunin/private",
                 "project":"example",
@@ -61,10 +61,10 @@ pub fn guide(a: &Value) -> Result<Value> {
                     "records":{"parser":super::import::parser()}
                 }
             },
-            "binding":"Use an exact producer key in hunin_configure bind with a reviewed proposal or a method definition and case. Only probes accept one-off proposals.",
-            "capture":"Use node, deno, bun, python, pypy, ruby, java, go, php or csharp. PHP also needs xdebug_extension.",
-            "records":"Retain hunin.records/1 as a JSON array of {id,schema,subject,payload} objects. Bind a method with driver kind import and the installed parser name, version and sha256. Direct import uses the full parser identity and source role import.",
-            "grants":"Each grant names a whole tool or a specific action. Add verify_inputs for a live readiness check. Observation requires an exact target instance under targets. Set publisher for an independent producer. A probe runs with host permissions."
+            "binding":"use an exact producer key in hunin_configure bind with a reviewed proposal or a method definition and case. only probes accept one-off proposals.",
+            "capture":"use node, deno, bun, python, pypy, ruby, java, go, php or csharp. PHP also needs xdebug_extension.",
+            "records":"retain hunin.records/1 as a JSON array of {id,schema,subject,payload} objects. bind a method with driver kind import and the installed parser name, version and sha256. direct import uses the full parser identity and source role import.",
+            "grants":"each grant names a whole tool or a specific action. add verify_inputs for a live readiness check. observation requires an exact target instance under targets. set publisher for an independent producer. a probe runs with host permissions."
         }));
     }
     if a.get("language").is_none() {
@@ -248,7 +248,7 @@ pub fn guide(a: &Value) -> Result<Value> {
         result["expected_event"] =
             json!({"kind":"measure","name":"image.bytes","value":4096,"unit":"bytes"});
         result["metrics"] = json!(
-            "measure records one value. use a counter for a total, mark for an offset and span for an interval. end each span once."
+            "measure records one value. use a counter for a total, mark for an offset and span for a duration. end each span once. to establish overlap, record identities and paired timestamps on compatible clocks."
         );
     }
     if matches!(topic, "api" | "records") {
