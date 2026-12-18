@@ -103,8 +103,14 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
     let args = &mut launch.args;
     match runtime {
         Runtime::Node | Runtime::Bun | Runtime::Deno => {
-            write(&area.join("hunin.mjs"), include_str!("../sdk/hunin.mjs"))?;
-            write(&area.join("driver.mjs"), include_str!("../sdk/driver.mjs"))?;
+            write(
+                &area.join("hunin.mjs"),
+                include_str!("../sdk/javascript/hunin.mjs"),
+            )?;
+            write(
+                &area.join("driver.mjs"),
+                include_str!("../sdk/javascript/driver.mjs"),
+            )?;
             if runtime == Runtime::Deno {
                 let root = workload
                     .parent()
@@ -132,22 +138,28 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
             args.push(as_string(&area.join("driver.mjs"))?);
         }
         Runtime::Python | Runtime::Pypy => {
-            write(&area.join("hunin.py"), include_str!("../sdk/hunin.py"))?;
-            write(&area.join("driver.py"), include_str!("../sdk/driver.py"))?;
+            write(
+                &area.join("hunin.py"),
+                include_str!("../sdk/python/hunin.py"),
+            )?;
+            write(
+                &area.join("driver.py"),
+                include_str!("../sdk/python/driver.py"),
+            )?;
             args.extend(["-B".into(), as_string(&area.join("driver.py"))?]);
         }
         Runtime::Ruby | Runtime::Php => {
             let (filename, helper, driver) = if runtime == Runtime::Ruby {
                 (
                     "rb",
-                    include_str!("../sdk/hunin.rb"),
-                    include_str!("../sdk/driver.rb"),
+                    include_str!("../sdk/ruby/hunin.rb"),
+                    include_str!("../sdk/ruby/driver.rb"),
                 )
             } else {
                 (
                     "php",
-                    include_str!("../sdk/hunin.php"),
-                    include_str!("../sdk/driver.php"),
+                    include_str!("../sdk/php/hunin.php"),
+                    include_str!("../sdk/php/driver.php"),
                 )
             };
             let path = area.join(format!("driver.{filename}"));
@@ -199,9 +211,12 @@ pub fn prepare_profile(
     if runtime != Runtime::Node {
         return Err(Error("unsupported SDK profile".into()));
     }
-    write(&area.join("hunin.mjs"), include_str!("../sdk/hunin.mjs"))?;
+    write(
+        &area.join("hunin.mjs"),
+        include_str!("../sdk/javascript/hunin.mjs"),
+    )?;
     let entry = area.join("profile.cjs");
-    write(&entry, include_str!("../sdk/profile.cjs"))?;
+    write(&entry, include_str!("../sdk/javascript/profile.cjs"))?;
     let mut prepared = crate::prepare(crate::RuntimeKind::Node, executable, &entry, area)?;
     if workload
         .extension()

@@ -24,9 +24,15 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
     let implementation = implementation(runtime)?;
     let mut probe = super::prepare(runtime, executable, workload, area)?;
     if runtime == Runtime::Ruby {
-        write(&area.join("sample.rb"), include_str!("../../sdk/sample.rb"))?;
+        write(
+            &area.join("sample.rb"),
+            include_str!("../../sdk/ruby/sample.rb"),
+        )?;
     } else {
-        write(&area.join("sample.py"), include_str!("../../sdk/sample.py"))?;
+        write(
+            &area.join("sample.py"),
+            include_str!("../../sdk/python/sample.py"),
+        )?;
     }
     probe.observation = Observation::Wall;
     probe.launch.environment.extend([

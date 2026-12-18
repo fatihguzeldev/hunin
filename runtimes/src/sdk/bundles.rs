@@ -9,80 +9,86 @@ const BUNDLES: &[(&str, &[File])] = &[
     (
         "javascript",
         &[
-            ("hunin.mjs", include_str!("../../sdk/hunin.mjs")),
-            ("probe.mjs", include_str!("../../sdk/probe.mjs")),
+            ("hunin.mjs", include_str!("../../sdk/javascript/hunin.mjs")),
+            ("probe.mjs", include_str!("../../sdk/javascript/probe.mjs")),
         ],
     ),
     (
         "typescript",
         &[
-            ("hunin.mjs", include_str!("../../sdk/hunin.mjs")),
-            ("hunin.d.mts", include_str!("../../sdk/hunin.d.mts")),
-            ("probe.mts", include_str!("../../sdk/probe.mts")),
+            ("hunin.mjs", include_str!("../../sdk/javascript/hunin.mjs")),
+            (
+                "hunin.d.mts",
+                include_str!("../../sdk/javascript/hunin.d.mts"),
+            ),
+            ("probe.mts", include_str!("../../sdk/javascript/probe.mts")),
         ],
     ),
     (
         "python",
         &[
-            ("hunin.py", include_str!("../../sdk/hunin.py")),
-            ("probe.py", include_str!("../../sdk/probe.py")),
+            ("hunin.py", include_str!("../../sdk/python/hunin.py")),
+            ("probe.py", include_str!("../../sdk/python/probe.py")),
         ],
     ),
     (
         "php",
         &[
-            ("hunin.php", include_str!("../../sdk/hunin.php")),
-            ("probe.php", include_str!("../../sdk/probe.php")),
+            ("hunin.php", include_str!("../../sdk/php/hunin.php")),
+            ("probe.php", include_str!("../../sdk/php/probe.php")),
         ],
     ),
     (
         "ruby",
         &[
-            ("hunin.rb", include_str!("../../sdk/hunin.rb")),
-            ("probe.rb", include_str!("../../sdk/probe.rb")),
+            ("hunin.rb", include_str!("../../sdk/ruby/hunin.rb")),
+            ("probe.rb", include_str!("../../sdk/ruby/probe.rb")),
         ],
     ),
     (
         "go",
         &[
-            ("hunin.go", include_str!("../../sdk/hunin.go")),
-            ("probe.go", include_str!("../../sdk/probe.go")),
+            ("hunin.go", include_str!("../../sdk/go/hunin.go")),
+            ("probe.go", include_str!("../../sdk/go/probe.go")),
         ],
     ),
     (
         "rust",
         &[
-            ("hunin.rs", include_str!("../../sdk/hunin.rs")),
-            ("probe.rs", include_str!("../../sdk/probe.rs")),
+            ("hunin.rs", include_str!("../../sdk/rust/hunin.rs")),
+            ("probe.rs", include_str!("../../sdk/rust/probe.rs")),
         ],
     ),
     (
         "c",
         &[
-            ("hunin.h", include_str!("../../sdk/hunin.h")),
-            ("probe.c", include_str!("../../sdk/probe.c")),
+            ("hunin.h", include_str!("../../sdk/c/hunin.h")),
+            ("probe.c", include_str!("../../sdk/c/probe.c")),
         ],
     ),
     (
         "cpp",
         &[
-            ("hunin.h", include_str!("../../sdk/hunin.h")),
-            ("probe.cpp", include_str!("../../sdk/probe.c")),
+            ("hunin.h", include_str!("../../sdk/c/hunin.h")),
+            ("probe.cpp", include_str!("../../sdk/c/probe.c")),
         ],
     ),
     (
         "java",
         &[
-            ("Hunin.java", include_str!("../../sdk/Hunin.java")),
-            ("Probe.java", include_str!("../../sdk/Probe.java")),
+            ("Hunin.java", include_str!("../../sdk/java/Hunin.java")),
+            ("Probe.java", include_str!("../../sdk/java/Probe.java")),
         ],
     ),
     (
         "csharp",
         &[
-            ("Hunin.cs", include_str!("../../sdk/Hunin.cs")),
-            ("Probe.cs", include_str!("../../sdk/Probe.cs")),
-            ("Probe.csproj", include_str!("../../sdk/Probe.csproj")),
+            ("Hunin.cs", include_str!("../../sdk/csharp/Hunin.cs")),
+            ("Probe.cs", include_str!("../../sdk/csharp/Probe.cs")),
+            (
+                "Probe.csproj",
+                include_str!("../../sdk/csharp/Probe.csproj"),
+            ),
         ],
     ),
     (
@@ -92,14 +98,17 @@ const BUNDLES: &[(&str, &[File])] = &[
                 "probe.html",
                 concat!(
                     "<!doctype html><meta charset=utf-8><script type=module>\n",
-                    include_str!("../../sdk/hunin.mjs"),
-                    include_str!("../../sdk/probe.mjs"),
-                    include_str!("../../sdk/browser.mjs"),
+                    include_str!("../../sdk/javascript/hunin.mjs"),
+                    include_str!("../../sdk/javascript/probe.mjs"),
+                    include_str!("../../sdk/javascript/browser.mjs"),
                     "</script>\n"
                 ),
             ),
-            ("hunin.mjs", include_str!("../../sdk/hunin.mjs")),
-            ("hunin.d.mts", include_str!("../../sdk/hunin.d.mts")),
+            ("hunin.mjs", include_str!("../../sdk/javascript/hunin.mjs")),
+            (
+                "hunin.d.mts",
+                include_str!("../../sdk/javascript/hunin.d.mts"),
+            ),
         ],
     ),
 ];
@@ -128,7 +137,7 @@ pub fn example(language: &str) -> Result<File> {
         })
         .ok_or_else(|| Error("missing bundled example".into()))?;
     if language == "browser" {
-        return Ok((name, include_str!("../../sdk/probe.mjs")));
+        return Ok((name, include_str!("../../sdk/javascript/probe.mjs")));
     }
     Ok((name, source))
 }

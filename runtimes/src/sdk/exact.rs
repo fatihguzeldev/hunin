@@ -12,10 +12,10 @@ pub fn prepare(
 ) -> Result<PreparedRuntime> {
     let (name, sdk) = match kind {
         RuntimeKind::CPython | RuntimeKind::PyPy => {
-            ("hunin.py", include_str!("../../sdk/hunin.py"))
+            ("hunin.py", include_str!("../../sdk/python/hunin.py"))
         }
-        RuntimeKind::CRuby => ("hunin.rb", include_str!("../../sdk/hunin.rb")),
-        RuntimeKind::PHP => ("hunin.php", include_str!("../../sdk/hunin.php")),
+        RuntimeKind::CRuby => ("hunin.rb", include_str!("../../sdk/ruby/hunin.rb")),
+        RuntimeKind::PHP => ("hunin.php", include_str!("../../sdk/php/hunin.php")),
         _ => return Err(Error("unsupported exact SDK profiler".into())),
     };
     let mut prepared = match (kind, xdebug) {
