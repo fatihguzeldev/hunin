@@ -221,6 +221,14 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        if saw_summary {
+            return Err(Error("xdebug data follows the final summary".into()));
+        }
+        if pending.is_some() && line.contains('=') {
+            return Err(Error(
+                "xdebug directive interrupts a pending call cost".into(),
+            ));
+        }
         if let Some((key, value)) = line.split_once(": ")
             && !key.contains('=')
         {
@@ -244,9 +252,6 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                     events = value.split_whitespace().map(str::to_owned).collect();
                 }
                 "summary" => {
-                    if saw_summary {
-                        return Err(Error("duplicate xdebug summary".into()));
-                    }
                     summary = parse_numbers(value)?;
                     saw_summary = true;
                 }
@@ -255,13 +260,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             headers.push(json!({"name":key,"value":value}));
             continue;
         }
-        if saw_summary {
-            return Err(Error("xdebug data follows the final summary".into()));
-        }
         if let Some(value) = line.strip_prefix("fl=") {
-            if pending.is_some() {
-                return Err(Error("xdebug file change interrupts a pending call".into()));
-            }
             file = Some(resolve_name(
                 value,
                 &mut files,
@@ -276,11 +275,6 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             continue;
         }
         if let Some(value) = line.strip_prefix("fn=") {
-            if pending.is_some() {
-                return Err(Error(
-                    "xdebug function change interrupts a pending call".into(),
-                ));
-            }
             function = Some(resolve_name(
                 value,
                 &mut functions,
@@ -317,9 +311,6 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             continue;
         }
         if let Some(value) = line.strip_prefix("calls=") {
-            if pending.is_some() {
-                return Err(Error("xdebug call association has no cost".into()));
-            }
             let mut values = parse_numbers(value)?.into_iter();
             let count = values
                 .next()

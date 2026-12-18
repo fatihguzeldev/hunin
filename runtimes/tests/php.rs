@@ -88,6 +88,37 @@ fn xdebug_truncation_keeps_a_marked_prefix_and_incompatible_units_fail() {
 }
 
 #[test]
+fn xdebug_requires_the_cost_to_follow_its_call() {
+    for directive in [
+        "cfn=(2)",
+        "cfi=(2)",
+        "cfl=(2)",
+        "fn=(2)",
+        "fl=(2)",
+        "calls=1 0",
+    ] {
+        let profile = PROFILE.replace("calls=7 0 0", &format!("calls=7 0 0\n{directive}"));
+        assert!(
+            php::extract(profile.as_bytes(), "php", Limits::default()).is_err(),
+            "{directive}"
+        );
+    }
+}
+
+#[test]
+fn xdebug_only_accepts_comments_and_blank_lines_after_the_summary() {
+    let trailing = format!("{PROFILE}# end\n\n");
+    php::extract(trailing.as_bytes(), "php", Limits::default()).unwrap();
+    for data in ["positions: line", "18 120 32", "summary: 150 2048"] {
+        let profile = format!("{trailing}{data}\n");
+        assert!(
+            php::extract(profile.as_bytes(), "php", Limits::default()).is_err(),
+            "{data}"
+        );
+    }
+}
+
+#[test]
 fn xdebug_rejects_input_output_record_and_string_pressure() {
     for limits in [
         Limits {
