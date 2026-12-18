@@ -186,17 +186,14 @@ impl Project {
             let seq: i64 = row.get(0)?;
             let id: String = row.get(1)?;
             let bytes: usize = row.get(2)?;
-            let value = ValueRef {
-                binding: self.binding(),
-                project: self.id().to_owned(),
-                run: run.id.clone(),
-                source: None,
+            let value = self.stored_value(
+                StoredKind::Context,
+                seq,
+                (&run.id, None),
                 id,
                 bytes,
                 revision,
-                row: seq,
-                kind: StoredKind::Context,
-            };
+            );
             let mut entry = ContextEntry {
                 context: None,
                 value,
@@ -353,17 +350,14 @@ impl Project {
                 source: row.get(8)?,
                 id: row.get(9)?,
             };
-            let value = ValueRef {
-                binding: self.binding(),
-                project: self.id().to_owned(),
-                run,
+            let value = self.stored_value(
+                StoredKind::Relationship,
+                seq,
+                (&run, None),
                 id,
-                source: None,
                 bytes,
                 revision,
-                row: seq,
-                kind: StoredKind::Relationship,
-            };
+            );
             let mut entry = RelationshipEntry {
                 relationship: None,
                 from_present: present(&transaction, &from, revision)?,
