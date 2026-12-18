@@ -62,32 +62,32 @@ async function safari(browser, driver, workload, area) {
   try {
     await tools.until(
       async () => {
+        let status;
         try {
-          const status = await webdriver.jsonRequest(base, 'GET', '/status');
-          child.check();
-          // the temporary port lease alone cannot prove which process won the bind.
-          const listening = execFileSync('/usr/sbin/lsof', [
-            '-nP',
-            '-iTCP:' + port,
-            '-sTCP:LISTEN',
-            '-F',
-            'p',
-          ], { timeout: 2000, maxBuffer: 65536 }).toString();
-          const listeners = [
-            ...new Set(
-              listening.split('\n').filter((x) => /^p\d+$/.test(x)).map((x) => x.slice(1)),
-            ),
-          ];
-          if (listeners.length !== 1) return false;
-          const executable = execFileSync('/bin/ps', ['-p', listeners[0], '-o', 'comm='], {
-            timeout: 2000,
-            maxBuffer: 65536,
-          }).toString().trim();
-          // apple's listener is a launchd xpc service, not the safaridriver client pid.
-          return status.ready && isWebDriverService(executable);
-        } catch {
-          return false;
+          status = await webdriver.jsonRequest(base, 'GET', '/status');
+        } catch (error) {
+          if (error.cause?.code === 'ECONNREFUSED') return false;
+          throw error;
         }
+        if (!status.ready) return false;
+        child.check();
+        // the temporary lease alone cannot prove which process won the bind.
+        const listening = execFileSync('/usr/sbin/lsof', [
+          '-nP',
+          '-iTCP:' + port,
+          '-sTCP:LISTEN',
+          '-t',
+        ], { timeout: 2000, maxBuffer: 65536 }).toString();
+        const listeners = [...new Set(listening.trim().split(/\s+/))];
+        if (listeners.length !== 1 || !/^\d+$/.test(listeners[0])) {
+          throw new Error('ambiguous Safari driver listener');
+        }
+        const executable = execFileSync('/bin/ps', ['-p', listeners[0], '-o', 'comm='], {
+          timeout: 2000,
+          maxBuffer: 65536,
+        }).toString().trim();
+        if (!isWebDriverService(executable)) throw new Error('unexpected Safari driver listener');
+        return true;
       },
       child,
       'owned Safari driver listener',
