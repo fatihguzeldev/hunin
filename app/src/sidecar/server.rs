@@ -31,7 +31,7 @@ impl Server {
             };
         }
         if name == "hunin_open" && a["lookup"]["action"] == "create_project" {
-            let s = State::open(root, None, false)?.ok_or("not found")?;
+            let s = State::reader(root, None)?.ok_or("not found")?;
             let r = s
                 .receipt(text(&a["lookup"], "request_id")?)?
                 .ok_or("not found")?;
@@ -66,7 +66,7 @@ impl Server {
         let mut reply = match name {
             "hunin_find" if a["catalog"] == "groups" => {
                 let mut groups = vec![];
-                if let Some(s) = State::open(root, Some(&b), false)? {
+                if let Some(s) = State::reader(root, Some(&b))? {
                     for g in s.list("group")? {
                         let id = text(&g, "request_id")?;
                         groups.push(s.receipt(id)?);
@@ -78,7 +78,7 @@ impl Server {
             "hunin_open" => self.open(&c, &b, a)?,
             "hunin_compare" => evidence::compare(&Project::open_read_only(root, &b)?, a)?,
             "hunin_plan" => {
-                let s = State::open(root, Some(&b), false)?;
+                let s = State::reader(root, Some(&b))?;
                 let store = Store::new(Project::open_read_only(root, &b)?);
                 let mut v = Execution {
                     config: &c,
@@ -141,7 +141,7 @@ impl Server {
         let lookup = &a["lookup"];
         if a.get("ref").is_none()
             && a["action"].as_str().is_none_or(|t| t == "detail")
-            && let Some(s) = State::open(root, Some(b), false)?
+            && let Some(s) = State::reader(root, Some(b))?
         {
             if let Some(id) = lookup["coordination"].as_str() {
                 return jobs::progress(&s, id);
