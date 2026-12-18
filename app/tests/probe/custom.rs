@@ -1,4 +1,4 @@
-mod python;
+use super::python;
 use hunin_app::probe::{self, ProbeInput, ProbePlan};
 use hunin_core::project::Project;
 use hunin_runtimes::sdk;

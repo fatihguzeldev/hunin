@@ -1,12 +1,8 @@
-#[path = "lifecycle/control.rs"]
 mod control;
 #[cfg(unix)]
-#[path = "lifecycle/detached.rs"]
 mod detached;
-#[path = "lifecycle/outcomes.rs"]
 mod outcomes;
 #[cfg(any(unix, windows))]
-#[path = "lifecycle/scratch.rs"]
 mod scratch;
 
 use hunin_app::{BeginCapture, CapturePlan};

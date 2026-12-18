@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "../python/mod.rs"]
+#[path = "../support/python.rs"]
 mod python;
 
 mod approval;

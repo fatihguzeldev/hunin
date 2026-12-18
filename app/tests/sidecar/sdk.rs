@@ -1,5 +1,4 @@
-mod python;
-mod stdio;
+use super::{python, stdio};
 
 use hunin_core::project::Project;
 use serde_json::{Value, json};

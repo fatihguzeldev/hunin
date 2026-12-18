@@ -1,4 +1,4 @@
-#[path = "../../platforms/tests/support/mod.rs"]
+#[path = "../../../platforms/tests/support/mod.rs"]
 mod support;
 use hunin_app::{BeginCapture, CaptureMetric, NativeCapturePlan, begin_native, compare_runs};
 use hunin_core::{
