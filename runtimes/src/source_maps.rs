@@ -77,7 +77,7 @@ impl BoundMap {
             generated_sha256: executed_sha256.into(),
             map_sha256: digest(&bytes),
         };
-        Self::parse(executed, &bytes, &binding, limits)
+        Self::decode(&bytes, binding, limits)
     }
 
     pub fn parse(
@@ -94,6 +94,10 @@ impl BoundMap {
                 "source map does not match its declared build binding".into(),
             ));
         }
+        Self::decode(bytes, expected.clone(), limits)
+    }
+
+    fn decode(bytes: &[u8], binding: Binding, limits: Limits) -> Result<Self> {
         let mut header = crate::input(bytes, limits)?;
         let mappings = header
             .get("mappings")
@@ -104,11 +108,41 @@ impl BoundMap {
                         .into(),
                 )
             })?;
-        if mappings.split([',', ';']).filter(|s| !s.is_empty()).count() > limits.max_records {
-            return Err(Error("source-map segment budget exceeded".into()));
+        let source_count = header
+            .get("sources")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let segment_count = mappings.split([',', ';']).filter(|s| !s.is_empty()).count();
+        if source_count + segment_count + 1 > limits.max_records {
+            return Err(Error("source-map record budget exceeded".into()));
         }
+        // the decoder expands the source root once per relative source. check the
+        // repeated prefix before handing it the compressed representation.
+        let mut remaining = limits.max_output_bytes;
+        if let (Some(root), Some(sources)) = (
+            header
+                .get("sourceRoot")
+                .and_then(Value::as_str)
+                .filter(|root| !root.is_empty()),
+            header.get("sources").and_then(Value::as_array),
+        ) {
+            let prefix = root.strip_suffix('/').unwrap_or(root).len() + 1;
+            for source in sources.iter().filter_map(Value::as_str) {
+                if !source.starts_with('/')
+                    && !source.starts_with("http:")
+                    && !source.starts_with("https:")
+                {
+                    remaining = remaining.checked_sub(prefix).ok_or_else(|| {
+                        Error("source-map root expansion exceeds byte budget".into())
+                    })?;
+                }
+            }
+        }
+        header.remove("mappings");
+        header.remove("sources");
+        header.remove("sourcesContent");
         let map = sourcemap::SourceMap::from_slice(bytes).map_err(|e| Error(e.to_string()))?;
-        let mut sources = vec![];
+        let mut sources = Vec::with_capacity(source_count);
         for id in 0..map.get_source_count() {
             let name = map
                 .get_source(id)
@@ -126,22 +160,30 @@ impl BoundMap {
             }
             sources.push(Source { id, name, content });
         }
-        let segments = map
-            .tokens()
-            .map(|token| Segment {
+        let mut segments = Vec::with_capacity(map.get_token_count() as usize);
+        for token in map.tokens() {
+            let name = token.get_name();
+            if let Some(name) = name {
+                if name.len() > limits.max_string_bytes {
+                    return Err(Error(
+                        "source-map segment name exceeds string budget".into(),
+                    ));
+                }
+                remaining = remaining
+                    .checked_sub(name.len())
+                    .ok_or_else(|| Error("source-map name expansion exceeds byte budget".into()))?;
+            }
+            segments.push(Segment {
                 generated_line: token.get_dst_line(),
                 generated_column: token.get_dst_col(),
-                source: token.get_source().map(|_| token.get_src_id()),
+                source: token.has_source().then(|| token.get_src_id()),
                 original_line: token.get_src_line(),
                 original_column: token.get_src_col(),
-                name: token.get_name().map(str::to_string),
-            })
-            .collect::<Vec<_>>();
-        header.remove("mappings");
-        header.remove("sources");
-        header.remove("sourcesContent");
+                name: name.map(str::to_owned),
+            });
+        }
         let result = Self {
-            binding: expected.clone(),
+            binding,
             sources,
             segments,
             header,

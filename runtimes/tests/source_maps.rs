@@ -183,3 +183,26 @@ fn bun_projection_charges_wrapper_identity_before_accepting_a_location() {
     project(required).unwrap();
     assert!(project(required - 1).is_err());
 }
+
+#[test]
+fn repeated_source_names_and_resolved_roots_are_bounded_during_decode() {
+    use serde_json::json;
+    let generated = b"f()";
+    let repeated = "a".repeat(512);
+    for map in [
+        json!({"version": 3, "sources": ["a.ts"], "names": [repeated], "mappings": "AAAAA,CAAAA,CAAAA"}),
+        json!({"version": 3, "sources": ["a.ts", "b.ts", "c.ts"], "sourceRoot": repeated, "names": [], "mappings": "AAAA"}),
+    ] {
+        let bytes = serde_json::to_vec(&map).unwrap();
+        let binding = Binding {
+            generated_sha256: digest(generated),
+            map_sha256: digest(&bytes),
+        };
+        let limits = Limits {
+            max_output_bytes: 1024,
+            ..Limits::default()
+        };
+        let error = BoundMap::parse(generated, &bytes, &binding, limits).unwrap_err();
+        assert!(error.to_string().contains("budget"), "{error}");
+    }
+}
