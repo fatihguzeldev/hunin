@@ -133,11 +133,10 @@ fn input(bytes: &[u8], limits: Limits) -> Result<Map<String, Value>> {
     if bytes.len() > limits.max_input_bytes {
         return Err(Error("source input byte budget exceeded".into()));
     }
-    let value: Value = serde_json::from_slice(bytes).map_err(|e| Error(e.to_string()))?;
-    value
-        .as_object()
-        .cloned()
-        .ok_or_else(|| Error("source document must be an object".into()))
+    match serde_json::from_slice(bytes).map_err(|e| Error(e.to_string()))? {
+        Value::Object(document) => Ok(document),
+        _ => Err(Error("source document must be an object".into())),
+    }
 }
 
 fn array<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a Vec<Value>> {
