@@ -1,7 +1,5 @@
 use super::*;
 use hunin_app::measurements::Cancellation;
-use hunin_core::control::{Controller, RequestOutcome};
-use std::time::{Duration, Instant};
 
 fn wait_for<T>(mut ready: impl FnMut() -> Option<T>) -> T {
     let until = Instant::now() + Duration::from_secs(45);
@@ -12,17 +10,6 @@ fn wait_for<T>(mut ready: impl FnMut() -> Option<T>) -> T {
         assert!(Instant::now() < until, "worker did not finish");
         std::thread::sleep(Duration::from_millis(10));
     }
-}
-
-fn finished(reader: &Controller, key: &str) -> RequestOutcome {
-    wait_for(|| {
-        let out = reader.lookup_request(key).ok()?;
-        matches!(
-            out.state.as_str(),
-            "succeeded" | "failed" | "reconciled" | "cancelled"
-        )
-        .then_some(out)
-    })
 }
 
 #[test]
@@ -103,7 +90,7 @@ fn native_job_reaps_before_confirming_control_and_never_relaunches() {
             assert_eq!(launch().launch().run, run);
             let cancel = id();
             job.cancel(&other, cancel.clone(), Duration::ZERO).unwrap();
-            let recorded = finished(&reader, &cancel);
+            let recorded = finished(&reader, &cancel, Duration::from_secs(45));
             assert_eq!(recorded.state, "succeeded", "{recorded:?}");
             assert_eq!(recorded.result.as_ref().unwrap()["cleanup_pending"], false);
             assert!(
@@ -113,7 +100,7 @@ fn native_job_reaps_before_confirming_control_and_never_relaunches() {
             assert!(matches!(replay,Cancellation::Recorded(out) if out.result == recorded.result));
         }
         drop(job);
-        let out = finished(&reader, &key);
+        let out = finished(&reader, &key, Duration::from_secs(45));
         assert_eq!(out.run, run);
         let report = out.result.unwrap();
         assert_eq!(report["cleanup_pending"], false, "{report}");
@@ -294,10 +281,13 @@ fn import_job_requires_the_exact_artifact_and_waits_for_the_decoder() {
             assert_eq!(pending.result.unwrap()["cleanup_pending"], true);
             assert!(job.cancel(&store, id(), Duration::from_secs(2)).is_err());
             RELEASE.store(true, Ordering::Release);
-            assert_eq!(finished(&reader, &stop).state, "succeeded");
+            assert_eq!(
+                finished(&reader, &stop, Duration::from_secs(45)).state,
+                "succeeded"
+            );
         }
         drop(job);
-        let out = finished(&reader, &key);
+        let out = finished(&reader, &key, Duration::from_secs(45));
         let report = out.result.unwrap();
         assert_eq!(report["cleanup_pending"], false);
         let sources = store

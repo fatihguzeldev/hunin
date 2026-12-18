@@ -1,4 +1,3 @@
-
 use super::*;
 use hunin_core::control::{Action, RequestId};
 use std::sync::atomic::Ordering;
