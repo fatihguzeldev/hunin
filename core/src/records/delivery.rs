@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
     IngestOutcome, MAX_BATCH_BYTES, MAX_BATCH_RECORDS, Record, RecordSchema, SourceDefinition,
     SourceHandle, schema::validate_record,
 };
-use crate::project::{self, Error, Result};
+use crate::project::{self, Error, Project, Reference, Result};
 
 struct PreparedRow<'a> {
     record: &'a Record,
@@ -206,6 +207,30 @@ impl SourceHandle {
             inserted,
             replayed: rows.len() - inserted,
             revision,
+        })
+    }
+}
+
+impl Project {
+    pub fn delivery(&self, run: &Reference, source: &str, id: &str, view: u64) -> Result<Value> {
+        self.check_reference(run)?;
+        self.with_connection(|db| {
+            if view > project::revision(db)? {
+                return Err(Error::Invalid("future view".into()));
+            }
+            let (records, revision): (u64, u64) = db
+                .query_row(
+                    "SELECT record_count,revision FROM delivery_batches
+                 WHERE run=?1 AND source=?2 AND id=?3 AND revision<=?4",
+                    params![run.id, source, id, view],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| Error::NotFound("delivery at view".into()))?;
+            Ok(json!({
+                "run": run.id, "source": source, "delivery": id,
+                "records": records, "revision": revision
+            }))
         })
     }
 }
