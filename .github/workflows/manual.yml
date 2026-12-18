@@ -47,10 +47,10 @@ jobs:
 
       - if: inputs.suite == 'runtime' || inputs.suite == 'sdk'
         uses: ./.github/actions/runtimes
-      - if: inputs.suite == 'browser' && runner.os != 'Linux'
+      - if: inputs.suite == 'browser' && runner.os == 'Windows'
         id: chrome
         uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
-      - if: inputs.suite == 'browser'
+      - if: inputs.suite == 'browser' && runner.os != 'macOS'
         id: firefox
         uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1.7.2
       - if: inputs.suite == 'browser'
@@ -66,7 +66,13 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             # use the runner's chrome installation with its apparmor profile.
             CHROME=/opt/google/chrome/chrome
+          elif [ "$RUNNER_OS" = macOS ]; then
+            CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+            FIREFOX=/Applications/Firefox.app/Contents/MacOS/firefox
+          fi
+          if [ "$RUNNER_OS" != Windows ]; then
             test -x "$CHROME"
+            test -x "$FIREFOX"
           fi
           echo "HUNIN_CHROMIUM=$CHROME" >> "$GITHUB_ENV"
           echo "HUNIN_FIREFOX=$FIREFOX" >> "$GITHUB_ENV"
