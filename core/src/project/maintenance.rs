@@ -206,3 +206,19 @@ fn a_duplicate_descriptor_does_not_extend_a_reader_lease() {
     Project::retire(root.path(), &binding, 0).unwrap();
     drop(duplicate);
 }
+
+#[test]
+fn a_refused_creation_does_not_reserve_a_retired_name() {
+    let root = tempfile::tempdir().unwrap();
+    let binding = Project::create_new(root.path(), "p").unwrap().binding();
+    Project::retire(root.path(), &binding, 0).unwrap();
+    let maintenance = Offline::acquire(root.path(), &binding).unwrap();
+    assert!(matches!(
+        Project::create_new(root.path(), "p"),
+        Err(Error::Conflict(_))
+    ));
+    assert!(!maintenance.path.exists());
+    drop(maintenance);
+    let fresh = Project::create_new(root.path(), "p").unwrap();
+    assert_ne!(fresh.binding(), binding);
+}

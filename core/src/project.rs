@@ -149,9 +149,10 @@ impl Project {
         } else {
             std::env::current_dir()?.join(root)
         };
-        let mut directory = root.join("projects").join(id);
+        let projects = root.join("projects");
+        let directory = projects.join(id);
         let database = directory.join("project.sqlite");
-        for path in [&root.join("projects"), &directory, &database] {
+        for path in [&projects, &directory, &database] {
             match fs::symlink_metadata(path) {
                 Ok(metadata) if metadata.file_type().is_symlink() => {
                     return Err(Error::Invalid(
@@ -164,22 +165,26 @@ impl Project {
             }
         }
         let create = mode != OpenMode::Existing;
-        if mode == OpenMode::New {
-            fs::create_dir_all(root.join("projects"))?;
+        if create {
+            fs::create_dir_all(&projects)?;
+        } else if !database.is_file() {
+            return Err(Error::NotFound(format!("project {id}")));
+        }
+        let lease = maintenance::lease(&projects, id, false)?;
+        if create {
             match fs::create_dir(&directory) {
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    return Err(Error::Conflict("project name already in use".into()));
+                    if mode == OpenMode::New {
+                        return Err(Error::Conflict("project name already in use".into()));
+                    }
+                    if !fs::symlink_metadata(&directory)?.is_dir() {
+                        return Err(Error::ForeignProject);
+                    }
                 }
                 result => result?,
             }
-        } else if create {
-            fs::create_dir_all(&directory)?;
         }
-        if !create && !database.is_file() {
-            return Err(Error::NotFound(format!("project {id}")));
-        }
-        let lease = maintenance::lease(&root.join("projects"), id, false)?;
-        directory = fs::canonicalize(directory)?;
+        let directory = fs::canonicalize(directory)?;
         let database = directory.join("project.sqlite");
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | if create {
