@@ -1,3 +1,6 @@
+#[path = "support/toolchain.rs"]
+mod toolchain;
+
 use hunin_core::{
     control::{Action, Controller, RequestId},
     execution::PreparedLaunch,
@@ -17,7 +20,7 @@ use hunin_platforms::{
         control::{OwnedScope, spawn_prepared},
         coverage::sha256,
     },
-    read_resources, tools,
+    read_resources,
 };
 use serde_json::{Value, json};
 use std::{
@@ -26,42 +29,8 @@ use std::{
     process::Command,
     time::{Duration, Instant},
 };
-fn tool(name: &str) -> PathBuf {
-    let filename = if cfg!(windows) && Path::new(name).extension().is_none() {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    };
-    std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|directory| directory.join(&filename))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| panic!("missing {name}"))
-}
-fn output(command: &mut Command, area: &Path) -> String {
-    tools::require_success(tools::run(command, area, Duration::from_secs(30), 1024 * 1024).unwrap())
-        .unwrap()
-        .stdout
-}
-#[cfg(target_os = "macos")]
-fn matching_tools(area: &Path) -> (PathBuf, PathBuf) {
-    let sysroot = output(
-        Command::new(tool("rustc")).args(["--print", "sysroot"]),
-        area,
-    );
-    let version = output(
-        Command::new(tool("rustc")).args(["--version", "--verbose"]),
-        area,
-    );
-    let host = version
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .unwrap();
-    let directory = Path::new(sysroot.trim())
-        .join("lib/rustlib")
-        .join(host)
-        .join("bin");
-    (directory.join("llvm-profdata"), directory.join("llvm-cov"))
-}
+use toolchain::{checked, executable};
+
 fn append(source: &SourceHandle, records: &[Record]) {
     for chunk in records.chunks(32) {
         source.append(chunk).unwrap();
@@ -96,7 +65,7 @@ impl Code {
         #[cfg(target_os = "macos")]
         {
             let _ = instance;
-            let (profdata, cov) = matching_tools(area);
+            let (profdata, cov) = toolchain::coverage_tools(Language::Rust, area);
             let build = CoverageBuild::bind(binary, Language::Rust, &profdata, &cov, area).unwrap();
             let before = build.export_owned_capture(raw, "before", area).unwrap();
             let records = before.records(&target.id);
@@ -324,7 +293,7 @@ fn explicit_thread_and_process_handoffs_survive_reopen_without_attributing_unlin
         "handoff"
     });
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handoff.rs");
-    let mut compiler = Command::new(tool("rustc"));
+    let mut compiler = Command::new(executable("rustc"));
     compiler.args([
         "--edition=2024",
         "-g",
@@ -339,9 +308,9 @@ fn explicit_thread_and_process_handoffs_survive_reopen_without_attributing_unlin
     if cfg!(target_os = "linux") {
         compiler.args(["-C", "link-arg=-Wl,--build-id=sha1"]);
     }
-    output(compiler.arg(&source).arg("-o").arg(&binary), area.path());
+    checked(compiler.arg(&source).arg("-o").arg(&binary), area.path());
     let binary_hash = sha256(&binary).unwrap();
-    project.add_context(&run,Context{id:"build".into(),subject:"fixture".into(),origin:Origin::Contributed,value:json!({"binary_sha256":binary_hash,"source_sha256":sha256(&source).unwrap(),"compiler":output(Command::new(tool("rustc")).args(["--version","--verbose"]),area.path())}),corrects:None}).unwrap();
+    project.add_context(&run,Context{id:"build".into(),subject:"fixture".into(),origin:Origin::Contributed,value:json!({"binary_sha256":binary_hash,"source_sha256":sha256(&source).unwrap(),"compiler":checked(Command::new(executable("rustc")).args(["--version","--verbose"]),area.path())}),corrects:None}).unwrap();
     let launch = PreparedLaunch {
         program: binary.clone(),
         args: vec![area.path().display().to_string()],
