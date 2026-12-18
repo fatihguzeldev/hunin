@@ -1,5 +1,7 @@
 //! a fresh stdio process for every operation. the workload's own file is
 //! independent of the control journal and tells us how many starts occurred.
+mod python;
+
 use hunin_core::project::Project;
 use serde_json::{Value, json};
 use std::{
@@ -67,20 +69,7 @@ def run(h):
             ),
         )
         .unwrap();
-        let exe = std::env::var_os("HUNIN_PYTHON")
-            .map(Into::into)
-            .or_else(|| {
-                std::env::split_paths(&std::env::var_os("PATH")?)
-                    .map(|dir| {
-                        dir.join(if cfg!(windows) {
-                            "python.exe"
-                        } else {
-                            "python3"
-                        })
-                    })
-                    .find(|p| p.is_file())
-            })
-            .unwrap();
+        let exe = python::executable();
         let config = dir.join("host.json");
         fs::write(&config,json!({"data_root":dir,"project":"jobs","grants":["*"],"producers":{"fixed":{"runtime":"python","executable":exe,"workload":workload}}}).to_string()).unwrap();
         let p = Project::create(dir, "jobs").unwrap();

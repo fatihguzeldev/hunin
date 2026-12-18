@@ -1,21 +1,10 @@
+mod python;
 use hunin_app::probe::{self, ProbeInput, ProbePlan};
 use hunin_core::project::Project;
 use hunin_runtimes::sdk;
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf};
+use std::fs;
 
-fn python() -> PathBuf {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .flat_map(|dir| {
-            if cfg!(windows) {
-                [dir.join("python.exe"), dir.join("python3.exe")]
-            } else {
-                [dir.join("python3"), dir.join("python")]
-            }
-        })
-        .find(|path| path.is_file())
-        .unwrap()
-}
 fn observe(project: &Project, plan: &ProbePlan) -> Value {
     let key = Project::new_id().unwrap();
     let run = || {
@@ -75,7 +64,7 @@ fn malformed_or_incomplete_custom_deliveries_preserve_independent_evidence() {
         )
         .unwrap();
         let plan: ProbePlan = serde_json::from_value(
-            json!({"runtime":"python","executable":python(),"workload":work}),
+            json!({"runtime":"python","executable":python::executable(),"workload":work}),
         )
         .unwrap();
         let report = observe(&Project::create(dir.path(), case).unwrap(), &plan);

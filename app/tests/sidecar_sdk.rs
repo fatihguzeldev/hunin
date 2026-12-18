@@ -1,3 +1,4 @@
+mod python;
 mod stdio;
 
 use hunin_core::project::Project;
@@ -18,24 +19,11 @@ fn call(config: &Path, name: &str, args: &Value) -> Value {
     reply
 }
 
-fn python() -> std::path::PathBuf {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .flat_map(|dir| {
-            if cfg!(windows) {
-                [dir.join("python.exe"), dir.join("python3.exe")]
-            } else {
-                [dir.join("python3"), dir.join("python")]
-            }
-        })
-        .find(|path| path.is_file())
-        .unwrap()
-}
-
 #[test]
 fn guide_to_frozen_measurement_replay_and_reopened_rows() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config.json");
-    let loader = python();
+    let loader = python::executable();
     let root = tmp.path().join("data");
     fs::write(
         &config,
@@ -202,7 +190,7 @@ fn one_off_checks_output_without_requiring_a_metric() {
     let config = tmp.path().join("host.json");
     let fixture = tmp.path().join("remainder.py");
     fs::write(&fixture, "def run(h):\n    return sum([3,5,7,9][:3])\n").unwrap();
-    let loader = python();
+    let loader = python::executable();
     fs::write(&config,json!({"data_root":tmp.path(),"project":"batch","grants":["*"],"producers":{"sum":{"runtime":"python","executable":loader,"workload":fixture}}}).to_string()).unwrap();
     let project = Project::create(tmp.path(), "batch").unwrap().binding();
     let preview = call(

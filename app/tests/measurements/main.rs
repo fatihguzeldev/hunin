@@ -17,6 +17,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "../python/mod.rs"]
+mod python;
+
 mod approval;
 mod artifacts;
 mod background;
@@ -82,18 +85,7 @@ fn register(store: &Store, origin: Origin<'_>) -> Value {
 }
 
 fn python() -> PathBuf {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .flat_map(|root| {
-            if cfg!(windows) {
-                [root.join("python.exe"), root.join("python3.exe")]
-            } else {
-                [root.join("python3"), root.join("python")]
-            }
-        })
-        .find(|path| path.is_file())
-        .expect("Python is required for SDK acceptance")
-        .canonicalize()
-        .unwrap()
+    python::executable().canonicalize().unwrap()
 }
 
 const EXPORT: &str = r#"from pathlib import Path
