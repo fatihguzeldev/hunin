@@ -1,5 +1,5 @@
 use super::{KERNEL_PROCESS, PERF_INFO, guid, modules::Modules, tdh, wide, win_error};
-use crate::native::{Frame, Image, Language, Profile, Sample, etw};
+use crate::native::{Image, Language, Profile, Sample, etw};
 use crate::process::{Error, ErrorKind, ProcessInstance, Result};
 use std::{
     collections::BTreeMap,
@@ -8,10 +8,7 @@ use std::{
     ptr,
     time::{Duration, Instant},
 };
-use windows_sys::{
-    Win32::System::{Diagnostics::Etw::*, Performance::QueryPerformanceFrequency},
-    core::GUID,
-};
+use windows_sys::{Win32::System::Diagnostics::Etw::*, core::GUID};
 
 const PROCESS: GUID = GUID::from_u128(0x3d6fa8d0_fe05_11d0_9dda_00c04fd7ba7c);
 const THREAD: GUID = GUID::from_u128(0x3d6fa8d1_fe05_11d0_9dda_00c04fd7ba7c);
@@ -24,7 +21,6 @@ fn equal(a: GUID, b: GUID) -> bool {
 
 struct Consumer {
     target: u32,
-    frequency: u64,
     profile: Profile,
     stacks: etw::stacks::Index,
     threads: BTreeMap<u32, u32>,
@@ -260,31 +256,11 @@ pub(super) fn extract(
         PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
     log.Anonymous2.EventRecordCallback = Some(event_callback);
     log.BufferCallback = Some(buffer_callback);
-    let mut frequency = 0i64;
-    if unsafe { QueryPerformanceFrequency(&mut frequency) } == 0 || frequency <= 0 {
-        return Err(Error::new(
-            ErrorKind::CollectorFailure,
-            "qpc frequency unavailable",
-        ));
-    }
-    let profile = Profile {
-        schema: "windows.etw.sampled-profile.stackwalk.v2".into(),
-        producer: "etw".into(),
-        language,
-        images,
-        samples: Vec::new(),
-        aggregates: Vec::new(),
-        clock: Some(format!("windows.etl.qpc:{}", path.display())),
-        ticks_per_second: frequency as u64,
-        period: None,
-        start: None,
-        end: None,
-        issues: Vec::new(),
-        metadata: serde_json::json!({"lifetime_events":[],"timestamp_unit":"qpc_ticks","qpc_frequency":frequency,"sample_count_field":"documented unused payload field is retained in producer_fields.unused_count; weight is one sample, not cpu duration"}),
-    };
+    let mut profile = etw::profile::new(path, language, images, super::qpc_frequency()?);
+    profile.metadata["lifetime_events"] = serde_json::json!([]);
+    profile.metadata["sample_count_field"] = "documented unused payload field is retained in producer_fields.unused_count; weight is one sample, not cpu duration".into();
     let mut consumer = Consumer {
         target: target.pid,
-        frequency: frequency as u64,
         profile,
         stacks: Default::default(),
         threads: BTreeMap::new(),
@@ -304,7 +280,7 @@ pub(super) fn extract(
         }
         return Err(error);
     }
-    consumer.frequency = log.LogfileHeader.PerfFreq as u64;
+    let frequency = log.LogfileHeader.PerfFreq as u64;
     let status = unsafe { ProcessTrace(&handle, 1, ptr::null(), ptr::null()) };
     unsafe {
         CloseTrace(handle);
@@ -315,11 +291,8 @@ pub(super) fn extract(
     if status != 0 {
         return Err(win_error(status, "ProcessTrace"));
     }
-    if consumer.frequency == 0 {
-        return Err(Error::invalid("etl declares zero qpc frequency"));
-    }
-    consumer.profile.metadata["qpc_frequency"] = consumer.frequency.into();
-    consumer.profile.ticks_per_second = consumer.frequency;
+    consumer.profile.metadata["qpc_frequency"] = frequency.into();
+    consumer.profile.ticks_per_second = frequency;
     let header = &consumer.profile.metadata["etl_header"];
     let loss = loss
         || header["finalized"] != true
@@ -401,92 +374,12 @@ pub(super) fn extract(
             snapshot.process_end = snapshot.process_end.min(time);
         }
     }
-    let before = consumer.profile.samples.len();
-    consumer
-        .profile
-        .samples
-        .retain(|s| s.timestamp < snapshot.process_end);
-    if before != consumer.profile.samples.len() {
-        consumer
-            .profile
-            .issues
-            .push("samples at or after process exit or pid reuse excluded".into());
-    }
     if suspended {
         consumer.profile.metadata["image_provider"] = "Microsoft-Windows-Kernel-Process".into();
     }
     consumer.profile.metadata["module_snapshot_qpc"] = snapshot_qpc.into();
     consumer.profile.metadata["image_bindings_after_qpc"] = after.into();
-    consumer.profile.metadata["image_binding"]=if loss{
-        "unbound after session-wide loss or incomplete recording"
-    }else{
-        "initial mapping after snapshot until first overlapping image load or unload, excluding equal QPC ticks"
-    }.into();
-    let mut multiplicity = BTreeMap::new();
-    for sample in &consumer.profile.samples {
-        *multiplicity
-            .entry((sample.timestamp, sample.thread_id as u32))
-            .or_insert(0usize) += 1;
-    }
-    let mut missing = 0;
-    let mut kernel_only = 0;
-    for sample in &mut consumer.profile.samples {
-        let key = (sample.timestamp, sample.thread_id as u32);
-        let unique = multiplicity[&key] == 1;
-        let allow_split = unique && !loss && sample.producer_fields["pointer_width"] == 8;
-        let walk = consumer
-            .stacks
-            .take(key, sample.instruction_pointer, allow_split)
-            .filter(|_| unique);
-        let addresses = if let Some((addresses, boundary)) = walk {
-            if boundary != 0 {
-                sample.producer_fields["user_fragment_start"] = boundary.into();
-            } else if etw::stacks::kernel_only(&addresses) {
-                kernel_only += 1;
-                sample.producer_fields["kernel_fragment_only"] = true.into();
-            }
-            addresses
-        } else {
-            missing += 1;
-            vec![sample.instruction_pointer]
-        };
-        for address in addresses {
-            sample.frames.push(Frame {
-                address,
-                alternate_addresses: Vec::new(),
-                addresses_truncated: false,
-                image: if loss {
-                    None
-                } else {
-                    snapshot.at(address, sample.timestamp)
-                },
-                function: None,
-                reported_function: None,
-                inline_sites: Vec::new(),
-                source: None,
-                resolution: "unresolved; source lookup requires a matching pe/pdb identity".into(),
-            });
-        }
-    }
-    consumer.profile.start = consumer.profile.samples.iter().map(|s| s.timestamp).min();
-    consumer.profile.end = consumer.profile.samples.iter().map(|s| s.timestamp).max();
-    let ambiguous_samples = multiplicity.values().filter(|&&count| count > 1).count();
-    consumer.profile.metadata["ambiguous_sample_keys"] = ambiguous_samples.into();
-    consumer.profile.metadata["ambiguous_stackwalk_count"] = consumer.stacks.ambiguous.into();
-    consumer.profile.metadata["kernel_only_stackwalk_count"] = kernel_only.into();
-    consumer.profile.metadata["joined_stackwalk_count"] = consumer.stacks.joined.into();
-    consumer.profile.metadata["unmatched_stackwalk_count"] = consumer.stacks.unmatched().into();
-    consumer.profile.metadata["missing_stackwalk_count"] = missing.into();
-    if missing > 0 {
-        consumer.profile.issues.push(format!("{missing} samples have missing or ambiguous stackwalks and retain only the sampled instruction"));
-    }
-    if consumer.profile.samples.is_empty() {
-        return Err(Error::new(
-            ErrorKind::CollectorFailure,
-            "etl has no target sampled-profile events",
-        ));
-    }
-    Ok(consumer.profile)
+    etw::profile::finish(consumer.profile, consumer.stacks, snapshot, loss)
 }
 
 #[cfg(test)]
@@ -494,21 +387,7 @@ mod header_tests {
     use super::*;
     #[test]
     fn raw_clock_loss_and_finalization_remain_interpretable() {
-        let mut profile = Profile {
-            schema: String::new(),
-            producer: String::new(),
-            language: Language::C,
-            images: Vec::new(),
-            samples: Vec::new(),
-            aggregates: Vec::new(),
-            clock: None,
-            ticks_per_second: 1,
-            period: None,
-            start: None,
-            end: None,
-            issues: Vec::new(),
-            metadata: serde_json::json!({}),
-        };
+        let mut profile = etw::profile::new(Path::new("test.etl"), Language::C, Vec::new(), 1);
         let mut header: TRACE_LOGFILE_HEADER = unsafe { mem::zeroed() };
         header.ReservedFlags = 1;
         header.PerfFreq = 10_000_000;

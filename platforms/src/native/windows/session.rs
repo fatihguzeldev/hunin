@@ -14,10 +14,7 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::ERROR_SUCCESS,
-        System::{
-            Diagnostics::Etw::*,
-            Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
-        },
+        System::{Diagnostics::Etw::*, Performance::QueryPerformanceCounter},
     },
     core::GUID,
 };
@@ -250,28 +247,17 @@ impl EtwRecording {
         id: &str,
         target: hunin_core::project::TargetRef,
     ) -> Result<hunin_core::records::SourceDefinition> {
-        let mut frequency = 0i64;
-        if unsafe { QueryPerformanceFrequency(&mut frequency) } == 0 || frequency <= 0 {
-            return Err(Error::new(
-                ErrorKind::CollectorFailure,
-                "qpc frequency unavailable",
-            ));
-        }
-        let profile = Profile {
-            schema: "windows.etw.sampled-profile.stackwalk.v2".into(),
-            producer: "etw".into(),
-            language: Language::C,
-            images: self.modules.images.clone(),
-            samples: Vec::new(),
-            aggregates: Vec::new(),
-            clock: Some(format!("windows.etl.qpc:{}", self.path.display())),
-            ticks_per_second: frequency as u64,
-            period: None,
-            start: None,
-            end: None,
-            issues: Vec::new(),
-            metadata: serde_json::json!({"client_context":1,"sample_scope":"selected process id and its threads; child process sources are separate","source_language":"caller binds the workload build; ETW does not infer source language","timestamp_unit":"qpc_ticks","qpc_frequency":frequency}),
-        };
+        let mut profile = crate::native::etw::profile::new(
+            &self.path,
+            Language::C,
+            self.modules.images.clone(),
+            super::qpc_frequency()?,
+        );
+        profile.metadata["client_context"] = 1.into();
+        profile.metadata["sample_scope"] =
+            "selected process id and its threads; child process sources are separate".into();
+        profile.metadata["source_language"] =
+            "caller binds the workload build; ETW does not infer source language".into();
         let mut definition = profile.definition(id, target);
         definition.metadata["language"] = serde_json::Value::Null;
         definition.metadata["language_origin"] =

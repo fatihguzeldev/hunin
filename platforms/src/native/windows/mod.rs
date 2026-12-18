@@ -51,3 +51,15 @@ fn guid(guid: GUID) -> String {
         guid.data4[7]
     )
 }
+
+fn qpc_frequency() -> crate::process::Result<u64> {
+    use windows_sys::Win32::System::Performance::QueryPerformanceFrequency;
+    let mut frequency = 0i64;
+    if unsafe { QueryPerformanceFrequency(&mut frequency) } == 0 || frequency <= 0 {
+        return Err(Error::new(
+            ErrorKind::CollectorFailure,
+            "qpc frequency unavailable",
+        ));
+    }
+    Ok(frequency as u64)
+}
