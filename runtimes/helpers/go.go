@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -12,7 +13,7 @@ import (
 	"time"
 )
 
-func writeJSON(path string, value any) {
+func writeHuninReport(path string, value any) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		panic(err)
@@ -27,6 +28,19 @@ func writeJSON(path string, value any) {
 		panic(err)
 	}
 }
+
+// eof before a command cancels work. a partial line must never release it.
+func huninCommand(input *bufio.Reader) (string, error) {
+	line, err := input.ReadSlice('\n')
+	if err == io.EOF && len(line) == 0 {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("invalid gate command: %w", err)
+	}
+	return strings.TrimSuffix(string(line[:len(line)-1]), "\r"), nil
+}
+
 func main() {
 	controlToken, hasControlToken := os.LookupEnv("HUNIN_CONTROL_TOKEN")
 	finalizeGate := os.Getenv("HUNIN_FINALIZE_GATE") == "1"
@@ -48,13 +62,16 @@ func main() {
 	}
 	input := bufio.NewReader(os.Stdin)
 	controlLine("HUNIN_READY")
-	command, _ := input.ReadString('\n')
+	command, gateErr := huninCommand(input)
 	outcome := "cancelled"
 	var output any
 	var failure any
 	origin := time.Now()
 	var workStart, workEnd int64
-	if strings.TrimSpace(command) == "HUNIN_GO" {
+	switch {
+	case gateErr != nil:
+		outcome, failure = "failed", gateErr.Error()
+	case command == "HUNIN_GO":
 		outcome = "completed"
 		workStart = time.Since(origin).Nanoseconds()
 		func() {
@@ -67,6 +84,8 @@ func main() {
 			output = run()
 		}()
 		workEnd = time.Since(origin).Nanoseconds()
+	case command != "" && command != "HUNIN_STOP":
+		outcome, failure = "failed", "invalid prepared-work gate command"
 	}
 	pprof.StopCPUProfile()
 	if err = profile.Sync(); err != nil {
@@ -76,11 +95,22 @@ func main() {
 		panic(err)
 	}
 	build, _ := debug.ReadBuildInfo()
-	writeJSON(os.Args[2], map[string]any{"outcome": outcome, "output": output, "failure": failure, "runtime": runtime.Version(), "pid": os.Getpid(), "build": build, "clock": "time.Since helper origin monotonic nanoseconds; pprof profile uses its own epoch aggregate header", "work_start_ns": workStart, "work_end_ns": workEnd, "scope": "process-wide Go runtime CPU sampling; aggregate stacks, not per-call durations; c-archive/c-shared SIGPROF compatibility not claimed"})
+	writeHuninReport(os.Args[2], map[string]any{
+		"outcome":       outcome,
+		"output":        output,
+		"failure":       failure,
+		"runtime":       runtime.Version(),
+		"pid":           os.Getpid(),
+		"build":         build,
+		"clock":         "time.Since helper origin monotonic nanoseconds; pprof profile uses its own epoch aggregate header",
+		"work_start_ns": workStart,
+		"work_end_ns":   workEnd,
+		"scope":         "process-wide Go runtime CPU sampling; aggregate stacks, not per-call durations; c-archive/c-shared SIGPROF compatibility not claimed",
+	})
 	if finalizeGate {
 		controlLine("HUNIN_WORK_COMPLETE")
-		command, _ = input.ReadString('\n')
-		if c := strings.TrimSpace(command); c != "HUNIN_EXIT" && c != "HUNIN_STOP" && c != "" {
+		final, err := huninCommand(input)
+		if err != nil || (final != "HUNIN_EXIT" && final != "HUNIN_STOP" && final != "") {
 			panic("invalid final command")
 		}
 	}

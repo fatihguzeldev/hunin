@@ -231,3 +231,51 @@ fn legacy_workload(kind: RuntimeKind) -> &'static str {
         }
     }
 }
+
+#[test]
+#[ignore = "requires HUNIN_GO"]
+fn go_only_releases_work_for_an_exact_gate_command() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let workload = root.path().join("work.go");
+    fs::write(&workload, "package main\nfunc run() any { return 42 }\n").unwrap();
+    let executable = PathBuf::from(std::env::var_os("HUNIN_GO").unwrap());
+    let area = root.path().join("capture");
+    fs::create_dir(&area).unwrap();
+    let runtime = prepare(RuntimeKind::Go, &executable, &workload, &area).unwrap();
+    for (i, (command, expected)) in [
+        (" HUNIN_GO\n", "failed"),
+        ("HUNIN_GO \n", "failed"),
+        ("HUNIN_GO", "failed"),
+        ("HUNIN_STOP\n", "cancelled"),
+        ("", "cancelled"),
+        ("HUNIN_GO\r\n", "completed"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let report = area.join(format!("report-{i}"));
+        let mut child = Command::new(&runtime.launch.program)
+            .current_dir(&area)
+            .arg(area.join(format!("profile-{i}")))
+            .arg(&report)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(command.as_bytes())
+            .unwrap();
+        let status = child.wait().unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+        assert_eq!(result["outcome"], expected, "{command:?}");
+        assert_eq!(status.success(), expected != "failed");
+        assert_eq!(result["output"] == 42, expected == "completed");
+    }
+}
