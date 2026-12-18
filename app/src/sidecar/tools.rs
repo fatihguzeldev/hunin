@@ -136,8 +136,15 @@ impl Tool {
         if self.choices.is_empty() {
             return Ok(None);
         }
-        Ok(args[self.discriminator()].as_str().or(Some("detail")))
+        if self.name == "hunin_open" && args.get("action").is_none() {
+            return Ok(Some("detail"));
+        }
+        Ok(Some(text(args, self.discriminator())?))
     }
+}
+
+pub(super) fn action<'a>(name: &str, args: &'a Value) -> Result<Option<&'a str>> {
+    find(name)?.action(args)
 }
 
 pub fn names() -> impl Iterator<Item = &'static str> {

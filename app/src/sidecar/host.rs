@@ -60,14 +60,8 @@ impl Config {
             || self.grants.contains(&format!("{name}.{action}"))
     }
     pub fn authorize(&self, name: &str, a: &Value) -> Result<()> {
-        let action = if name == "hunin_measure" {
-            &a["intent"]["kind"]
-        } else if name == "hunin_save" {
-            &a["kind"]
-        } else {
-            &a["action"]
-        };
-        if !self.permits(name, action.as_str().unwrap_or("")) {
+        let action = super::tools::action(name, a)?.unwrap_or("");
+        if !self.permits(name, action) {
             return Err("denied".into());
         }
         if name == "hunin_plan" && a["verify_inputs"] == true && !self.permits("verify_inputs", "")
@@ -138,6 +132,30 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grants_follow_the_tool_discriminator_and_default_action() {
+        let config: Config = serde_json::from_value(json!({
+            "data_root":".",
+            "grants":["hunin_open.detail","hunin_save.note","hunin_measure.observe"]
+        }))
+        .unwrap();
+        for (name, args) in [
+            ("hunin_open", json!({})),
+            ("hunin_open", json!({"action":"detail"})),
+            ("hunin_save", json!({"kind":"note"})),
+            ("hunin_measure", json!({"intent":{"kind":"observe"}})),
+        ] {
+            config.authorize(name, &args).unwrap();
+        }
+        for (name, args) in [
+            ("hunin_open", json!({"action":"records"})),
+            ("hunin_save", json!({"kind":"method"})),
+            ("hunin_measure", json!({"intent":{"kind":"one_off"}})),
+        ] {
+            assert!(config.authorize(name, &args).is_err());
+        }
+    }
+
     #[test]
     fn creation_replays_the_original_store_only() {
         let root = tempfile::tempdir().unwrap();
