@@ -254,7 +254,6 @@ CREATE TABLE IF NOT EXISTS owned_sources(run TEXT NOT NULL,source TEXT NOT NULL,
 CREATE INDEX IF NOT EXISTS owned_source_request ON owned_sources(caller,request);
 ";
 
-#[cfg(unix)]
 #[test]
 fn a_duplicate_descriptor_does_not_extend_capture_ownership() {
     let root = tempfile::tempdir().unwrap();

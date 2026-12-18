@@ -199,7 +199,6 @@ impl Project {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn a_duplicate_descriptor_does_not_extend_a_reader_lease() {
     let root = tempfile::tempdir().unwrap();

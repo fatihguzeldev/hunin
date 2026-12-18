@@ -3,7 +3,6 @@ use std::fs::{File, TryLockError};
 /// a lock held for the lifetime of a single owner, independent of concurrent forks.
 #[derive(Debug)]
 pub(crate) struct FileLease {
-    #[cfg_attr(not(unix), allow(dead_code))]
     file: File,
     #[cfg(unix)]
     pid: u32,
@@ -28,19 +27,20 @@ impl FileLease {
         }
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn duplicate_descriptor(&self) -> File {
         self.file.try_clone().unwrap()
     }
 }
 
-#[cfg(unix)]
 impl Drop for FileLease {
     fn drop(&mut self) {
         // a fork may still hold the open file description until exec. only
         // the process that acquired the lock can safely release it early.
-        if self.pid == std::process::id() {
-            let _ = self.file.unlock();
+        #[cfg(unix)]
+        if self.pid != std::process::id() {
+            return;
         }
+        let _ = self.file.unlock();
     }
 }
