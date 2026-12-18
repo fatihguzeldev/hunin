@@ -118,66 +118,73 @@ fn typescript_probe_replay_pagination_and_loss() {
 }
 
 #[test]
-#[ignore = "requires HUNIN_NODE and HUNIN_PYTHON"]
-fn profile_and_project_measurements_share_one_capture() {
+#[ignore = "requires HUNIN_NODE with TypeScript type stripping"]
+fn node_profile_and_project_measurements_share_one_capture() {
+    profile_with_measurement("node", "HUNIN_NODE", "typescript", "probe.mts", "v8.sample");
+}
+
+#[test]
+#[ignore = "requires HUNIN_PYTHON"]
+fn python_profile_and_project_measurements_share_one_capture() {
+    profile_with_measurement(
+        "python",
+        "HUNIN_PYTHON",
+        "python",
+        "probe.py",
+        "python.cprofile-function",
+    );
+}
+
+fn profile_with_measurement(runtime: &str, env: &str, language: &str, file: &str, schema: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
-    for (runtime, env, file, schema) in [
-        ("node", "HUNIN_NODE", "probe.mts", "v8.sample"),
-        (
-            "python",
-            "HUNIN_PYTHON",
-            "probe.py",
-            "python.cprofile-function",
-        ),
-    ] {
-        let exe = std::env::var(env).unwrap();
-        let probe = dir.path().join(runtime);
-        hunin_runtimes::sdk::scaffold(
-            if runtime == "node" {
-                "typescript"
-            } else {
-                "python"
-            },
-            &probe,
-        )
-        .unwrap();
-        fs::write(&path,json!({"data_root":dir.path(),"project":"test","probe":{"runtime":runtime,"profile":true,"executable":exe,"workload":probe.join(file)}}).to_string()).unwrap();
-        let key = call(&path, "prepare", json!({}))["structuredContent"].clone();
-        let result = call(
-            &path,
-            "measure",
-            json!({"project":key["project"],"request_id":key["request_id"],"input":"image","function":"never_called_by_probe"}),
-        );
-        assert_eq!(result["isError"], false, "{result}");
-        let data = &result["structuredContent"];
-        assert_eq!(data["events"][0]["measurement"]["value"], 4096);
-        assert_eq!(data["collection_complete"], true);
-        let quality = &data["evidence_quality"];
-        assert_eq!(quality["schema"], schema);
-        assert_eq!(quality["status"], "target_not_observed", "{data}");
-        assert_eq!(quality["matches"], 0);
-        let sources = call(&path, "sources", json!({"run":data["run"]}));
-        assert!(
-            sources["structuredContent"]["items"]
-                .as_array()
-                .unwrap()
-                .len()
-                >= 2
-        );
-        let records = call(
-            &path,
-            "records",
-            json!({"run":data["run"],"source":data["source"],"schema":schema}),
-        );
-        assert_eq!(records["isError"], false, "{records}");
-        assert!(
-            !records["structuredContent"]["records"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-    }
+    let probe = dir.path().join(runtime);
+    hunin_runtimes::sdk::scaffold(language, &probe).unwrap();
+    let config = json!({
+        "data_root": dir.path(),
+        "project": "test",
+        "probe": {
+            "runtime": runtime,
+            "profile": true,
+            "executable": std::env::var(env).unwrap(),
+            "workload": probe.join(file)
+        }
+    });
+    fs::write(&path, config.to_string()).unwrap();
+    let key = call(&path, "prepare", json!({}))["structuredContent"].clone();
+    let result = call(
+        &path,
+        "measure",
+        json!({"project":key["project"],"request_id":key["request_id"],"input":"image","function":"never_called_by_probe"}),
+    );
+    assert_eq!(result["isError"], false, "{result}");
+    let data = &result["structuredContent"];
+    assert_eq!(data["events"][0]["measurement"]["value"], 4096);
+    assert_eq!(data["collection_complete"], true);
+    let quality = &data["evidence_quality"];
+    assert_eq!(quality["schema"], schema);
+    assert_eq!(quality["status"], "target_not_observed", "{data}");
+    assert_eq!(quality["matches"], 0);
+    let sources = call(&path, "sources", json!({"run":data["run"]}));
+    assert!(
+        sources["structuredContent"]["items"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 2
+    );
+    let records = call(
+        &path,
+        "records",
+        json!({"run":data["run"],"source":data["source"],"schema":schema}),
+    );
+    assert_eq!(records["isError"], false, "{records}");
+    assert!(
+        !records["structuredContent"]["records"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -377,80 +384,128 @@ fn collector_selection_is_bounded_by_the_configured_runtime_before_dispatch() {
     );
 }
 
+const PYTHON_WORK: &str = r#"import time
+
+def fold():
+    time.sleep(0.15)
+
+def run(h):
+    fold()
+    h.measure('rows', 1, 'rows')
+    return 42
+"#;
+
 #[test]
-#[ignore = "requires HUNIN_PYTHON, HUNIN_PYPY, HUNIN_RUBY, HUNIN_PHP and HUNIN_XDEBUG"]
-fn interpreter_collectors_are_selectable_and_recover_without_running_twice() {
-    let python = "import time\ndef fold(): time.sleep(0.15)\ndef run(h):\n    fold()\n    h.measure('rows',1,'rows')\n    return 42\n";
-    let ruby = "def fold; sleep 0.15; end\ndef run(h); fold; h.measure('rows',1,'rows'); 42; end";
-    let php = "<?php function fold(){return 42;} function run($h){$h->measure('rows',1,'rows');return fold();}";
-    for (runtime, exe, file, code, modes) in [
-        (
-            "python",
-            "HUNIN_PYTHON",
-            "work.py",
-            python,
-            ["wall", "calls"],
-        ),
-        ("pypy", "HUNIN_PYPY", "work.py", python, ["wall", "calls"]),
-        ("ruby", "HUNIN_RUBY", "work.rb", ruby, ["wall", "events"]),
-        ("php", "HUNIN_PHP", "work.php", php, ["monitor", "costs"]),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let workload = dir.path().join(file);
-        let config = dir.path().join("config.json");
-        let mut plan =
-            json!({"runtime":runtime,"executable":std::env::var(exe).unwrap(),"workload":workload});
-        if runtime == "php" {
-            plan["xdebug_extension"] = json!(std::env::var("HUNIN_XDEBUG").unwrap());
-        }
-        fs::write(
-            &config,
-            json!({"data_root":dir.path(),"project":"options","probe":plan}).to_string(),
-        )
-        .unwrap();
-        for mode in modes {
-            fs::write(&workload, code).unwrap();
-            let key = call(&config, "prepare", json!({}))["structuredContent"].clone();
-            let retry = json!({"project":key["project"],"request_id":key["request_id"]});
-            let mut args = retry.clone();
-            args["input"] = json!("one");
-            args["function"] = json!("fold");
-            args["collector"] = json!(mode);
-            let result = call(&config, "measure", args.clone());
-            assert_eq!(result["isError"], false, "{runtime} {mode}: {result}");
-            let body = &result["structuredContent"];
-            assert_eq!(body["collector"], mode);
-            assert_eq!(body["report"]["output"], 42);
-            assert_eq!(body["events"][0]["measurement"]["value"], 1);
-            let evidence = &body["evidence_quality"];
-            assert_eq!(
-                evidence["status"], "target_observed",
-                "{runtime} {mode}: {body}"
-            );
-            assert!(evidence["matches"].as_u64().unwrap() > 0);
-            fs::remove_file(&workload).unwrap();
-            assert_eq!(call(&config, "request", retry), result);
-            assert_eq!(call(&config, "measure", args.clone()), result);
-            args["function"] = json!("changed");
-            assert_eq!(call(&config, "measure", args)["isError"], true);
-            let records = call(
-                &config,
-                "records",
-                json!({"run":body["run"],"source":body["source"],"schema":evidence["schema"]}),
-            );
-            assert!(
-                !records["structuredContent"]["records"]
-                    .as_array()
-                    .unwrap()
-                    .is_empty()
-            );
-        }
+#[ignore = "requires HUNIN_PYTHON"]
+fn python_collector_selection_and_replay() {
+    collector_replay(
+        "python",
+        "HUNIN_PYTHON",
+        "work.py",
+        PYTHON_WORK,
+        ["wall", "calls"],
+    );
+}
+
+#[test]
+#[ignore = "requires HUNIN_PYPY"]
+fn pypy_collector_selection_and_replay() {
+    collector_replay(
+        "pypy",
+        "HUNIN_PYPY",
+        "work.py",
+        PYTHON_WORK,
+        ["wall", "calls"],
+    );
+}
+
+#[test]
+#[ignore = "requires HUNIN_RUBY"]
+fn ruby_collector_selection_and_replay() {
+    let ruby = r#"def fold
+  sleep 0.15
+end
+
+def run(h)
+  fold
+  h.measure('rows', 1, 'rows')
+  42
+end
+"#;
+    collector_replay("ruby", "HUNIN_RUBY", "work.rb", ruby, ["wall", "events"]);
+}
+
+#[test]
+#[ignore = "requires HUNIN_PHP and HUNIN_XDEBUG"]
+fn php_collector_selection_and_replay() {
+    let php = r#"<?php
+function fold() { return 42; }
+
+function run($h) {
+    $h->measure('rows', 1, 'rows');
+    return fold();
+}
+"#;
+    collector_replay("php", "HUNIN_PHP", "work.php", php, ["monitor", "costs"]);
+}
+
+fn collector_replay(runtime: &str, exe: &str, file: &str, code: &str, modes: [&str; 2]) {
+    let dir = tempfile::tempdir().unwrap();
+    let workload = dir.path().join(file);
+    let config = dir.path().join("config.json");
+    let mut plan =
+        json!({"runtime":runtime,"executable":std::env::var(exe).unwrap(),"workload":workload});
+    if runtime == "php" {
+        plan["xdebug_extension"] = json!(std::env::var("HUNIN_XDEBUG").unwrap());
+    }
+    fs::write(
+        &config,
+        json!({"data_root":dir.path(),"project":"options","probe":plan}).to_string(),
+    )
+    .unwrap();
+    for mode in modes {
+        fs::write(&workload, code).unwrap();
+        let key = call(&config, "prepare", json!({}))["structuredContent"].clone();
+        let retry = json!({"project":key["project"],"request_id":key["request_id"]});
+        let mut args = retry.clone();
+        args["input"] = json!("one");
+        args["function"] = json!("fold");
+        args["collector"] = json!(mode);
+        let result = call(&config, "measure", args.clone());
+        assert_eq!(result["isError"], false, "{runtime} {mode}: {result}");
+        let body = &result["structuredContent"];
+        assert_eq!(body["collector"], mode);
+        assert_eq!(body["report"]["output"], 42);
+        assert_eq!(body["events"][0]["measurement"]["value"], 1);
+        let evidence = &body["evidence_quality"];
         assert_eq!(
-            call(&config, "runs", json!({}))["structuredContent"]["items"]
+            evidence["status"], "target_observed",
+            "{runtime} {mode}: {body}"
+        );
+        assert!(evidence["matches"].as_u64().unwrap() > 0);
+        // Recovery must succeed even after the original workload disappears.
+        fs::remove_file(&workload).unwrap();
+        assert_eq!(call(&config, "request", retry), result);
+        assert_eq!(call(&config, "measure", args.clone()), result);
+        args["function"] = json!("changed");
+        assert_eq!(call(&config, "measure", args)["isError"], true);
+        let records = call(
+            &config,
+            "records",
+            json!({"run":body["run"],"source":body["source"],"schema":evidence["schema"]}),
+        );
+        assert!(
+            !records["structuredContent"]["records"]
                 .as_array()
                 .unwrap()
-                .len(),
-            2
+                .is_empty()
         );
     }
+    assert_eq!(
+        call(&config, "runs", json!({}))["structuredContent"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
