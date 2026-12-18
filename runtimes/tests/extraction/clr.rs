@@ -1,4 +1,4 @@
-mod paired;
+use super::paired;
 
 use hunin_runtimes::{Limits, clr};
 use serde_json::{Value, json};

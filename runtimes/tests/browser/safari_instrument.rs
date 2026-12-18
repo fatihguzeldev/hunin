@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 use hunin_runtimes::{Limits, browser::safari};
 use std::{fs, path::PathBuf, process::Command, time::Duration};
 #[test]

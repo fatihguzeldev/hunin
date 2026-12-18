@@ -1,4 +1,7 @@
+mod build_reuse;
 mod javascript;
+mod paths;
+mod php_monitor;
 mod python;
 mod ruby;
 mod sampled;

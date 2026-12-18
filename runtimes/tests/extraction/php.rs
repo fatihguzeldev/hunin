@@ -1,4 +1,4 @@
-mod paired;
+use super::paired;
 
 use hunin_runtimes::{Limits, php};
 use serde_json::json;
