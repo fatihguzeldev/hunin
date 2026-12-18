@@ -1,3 +1,4 @@
+mod python;
 mod stdio;
 
 use serde_json::{Value, json};
@@ -7,6 +8,47 @@ fn call(config: &Path, name: &str, args: Value) -> Value {
     let mut cmd = stdio::cli();
     cmd.arg(config);
     stdio::call(cmd, name, &args)
+}
+
+#[test]
+fn cli_run_emits_a_replayable_measurement_for_an_sdk_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = env!("CARGO_BIN_EXE_hunin");
+    let work = dir.path().join("work");
+    let created = Command::new(cli)
+        .args(["sdk", "python"])
+        .arg(&work)
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let config = dir.path().join("config.json");
+    let host = json!({
+        "data_root":dir.path(), "project":"cli",
+        "probe":{"runtime":"python", "executable":python::executable(), "workload":work.join("probe.py")}
+    });
+    fs::write(&config, host.to_string()).unwrap();
+
+    let out = Command::new(cli)
+        .arg("run")
+        .arg(&config)
+        .arg("image")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(request["input"], "image");
+    assert_eq!(result["state"], "succeeded");
+    assert_eq!(result["request_id"], request["request_id"]);
+    assert_eq!(result["events"][0]["measurement"]["value"], 4096);
+
+    let replay = call(&config, "measure", request);
+    assert_eq!(replay["isError"], false, "{replay}");
+    assert_eq!(replay["structuredContent"]["run"], result["run"]);
 }
 
 #[test]

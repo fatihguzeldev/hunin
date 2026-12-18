@@ -336,9 +336,12 @@ fn main() -> Result<()> {
         }
         ["run", path, input] => {
             let server = Server::open(path.into())?;
-            let mut args = server.execute("prepare", json!({}))?;
-            args.as_object_mut().unwrap().remove("probe");
-            args["input"] = json!(input);
+            let prepared = server.execute("prepare", json!({}))?;
+            let args = json!({
+                "project": prepared["project"],
+                "request_id": prepared["request_id"],
+                "input": input
+            });
             eprintln!("{args}");
             let result = server.execute("measure", args)?;
             println!("{result}");
