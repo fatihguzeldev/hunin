@@ -87,7 +87,8 @@ jobs:
             sudo sysctl -w kernel.perf_event_paranoid=0
           fi
 
-      - if: runner.os == 'Windows'
+      - name: run selected windows tests
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           if ($env:SUITE -in 'native', 'benchmark') {
@@ -96,8 +97,12 @@ jobs:
             if (!$vs) { throw "missing msvc build tools" }
             Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
             Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+            python -m pip install pywin32==312
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            python .github/scripts/etw.py $env:SUITE
+          } else {
+            python tools/test.py $env:SUITE
           }
-          python tools/test.py $env:SUITE
       - if: runner.os != 'Windows'
         run: python tools/test.py "$SUITE"
       - if: always() && inputs.suite == 'benchmark'
