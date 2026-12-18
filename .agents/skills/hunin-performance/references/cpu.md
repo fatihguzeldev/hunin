@@ -1,34 +1,27 @@
-# explain a change in CPU cost
+# what made each operation cost more CPU?
 
-start with CPU time per correct result for the same phase and process tree. split user and kernel time, then separate the threads doing useful work from helpers, collectors and spinning workers. 2 CPU seconds in 1 wall second averages two cores. if the target is latency, establish which of those threads the result waited for.
+compare CPU time per correct result over the same phase and process tree in hunin. split user and kernel time. distinguish application workers, helpers and collection overhead where possible. two CPU seconds in one elapsed second represent two busy cores on average. to explain a late result, establish [which work it waited for](latency.md).
 
-## did the program do more work?
+check [operation counts and mix](work.md) before attributing a change to slower code. if work left the main thread, follow the handoff to the worker or child. a main-thread profile loses sight of that cost.
 
-choose a logical operation upstream of the hot code. for a compiler, count visits to intermediate representation nodes per build, distinct nodes and passes to convergence. break visits down by node kind. a shift toward expensive nodes raises the average cost per visit even if every implementation stayed equally fast.
+## read the weight behind a hotspot
 
-suppose an emulator replays the same input to the same state after a million guest instructions. the decoder uses 12 ms of CPU across 1,000 translations in one run and 24 ms across 3,000 in another. mean cost fell from 12 to 8 µs per translation. investigate why translation repeated. group by guest address, code generation and execution mode. count misses after writes separately from capacity evictions. if a larger translation cache cuts evictions but translations stay high, trace invalidations before changing the cache again. check execution after code changes as well as ordinary cache hits.
+check what the profile in hunin weights, over which interval and eligible threads. wall-clock samples can include sleepers. a profile weighted by cache misses shows where those events were attributed. count calls at an operation boundary if frequency matters.
 
-use counts from the operation boundary and time from the same scope. dividing whole-process CPU by translations gives a workload ratio that also includes execution. avoid counting nested intervals twice.
+- inspect stacks behind the reported name. a leaf identifies the innermost recorded frame. callers can reveal the operation requesting the work. inclusive shares overlap. keep unresolved symbols, truncated stacks and lost samples visible. a native call can leave a wrapper looking expensive.
+- for representative CPU-time samples covering the same population as the CPU clock, a share rising from 20% of 10 s to 30% of 5 s suggests a fall from 2 s to 1.5 s. applying a main-thread share to a total that includes other workers breaks that estimate.
+- if a periodic sampler keeps landing on the same part of a frame, vary its interval or start offset. a short path can escape sampling completely. for a disputed rare call, bracket the call after argument evaluation and before output handling. align samples to those intervals on the same thread and clock. keep an untouched comparison in case the probe alters inlining or attribution.
 
-## what did the profile actually sample?
+## separate instruction count from execution rate
 
-- identify the event, unit, weight, eligible threads and interval. a sampled stack records one observation. use a call counter for frequency. wall-clock samples can include sleepers. an event profile weighted by cache misses measures the distribution of those misses.
-- a leaf identifies the innermost recorded frame. inspect callers to find who requested that work. inclusive shares overlap across frames. keep missing symbols, truncated stacks, lost events and excluded workers visible. an unresolved native call can leave its wrapper looking expensive.
-- with representative CPU-time samples covering the same population as the CPU clock, a share rising from 20% of 10 s to 30% of 5 s suggests a fall from 2 s to 1.5 s. a main-thread profile cannot allocate a process-wide CPU total this way.
-- split startup, compilation and steady execution using observed phase boundaries. if a periodic sampler repeatedly lands on the same part of a frame, vary the interval or start offset. check a disputed path with a counter or independent trace. zero hits leave short or ineligible paths unresolved.
+compare retired instructions, cycles and CPU time per operation on comparable cores. check event definitions, kernel filters, migration and the fraction of time each counter ran. if multiplexing could miss a short phase, observe fewer events together. cycles per instruction can rise even as a vectorized loop finishes sooner.
 
-when a rarely called function dominates samples, distinguish a few slow calls from misleading attribution. time the calls with arguments already evaluated and output handling outside the interval. align those intervals with sample timestamps on the same thread and clock. if the apparent hotspot moves to the timing wrapper, inspect the exact instruction or inlined frame reported. keep an untouched recording for comparison. inserting a probe can change generated code.
+| pattern | test on the executed path |
+| --- | --- |
+| more instructions per operation | inspect optimized code for an extra copy, lost inlining, repeated checks or a scalar fallback. vary alignment or length across a vector boundary. check vector lanes used, remainder work and actual entries into each path. |
+| more cycles with similar instructions | for a branch hypothesis, vary outcome order at fixed frequencies and contiguous access. verify the generated code branches. expect misses and cycles per result to move together while work and traffic hold. |
+| slowdown above a working set size | keep access count fixed and vary layout or stride. see if the threshold moves with cache or address translation misses. distinguish [latency from bandwidth](memory.md) before adding prefetches. |
+| cycles hold but CPU time rises | check what the cycle event counts. compare effective frequency, core placement and throttling over the affected phase. |
+| extra CPU appears only with more workers | count retries and time spent spinning. reduce contenders at fixed work and check [useful throughput](throughput.md) alongside CPU. |
 
-## if operation counts hold, what got more expensive?
-
-compare retired instructions per result, cycles per result and CPU time together on comparable cores. check event definitions, user and kernel filters and how long each counter ran. collect fewer events together if multiplexing could hide a short phase. if instructions and cycles per result hold steady while CPU time rises, check effective frequency, core migration and throttling in the same intervals. cycles per instruction alone can rise when vectorization removes instructions and finishes sooner.
-
-| lead | discriminating experiment | follow the result |
-| --- | --- | --- |
-| more instructions | inspect optimized code for an extra copy, lost inlining, scalar fallback or repeated bounds checks. count entries into that path. | if only early iterations regress, align JIT compilation, tier changes and deoptimizations with the slow interval. keep startup in a cold CLI comparison. |
-| more branch misses | vary outcome order at a fixed distribution on a contiguous input. verify that the generated code branches and the work per outcome holds. | if misses per result and cycles move together with stable data traffic, test a predictable fast path on the original mix. |
-| slower memory access | sweep working set size with fixed access count, then vary stride or layout at fixed size. track cache and translation misses per result. | a size threshold that moves with layout suggests a locality problem. before adding prefetches, check whether bandwidth is already saturated. |
-
-if a JIT specializes on one input shape, warm it with the real mixture and replay the transition to a rare shape. distinguish a single recompilation from repeated exits to a slower path by counting both per transition. disabling the JIT changes code generation across the program and cannot isolate one failed specialization.
-
-for a surprising speedup, vary inputs at runtime, consume the full result and inspect the optimized loop for constant folding or hoisted work. if CPU savings leave the target unchanged, report the savings separately and reopen the latency or capacity question.
+a hotspot confined to early iterations calls for a [warmup check](startup.md). for an unexpected speedup, vary inputs at runtime, consume the full result and check optimized code for folded or hoisted work. report any CPU savings separately if the target outcome holds steady.
