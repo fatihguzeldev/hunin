@@ -7,20 +7,41 @@ use crate::{
     records::{Record, SourceHandle},
 };
 
-mod annotations;
 mod catalog;
 mod checks;
+mod contexts;
 mod filters;
 mod reader;
+mod relationships;
 mod selection;
 mod value;
 
-pub use annotations::*;
 pub use catalog::*;
+pub use contexts::*;
 pub use reader::QueryControl;
 use reader::{QueryBudget, as_i64, checked_view, query_error};
+pub use relationships::*;
 use value::StoredKind;
 pub use value::{ValueChunk, ValueRef};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Origin {
+    Captured,
+    Instrumented,
+    Contributed,
+    Inferred,
+}
+
+impl Origin {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Captured => "captured",
+            Self::Instrumented => "instrumented",
+            Self::Contributed => "contributed",
+            Self::Inferred => "inferred",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RecordRef {

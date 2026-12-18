@@ -2,7 +2,7 @@ use super::*;
 use crate::compare::CheckOutcome;
 use std::collections::BTreeMap;
 
-const CHECK_SUBJECT: &str = "hunin.output-check";
+pub(super) const CHECK_SUBJECT: &str = "hunin.output-check";
 
 impl Project {
     /// Record the caller's independent verdict for a named output requirement.
