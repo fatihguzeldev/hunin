@@ -5,24 +5,88 @@ use hunin_core::{
 };
 use std::collections::BTreeMap;
 
+const RESOURCE_SCHEMA: &str = "platform.process_resources";
+
+pub(crate) fn schema(
+    name: &str,
+    description: &str,
+    fields: &[(&str, FieldType, &str)],
+) -> RecordSchema {
+    RecordSchema {
+        name: name.into(),
+        version: 1,
+        description: description.into(),
+        fields: fields
+            .iter()
+            .map(|(name, kind, meaning)| {
+                (
+                    name.to_string(),
+                    FieldSchema {
+                        kind: kind.clone(),
+                        required: true,
+                        unit: None,
+                        meaning: meaning.to_string(),
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>(),
+    }
+}
+
 pub fn resource_definition(
     id: &str,
     target: TargetRef,
     first: &ResourceSnapshot,
 ) -> SourceDefinition {
-    let fields: BTreeMap<_, _> = [
-        ("instance", FieldType::Object, "actual process instance; pid reuse is a different instance"),
-        ("acquired", FieldType::Object, "monotonic interval bracketing resource acquisition; fields need not change at the same instant"),
-        ("user_cpu", FieldType::Object, "cumulative process user cpu, with exact raw units and rational nanosecond scale; excludes children"),
-        ("system_cpu", FieldType::Object, "cumulative process system cpu, with exact raw units and rational nanosecond scale; excludes children"),
-        ("memory", FieldType::Array, "named memory measurements with bytes and source approximation flag; different definitions are not interchangeable"),
-    ].into_iter().map(|(name, kind, meaning)| (name.into(), FieldSchema { kind, required: true, unit: None, meaning: meaning.into() })).collect();
+    let resource_schema = schema(
+        RESOURCE_SCHEMA,
+        "process resource counters with acquisition bounds, instance identity, and source-specific definitions",
+        &[
+            (
+                "instance",
+                FieldType::Object,
+                "actual process instance; pid reuse is a different instance",
+            ),
+            (
+                "acquired",
+                FieldType::Object,
+                "monotonic interval bracketing resource acquisition; fields need not change at the same instant",
+            ),
+            (
+                "user_cpu",
+                FieldType::Object,
+                "cumulative process user cpu, with exact raw units and rational nanosecond scale; excludes children",
+            ),
+            (
+                "system_cpu",
+                FieldType::Object,
+                "cumulative process system cpu, with exact raw units and rational nanosecond scale; excludes children",
+            ),
+            (
+                "memory",
+                FieldType::Array,
+                "named memory measurements with bytes and source approximation flag; different definitions are not interchangeable",
+            ),
+        ],
+    );
+    let clock = Clock {
+        id: first.acquired.clock.clone(),
+        ticks_per_second: 1_000_000_000,
+        description: "host monotonic acquisition clock; record time is the read interval, not operation ownership".into(),
+    };
     SourceDefinition {
-        id: id.into(), target: Some(target),
-        schemas: vec![RecordSchema { name: "platform.process_resources".into(), version: 1, fields, description: "process resource counters with acquisition bounds, instance identity, and source-specific definitions".into() }],
-        clocks: vec![Clock { id: first.acquired.clock.clone(), ticks_per_second: 1_000_000_000, description: "host monotonic acquisition clock; record time is the read interval, not operation ownership".into() }],
+        id: id.into(),
+        target: Some(target),
+        schemas: vec![resource_schema],
+        clocks: vec![clock],
         interpretation: "hunin-platforms/process-resources/1".into(),
-        metadata: serde_json::json!({"platform":first.instance.platform,"instance":first.instance,"memory_definitions":first.memory.iter().map(|m|m.definition.as_str()).collect::<Vec<_>>(),"cpu_scope":"process_all_threads_excluding_children","time_meaning":"acquisition_interval"}),
+        metadata: serde_json::json!({
+            "platform": first.instance.platform,
+            "instance": first.instance,
+            "memory_definitions": first.memory.iter().map(|m| m.definition.as_str()).collect::<Vec<_>>(),
+            "cpu_scope": "process_all_threads_excluding_children",
+            "time_meaning": "acquisition_interval"
+        }),
     }
 }
 
@@ -46,7 +110,7 @@ impl ResourceSnapshot {
             .map_err(|_| Error::invalid("acquisition clock exceeds record timestamp range"))?;
         Ok(Record {
             id: id.into(),
-            schema: "platform.process_resources".into(),
+            schema: RESOURCE_SCHEMA.into(),
             schema_version: 1,
             subject: subject.into(),
             time: Some(RecordTime {

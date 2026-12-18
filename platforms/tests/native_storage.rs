@@ -4,6 +4,7 @@ use hunin_core::{
 };
 use hunin_platforms::native::{Language, macos::parse_sample};
 use serde_json::json;
+
 #[test]
 fn native_records_are_queryable_and_survive_original_deletion_and_reopen() {
     let temporary = tempfile::tempdir().unwrap();
@@ -30,31 +31,38 @@ fn native_records_are_queryable_and_survive_original_deletion_and_reopen() {
                 column: None,
             }),
         });
-    assert!(
-        profile
-            .records("t")
-            .unwrap()
-            .iter()
-            .any(
-                |record| record.function.as_deref() == Some("outer_function")
-                    && record.location.as_deref() == Some("outer.rs:7")
-            )
-    );
-    assert!(
-        profile
-            .records("t")
-            .unwrap()
-            .iter()
-            .any(|record| record.schema == "native.capture" && record.payload["issues"].is_array())
-    );
-    let source = project
-        .register_source(&run, profile.definition("code", target))
+    let event = json!({"provider": "sample", "timestamp": null, "properties": {"tid": 7}});
+    profile.metadata["lifetime_events"] = json!([event]);
+    profile.metadata["unit"] = json!("samples");
+    let definition = profile.definition("code", target);
+    let records = profile.records("t").unwrap();
+    assert!(records.iter().any(|record| {
+        record.function.as_deref() == Some("outer_function")
+            && record.location.as_deref() == Some("outer.rs:7")
+    }));
+    let capture = records
+        .iter()
+        .find(|record| record.schema == "native.capture")
         .unwrap();
-    source.append(&profile.records("t").unwrap()).unwrap();
+    assert!(capture.payload["issues"].is_array());
+    let metadata = &capture.payload["metadata"];
+    assert_eq!(metadata["unit"], "samples");
+    assert_eq!(metadata, &definition.metadata["source_metadata"]);
+    assert!(metadata.get("lifetime_events").is_none());
+    let events: Vec<_> = records
+        .iter()
+        .filter(|record| record.schema == "native.event")
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].payload, event);
+    let source = project.register_source(&run, definition).unwrap();
+    source.append(&records).unwrap();
+    let reference = source.record_ref(&events[0].id);
     std::fs::remove_file(raw).unwrap();
     drop(source);
     drop(project);
     let project = Project::open(temporary.path(), "native").unwrap();
+    assert_eq!(project.record(&reference, None).unwrap(), *events[0]);
     let mut query = Query::new(run);
     query.function = Some("render".into());
     let page = project.query(&query, QueryLimits::default(), None).unwrap();

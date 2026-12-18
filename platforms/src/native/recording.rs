@@ -1,10 +1,12 @@
+mod schema;
+
 use super::{Frame, Profile};
 use crate::process::{Error, ErrorKind, Result};
 use hunin_core::{
     project::TargetRef,
-    records::{Clock, FieldSchema, FieldType, Record, RecordSchema, RecordTime, SourceDefinition},
+    records::{Clock, Record, RecordTime, SourceDefinition},
 };
-use std::collections::BTreeMap;
+use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(super) struct RecordBuffer {
@@ -36,174 +38,49 @@ impl RecordBuffer {
     }
 }
 
-fn schema(name: &str, fields: &[(&str, FieldType, &str)]) -> RecordSchema {
-    RecordSchema {
-        name: name.into(),
-        version: 1,
-        description: format!("{name}; source-specific evidence, not inferred operation ownership"),
-        fields: fields
-            .iter()
-            .map(|(name, kind, meaning)| {
-                (
-                    name.to_string(),
-                    FieldSchema {
-                        kind: kind.clone(),
-                        required: true,
-                        unit: None,
-                        meaning: meaning.to_string(),
-                    },
-                )
-            })
-            .collect::<BTreeMap<_, _>>(),
-    }
-}
 impl Profile {
-    pub fn schemas() -> Vec<RecordSchema> {
-        vec![
-            schema(
-                "native.capture",
-                &[
-                    ("producer", FieldType::String, "actual recording producer"),
-                    (
-                        "format",
-                        FieldType::String,
-                        "source format and decoder interpretation",
-                    ),
-                    (
-                        "issues",
-                        FieldType::Array,
-                        "loss, unsupported content and interpretation limits discovered during recording/extraction",
-                    ),
-                    (
-                        "metadata",
-                        FieldType::Object,
-                        "final source-specific recording configuration and interpretation; lifecycle events have their own rows",
-                    ),
-                ],
+    fn source_metadata(&self) -> Value {
+        match &self.metadata {
+            Value::Object(fields) => Value::Object(
+                fields
+                    .iter()
+                    .filter(|(name, _)| *name != "lifetime_events")
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
             ),
-            schema(
-                "native.event",
-                &[
-                    (
-                        "provider",
-                        FieldType::String,
-                        "source lifetime/event provider",
-                    ),
-                    (
-                        "timestamp",
-                        FieldType::Nullable(Box::new(FieldType::Unsigned)),
-                        "original source clock timestamp when present; null means the ABI omitted event time",
-                    ),
-                    (
-                        "properties",
-                        FieldType::Object,
-                        "source-decoded event properties with explicit unsupported-field entries",
-                    ),
-                ],
-            ),
-            schema(
-                "native.image",
-                &[(
-                    "image",
-                    FieldType::Object,
-                    "loaded image mapping, architecture, identity and relocation",
-                )],
-            ),
-            schema(
-                "native.sample",
-                &[
-                    (
-                        "producer_fields",
-                        FieldType::Object,
-                        "source payload fields, provider version and pointer layout without invented semantics",
-                    ),
-                    (
-                        "instruction_pointer",
-                        FieldType::Unsigned,
-                        "sampled instruction pointer retained independently of callchain",
-                    ),
-                    ("process_id", FieldType::Unsigned, "sampled process id"),
-                    ("thread_id", FieldType::Unsigned, "sampled thread id"),
-                    (
-                        "timestamp",
-                        FieldType::Unsigned,
-                        "exact source clock timestamp",
-                    ),
-                    ("weight", FieldType::Unsigned, "source sample weight"),
-                    ("weight_unit", FieldType::String, "source weight definition"),
-                    (
-                        "frame_count",
-                        FieldType::Unsigned,
-                        "number of ordered frame records",
-                    ),
-                ],
-            ),
-            schema(
-                "native.inline",
-                &[
-                    (
-                        "physical_record",
-                        FieldType::String,
-                        "source-local frame/aggregate record being expanded",
-                    ),
-                    (
-                        "inline_position",
-                        FieldType::Unsigned,
-                        "symbolizer inline context order after the physical record's first source site",
-                    ),
-                    (
-                        "site",
-                        FieldType::Object,
-                        "build-matched inline function and source context; not an additional sample or invocation",
-                    ),
-                    (
-                        "address",
-                        FieldType::Unsigned,
-                        "same recorded physical instruction pointer",
-                    ),
-                ],
-            ),
-            schema(
-                "native.frame",
-                &[
-                    ("sample", FieldType::String, "source-local sample record id"),
-                    (
-                        "position",
-                        FieldType::Unsigned,
-                        "callchain order as emitted, including context markers",
-                    ),
-                    (
-                        "frame",
-                        FieldType::Object,
-                        "address, matched build, source and unresolved reason",
-                    ),
-                ],
-            ),
-            schema(
-                "native.aggregate",
-                &[
-                    ("node", FieldType::Unsigned, "producer tree node id"),
-                    (
-                        "count",
-                        FieldType::Unsigned,
-                        "inclusive producer count, not nanoseconds",
-                    ),
-                    (
-                        "frame",
-                        FieldType::Object,
-                        "producer frame with source interpretation",
-                    ),
-                ],
-            ),
-        ]
-    }
-    pub fn definition(&self, id: &str, target: TargetRef) -> SourceDefinition {
-        let mut metadata = self.metadata.clone();
-        if let Some(object) = metadata.as_object_mut() {
-            object.remove("lifetime_events");
+            other => other.clone(),
         }
-        SourceDefinition{id:id.into(),target:Some(target),interpretation:format!("hunin-platforms/{}/1",self.schema),metadata:serde_json::json!({"producer":self.producer,"language":self.language,"format":self.schema,"sample_clock":self.clock,"sample_weight":"per-record source unit; not exact function duration","aggregate_count":"inclusive producer count; ancestors and descendants must not be summed","issues":self.issues,"source_metadata":metadata,"period":self.period,"start":self.start,"end":self.end}),clocks:self.clock.iter().map(|id|Clock{id:id.clone(),ticks_per_second:self.ticks_per_second,description:"source sample clock in declared ticks per second; no automatic relation to other clocks".into()}).collect(),schemas:Self::schemas()}
     }
+
+    pub fn definition(&self, id: &str, target: TargetRef) -> SourceDefinition {
+        let mut metadata = json!({
+            "producer": self.producer,
+            "language": self.language,
+            "format": self.schema,
+            "sample_clock": self.clock,
+            "sample_weight": "per-record source unit; not exact function duration",
+            "aggregate_count": "inclusive producer count; ancestors and descendants must not be summed",
+            "issues": self.issues,
+            "period": self.period,
+            "start": self.start,
+            "end": self.end
+        });
+        metadata["source_metadata"] = self.source_metadata();
+        let clocks = self.clock.iter().map(|id| Clock {
+            id: id.clone(),
+            ticks_per_second: self.ticks_per_second,
+            description: "source sample clock in declared ticks per second; no automatic relation to other clocks".into(),
+        }).collect();
+        SourceDefinition {
+            id: id.into(),
+            target: Some(target),
+            interpretation: format!("hunin-platforms/{}/1", self.schema),
+            metadata,
+            clocks,
+            schemas: Self::schemas(),
+        }
+    }
+
     pub fn records(&self, subject: &str) -> Result<Vec<Record>> {
         if self.samples.len() > 1_000_000
             || self.aggregates.len() > 1_000_000
@@ -231,17 +108,25 @@ impl Profile {
                 ))?;
             }
         }
-        let mut metadata = self.metadata.clone();
-        if let Some(object) = metadata.as_object_mut() {
-            object.remove("lifetime_events");
-        }
+        let mut capture = json!({
+            "producer": self.producer,
+            "format": self.schema,
+            "declared_build_language": self.language,
+            "clock": self.clock,
+            "ticks_per_second": self.clock.as_ref().map(|_| self.ticks_per_second),
+            "period": self.period,
+            "start": self.start,
+            "end": self.end,
+            "issues": self.issues
+        });
+        capture["metadata"] = self.source_metadata();
         result.push(record(
             "capture".into(),
             "native.capture",
             subject,
             None,
             None,
-            serde_json::json!({"producer":self.producer,"format":self.schema,"declared_build_language":self.language,"clock":self.clock,"ticks_per_second":self.clock.as_ref().map(|_|self.ticks_per_second),"period":self.period,"start":self.start,"end":self.end,"issues":self.issues,"metadata":metadata}),
+            capture,
         ))?;
         for (i, image) in self.images.iter().enumerate() {
             result.push(record(
@@ -250,7 +135,7 @@ impl Profile {
                 subject,
                 None,
                 None,
-                serde_json::json!({"image":image}),
+                json!({"image":image}),
             ))?;
         }
         for (i, sample) in self.samples.iter().enumerate() {
@@ -280,7 +165,17 @@ impl Profile {
                 subject,
                 time.clone(),
                 None,
-                serde_json::json!({"process_id":sample.process_id,"thread_id":sample.thread_id,"timestamp":sample.timestamp,"cpu":sample.cpu,"weight":sample.weight,"weight_unit":sample.weight_unit,"frame_count":sample.frames.len(),"instruction_pointer":sample.instruction_pointer,"producer_fields":sample.producer_fields}),
+                json!({
+                    "process_id": sample.process_id,
+                    "thread_id": sample.thread_id,
+                    "timestamp": sample.timestamp,
+                    "cpu": sample.cpu,
+                    "weight": sample.weight,
+                    "weight_unit": sample.weight_unit,
+                    "frame_count": sample.frames.len(),
+                    "instruction_pointer": sample.instruction_pointer,
+                    "producer_fields": sample.producer_fields
+                }),
             ))?;
             for (position, frame) in sample.frames.iter().enumerate() {
                 result.push(record(
@@ -289,7 +184,7 @@ impl Profile {
                     subject,
                     time.clone(),
                     Some(frame),
-                    serde_json::json!({"sample":id,"position":position,"frame":frame}),
+                    json!({"sample":id,"position":position,"frame":frame}),
                 ))?;
                 for (inline, site) in frame.inline_sites.iter().enumerate() {
                     result.push(inline_record(
@@ -311,7 +206,13 @@ impl Profile {
                 subject,
                 None,
                 Some(&node.frame),
-                serde_json::json!({"node":node.id,"parent":node.parent,"thread_id":node.thread_id,"count":node.count,"frame":node.frame}),
+                json!({
+                    "node": node.id,
+                    "parent": node.parent,
+                    "thread_id": node.thread_id,
+                    "count": node.count,
+                    "frame": node.frame
+                }),
             ))?;
             for (inline, site) in node.frame.inline_sites.iter().enumerate() {
                 result.push(inline_record(
@@ -372,6 +273,12 @@ fn inline_record(
             .as_ref()
             .map(|source| format!("{}:{}", source.file, source.line)),
         operation: None,
-        payload: serde_json::json!({"physical_record":physical,"inline_position":position+1,"site":site,"address":address,"adds_sample_weight":false}),
+        payload: json!({
+            "physical_record": physical,
+            "inline_position": position+1,
+            "site": site,
+            "address": address,
+            "adds_sample_weight": false
+        }),
     }
 }
