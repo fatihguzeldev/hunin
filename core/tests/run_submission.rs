@@ -307,3 +307,80 @@ fn only_a_live_managed_owner_can_attest_completion_or_cleanup() {
         "reconciled"
     );
 }
+
+#[test]
+fn pending_cleanup_stays_with_the_live_owner_until_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "p").unwrap();
+    let owner = Controller::new(p.clone());
+    let peer = Controller::new(Project::open_bound(dir.path(), &p.binding()).unwrap());
+    let Submission::Accepted(launch) = owner.submit(request(&p)).unwrap() else {
+        panic!()
+    };
+    let key = launch.outcome.request;
+    let generation = owner.dispatch(&key).unwrap().generation;
+    owner.interrupted(&key).unwrap();
+    let waiting = json!({"descriptor":"in use"});
+    let done = json!({"descriptor":"closed"});
+    owner.reconcile(&key, waiting.clone(), false).unwrap();
+    let view = p.revision().unwrap();
+    assert!(matches!(
+        peer.reconcile(&key, done.clone(), true),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(p.revision().unwrap(), view);
+
+    let reply = json!({"worker":"exited"});
+    owner
+        .complete(&key, generation, true, reply.clone())
+        .unwrap();
+    assert!(matches!(
+        peer.reconcile(&key, done.clone(), true),
+        Err(Error::Conflict(_))
+    ));
+    drop(owner);
+    drop(p);
+
+    let recovered = peer.lookup(&key).unwrap();
+    assert_eq!(recovered.state, "uncertain");
+    let details = recovered.result.unwrap();
+    assert_eq!(details["interrupted"], true);
+    assert_eq!(details["cleanup_pending"], true);
+    assert_eq!(details["late_completion"], reply);
+    assert_eq!(details["reconciliation"], waiting);
+    assert_eq!(
+        peer.reconcile(&key, done, true).unwrap().state,
+        "reconciled"
+    );
+}
+
+#[test]
+fn a_large_late_reply_cannot_block_owner_recovery_or_lose_its_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "p").unwrap();
+    let owner = Controller::new(p.clone());
+    let Submission::Accepted(launch) = owner.submit(request(&p)).unwrap() else {
+        panic!()
+    };
+    let key = launch.outcome.request;
+    let generation = owner.dispatch(&key).unwrap().generation;
+    owner.interrupted(&key).unwrap();
+    let reply = json!("x".repeat(hunin_core::project::MAX_VALUE_BYTES - 160));
+    owner
+        .complete(&key, generation, false, reply.clone())
+        .unwrap();
+    let view = p.revision().unwrap();
+    drop(owner);
+    drop(p);
+
+    let reopened = Project::open(dir.path(), "p").unwrap();
+    let outcome = Controller::new(reopened.clone()).lookup(&key).unwrap();
+    let details = outcome.result.unwrap();
+    assert_eq!(details["cleanup_pending"], true);
+    assert_eq!(details["previous_result_view"], view);
+    let store = hunin_core::knowledge::Store::new(reopened);
+    let prior = store
+        .resolve(&json!({"kind":"request","id":key.id,"view":view}))
+        .unwrap();
+    assert_eq!(prior["result"]["late_completion"], reply);
+}

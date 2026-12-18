@@ -328,7 +328,7 @@ impl Controller {
                 "failed"
             };
             let body = if stale {
-                let mut late = interruption_details(&request);
+                let mut late = request.result.clone().unwrap_or_else(|| json!({}));
                 late["late_completion"] = result.clone();
                 late["cleanup_pending"] = json!(true);
                 encode_bounded(&late)?
@@ -400,7 +400,12 @@ impl Controller {
             ));
         }
         self.check_execution_owner(tx, key)?;
-        let mut result = interruption_details(&request);
+        let mut result = request.result.unwrap_or_else(|| json!({}));
+        // A worker can attest cleanup with its own late report. Keep one
+        // copy of that payload within the structured result budget.
+        if result["interrupted"] != true && result.get("late_completion") == Some(&evidence) {
+            result.as_object_mut().unwrap().remove("late_completion");
+        }
         result["reconciliation"] = evidence;
         result["cleanup_pending"] = json!(!cleanup_complete);
         if cleanup_complete && result.get("temporary_area").is_some() {
@@ -446,17 +451,20 @@ impl Controller {
     }
 }
 
-fn interruption_details(request: &RequestOutcome) -> Value {
-    request
-        .result
-        .as_ref()
-        .filter(|old| old["interrupted"] == true)
-        .cloned()
-        .unwrap_or_else(|| json!({}))
-}
-
 fn release_control_owner(tx: &rusqlite::Transaction<'_>, key: &RequestId) -> Result<()> {
-    tx.execute("DELETE FROM control_owners WHERE caller=?1 AND id=?2 AND NOT EXISTS(SELECT 1 FROM owned_sources o JOIN sources s ON (s.run,s.id)=(o.run,o.source) WHERE o.caller=?1 AND o.request=?2 AND s.closed=0)",params![key.caller,key.id])?;
+    // A late reply or partial cleanup cannot transfer a live managed owner's authority.
+    tx.execute(
+        "DELETE FROM control_owners WHERE caller=?1 AND id=?2
+         AND NOT EXISTS (
+             SELECT 1 FROM control_requests WHERE caller=?1 AND id=?2
+             AND intent_hash IS NOT NULL AND state='uncertain'
+         )
+         AND NOT EXISTS (
+             SELECT 1 FROM owned_sources o JOIN sources s ON (s.run,s.id)=(o.run,o.source)
+             WHERE o.caller=?1 AND o.request=?2 AND s.closed=0
+         )",
+        params![key.caller, key.id],
+    )?;
     Ok(())
 }
 

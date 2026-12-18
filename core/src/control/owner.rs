@@ -2,7 +2,7 @@ use super::RequestId;
 use crate::lease::FileLease;
 use crate::project::{Error, Project, Result, bump_revision, encode_bounded};
 use rusqlite::{OptionalExtension, Transaction, params};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     fs::{File, TryLockError},
     path::Path,
@@ -119,7 +119,11 @@ impl Project {
 }
 
 fn recover_slot(tx: &Transaction<'_>, directory: &Path, slot: i64) -> Result<()> {
-    let mut rows = tx.prepare("SELECT o.caller,o.id,o.scratch,r.run_id,r.action,r.generation,r.state FROM control_owners o JOIN control_requests r USING(caller,id) WHERE o.slot=?1")?;
+    let mut rows = tx.prepare(
+        "SELECT o.caller,o.id,o.scratch,r.run_id,r.action,r.generation,r.state,
+                CASE WHEN r.state='uncertain' THEN r.result END
+         FROM control_owners o JOIN control_requests r USING(caller,id) WHERE o.slot=?1",
+    )?;
     let mut entries = rows.query([slot])?;
     while let Some(row) = entries.next()? {
         let caller: String = row.get(0)?;
@@ -131,18 +135,23 @@ fn recover_slot(tx: &Transaction<'_>, directory: &Path, slot: i64) -> Result<()>
         let state: String = row.get(6)?;
         let dispatched = state != "accepted" && state != "cancelled";
         let temporary_area = scratch.map(|name| directory.join("tmp").join(name));
-        let details = encode_bounded(&json!({
+        let interruption = json!({
             "interrupted": true, "complete": false, "collection_complete": false,
             "reason": "execution owner ended before completion",
             "application_outcome": "unknown", "cleanup_pending": dispatched,
             "temporary_area": temporary_area,
             "durability_boundary": "previously committed structured records only"
-        }))?;
+        });
+        let details = encode_bounded(&interruption)?;
         let revision = bump_revision(tx)?;
         tx.execute("UPDATE sources SET closed=1,cutoff=?3,outcome=?4 WHERE closed=0 AND (run,id) IN (SELECT run,source FROM owned_sources WHERE caller=?1 AND request=?2)",
             params![caller,id,revision,details])?;
         if matches!(state.as_str(), "accepted" | "dispatched" | "uncertain") {
             let outcome = if dispatched { "uncertain" } else { "cancelled" };
+            let details = match row.get::<_, Option<String>>(7)? {
+                Some(prior) => recovery_result(interruption, &prior, revision - 1)?,
+                None => details,
+            };
             tx.execute(
                 "UPDATE control_requests SET state=?3,result=?4 WHERE caller=?1 AND id=?2",
                 params![caller, id, outcome, details],
@@ -157,6 +166,27 @@ fn recover_slot(tx: &Transaction<'_>, directory: &Path, slot: i64) -> Result<()>
     }
     tx.execute("DELETE FROM control_owners WHERE slot=?1", [slot])?;
     Ok(())
+}
+
+fn recovery_result(mut interruption: Value, prior: &str, view: u64) -> Result<String> {
+    let mut previous: Value = serde_json::from_str(prior)?;
+    for key in ["late_completion", "reconciliation"] {
+        if let Some(value) = previous.get_mut(key) {
+            interruption[key] = value.take();
+        }
+    }
+    // A near-limit reply must never prevent reopening the store. Its complete
+    // contents are still available in the request history at the previous view.
+    match encode_bounded(&interruption) {
+        Err(Error::Limit(_)) => {
+            let fields = interruption.as_object_mut().unwrap();
+            fields.remove("late_completion");
+            fields.remove("reconciliation");
+            interruption["previous_result_view"] = json!(view);
+            encode_bounded(&interruption)
+        }
+        result => result,
+    }
 }
 
 impl Project {
