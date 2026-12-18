@@ -1,10 +1,14 @@
-mod storage;
-pub use storage::{ScratchArea, SourceUsage, StorageReport, UnresolvedEffect};
 mod discovery;
 mod maintenance;
 mod open;
 mod schema;
+mod storage;
+mod value;
+
 pub use discovery::{ProjectBinding, ProjectPage};
+pub use storage::{ScratchArea, SourceUsage, StorageReport, UnresolvedEffect};
+pub use value::MAX_VALUE_BYTES;
+pub(crate) use value::encode_bounded;
 
 use std::{
     path::{Path, PathBuf},
@@ -16,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub type Result<T> = std::result::Result<T, Error>;
-pub const MAX_VALUE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -378,95 +381,6 @@ pub(crate) fn validate_id(id: &str) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-pub(crate) fn canonical(value: Value) -> Value {
-    match value {
-        Value::Object(object) => Value::Object(
-            object
-                .into_iter()
-                .map(|(key, value)| (key, canonical(value)))
-                .collect::<std::collections::BTreeMap<_, _>>()
-                .into_iter()
-                .collect(),
-        ),
-        Value::Array(array) => Value::Array(array.into_iter().map(canonical).collect()),
-        value => value,
-    }
-}
-
-pub(crate) fn encode_bounded(value: &impl Serialize) -> Result<String> {
-    let first = bounded_json(value)?;
-    let value: Value = serde_json::from_slice(&first)?;
-    let bytes = bounded_json(&canonical(value))?;
-    String::from_utf8(bytes)
-        .map_err(|_| Error::Invalid("json serializer returned invalid utf8".into()))
-}
-
-fn bounded_json(value: &impl Serialize) -> Result<Vec<u8>> {
-    struct Buffer {
-        bytes: Vec<u8>,
-        exceeded: bool,
-        depth: usize,
-        in_string: bool,
-        escape: bool,
-    }
-    impl std::io::Write for Buffer {
-        fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
-            if input.len() > MAX_VALUE_BYTES.saturating_sub(self.bytes.len()) {
-                self.exceeded = true;
-                return Err(std::io::Error::other("structured value exceeds limit"));
-            }
-            for &byte in input {
-                if self.in_string {
-                    if self.escape {
-                        self.escape = false;
-                    } else if byte == b'\\' {
-                        self.escape = true;
-                    } else if byte == b'"' {
-                        self.in_string = false;
-                    }
-                } else {
-                    match byte {
-                        b'"' => self.in_string = true,
-                        b'[' | b'{' => {
-                            self.depth += 1;
-                            if self.depth > 120 {
-                                self.exceeded = true;
-                                return Err(std::io::Error::other(
-                                    "structured value nesting exceeds limit",
-                                ));
-                            }
-                        }
-                        b']' | b'}' => self.depth = self.depth.saturating_sub(1),
-                        _ => {}
-                    }
-                }
-            }
-            self.bytes.extend_from_slice(input);
-            Ok(input.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut buffer = Buffer {
-        bytes: Vec::new(),
-        exceeded: false,
-        depth: 0,
-        in_string: false,
-        escape: false,
-    };
-    if let Err(error) = serde_json::to_writer(&mut buffer, value) {
-        return if buffer.exceeded {
-            Err(Error::Limit(
-                "structured value exceeds 1 mib or 120 nesting levels".into(),
-            ))
-        } else {
-            Err(error.into())
-        };
-    }
-    Ok(buffer.bytes)
 }
 
 pub(crate) fn revision(connection: &Connection) -> Result<u64> {
