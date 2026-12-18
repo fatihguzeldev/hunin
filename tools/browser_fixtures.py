@@ -22,8 +22,13 @@ def capture(area, page, driver=None, **extra):
         env["HUNIN_BROWSER_DRIVER_SHA256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     result = subprocess.run(
         [
-            env["HUNIN_NODE"], "runtimes/helpers/browser/browser.cjs", "chromium",
-            env["HUNIN_CHROMIUM"], "-", page, area,
+            env["HUNIN_NODE"],
+            "runtimes/helpers/browser/browser.cjs",
+            "chromium",
+            env["HUNIN_CHROMIUM"],
+            "-",
+            page,
+            area,
         ],
         env=env | extra,
         input=b"HUNIN_GO\n",
@@ -41,11 +46,17 @@ def prepare(root, names):
     env = os.environ
     for name in names:
         if name.startswith("profiles::") and not env.get("HUNIN_BROWSER_RECORDING"):
-            env["HUNIN_BROWSER_RECORDING"] = capture(root / "preview", FIXTURES / "browser-preview.html")
+            env["HUNIN_BROWSER_RECORDING"] = capture(
+                root / "preview", FIXTURES / "browser-preview.html"
+            )
         elif name.startswith("scope::actual_") and not env.get("HUNIN_BROWSER_SCOPE_RECORDING"):
-            env["HUNIN_BROWSER_SCOPE_RECORDING"] = capture(root / "scope", FIXTURES / "browser-scope.html")
+            env["HUNIN_BROWSER_SCOPE_RECORDING"] = capture(
+                root / "scope", FIXTURES / "browser-scope.html"
+            )
             env["HUNIN_BROWSER_SCOPE_REPORT"] = str(root / "scope/browser-report.json")
-        elif name.startswith("scope::terminated_") and not env.get("HUNIN_BROWSER_TERMINATED_WORKER_RECORDING"):
+        elif name.startswith("scope::terminated_") and not env.get(
+            "HUNIN_BROWSER_TERMINATED_WORKER_RECORDING"
+        ):
             env["HUNIN_BROWSER_TERMINATED_WORKER_RECORDING"] = capture(
                 root / "terminated", FIXTURES / "browser-scope.html", "browser-scope-driver.cjs"
             )
@@ -58,23 +69,36 @@ def prepare_mapping(root):
     shutil.copyfile(FIXTURES / source.name, source)
     subprocess.run(
         [
-            os.environ["HUNIN_TSC"], "--target", "ES2022", "--module", "preserve",
-            "--moduleDetection", "legacy", "--sourceMap", "--inlineSources", source,
+            os.environ["HUNIN_TSC"],
+            "--target",
+            "ES2022",
+            "--module",
+            "preserve",
+            "--moduleDetection",
+            "legacy",
+            "--sourceMap",
+            "--inlineSources",
+            source,
         ],
         cwd=root,
         timeout=60,
         check=True,
     )
     page = root / "browser-assets.html"
-    page.write_text('<!doctype html><meta charset="utf-8"><script src="browser-assets.js"></script>')
+    page.write_text(
+        '<!doctype html><meta charset="utf-8"><script src="browser-assets.js"></script>'
+    )
     inputs, outputs = root / "images", root / "out"
     inputs.mkdir()
     outputs.mkdir()
     pixels = bytes(range(256)) * 48
     (inputs / "test.ppm").write_bytes(b"P6\n64 64\n255\n" + pixels)
     os.environ["HUNIN_BROWSER_MAPPING_RECORDING"] = capture(
-        root / "mapping", page, "browser-assets-driver.cjs",
-        PREVIEW_INPUT=str(inputs), PREVIEW_OUTPUT=str(outputs),
+        root / "mapping",
+        page,
+        "browser-assets-driver.cjs",
+        PREVIEW_INPUT=str(inputs),
+        PREVIEW_OUTPUT=str(outputs),
     )
     os.environ["HUNIN_BROWSER_GENERATED"] = str(source.with_suffix(".js"))
     os.environ["HUNIN_BROWSER_MAP"] = str(source.with_suffix(".js.map"))

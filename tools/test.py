@@ -86,8 +86,22 @@ def prepare(suite, root):
     env = os.environ
     env.setdefault("HUNIN_PYTHON", sys.executable)
     env.setdefault("HUNIN_PYTHON3", env["HUNIN_PYTHON"])
-    for tool in ("node", "pypy3", "java", "javac", "ruby", "go", "php", "dotnet",
-                 "bun", "deno", "tsc", "firefox", "geckodriver", "safaridriver"):
+    for tool in (
+        "node",
+        "pypy3",
+        "java",
+        "javac",
+        "ruby",
+        "go",
+        "php",
+        "dotnet",
+        "bun",
+        "deno",
+        "tsc",
+        "firefox",
+        "geckodriver",
+        "safaridriver",
+    ):
         path = shutil.which(tool)
         if path:
             env.setdefault("HUNIN_" + tool.upper(), path)
@@ -152,14 +166,19 @@ def main(root):
     if args.suite == "browser":
         import browser_fixtures
 
-        browser_fixtures.prepare(root, [
-            name for _, binary, name in tests
-            if binary == "hunin-runtimes::browser" and (args.exact is None or name == args.exact)
-        ])
+        browser_fixtures.prepare(
+            root,
+            [
+                name
+                for _, binary, name in tests
+                if binary == "hunin-runtimes::browser"
+                and (args.exact is None or name == args.exact)
+            ],
+        )
     if args.suite in ("scale", "benchmark", "native", "browser"):
         run.extend(["--test-threads", "1"])
     if args.suite == "benchmark":
-        output = tempfile.mkdtemp(prefix="hunin-bench-")
+        output = tempfile.mkdtemp(prefix="hunin-bench-", dir=os.environ.get("RUNNER_TEMP"))
         print(f"benchmark reports: {output}", flush=True)
         os.environ["HUNIN_BENCH_OUTPUT"] = os.environ["HUNIN_NATIVE_BENCH_OUTPUT"] = output
     subprocess.run([*run, "--run-ignored", "ignored-only", "-E", " | ".join(selected)], check=True)
@@ -167,7 +186,9 @@ def main(root):
 
 if __name__ == "__main__":
     try:
-        with tempfile.TemporaryDirectory(prefix="hn-", dir="/tmp" if os.name == "posix" else None) as work:
+        with tempfile.TemporaryDirectory(
+            prefix="hn-", dir="/tmp" if os.name == "posix" else None
+        ) as work:
             main(Path(work))
     except subprocess.CalledProcessError as error:
         raise SystemExit(error.returncode) from None
