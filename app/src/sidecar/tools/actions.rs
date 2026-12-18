@@ -1,5 +1,6 @@
 //! Expanded contracts are requested one action at a time and stay out of tools/list.
-use super::*;
+use super::Result;
+use serde_json::{Value, json};
 
 pub(super) struct Action {
     pub key: &'static str,
