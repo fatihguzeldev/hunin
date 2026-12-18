@@ -1,6 +1,7 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hunin_core::query::{Direction, FieldFilter, Query, RecordRef};
+use hunin_core::records::Record;
 use hunin_runtimes::source_maps::BoundMap;
 use std::collections::BTreeMap;
 
@@ -46,6 +47,7 @@ pub(super) fn page(
         return Err(invalid());
     }
     let mut data = json!({});
+    let mut contracts = BTreeMap::new();
     if let Some(s) = &q.source {
         let coverage = p.custom_coverage(run, s, view)?;
         let source = Store::new(p.clone())
@@ -73,10 +75,10 @@ pub(super) fn page(
         if data.get("coverage").is_none() {
             data["coverage"] = json!({"schemas":coverage,"outcome":source["outcome"]})
         }
+        contracts.insert(s.clone(), coverage);
     }
     let page = p.query_at(&q, limits(false), view, version, decode(pos)?.as_ref())?;
     let mut rows = vec![];
-    let mut contracts = BTreeMap::new();
     for entry in page.records {
         let id = entry.reference.id;
         let s = entry.reference.source;
@@ -121,9 +123,10 @@ pub(super) fn value(p: &Project, r: &Value, d: &Value, view: u64) -> Result<Valu
         .ok_or_else(invalid)? as usize;
     let stored = p.value_reference(&run, source, record, view)?;
     let chunk = p.read_value(&stored, offset, length)?;
-    Ok(
-        json!({"ref":r,"offset":offset,"base64":STANDARD.encode(&chunk.bytes),"total_bytes":stored.bytes,"next_offset":chunk.next_offset}),
-    )
+    Ok(json!({
+        "ref": r, "offset": offset, "base64": STANDARD.encode(&chunk.bytes),
+        "total_bytes": stored.bytes, "next_offset": chunk.next_offset
+    }))
 }
 
 pub(super) fn related(
@@ -157,47 +160,69 @@ pub(super) fn related(
             decode(pos)?.as_ref(),
         )?)?);
     }
-    let mut q = Query::new(run);
-    q.source = Some(source.into());
-    if action == "mapping" {
-        if row.schema != "sourcemap.header" {
-            return Err(invalid());
-        }
-        q.subject = Some(row.subject.clone());
-        let mut records = vec![row.clone()];
-        for schema in ["sourcemap.source", "sourcemap.segment"] {
-            q.schema = Some(schema.into());
-            let page = p.query_at(
-                &q,
-                QueryLimits {
-                    max_rows: 1023,
-                    max_bytes: 2 * 1024 * 1024,
-                },
-                view,
-                None,
-                None,
-            )?;
-            if page.continuation.is_some() {
-                return Err(Error::Limit("source map exceeds read budget".into()));
-            }
-            for entry in page.records {
-                records.push(entry.record.ok_or_else(invalid)?);
-            }
-        }
-        let map = BoundMap::from_records(&records).map_err(|e| Error::Invalid(e.to_string()))?;
-        let coord = |k: &str| {
-            d[k].as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(invalid)
-        };
-        let mapped = map
-            .lookup(coord("line")?, coord("column")?)
-            .map(|v| json!({"source":v.source,"name":v.name,"line":v.line,"column":v.column}));
-        return Ok(json!({"ref":r,"binding":map.binding(),"position":mapped}));
+    let mut query = Query::new(run);
+    query.source = Some(source.into());
+    match (action, row.schema.as_str()) {
+        ("mapping", "sourcemap.header") => mapping(p, query, row, view, r, d),
+        ("stack", "v8.sample") => sample_stack(p, query, reference, row, view, r),
+        _ => Err(invalid()),
     }
-    if row.schema != "v8.sample" {
-        return Err(invalid());
+}
+
+fn mapping(
+    p: &Project,
+    mut q: Query,
+    header: Record,
+    view: u64,
+    r: &Value,
+    details: &Value,
+) -> Result<Value> {
+    let coordinate = |key: &str| {
+        details[key]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(invalid)
+    };
+    let line = coordinate("line")?;
+    let column = coordinate("column")?;
+    q.subject = Some(header.subject.clone());
+    let mut records = vec![header];
+    for schema in ["sourcemap.source", "sourcemap.segment"] {
+        q.schema = Some(schema.into());
+        let page = p.query_at(
+            &q,
+            QueryLimits {
+                max_rows: 1023,
+                max_bytes: 2 * 1024 * 1024,
+            },
+            view,
+            None,
+            None,
+        )?;
+        if page.continuation.is_some() {
+            return Err(Error::Limit("source map exceeds read budget".into()));
+        }
+        for entry in page.records {
+            records.push(entry.record.ok_or_else(invalid)?);
+        }
     }
+    let map = BoundMap::from_records(&records).map_err(|e| Error::Invalid(e.to_string()))?;
+    let position = map.lookup(line, column).map(|v| {
+        json!({
+            "source": v.source, "name": v.name, "line": v.line, "column": v.column
+        })
+    });
+    Ok(json!({"ref": r, "binding": map.binding(), "position": position}))
+}
+
+fn sample_stack(
+    p: &Project,
+    mut q: Query,
+    reference: RecordRef,
+    sample: Record,
+    view: u64,
+    r: &Value,
+) -> Result<Value> {
     q.schema = Some("v8.edge".into());
     let edges = p.query_at(
         &q,
@@ -216,7 +241,7 @@ pub(super) fn related(
     for edge in edges.records {
         callers.push(&edge.record.ok_or_else(invalid)?)?;
     }
-    let stack = callers.resolve(p, reference, &row, view)?;
+    let stack = callers.resolve(p, reference, &sample, view)?;
     let frames: Vec<_> = stack
         .frames
         .into_iter()
@@ -225,7 +250,7 @@ pub(super) fn related(
                 "function": frame.function,
                 "location": frame.location,
                 "ref": {
-                    "kind": "record", "run": r["run"], "source": source,
+                    "kind": "record", "run": r["run"], "source": r["source"],
                     "id": frame.id, "view": view
                 }
             })
