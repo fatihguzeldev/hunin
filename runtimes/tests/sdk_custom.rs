@@ -556,6 +556,8 @@ Hunin.Run(h => {
 #[test]
 #[ignore = "requires node"]
 fn javascript_invalid_and_late_calls_are_never_silent() {
+    let root = tempfile::tempdir().unwrap();
+    sdk::scaffold("javascript", &root.path().join("sdk")).unwrap();
     let script = r#"
 import assert from "node:assert/strict";
 import {createRecorder} from "./sdk/hunin.mjs";
@@ -591,7 +593,7 @@ assert.equal(createRecorder().finish(true).custom,undefined);
 "#;
     let output = Command::new(executable("node"))
         .args(["--input-type=module", "-e", script])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .current_dir(root.path())
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");

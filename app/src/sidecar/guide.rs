@@ -6,20 +6,6 @@ use sha2::{Digest, Sha256};
 
 mod example;
 pub(super) const LIFETIME: &str = "private host scratch until explicit release_sdk. review the digest again after edits. approved snapshots live separately until unbind.";
-const LANGUAGES: &[&str] = &[
-    "javascript",
-    "typescript",
-    "python",
-    "php",
-    "ruby",
-    "go",
-    "rust",
-    "c",
-    "cpp",
-    "java",
-    "csharp",
-    "browser",
-];
 pub fn digest(language: &str) -> Result<String> {
     let mut files = sdk::bundle(language)?.to_vec();
     files.sort_by_key(|(name, _)| *name);
@@ -75,7 +61,7 @@ pub fn guide(a: &Value) -> Result<Value> {
             return Err("language required".into());
         }
         return Ok(
-            json!({"languages":LANGUAGES,"topics":["host","quickstart","api","records","build","verify","limits","troubleshoot"],"tools":tools::list().iter().map(|t|&t["name"]).collect::<Vec<_>>()}),
+            json!({"languages":sdk::languages().collect::<Vec<_>>(),"topics":["host","quickstart","api","records","build","verify","limits","troubleshoot"],"tools":tools::list().iter().map(|t|&t["name"]).collect::<Vec<_>>()}),
         );
     }
     let language = text(a, "language")?;
@@ -179,12 +165,9 @@ pub fn guide(a: &Value) -> Result<Value> {
         return Err("incompatible language and runtime".into());
     }
     let files = sdk::bundle(lang)?;
-    let (entry, example) = files
-        .iter()
-        .find(|(n, _)| n.to_lowercase().starts_with("probe.") && !n.ends_with("csproj"))
-        .ok_or("missing bundled example")?;
+    let (entry, example) = sdk::example(lang)?;
     let binding_entry = if binding_entry.is_empty() {
-        *entry
+        entry
     } else {
         binding_entry
     };
@@ -216,11 +199,6 @@ pub fn guide(a: &Value) -> Result<Value> {
             missing.push("browser");
         }
     }
-    let example = if lang == "browser" {
-        include_str!("../../../runtimes/sdk/probe.mjs")
-    } else {
-        example
-    };
     let output = if matches!(lang, "javascript" | "typescript" | "browser" | "python") {
         json!({"ok":true})
     } else {
@@ -288,6 +266,39 @@ mod tests {
     use std::{fs, path::PathBuf, process::Command, time::Duration};
 
     #[test]
+    fn quickstarts_identify_the_editable_code_in_each_scaffold() {
+        let root = tempfile::tempdir().unwrap();
+        for (language, entry) in [
+            ("javascript", "probe.mjs"),
+            ("typescript", "probe.mts"),
+            ("python", "probe.py"),
+            ("php", "probe.php"),
+            ("ruby", "probe.rb"),
+            ("go", "probe.go"),
+            ("rust", "probe.rs"),
+            ("c", "probe.c"),
+            ("cpp", "probe.cpp"),
+            ("java", "Probe.java"),
+            ("csharp", "Probe.cs"),
+            ("browser", "probe.html"),
+        ] {
+            let dir = root.path().join(language);
+            sdk::scaffold(language, &dir).unwrap();
+            let guide = guide(&json!({"language":language,"topic":"quickstart"})).unwrap();
+            assert_eq!(guide["entry"], entry);
+            let source = fs::read_to_string(dir.join(entry)).unwrap();
+            let example = guide["example"].as_str().unwrap();
+            assert!(!example.is_empty());
+            if language == "browser" {
+                assert_eq!(source.matches(example).count(), 1);
+                assert!(!example.contains("<script"));
+            } else {
+                assert_eq!(source, example);
+            }
+        }
+    }
+
+    #[test]
     fn loader_choices_and_topics() {
         let js = guide(&json!({"language":"javascript"})).unwrap();
         assert!(js["next"]["arguments"]["details"].get("runtime").is_none());
@@ -307,7 +318,7 @@ mod tests {
                 assert!(g["build"].as_str().unwrap().contains("-o probe.exe"));
             }
         }
-        for lang in LANGUAGES {
+        for lang in sdk::languages() {
             for topic in ["api", "build", "records", "verify", "troubleshoot"] {
                 let r = guide(&json!({"language":lang,"topic":topic})).unwrap();
                 assert!(r.to_string().len() <= 65536);
@@ -326,7 +337,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = Project::create(tmp.path(), "guides").unwrap();
         let state = State::writer(tmp.path(), Some(&p.binding())).unwrap();
-        for language in LANGUAGES.iter().filter(|lang| **lang != "browser") {
+        for language in sdk::languages().filter(|lang| *lang != "browser") {
             let options = guide(&json!({"language":language})).unwrap();
             for runtime in options["runtimes"].as_array().unwrap() {
                 let g = guide(&json!({"language":language,"runtime":runtime,"topic":"records"}))
@@ -426,7 +437,7 @@ mod browser_tests {
             sdk::scaffold("browser", &work).unwrap();
             let file = work.join("probe.html");
             let page = fs::read_to_string(&file).unwrap().replace(
-                include_str!("../../../runtimes/sdk/probe.mjs"),
+                sdk::example("browser").unwrap().1,
                 g["example"].as_str().unwrap(),
             );
             fs::write(&file, page).unwrap();

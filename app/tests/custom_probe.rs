@@ -138,7 +138,7 @@ fn node_profiles_and_browser_use_the_same_frozen_report() {
                 json!({"kind":"chromium","executable":std::env::var("HUNIN_CHROMIUM").unwrap()});
             let body = fs::read_to_string(&file)
                 .unwrap()
-                .replace(include_str!("../../runtimes/sdk/probe.mjs"), code);
+                .replace(sdk::example("browser").unwrap().1, code);
             fs::write(&file, body).unwrap();
         } else {
             fs::write(&file, code).unwrap();

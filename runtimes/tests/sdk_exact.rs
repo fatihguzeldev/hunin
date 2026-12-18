@@ -1,5 +1,5 @@
 use hunin_core::execution::PreparedProcess;
-use hunin_runtimes::{RuntimeKind, prepare};
+use hunin_runtimes::{RuntimeKind, prepare, sdk};
 use std::{fs, path::PathBuf, time::Duration};
 
 fn selected(key: &str) -> PathBuf {
@@ -24,13 +24,13 @@ fn mismatched_python_rejects_readiness_before_work() {
     }
 }
 
-fn sdk_capture(kind: RuntimeKind, runtime: &str, file: &str, schema: &str) {
+fn sdk_capture(kind: RuntimeKind, runtime: &str, language: &str, schema: &str) {
     let dir = tempfile::tempdir().unwrap();
-    let workload = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("sdk")
-        .join(file);
+    let work = dir.path().join("work");
+    sdk::scaffold(language, &work).unwrap();
+    let workload = work.join(sdk::example(language).unwrap().0);
     let xdebug = (kind == RuntimeKind::PHP).then(|| selected("HUNIN_XDEBUG"));
-    let prepared = hunin_runtimes::sdk::exact::prepare(
+    let prepared = sdk::exact::prepare(
         kind,
         &selected(runtime),
         &workload,
@@ -88,18 +88,18 @@ fn sdk_probes_retain_python_call_counts() {
         (RuntimeKind::CPython, "HUNIN_PYTHON"),
         (RuntimeKind::PyPy, "HUNIN_PYPY"),
     ] {
-        sdk_capture(kind, key, "probe.py", "python.cprofile-function");
+        sdk_capture(kind, key, "python", "python.cprofile-function");
     }
 }
 
 #[test]
 #[ignore = "requires HUNIN_RUBY"]
 fn sdk_probes_retain_ruby_events() {
-    sdk_capture(RuntimeKind::CRuby, "HUNIN_RUBY", "probe.rb", "ruby.event");
+    sdk_capture(RuntimeKind::CRuby, "HUNIN_RUBY", "ruby", "ruby.event");
 }
 
 #[test]
 #[ignore = "requires HUNIN_PHP and HUNIN_XDEBUG"]
 fn sdk_probes_retain_php_costs() {
-    sdk_capture(RuntimeKind::PHP, "HUNIN_PHP", "probe.php", "xdebug.cost");
+    sdk_capture(RuntimeKind::PHP, "HUNIN_PHP", "php", "xdebug.cost");
 }

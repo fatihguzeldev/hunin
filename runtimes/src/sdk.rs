@@ -27,6 +27,8 @@ pub enum Runtime {
     Dotnet,
 }
 
+mod bundles;
+pub use bundles::{bundle, example, languages, scaffold};
 mod delivery;
 pub use delivery::Delivery;
 pub mod exact;
@@ -58,82 +60,6 @@ fn write(path: &Path, text: &str) -> Result<()> {
     fs::File::create_new(path)
         .and_then(|mut f| f.write_all(text.as_bytes()))
         .map_err(|e| Error(e.to_string()))
-}
-
-pub fn bundle(language: &str) -> Result<&'static [(&'static str, &'static str)]> {
-    let files: &[(&str, &str)] = match language {
-        "browser" => &[
-            (
-                "probe.html",
-                concat!(
-                    "<!doctype html><meta charset=utf-8><script type=module>\n",
-                    include_str!("../sdk/hunin.mjs"),
-                    include_str!("../sdk/probe.mjs"),
-                    include_str!("../sdk/browser.mjs"),
-                    "</script>\n"
-                ),
-            ),
-            ("hunin.mjs", include_str!("../sdk/hunin.mjs")),
-            ("hunin.d.mts", include_str!("../sdk/hunin.d.mts")),
-        ],
-        "typescript" => &[
-            ("hunin.mjs", include_str!("../sdk/hunin.mjs")),
-            ("hunin.d.mts", include_str!("../sdk/hunin.d.mts")),
-            ("probe.mts", include_str!("../sdk/probe.mts")),
-        ],
-        "python" => &[
-            ("hunin.py", include_str!("../sdk/hunin.py")),
-            ("probe.py", include_str!("../sdk/probe.py")),
-        ],
-        "javascript" => &[
-            ("hunin.mjs", include_str!("../sdk/hunin.mjs")),
-            ("probe.mjs", include_str!("../sdk/probe.mjs")),
-        ],
-        "php" => &[
-            ("hunin.php", include_str!("../sdk/hunin.php")),
-            ("probe.php", include_str!("../sdk/probe.php")),
-        ],
-        "ruby" => &[
-            ("hunin.rb", include_str!("../sdk/hunin.rb")),
-            ("probe.rb", include_str!("../sdk/probe.rb")),
-        ],
-        "go" => &[
-            ("hunin.go", include_str!("../sdk/hunin.go")),
-            ("probe.go", include_str!("../sdk/probe.go")),
-        ],
-        "rust" => &[
-            ("hunin.rs", include_str!("../sdk/hunin.rs")),
-            ("probe.rs", include_str!("../sdk/probe.rs")),
-        ],
-        "java" => &[
-            ("Hunin.java", include_str!("../sdk/Hunin.java")),
-            ("Probe.java", include_str!("../sdk/Probe.java")),
-        ],
-        "csharp" => &[
-            ("Hunin.cs", include_str!("../sdk/Hunin.cs")),
-            ("Probe.cs", include_str!("../sdk/Probe.cs")),
-            ("Probe.csproj", include_str!("../sdk/Probe.csproj")),
-        ],
-        "c" => &[
-            ("hunin.h", include_str!("../sdk/hunin.h")),
-            ("probe.c", include_str!("../sdk/probe.c")),
-        ],
-        "cpp" => &[
-            ("hunin.h", include_str!("../sdk/hunin.h")),
-            ("probe.cpp", include_str!("../sdk/probe.c")),
-        ],
-        _ => return Err(Error("unsupported SDK language".into())),
-    };
-    Ok(files)
-}
-
-pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
-    let files = bundle(language)?;
-    fs::create_dir(directory).map_err(|e| Error(e.to_string()))?;
-    for (name, contents) in files {
-        write(&directory.join(name), contents)?;
-    }
-    Ok(())
 }
 
 pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path) -> Result<Probe> {
@@ -665,31 +591,5 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn scaffold_never_overwrites_existing_work() {
-        let dir = tempfile::tempdir().unwrap();
-        for language in [
-            "typescript",
-            "javascript",
-            "browser",
-            "python",
-            "php",
-            "ruby",
-            "java",
-            "csharp",
-            "go",
-            "rust",
-            "cpp",
-            "c",
-        ] {
-            let dst = dir.path().join(language);
-            scaffold(language, &dst).unwrap();
-            assert!(scaffold(language, &dst).is_err());
-        }
-        let bad = dir.path().join("unknown");
-        assert!(scaffold("unknown", &bad).is_err());
-        assert!(!bad.exists());
     }
 }
