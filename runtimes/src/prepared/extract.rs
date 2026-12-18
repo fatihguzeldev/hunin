@@ -1,0 +1,90 @@
+use serde_json::{Value, json};
+
+use super::{PreparedRuntime, RuntimeKind};
+use crate::{
+    Error, Extraction, Limits, Result, artifact::bounded_file, clr, jfr, php, pprof, python,
+    record, ruby, v8,
+};
+
+impl PreparedRuntime {
+    pub fn extract(&self, subject: &str, limits: Limits) -> Result<Extraction> {
+        let bytes = bounded_file(&self.profile_path, limits.max_input_bytes)?;
+        let report_bytes = bounded_file(&self.report_path, limits.max_input_bytes)?;
+        let mut report: Value =
+            serde_json::from_slice(&report_bytes).map_err(|e| Error(e.to_string()))?;
+        if !report["outcome"].is_string() {
+            return Err(Error("prepared report has no application outcome".into()));
+        }
+        let mut extraction = match self.kind {
+            RuntimeKind::Node | RuntimeKind::Deno | RuntimeKind::Bun => {
+                let runtime = &report["runtime"];
+                let matches = match self.kind {
+                    RuntimeKind::Node => {
+                        runtime["node"].is_string()
+                            && runtime["deno"].is_null()
+                            && runtime["bun"].is_null()
+                    }
+                    RuntimeKind::Deno => runtime["deno"].is_string(),
+                    RuntimeKind::Bun => runtime["bun"].is_string(),
+                    _ => unreachable!(),
+                };
+                if !matches {
+                    return Err(Error(
+                        "actual runtime does not match requested support".into(),
+                    ));
+                }
+                v8::extract(&bytes, subject, limits)?
+            }
+            RuntimeKind::CPython | RuntimeKind::PyPy => {
+                let extracted = python::extract(&bytes, subject, limits)?;
+                let profile = extracted
+                    .records
+                    .iter()
+                    .find(|r| r.id == "profile")
+                    .ok_or_else(|| Error("missing python profile header".into()))?;
+                if python::profile_metadata(profile)?["runtime"] != self.kind.python_name() {
+                    return Err(Error(
+                        "actual python implementation differs from request".into(),
+                    ));
+                }
+                extracted
+            }
+            RuntimeKind::CRuby => ruby::extract(&bytes, subject, limits)?,
+            RuntimeKind::HotSpot => jfr::extract(&bytes, subject, limits)?,
+            RuntimeKind::Go => pprof::extract(&bytes, subject, limits)?,
+            RuntimeKind::PHP => php::extract(&bytes, subject, limits)?,
+            RuntimeKind::CoreCLR => clr::extract(&bytes, subject, limits)?,
+        };
+        extraction.schemas = self.schemas();
+        if self.kind == RuntimeKind::Node
+            && self.observes_requests()
+            && let Some(http) = report.get_mut("http").and_then(Value::as_object_mut)
+        {
+            let rows = http
+                .remove("requests")
+                .ok_or_else(|| Error("missing http observations".into()))?;
+            let Value::Array(rows) = rows else {
+                return Err(Error("invalid http observations".into()));
+            };
+            http.insert("retained_requests".into(), json!(rows.len()));
+            for row in rows {
+                let id = row["id"]
+                    .as_u64()
+                    .ok_or_else(|| Error("missing http request id".into()))?;
+                let mut entry = record(format!("http:{id}"), "node.http.request", subject, row);
+                entry.operation = Some(entry.id.clone());
+                extraction.push(entry)?;
+            }
+        }
+        if self.sdk_output() {
+            crate::sdk::project_output(&report_bytes, subject, &mut report, &mut extraction)?;
+        }
+        extraction.push(record(
+            "prepared-report".into(),
+            "prepared.report",
+            subject,
+            report,
+        ))?;
+        Ok(extraction)
+    }
+}
