@@ -435,7 +435,7 @@ fn eventpipe_depth_includes_shared_callers_in_either_identity_order() {
             if depth == 1024 {
                 result.unwrap();
             } else {
-                let error = result.err().expect("accepted 1025 linked frames");
+                let error = result.expect_err("accepted 1025 linked frames");
                 assert!(error.to_string().contains("depth"), "{error}");
             }
         }
