@@ -326,3 +326,34 @@ fn distinguish_two_hosts_and_reopen_on_a_third() {
         2
     );
 }
+
+#[test]
+fn restoring_a_revision_requires_the_approved_path_contents_and_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    files(root);
+    let store = Store::new(Project::create(root, "images").unwrap());
+    let definition = register(&store, Origin::Direct(manifest()));
+    let approve = |grant| Binding::approve(&store, "host-a", &definition, "canvas", grant).unwrap();
+    let original = approve(grant(root));
+    let restore =
+        |grant| approve(grant).restore_revision(original.revision(), original.plan_sha256());
+    assert_eq!(
+        restore(grant(root)).unwrap().revision(),
+        original.revision()
+    );
+
+    let mut changed = grant(root);
+    changed.effects.push_str(" and write a log");
+    assert!(restore(changed).is_err());
+
+    let copy = root.join("copy");
+    fs::copy(root.join("build"), &copy).unwrap();
+    let mut relocated = grant(root);
+    assert!(relocated.inputs.insert("build".into(), copy).is_some());
+    assert!(restore(relocated).is_err());
+
+    fs::write(root.join("build"), "changed").unwrap();
+    assert!(restore(grant(root)).is_err());
+    assert!(!root.join("starts").exists());
+}
