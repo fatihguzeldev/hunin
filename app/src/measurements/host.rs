@@ -1,6 +1,7 @@
 //! A host resolves project definitions against its approved local grants.
 mod approval;
 mod decoder;
+mod inputs;
 mod invocation;
 mod outputs;
 pub use decoder::Decoder;
@@ -47,6 +48,8 @@ pub struct Grant {
     pub effects: String,
 }
 
+type PinnedInputs = BTreeMap<String, (PathBuf, String)>;
+
 #[derive(Clone)]
 pub struct Binding {
     project: ProjectBinding,
@@ -54,7 +57,7 @@ pub struct Binding {
     entry: Value,
     case: String,
     grant: Grant,
-    pinned: BTreeMap<String, (PathBuf, String)>,
+    pinned: PinnedInputs,
     descriptor: Value,
 }
 

@@ -11,23 +11,10 @@ use hunin_core::{
 use hunin_runtimes::{RuntimeKind, sdk::Runtime};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 fn fingerprint(value: &Value) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
-}
-
-fn metadata(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
-    let resolved = path.canonicalize()?;
-    ensure(
-        path.is_absolute() && roots.iter().any(|r| resolved.starts_with(r)) && resolved.is_file(),
-        "outside protected files",
-    )?;
-    Ok(resolved)
 }
 
 fn schemas(plan: &Plan, driver: &Value) -> Result<Vec<RecordSchema>> {
@@ -85,78 +72,14 @@ fn schemas(plan: &Plan, driver: &Value) -> Result<Vec<RecordSchema>> {
     }
 }
 
-impl Grant {
-    fn files(&self) -> Result<(BTreeMap<String, PathBuf>, Value)> {
-        let mut files = BTreeMap::new();
-        let mut pin = |k: &str, p: &Path| {
-            files.insert(k.to_string(), p.to_owned());
-        };
-        let plan = match &self.plan {
-            Plan::Probe(plan) => {
-                pin("runtime", &plan.executable);
-                pin("driver", &plan.workload);
-                if let Some(p) = &plan.xdebug_extension {
-                    pin("xdebug", p);
-                }
-                if let Some(b) = &plan.browser {
-                    pin("browser", &b.executable);
-                    if let Some(p) = &b.driver {
-                        pin("browser_driver", p);
-                    }
-                    if let Some(p) = &b.babel_node {
-                        pin("babel", p);
-                    }
-                    for (i, p) in b.safari_scripts.iter().enumerate() {
-                        pin(&format!("script{i}"), p);
-                    }
-                    if let Some(p) = &b.babel_root {
-                        self.directory(p)?;
-                    }
-                }
-                json!(plan)
-            }
-            Plan::Capture {
-                runtime,
-                executable,
-                workload,
-                xdebug_extension,
-            } => {
-                pin("runtime", executable);
-                pin("driver", workload);
-                if let Some(p) = xdebug_extension {
-                    pin("xdebug", p);
-                }
-                json!({"runtime":format!("{runtime:?}")})
-            }
-            Plan::Native(plan) => {
-                pin("driver", &plan.executable);
-                self.directory(&plan.directory)?;
-                #[cfg(windows)]
-                if let Some(p) = &plan.pdb {
-                    pin("pdb", p);
-                }
-                json!(plan)
-            }
-            Plan::Import(decoder) => json!({"sha256":decoder.sha256,"format":decoder.format}),
-        };
-        for (role, p) in &self.inputs {
-            ensure(
-                condition_key(role) && !files.contains_key(role),
-                "input condition role",
-            )?;
-            files.insert(role.clone(), p.clone());
+impl Plan {
+    fn identity(&self) -> Value {
+        match self {
+            Plan::Probe(plan) => json!(plan),
+            Plan::Capture { runtime, .. } => json!({"runtime": format!("{runtime:?}")}),
+            Plan::Native(plan) => json!(plan),
+            Plan::Import(decoder) => json!({"sha256": decoder.sha256, "format": decoder.format}),
         }
-        Ok((files, plan))
-    }
-
-    fn directory(&self, path: &Path) -> Result<()> {
-        ensure(
-            path.is_absolute()
-                && path.canonicalize()? == path
-                && path.is_dir()
-                && self.protected_roots.iter().any(|r| path.starts_with(r)),
-            "unprotected working directory",
-        )
     }
 }
 
@@ -214,24 +137,13 @@ impl Binding {
         }
         let mut schemas = contract(def, &available)?;
         schemas.extend(custom.iter().map(|(name, c)| c.projection(name)));
-        for root in &mut grant.protected_roots {
-            ensure(root.is_absolute() && root.is_dir(), "approved root")?;
-            *root = root.canonicalize()?;
-        }
-        if let Plan::Native(plan) = &mut grant.plan {
-            ensure(plan.directory.is_absolute(), "absolute working directory")?;
-            plan.directory = plan.directory.canonicalize()?;
-        }
-        let (files, plan) = grant.files()?;
-        let mut pinned = BTreeMap::new();
+        let pinned = grant.pin_inputs()?;
+        let plan = grant.plan.identity();
         let mut verified = json!({});
-        for (key, path) in files {
-            let resolved = metadata(&path, &grant.protected_roots)?;
-            let digest = crate::inputs::file_digest(&resolved)?;
-            if condition_key(&key) {
-                verified[&key] = json!({"sha256":digest});
+        for (key, (_, digest)) in &pinned {
+            if condition_key(key) {
+                verified[key] = json!({"sha256":digest});
             }
-            pinned.insert(key, (resolved, digest));
         }
         let mut conditions = def["cases"][case]["expected"].clone();
         for (key, value) in &grant.conditions {
@@ -336,17 +248,5 @@ impl Binding {
 
     pub fn revision(&self) -> &str {
         self.descriptor["binding_revision"].as_str().unwrap()
-    }
-
-    pub(super) fn verify(&self) -> Result<()> {
-        for (role, path) in self.grant.files()?.0 {
-            let resolved = metadata(&path, &self.grant.protected_roots)?;
-            let (approved, digest) = &self.pinned[&role];
-            ensure(
-                approved == &resolved && *digest == crate::inputs::file_digest(&resolved)?,
-                "stale file identity",
-            )?;
-        }
-        Ok(())
     }
 }
