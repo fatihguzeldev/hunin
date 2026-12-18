@@ -39,5 +39,8 @@ runs:
           C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gcc"
         }
         'C:\msys64\ucrt64\bin' >> $env:GITHUB_PATH
+    - if: runner.os == 'macOS'
+      shell: bash
+      run: brew install autoconf
     - shell: bash
       run: python .github/scripts/php.py
