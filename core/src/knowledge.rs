@@ -4,6 +4,7 @@ mod entry;
 mod grant;
 mod history;
 mod input;
+mod receipt;
 mod reference;
 pub mod retrieval;
 pub(crate) mod schema;
@@ -13,8 +14,8 @@ mod write;
 pub use conditions::validate_condition_key;
 pub use grant::{Permission, WriteAccess};
 pub use input::{MAX_ENVELOPE_BYTES, parse, parse_envelope};
+pub(crate) use receipt::guard_key;
 pub(crate) use snapshot::{execution, preparation};
-pub(crate) use write::guard_key;
 
 use crate::project::{self, Error, Project, Result};
 use history::{head, leaves};
