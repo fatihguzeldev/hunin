@@ -1,65 +1,10 @@
+mod retained;
+
 use super::Result;
-use hunin_core::{
-    control::Controller,
-    project::Project,
-    query::{Query, QueryLimits},
-    records::{Record, SourceHandle},
-};
+use hunin_core::{project::Project, records::Record};
+use retained::Profile;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-
-fn profile(project: &Project, run: &str, runtime: &str) -> Result<(SourceHandle, Value)> {
-    let run = project.reference(run);
-    let launch = Controller::new(project.clone()).launch_for_run(&run)?;
-    if launch.arguments["runtime"] != runtime
-        || !matches!(launch.state.as_str(), "succeeded" | "failed")
-    {
-        return Err("select a finalized capture for this runtime".into());
-    }
-    let result = launch.result.ok_or("missing capture result")?;
-    let source = project.source(
-        &run,
-        result["collection_source"]
-            .as_str()
-            .ok_or("missing profile source")?,
-    )?;
-    Ok((source, result))
-}
-
-fn scan<'a>(
-    source: &SourceHandle,
-    schema: impl Into<Option<&'a str>>,
-    mut visit: impl FnMut(Record) -> Result<()>,
-) -> Result<()> {
-    let mut query = Query::new(source.run());
-    query.source = Some(source.id().to_owned());
-    query.schema = schema.into().map(str::to_owned);
-    let mut cursor = None;
-    let mut budget = hunin_runtimes::Limits::default();
-    loop {
-        let page = source
-            .project()
-            .query(&query, QueryLimits::default(), cursor.as_ref())?;
-        for entry in page.records {
-            if budget.max_records == 0 || entry.value.bytes > budget.max_output_bytes {
-                return Err("profile exceeds the runtime record or byte budget".into());
-            }
-            budget.max_records -= 1;
-            budget.max_output_bytes -= entry.value.bytes;
-            let record = match entry.record {
-                Some(record) => record,
-                None => source
-                    .project()
-                    .record(&entry.reference, Some(page.revision))?,
-            };
-            visit(record)?;
-        }
-        cursor = page.continuation;
-        if cursor.is_none() {
-            return Ok(());
-        }
-    }
-}
 
 pub(super) fn sampled(
     project: &Project,
@@ -73,9 +18,9 @@ pub(super) fn sampled(
     if !(1..=30).contains(&limit) {
         return Err("limit must be between 1 and 30".into());
     }
-    let (source, result) = profile(project, run, &format!("{runtime:?}"))?;
+    let (profile, result) = Profile::open(project, run, &format!("{runtime:?}"))?;
     let mut records = Vec::new();
-    scan(&source, None, |r| {
+    profile.scan(None, |r| {
         records.push(r);
         Ok(())
     })?;
@@ -146,11 +91,11 @@ pub(super) fn python(
     if !(1..=30).contains(&limit) {
         return Err("limit must be between 1 and 30".into());
     }
-    let (source, result) = profile(project, run, "CPython")?;
-    let header = project.record(&source.record_ref("profile"), None)?;
+    let (profile, result) = Profile::open(project, run, "CPython")?;
+    let header = profile.record("profile")?;
     let metadata = hunin_runtimes::python::profile_metadata(&header)?;
     let function = |id| -> Result<Record> {
-        let record = project.record(&source.record_ref(format!("function:{id}")), None)?;
+        let record = profile.record(format!("function:{id}"))?;
         if record.schema != "python.cprofile-function" {
             return Err("select a retained python function".into());
         }
@@ -160,7 +105,7 @@ pub(super) fn python(
     let mut unresolved = 0;
     let key = if let Some(id) = callee {
         function(id)?;
-        scan(&source, "python.cprofile-edge", |edge| {
+        profile.scan("python.cprofile-edge", |edge| {
             match edge.payload["callee"].as_u64() {
                 None => unresolved += 1,
                 Some(target) if target == id => rows.push(edge),
@@ -176,7 +121,7 @@ pub(super) fn python(
         });
         "callers"
     } else {
-        scan(&source, "python.cprofile-function", |row| {
+        profile.scan("python.cprofile-function", |row| {
             rows.push(row);
             Ok(())
         })?;
@@ -223,9 +168,9 @@ pub(super) fn requests(
     if request.is_none() && offset.is_some() {
         return Err("offset requires a request id".into());
     }
-    let (source, result) = profile(project, run, "Node")?;
+    let (profile, result) = Profile::open(project, run, "Node")?;
     let reference = serde_json::from_value(result["application_report"].clone())?;
-    let report = project.record(&reference, None)?;
+    let report = project.record(&reference, Some(profile.view))?;
     let http = report
         .payload
         .get("http")
@@ -237,7 +182,7 @@ pub(super) fn requests(
         "scope":"incoming node:http requests, loaded drivers only. at_ms and end_ms are offsets from request entry. client_time covers retained calls with observed ends. in_flight_ms counts overlapping calls once, overlap_ms counts time with at least two active. includes client queues and scheduling, does not measure server execution or exclusive waiting. continued_from links a direct promise continuation or callback to a request-local call id. resumed_via follows an indirect promise settlement chain and may identify only the last input at a join. missing links mean unknown. site is a workload-relative frame, one-based. labels are approximate. older runs may only have starts."
     });
     if let Some(id) = request {
-        let mut row = project.record(&source.record_ref(format!("http:{id}")), None)?;
+        let mut row = profile.record(format!("http:{id}"))?;
         let mut counts = BTreeMap::new();
         let mut unaggregated = 0;
         let calls = row.payload["calls"]
@@ -279,7 +224,7 @@ pub(super) fn requests(
         response["request"] = row.payload;
     } else {
         let mut rows = Vec::new();
-        scan(&source, "node.http.request", |mut r| {
+        profile.scan("node.http.request", |mut r| {
             r.payload
                 .as_object_mut()
                 .ok_or("invalid http record")?
@@ -297,10 +242,10 @@ pub(super) fn hotspots(project: &Project, run: &str, limit: usize) -> Result<Val
     if !(1..=30).contains(&limit) {
         return Err("limit must be between 1 and 30".into());
     }
-    let (source, result) = profile(project, run, "Node")?;
+    let (profile, result) = Profile::open(project, run, "Node")?;
     let mut counts = BTreeMap::new();
     let mut total = 0usize;
-    scan(&source, "v8.sample", |record| {
+    profile.scan("v8.sample", |record| {
         total += 1;
         let group = counts
             .entry((record.function, record.location))
@@ -318,30 +263,29 @@ pub(super) fn hotspots(project: &Project, run: &str, limit: usize) -> Result<Val
         })
         .collect();
     Ok(json!({
-        "run":run,"source":source.id(),"collection_complete":result["collection_complete"],
+        "run":run,"source":profile.source.id(),"collection_complete":result["collection_complete"],
         "application_success":result["application_success"],"total_samples":total,"hotspots":rows,
         "scope":"node main isolate, sampled leaves grouped by function and location, including setup, runtime and idle samples. counts do not measure calls or elapsed time."
     }))
 }
 
 pub(super) fn evidence(project: &Project, run: &str, sample: &str) -> Result<Value> {
-    let (source, result) = profile(project, run, "Node")?;
-    let view = project.revision()?;
-    let reference = source.record_ref(sample);
-    let record = project.record(&reference, Some(view))?;
+    let (profile, result) = Profile::open(project, run, "Node")?;
+    let reference = profile.source.record_ref(sample);
+    let record = profile.record(sample)?;
     if record.schema != "v8.sample" {
         return Err("select a sample returned by hotspots".into());
     }
     let mut callers = hunin_app::read::stack::Callers::default();
-    scan(&source, "v8.edge", |edge| Ok(callers.push(&edge)?))?;
-    let stack = callers.resolve(project, reference, &record, view)?;
+    profile.scan("v8.edge", |edge| Ok(callers.push(&edge)?))?;
+    let stack = callers.resolve(project, reference, &record, profile.view)?;
     let frames: Vec<_> = stack
         .frames
         .into_iter()
         .map(|frame| json!({"function": frame.function, "location": frame.location}))
         .collect();
     Ok(json!({
-        "run":run,"source":source.id(),"collection_complete":result["collection_complete"],
+        "run":run,"source":profile.source.id(),"collection_complete":result["collection_complete"],
         "application_success":result["application_success"],"sample":sample,"profile_time_us":record.time,
         "stack":frames,"stack_truncated":stack.truncated,
         "scope":"one observed stack, sampled leaf first, followed by its callers. locations are one-based function positions."
