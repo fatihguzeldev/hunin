@@ -20,17 +20,26 @@ function fixture(t) {
   return { write, site: callsite(path.join(dir, 'workload.cjs')) };
 }
 
-test('reports the app caller through synchronous and awaited driver code', async t => {
+test('reports the app caller through synchronous and awaited driver code', async (t) => {
   const { write, site } = fixture(t);
-  write('node_modules/driver.js', 'exports.query = site => site(); exports.later = async site => { await 0; return site(); };');
-  const run = require(write('src/list.js', `const driver = require('driver');
+  write(
+    'node_modules/driver.js',
+    'exports.query = site => site(); exports.later = async site => { await 0; return site(); };',
+  );
+  const run = require(write(
+    'src/list.js',
+    `const driver = require('driver');
     module.exports = async site => [
       driver.query(site),
       await driver.later(site),
-    ];`));
+    ];`,
+  ));
   const prior = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace');
   let touched = false;
-  const get = () => { touched = true; throw Error('application hook'); };
+  const get = () => {
+    touched = true;
+    throw Error('application hook');
+  };
   Object.defineProperty(Error, 'prepareStackTrace', { configurable: true, get });
   let locations;
   try {
@@ -49,14 +58,14 @@ test('skips the observer itself when the workload directory contains the helper'
   assert.match(site(), /^tests\/callsite\.cjs:\d+:\d+$/);
 });
 
-test('file urls are relative and exclude query strings and fragments', async t => {
+test('file urls are relative and exclude query strings and fragments', async (t) => {
   const { write, site } = fixture(t);
   const url = pathToFileURL(write('src/esm.mjs', 'export default site => site();'));
   assert.equal((await import(url)).default(site), 'src/esm.mjs:1:24');
   assert.equal((await import(url + '?private#name')).default(site), null);
 });
 
-test('omits dependencies, unrelated frames, eval and unsafe or long names', t => {
+test('omits dependencies, unrelated frames, eval and unsafe or long names', (t) => {
   const { write, site } = fixture(t);
   assert.equal(site(), null);
   for (const name of ['node_modules/driver.js', 'src/private!.js', 'x'.repeat(161) + '.js']) {

@@ -10,7 +10,9 @@ const frames = runInNewContext(`
   Error.prepareStackTrace = (_, sites) => sites;
   () => new Error().stack;
 `);
-const helpers = new Set(['callsite.cjs', 'requests.cjs', 'inspector.cjs'].map(name => path.join(__dirname, name)));
+const helpers = new Set(
+  ['callsite.cjs', 'requests.cjs', 'inspector.cjs'].map((name) => path.join(__dirname, name)),
+);
 
 module.exports = function callsite(workloadPath) {
   const root = path.dirname(workloadPath);

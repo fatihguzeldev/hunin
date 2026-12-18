@@ -7,8 +7,12 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 function writeDurable(filename, value) {
   const descriptor = fs.openSync(filename, 'wx', 0o600);
-  try { fs.writeFileSync(descriptor, JSON.stringify(value)); fs.fsyncSync(descriptor); }
-  finally { fs.closeSync(descriptor); }
+  try {
+    fs.writeFileSync(descriptor, JSON.stringify(value));
+    fs.fsyncSync(descriptor);
+  } finally {
+    fs.closeSync(descriptor);
+  }
 }
 const cleanup = { input: null, socket: null, inspector: false };
 async function connectDebugger(url, onScript) {
@@ -16,32 +20,49 @@ async function connectDebugger(url, onScript) {
   cleanup.socket = socket;
   const pending = new Map();
   let nextId = 1;
-  socket.addEventListener('message', event => {
+  socket.addEventListener('message', (event) => {
     const message = JSON.parse(String(event.data));
     if (message.method === 'Debugger.scriptParsed') onScript(message.params);
     if (message.id && pending.has(message.id)) {
-      const command = pending.get(message.id); pending.delete(message.id); clearTimeout(command.timer);
+      const command = pending.get(message.id);
+      pending.delete(message.id);
+      clearTimeout(command.timer);
       if (message.error) command.reject(new Error(JSON.stringify(message.error)));
       else command.resolve(message.result);
     }
   });
   await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('debugger connection deadline exceeded')), 5000);
-    socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
-    socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('debugger connection failed')); }, { once: true });
+    const timer = setTimeout(
+      () => reject(new Error('debugger connection deadline exceeded')),
+      5000,
+    );
+    socket.addEventListener('open', () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+    socket.addEventListener('error', () => {
+      clearTimeout(timer);
+      reject(new Error('debugger connection failed'));
+    }, { once: true });
   });
-  return (method, params = {}) => new Promise((resolve, reject) => {
-    const id = nextId++;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`debugger command deadline exceeded: ${method}`)); }, 5000);
-    pending.set(id, { resolve, reject, timer }); socket.send(JSON.stringify({ id, method, params }));
-  });
+  return (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`debugger command deadline exceeded: ${method}`));
+      }, 5000);
+      pending.set(id, { resolve, reject, timer });
+      socket.send(JSON.stringify({ id, method, params }));
+    });
 }
 
 async function main() {
   const controlToken = process.env.HUNIN_CONTROL_TOKEN;
   const finalizeGate = process.env.HUNIN_FINALIZE_GATE === '1';
   const writeControl = process.stdout.write.bind(process.stdout);
-  const controlLine = name => writeControl(name + (controlToken === undefined ? '' : ' ' + controlToken) + '\n');
+  const controlLine = (name) =>
+    writeControl(name + (controlToken === undefined ? '' : ' ' + controlToken) + '\n');
   const [workloadPath, profilePath, reportPath] = process.argv.slice(2);
   for (const value of [workloadPath, profilePath, reportPath]) {
     if (!value || !path.isAbsolute(value)) throw new Error('helper paths must be absolute');
@@ -50,10 +71,14 @@ async function main() {
   const workload = fs.realpathSync.native(workloadPath);
   const captureScripts = process.env.HUNIN_SCRIPT_SOURCES === '1';
   const bunInspector = captureScripts && process.versions.bun;
-  const isWorkload = filename => {
+  const isWorkload = (filename) => {
     // A build can disappear between loading and Bun's script enumeration.
     if (bunInspector && filename === workload) return true;
-    try { return fs.realpathSync.native(filename) === workload; } catch { return false; }
+    try {
+      return fs.realpathSync.native(filename) === workload;
+    } catch {
+      return false;
+    }
   };
   if (bunInspector) {
     if (inspector.url()) throw new Error('prepared helper does not own an existing inspector');
@@ -63,16 +88,23 @@ async function main() {
   }
   const session = new inspector.Session();
   session.connect();
-  const post = (method, args = {}) => new Promise((resolve, reject) => {
-    session.post(method, args, (error, result) => error ? reject(error) : resolve(result));
-  });
+  const post = (method, args = {}) =>
+    new Promise((resolve, reject) => {
+      session.post(method, args, (error, result) => error ? reject(error) : resolve(result));
+    });
   const workloadScripts = [];
   let debugPost = post;
   if (captureScripts) {
-    const onScript = params => {
+    const onScript = (params) => {
       let filename = params.url;
-      try { if (filename.startsWith('file:')) filename = fileURLToPath(filename); } catch { return; }
-      if (isWorkload(filename)) workloadScripts.push({ scriptId: params.scriptId, url: params.url });
+      try {
+        if (filename.startsWith('file:')) filename = fileURLToPath(filename);
+      } catch {
+        return;
+      }
+      if (isWorkload(filename)) {
+        workloadScripts.push({ scriptId: params.scriptId, url: params.url });
+      }
     };
     if (bunInspector) {
       // Bun can enumerate loaded scripts after stop. Debugging during work distorts CPU profiles.
@@ -102,7 +134,9 @@ async function main() {
   try {
     if (command === 'HUNIN_GO') {
       workStartNs = process.hrtime.bigint().toString();
-      if (!process.versions.deno && !process.versions.bun && process.env.HUNIN_HTTP_REQUESTS === '1') {
+      if (
+        !process.versions.deno && !process.versions.bun && process.env.HUNIN_HTTP_REQUESTS === '1'
+      ) {
         finishRequests = require('./requests.cjs')(workload);
       }
       const module = require(workload);
@@ -127,43 +161,85 @@ async function main() {
     for (const node of profile.nodes) {
       const identity = node.callFrame;
       let filename = identity.url;
-      try { if (filename.startsWith('file:')) filename = fileURLToPath(filename); } catch { continue; }
-      if (isWorkload(filename) && !workloadScripts.some(script => script.scriptId === identity.scriptId)) {
+      try {
+        if (filename.startsWith('file:')) filename = fileURLToPath(filename);
+      } catch {
+        continue;
+      }
+      if (
+        isWorkload(filename) &&
+        !workloadScripts.some((script) => script.scriptId === identity.scriptId)
+      ) {
         workloadScripts.push({ scriptId: identity.scriptId, url: identity.url });
       }
     }
   }
   const scripts = [];
   const crypto = captureScripts ? require('node:crypto') : null;
-  for (const identity of new Map(workloadScripts.map(script => [script.scriptId, script])).values()) {
-    const { scriptSource } = await debugPost('Debugger.getScriptSource', { scriptId: identity.scriptId });
-    if (Buffer.byteLength(scriptSource) > 512 * 1024) throw new Error('executed script identity exceeds source budget');
-    scripts.push({ ...identity, sha256: crypto.createHash('sha256').update(scriptSource).digest('hex'), source: scriptSource });
+  for (
+    const identity of new Map(workloadScripts.map((script) => [script.scriptId, script])).values()
+  ) {
+    const { scriptSource } = await debugPost('Debugger.getScriptSource', {
+      scriptId: identity.scriptId,
+    });
+    if (Buffer.byteLength(scriptSource) > 512 * 1024) {
+      throw new Error('executed script identity exceeds source budget');
+    }
+    scripts.push({
+      ...identity,
+      sha256: crypto.createHash('sha256').update(scriptSource).digest('hex'),
+      source: scriptSource,
+    });
   }
-  if (captureScripts && command === 'HUNIN_GO' && !scripts.length) throw new Error('runtime exposed no matching executed workload script');
+  if (captureScripts && command === 'HUNIN_GO' && !scripts.length) {
+    throw new Error('runtime exposed no matching executed workload script');
+  }
   session.disconnect();
-  if (cleanup.socket) { cleanup.socket.close(); cleanup.socket = null; }
-  if (bunInspector) { inspector.close(); cleanup.inspector = false; }
+  if (cleanup.socket) {
+    cleanup.socket.close();
+    cleanup.socket = null;
+  }
+  if (bunInspector) {
+    inspector.close();
+    cleanup.inspector = false;
+  }
   writeDurable(profilePath, profile);
   writeDurable(reportPath, {
-    outcome, output, applicationError, http, pid: process.pid, runtime: process.versions, scripts,
-    profilePath, samplingIntervalUs: 1000,
+    outcome,
+    output,
+    applicationError,
+    http,
+    pid: process.pid,
+    runtime: process.versions,
+    scripts,
+    profilePath,
+    samplingIntervalUs: 1000,
     sourceClock: 'v8 profile microseconds; not implicitly the helper hrtime clock',
     helperClock: 'process.hrtime nanoseconds',
-    startBeforeNs, startAfterNs, stopBeforeNs, stopAfterNs, workStartNs, workEndNs,
+    startBeforeNs,
+    startAfterNs,
+    stopBeforeNs,
+    stopAfterNs,
+    workStartNs,
+    workEndNs,
   });
   if (finalizeGate) {
     controlLine('HUNIN_WORK_COMPLETE');
     const final = await commands.next();
     const finish = final.done ? 'EOF' : final.value;
-    if (!['HUNIN_EXIT', 'HUNIN_STOP', 'EOF'].includes(finish)) throw new Error('invalid finalize gate command');
+    if (!['HUNIN_EXIT', 'HUNIN_STOP', 'EOF'].includes(finish)) {
+      throw new Error('invalid finalize gate command');
+    }
   }
   input.close();
   process.stdin.pause();
   if (applicationError) process.exitCode = 1;
 }
 
-main().catch(error => { process.stderr.write(String(error.stack || error) + '\n'); process.exitCode = 1; }).finally(() => {
+main().catch((error) => {
+  process.stderr.write(String(error.stack || error) + '\n');
+  process.exitCode = 1;
+}).finally(() => {
   if (cleanup.socket) cleanup.socket.close();
   if (cleanup.inspector) inspector.close();
   if (cleanup.input) cleanup.input.close();

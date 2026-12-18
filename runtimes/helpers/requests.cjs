@@ -9,7 +9,11 @@ const { performance } = require('node:perf_hooks');
 
 function field(object, key) {
   if (object == null || isProxy(object)) return;
-  try { return Object.getOwnPropertyDescriptor(object, key)?.value; } catch { return; }
+  try {
+    return Object.getOwnPropertyDescriptor(object, key)?.value;
+  } catch {
+    return;
+  }
 }
 
 // Only label simple statements. Never search through string literals or comments for a relation.
@@ -17,11 +21,18 @@ function sqlOperation(query) {
   const text = typeof query === 'string' ? query : field(query, 'text');
   if (typeof text !== 'string') return 'other';
   const sql = text.slice(0, 4096).trimStart().toLowerCase().replace(/\s+/g, ' ');
-  const verb = /^(select|update|insert|delete|begin|commit|rollback|savepoint|release|set|show|with)\b/.exec(sql)?.[1];
+  const verb =
+    /^(select|update|insert|delete|begin|commit|rollback|savepoint|release|set|show|with)\b/.exec(
+      sql,
+    )?.[1];
   if (!verb) return 'other';
-  const prefix = /^(?:select (?:[a-z0-9_.*, ]|"[a-z_][a-z0-9_]{0,62}")+? from|delete from|insert into|update) /.exec(sql);
+  const prefix =
+    /^(?:select (?:[a-z0-9_.*, ]|"[a-z_][a-z0-9_]{0,62}")+? from|delete from|insert into|update) /
+      .exec(sql);
   if (!prefix) return verb;
-  const relation = /^(?:"([a-z_][a-z0-9_]{0,62})"|([a-z_][a-z0-9_]{0,62}))(?=\s|;|$)/.exec(sql.slice(prefix[0].length));
+  const relation = /^(?:"([a-z_][a-z0-9_]{0,62})"|([a-z_][a-z0-9_]{0,62}))(?=\s|;|$)/.exec(
+    sql.slice(prefix[0].length),
+  );
   return relation ? verb + ' ' + (relation[1] || relation[2]) : verb;
 }
 
@@ -56,7 +67,11 @@ module.exports = function observe(workloadPath) {
   const context = new AsyncLocalStorage();
   const pending = new Set();
   const restore = [];
-  const report = { coverage: { http: true, pg: false, redis: false }, dropped_requests: 0, requests: [] };
+  const report = {
+    coverage: { http: true, pg: false, redis: false },
+    dropped_requests: 0,
+    requests: [],
+  };
   let remaining = 1500;
 
   function wrap(proto, key, instrument) {
@@ -89,7 +104,9 @@ module.exports = function observe(workloadPath) {
   let inDispatch;
   function complete({ active, call }, kind, time = performance.now()) {
     const end = time - active.start;
-    if (call.end_ms !== null || end < call.at_ms || (!active.open && end > active.row.elapsed_ms)) return;
+    if (call.end_ms !== null || end < call.at_ms || (!active.open && end > active.row.elapsed_ms)) {
+      return;
+    }
     call.end_ms = end;
     call.completion = kind;
   }
@@ -105,13 +122,15 @@ module.exports = function observe(workloadPath) {
         current = source.entries.length === 1 ? source.entries[0] : undefined;
       }
     },
-    after() { current = stack.pop(); },
+    after() {
+      current = stack.pop();
+    },
     settled(promise) {
       const entries = origins.get(promise)?.entries;
       if (inDispatch || entries) {
         const now = performance.now();
         inDispatch?.set(promise, now);
-        if (entries) for (const entry of entries) complete(entry, 'promise', now);
+        if (entries) { for (const entry of entries) complete(entry, 'promise', now); }
       }
       if (!entries && current?.active.open && context.getStore() === current.active) {
         // This identifies the settlement chain, including the last input to a
@@ -132,8 +151,11 @@ module.exports = function observe(workloadPath) {
         if (!entry.active.open && !context.getStore()) return Reflect.apply(callback, this, values);
         const prior = current;
         current = entry;
-        try { return context.run(entry.active, () => Reflect.apply(callback, this, values)); }
-        finally { current = prior; }
+        try {
+          return context.run(entry.active, () => Reflect.apply(callback, this, values));
+        } finally {
+          current = prior;
+        }
       };
     }
     const outer = inDispatch;
@@ -161,66 +183,87 @@ module.exports = function observe(workloadPath) {
       const lib = load(pkg);
       const proto = (driver === 'pg' ? lib.Client : lib)?.prototype;
       if (typeof proto?.[key] !== 'function') return;
-      wrap(proto, key, original => function (...args) {
-        const active = context.getStore();
-        if (active?.open) {
-          const row = active.row;
-          row[driver]++;
-          if (remaining > 0) {
-            remaining--;
-            const at_ms = performance.now() - active.start;
-            const call = {
-              id: row.calls.length + 1, at_ms, driver, operation: label(args[0]),
-              end_ms: null, completion: null, site: site(),
-              continued_from: current?.active === active && !current.indirect ? current.call.id : null,
-              resumed_via: current?.active === active && current.indirect ? current.call.id : null,
-            };
-            row.calls.push(call);
-            return dispatch(original, this, args, { active, call });
-          } else row.dropped_calls++;
-        }
-        return Reflect.apply(original, this, args);
-      });
+      wrap(proto, key, (original) =>
+        function (...args) {
+          const active = context.getStore();
+          if (active?.open) {
+            const row = active.row;
+            row[driver]++;
+            if (remaining > 0) {
+              remaining--;
+              const at_ms = performance.now() - active.start;
+              const call = {
+                id: row.calls.length + 1,
+                at_ms,
+                driver,
+                operation: label(args[0]),
+                end_ms: null,
+                completion: null,
+                site: site(),
+                continued_from: current?.active === active && !current.indirect
+                  ? current.call.id
+                  : null,
+                resumed_via: current?.active === active && current.indirect
+                  ? current.call.id
+                  : null,
+              };
+              row.calls.push(call);
+              return dispatch(original, this, args, { active, call });
+            } else row.dropped_calls++;
+          }
+          return Reflect.apply(original, this, args);
+        });
       report.coverage[driver] = true;
     } catch { /* optional driver not available to this workload */ }
   }
   attach('pg', 'pg', 'query', sqlOperation);
-  attach('redis', 'ioredis', 'sendCommand', command => {
+  attach('redis', 'ioredis', 'sendCommand', (command) => {
     const name = field(command, 'name');
-    return typeof name === 'string' && /^[a-z][a-z0-9_.-]{0,31}$/i.test(name) ? name.toLowerCase() : 'other';
+    return typeof name === 'string' && /^[a-z][a-z0-9_.-]{0,31}$/i.test(name)
+      ? name.toLowerCase()
+      : 'other';
   });
 
-  wrap(Server.prototype, 'emit', emit => function (event, ...args) {
-    if (event !== 'request') return emit.call(this, event, ...args);
-    if (report.requests.length === 64) {
-      report.dropped_requests++;
-      return context.run(null, () => emit.call(this, event, ...args));
-    }
-    const [req, res] = args;
-    const row = {
-      id: report.requests.length + 1, method: req.method?.slice(0, 16), route: null,
-      status: null, elapsed_ms: null, complete: false, pg: 0, redis: 0, dropped_calls: 0, calls: [],
-    };
-    report.requests.push(row);
-    const active = { row, start: performance.now(), open: true };
-    const finish = () => end(true);
-    const close = () => end(false);
-    function end(complete) {
-      active.open = false;
-      pending.delete(close);
-      res.off('finish', finish);
-      res.off('close', close);
-      row.elapsed_ms = performance.now() - active.start;
-      row.complete = complete;
-      if (complete) row.status = res.statusCode;
-      const route = field(field(req, 'route'), 'path');
-      if (typeof route === 'string' && route.length <= 256) row.route = route;
-    }
-    pending.add(close);
-    res.once('finish', finish);
-    res.once('close', close);
-    return context.run(active, () => emit.call(this, event, ...args));
-  });
+  wrap(Server.prototype, 'emit', (emit) =>
+    function (event, ...args) {
+      if (event !== 'request') return emit.call(this, event, ...args);
+      if (report.requests.length === 64) {
+        report.dropped_requests++;
+        return context.run(null, () => emit.call(this, event, ...args));
+      }
+      const [req, res] = args;
+      const row = {
+        id: report.requests.length + 1,
+        method: req.method?.slice(0, 16),
+        route: null,
+        status: null,
+        elapsed_ms: null,
+        complete: false,
+        pg: 0,
+        redis: 0,
+        dropped_calls: 0,
+        calls: [],
+      };
+      report.requests.push(row);
+      const active = { row, start: performance.now(), open: true };
+      const finish = () => end(true);
+      const close = () => end(false);
+      function end(complete) {
+        active.open = false;
+        pending.delete(close);
+        res.off('finish', finish);
+        res.off('close', close);
+        row.elapsed_ms = performance.now() - active.start;
+        row.complete = complete;
+        if (complete) row.status = res.statusCode;
+        const route = field(field(req, 'route'), 'path');
+        if (typeof route === 'string' && route.length <= 256) row.route = route;
+      }
+      pending.add(close);
+      res.once('finish', finish);
+      res.once('close', close);
+      return context.run(active, () => emit.call(this, event, ...args));
+    });
 
   return function finish() {
     stop();
