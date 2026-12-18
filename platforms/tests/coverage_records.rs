@@ -99,3 +99,26 @@ fn unsupported_or_corrupt_coverage_is_never_a_successful_summary_import() {
         .is_err()
     );
 }
+
+#[test]
+fn coverage_rejects_malformed_file_details_before_publication() {
+    for (detail, value) in [
+        ("branches", json!([1, 2, 3])),
+        ("branches", json!([1, 2, 3, 4, 5, "6", 0, 0, 4])),
+        ("expansions", json!(["unknown"])),
+    ] {
+        let mut export: Value = serde_json::from_str(FIXTURE).unwrap();
+        export["data"][0]["files"][0][detail] = json!([value]);
+        assert!(
+            parse_export(
+                &export.to_string(),
+                &"a".repeat(64),
+                Language::Cpp,
+                "after",
+                json!({})
+            )
+            .is_err(),
+            "accepted {detail} with an invalid layout"
+        );
+    }
+}

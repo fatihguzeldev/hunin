@@ -246,6 +246,20 @@ fn numeric_row(value: &Value, length: usize) -> Result<&[Value]> {
     Ok(row)
 }
 
+fn detail_value(kind: &str, value: &Value) -> Result<Value> {
+    match kind {
+        "branches" => {
+            numeric_row(value, 9)?;
+        }
+        "expansions" => {
+            object(value)?;
+        }
+        "mcdc_records" => return Ok(json!({"source_value": value})),
+        _ => {}
+    }
+    Ok(value.clone())
+}
+
 pub fn parse_export(
     text: &str,
     binary_sha256: &str,
@@ -362,7 +376,7 @@ pub fn parse_export(
                     json!({"function_id":format!("{phase}-{parent}"),"start_line":row[0],"start_column":row[1],"end_line":row[2],"end_column":row[3],"count":row[4],"file_id":row[5],"expanded_file_id":row[6],"kind":row[7]}),
                 )?;
             }
-            for (kind, length) in [("branches", 9), ("mcdc_records", 0)] {
+            for (kind, schema) in [("branches", "branch"), ("mcdc_records", "mcdc")] {
                 if let Some(values) = function.get(kind) {
                     for (i, value) in values
                         .as_array()
@@ -370,15 +384,14 @@ pub fn parse_export(
                         .iter()
                         .enumerate()
                     {
-                        if length > 0 {
-                            numeric_row(value, length)?;
-                        }
+                        let mut payload = json!({"function_id": format!("{phase}-{parent}")});
+                        payload["value"] = detail_value(kind, value)?;
                         push(
                             format!("{parent}-{kind}-{i}"),
-                            if kind == "branches" { "branch" } else { "mcdc" },
+                            schema,
                             Some(name),
                             None,
-                            json!({"function_id":format!("{phase}-{parent}"),"value":if kind=="mcdc_records"{json!({"source_value":value})}else{value.clone()}}),
+                            payload,
                         )?;
                     }
                 }
@@ -423,12 +436,14 @@ pub fn parse_export(
                         } else {
                             None
                         };
+                        let mut payload = json!({"file_id": format!("{phase}-{parent}")});
+                        payload["value"] = detail_value(kind, value)?;
                         push(
                             format!("{parent}-{kind}-{i}"),
                             schema,
                             None,
                             location,
-                            json!({"file_id":format!("{phase}-{parent}"),"value":if kind=="mcdc_records"{json!({"source_value":value})}else{value.clone()}}),
+                            payload,
                         )?;
                     }
                 }
