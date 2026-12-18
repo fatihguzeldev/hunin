@@ -90,7 +90,8 @@ pub fn run_controlled(
             #[cfg(target_os = "macos")]
             {
                 let (program, launch) = setup?;
-                let task = launch.accept(target.pid, timeout.saturating_sub(start.elapsed()))?;
+                let task =
+                    launch.accept(target.pid, timeout.saturating_sub(start.elapsed()), stop)?;
                 program.arm(task, &executable, pid, language)
             }
             #[cfg(target_os = "linux")]

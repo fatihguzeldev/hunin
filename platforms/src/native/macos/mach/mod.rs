@@ -10,12 +10,14 @@ use mach2::{
 pub(in crate::native) use sample::Program;
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::CString,
+    ffi::{CString, c_void},
     fs,
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 
 const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libhunin_launch.dylib"));
@@ -27,10 +29,17 @@ unsafe extern "C" {
         server: u32,
         child: i32,
         budget: u32,
+        stop: *const c_void,
+        cancelled: unsafe extern "C" fn(*const c_void) -> bool,
         base: *mut u64,
         uuid: *mut u8,
         task: *mut u32,
     ) -> i32;
+}
+
+unsafe extern "C" fn cancelled(stop: *const c_void) -> bool {
+    // safety: hunin_accept calls back synchronously with the supplied borrow.
+    unsafe { stop.cast::<AtomicBool>().as_ref() }.is_some_and(|flag| flag.load(Ordering::Acquire))
 }
 
 fn verified(path: &Path) -> Result<()> {
@@ -126,18 +135,30 @@ impl Launch {
             .env("DYLD_HUNIN_LAUNCH", service);
         Ok(Self(port))
     }
-    pub(in crate::native) fn accept(self, pid: u32, budget: std::time::Duration) -> Result<Task> {
+    pub(in crate::native) fn accept(
+        self,
+        pid: u32,
+        budget: Duration,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Task> {
+        // a cold universal image can spend several seconds in startup. keep a
+        // ceiling for commands that run without loading the launch library.
+        let budget = budget.min(Duration::from_secs(5));
+        let stop = stop.map_or(std::ptr::null(), |flag| std::ptr::from_ref(flag).cast());
         let mut task = Task {
             port: 0,
             base: 0,
             uuid: [0; 16],
         };
-        // safety: each output is uniquely borrowed for this bounded handshake.
+        // safety: each output is uniquely borrowed and the stop flag, if supplied,
+        // lives for the entire call. the observer retains no pointers.
         let kr = unsafe {
             hunin_accept(
                 self.0,
                 pid as i32,
-                budget.as_nanos().div_ceil(1_000_000).min(3000) as u32,
+                budget.as_nanos().div_ceil(1_000_000) as u32,
+                stop,
+                cancelled,
                 &mut task.base,
                 task.uuid.as_mut_ptr(),
                 &mut task.port,
@@ -211,6 +232,30 @@ mod tests {
     }
 
     #[test]
+    fn stop_interrupts_startup_when_the_child_never_announces_itself() {
+        let mut command = Command::new("/bin/sleep");
+        let launch = Launch::prepare(&mut command).unwrap();
+        command
+            .env_remove("DYLD_INSERT_LIBRARIES")
+            .env_remove("DYLD_HUNIN_LAUNCH");
+        let mut child = command.arg("10").spawn().unwrap();
+        let stop = AtomicBool::new(false);
+        let start = std::time::Instant::now();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                stop.store(true, Ordering::Release);
+            });
+            launch.accept(child.id(), Duration::from_secs(5), Some(&stop))
+        });
+        let elapsed = start.elapsed();
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(result.is_err());
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[test]
     fn handshake_binds_the_launched_process() {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
@@ -218,7 +263,7 @@ mod tests {
             .stdout(std::process::Stdio::null());
         let launch = Launch::prepare(&mut command).unwrap();
         let mut child = command.spawn().unwrap();
-        let task = launch.accept(child.id(), std::time::Duration::from_secs(3));
+        let task = launch.accept(child.id(), Duration::from_secs(5), None);
         assert!(child.wait().unwrap().success());
         assert_ne!(task.unwrap().uuid, [0; 16]);
     }

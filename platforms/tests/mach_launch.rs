@@ -138,7 +138,12 @@ fn universal_executable_samples_the_running_slice() {
     )
     .unwrap();
     assert_eq!(result.status.code(), Some(17));
-    let profile = result.profile.unwrap();
+    let profile = result.profile.unwrap_or_else(|error| {
+        panic!(
+            "universal launch exited after {:?}: {error}",
+            result.elapsed
+        )
+    });
     assert!(
         profile
             .samples

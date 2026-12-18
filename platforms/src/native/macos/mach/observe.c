@@ -1,5 +1,6 @@
 #include "channel.h"
 #include <time.h>
+#include <stdbool.h>
 #include <mach/mach_vm.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -31,14 +32,15 @@ static unsigned remaining_ms(uint64_t deadline, unsigned cap) {
     return remaining < cap ? (unsigned)remaining : cap;
 }
 
-int hunin_accept(mach_port_t server, pid_t child, unsigned budget, uint64_t *base, uint8_t *uuid,
-                 mach_port_t *task) {
+int hunin_accept(mach_port_t server, pid_t child, unsigned budget, const void *stop,
+                 bool (*cancelled)(const void *), uint64_t *base, uint8_t *uuid, mach_port_t *task) {
     uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)budget * 1000000;
     Message msg = {0};
     int kr;
-    // cold launches can take hundreds of milliseconds before dyld runs. a
-    // protected executable may finish with no handshake. never reap it here.
+    // a protected executable may finish with no handshake. never reap it here.
     do {
+        if (cancelled(stop))
+            return KERN_ABORTED;
         kr = receive_from(&msg, HELLO, server, child, remaining_ms(deadline, 20));
         if (kr != MACH_RCV_TIMED_OUT)
             break;
