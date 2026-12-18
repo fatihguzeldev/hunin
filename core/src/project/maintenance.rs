@@ -4,13 +4,14 @@ use super::{
     Error, Project, ProjectBinding, Result, ScratchArea, discovery, revision, storage,
     validate_project_id,
 };
+use crate::lease::FileLease;
 use std::{
     fs::{self, File, TryLockError},
     io::ErrorKind,
     path::{Path, PathBuf},
 };
 
-fn gate(projects: &Path, id: &str, create: bool, exclusive: bool) -> Result<File> {
+fn gate(projects: &Path, id: &str, create: bool, exclusive: bool) -> Result<FileLease> {
     let path = projects.join(format!(".{id}.lock"));
     if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
         return Err(Error::ForeignProject);
@@ -22,18 +23,18 @@ fn gate(projects: &Path, id: &str, create: bool, exclusive: bool) -> Result<File
         .truncate(false)
         .open(path)?;
     let locked = if exclusive {
-        file.try_lock()
+        FileLease::exclusive(file)
     } else {
-        file.try_lock_shared()
+        FileLease::shared(file)
     };
     match locked {
-        Ok(()) => Ok(file),
+        Ok(lease) => Ok(lease),
         Err(TryLockError::WouldBlock) => Err(Error::Conflict("project is in use".into())),
         Err(TryLockError::Error(e)) => Err(e.into()),
     }
 }
 
-pub(super) fn lease(projects: &Path, id: &str, read_only: bool) -> Result<Option<File>> {
+pub(super) fn lease(projects: &Path, id: &str, read_only: bool) -> Result<Option<FileLease>> {
     match gate(projects, id, !read_only, false) {
         // Pre-lease stores remain readable without creating files. As for
         // migrations, stop legacy readers before the first writable open.
@@ -44,7 +45,7 @@ pub(super) fn lease(projects: &Path, id: &str, read_only: bool) -> Result<Option
 
 struct Offline {
     path: PathBuf,
-    _lock: File,
+    _lock: FileLease,
 }
 
 impl Offline {
@@ -186,4 +187,22 @@ impl Project {
         fs::remove_dir_all(retired)?;
         Ok(())
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_duplicate_descriptor_does_not_extend_a_reader_lease() {
+    let root = tempfile::tempdir().unwrap();
+    let project = Project::create(root.path(), "p").unwrap();
+    let binding = project.binding();
+    let reader = Project::open_read_only(root.path(), &binding).unwrap();
+    let duplicate = reader.inner._lease.as_ref().unwrap().duplicate_descriptor();
+    drop(reader);
+    assert!(matches!(
+        Project::retire(root.path(), &binding, 0),
+        Err(Error::Conflict(_))
+    ));
+    drop(project);
+    Project::retire(root.path(), &binding, 0).unwrap();
+    drop(duplicate);
 }

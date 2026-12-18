@@ -1,4 +1,5 @@
 use super::RequestId;
+use crate::lease::FileLease;
 use crate::project::{Error, Project, Result, bump_revision, encode_bounded};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
@@ -16,32 +17,18 @@ pub(crate) struct OwnerSession(OnceLock<OwnerSlot>);
 #[derive(Debug)]
 struct OwnerSlot {
     number: i64,
-    #[cfg_attr(windows, allow(dead_code))]
-    file: File,
-    #[cfg(unix)]
-    pid: u32,
+    _lease: FileLease,
 }
 
-#[cfg(unix)]
-impl Drop for OwnerSlot {
-    fn drop(&mut self) {
-        // A concurrent fork can keep the open file description alive until
-        // exec. Only the owning process may release the shared lock early.
-        if self.pid == std::process::id() {
-            let _ = self.file.unlock();
-        }
-    }
-}
-
-fn lock_slot(directory: &Path, slot: i64) -> Result<Option<File>> {
+fn lock_slot(directory: &Path, slot: i64) -> Result<Option<FileLease>> {
     let file = File::options()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(directory.join(format!("control-owner-{slot}.lock")))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+    match FileLease::exclusive(file) {
+        Ok(lease) => Ok(Some(lease)),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }
@@ -65,9 +52,7 @@ impl Project {
                 session
                     .set(OwnerSlot {
                         number: slot,
-                        file: lock,
-                        #[cfg(unix)]
-                        pid: std::process::id(),
+                        _lease: lock,
                     })
                     .expect("project writer serialized");
                 return Ok(slot);
@@ -237,9 +222,8 @@ fn a_duplicate_descriptor_does_not_extend_capture_ownership() {
         .0
         .get()
         .unwrap()
-        .file
-        .try_clone()
-        .unwrap();
+        ._lease
+        .duplicate_descriptor();
     let live = project.clone();
     drop(project);
     assert!(lock_slot(&dir, slot).unwrap().is_none());

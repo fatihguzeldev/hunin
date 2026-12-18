@@ -78,7 +78,7 @@ struct Inner {
     connection: Mutex<Connection>,
     owner: crate::control::OwnerSession,
     // Drop the connection and control locks before admitting maintenance.
-    _lease: Option<fs::File>,
+    _lease: Option<crate::lease::FileLease>,
 }
 
 impl std::fmt::Debug for Project {

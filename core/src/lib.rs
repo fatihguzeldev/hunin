@@ -4,6 +4,7 @@ pub mod compare;
 pub mod control;
 pub mod execution;
 pub mod knowledge;
+mod lease;
 pub mod project;
 pub mod query;
 pub mod records;
