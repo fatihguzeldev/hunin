@@ -29,6 +29,15 @@ function isWebDriverService(executable) {
   return false;
 }
 
+function preparedScriptUrl(source, expected) {
+  const bytes = fs.readFileSync(source);
+  if (crypto.createHash('sha256').update(bytes).digest('hex') !== expected) {
+    throw new Error('Safari prepared source binding changed');
+  }
+  // preserve parser order and the exact compiled bytes without a second file: read by webkit.
+  return `data:text/javascript;charset=utf-8;base64,${bytes.toString('base64')}`;
+}
+
 async function safari(browser, driver, workload, area) {
   if (process.platform !== 'darwin') throw new Error('Safari collection requires macOS');
   const config = JSON.parse(fs.readFileSync(process.env.HUNIN_SAFARI_SCRIPTS, 'utf8'));
@@ -40,14 +49,15 @@ async function safari(browser, driver, workload, area) {
       if (!path.isAbsolute(script[key])) throw new Error('Safari source paths must be absolute');
     }
     script.metadata = JSON.parse(fs.readFileSync(script.binding, 'utf8'));
-    const hash = (filename) =>
-      crypto.createHash('sha256').update(fs.readFileSync(filename)).digest('hex');
-    if (
-      hash(script.original) !== script.metadata.original_sha256 ||
-      hash(script.instrumented) !== script.metadata.instrumented_sha256
-    ) throw new Error('Safari prepared source binding changed');
+    const hash = crypto.createHash('sha256').update(fs.readFileSync(script.original)).digest('hex');
+    if (hash !== script.metadata.original_sha256) {
+      throw new Error('Safari prepared source binding changed');
+    }
     script.original_url = pathToFileURL(script.original).href;
-    script.instrumented_url = pathToFileURL(script.instrumented).href;
+    script.instrumented_url = preparedScriptUrl(
+      script.instrumented,
+      script.metadata.instrumented_sha256,
+    );
   }
   const lease = net.createServer();
   await new Promise((resolve, reject) => {
@@ -106,8 +116,9 @@ async function safari(browser, driver, workload, area) {
     if (Buffer.byteLength(html) > 1024 * 1024) {
       throw new Error('Safari prepared HTML exceeds budget');
     }
-    // DOMParser is inert. only the resulting owned html is ever navigated, so startup runs once.
-    const rewritten = await execute(
+    await webdriver.jsonRequest(base, 'POST', route + '/url', { url: 'about:blank' });
+    // prepare inertly and parse the validated page once in the fresh automation document.
+    const preparedUrl = await execute(
       `
       const [html, originalUrl, scripts] = arguments;
       const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -122,7 +133,11 @@ async function safari(browser, driver, workload, area) {
         found.add(url); element.src = script.instrumented_url;
       }
       if (found.size !== scripts.length) throw new Error('unused prepared script binding');
-      return '<!doctype html>\\n' + doc.documentElement.outerHTML;
+      if (location.href !== 'about:blank') throw new Error('expected a fresh Safari document');
+      document.open();
+      document.write('<!doctype html>\\n' + doc.documentElement.outerHTML);
+      document.close();
+      return location.href;
     `,
       [
         html,
@@ -130,11 +145,11 @@ async function safari(browser, driver, workload, area) {
         config.map((s) => ({ original_url: s.original_url, instrumented_url: s.instrumented_url })),
       ],
     );
-    const preparedHtml = path.join(area, 'safari-workload.html');
-    fs.writeFileSync(preparedHtml, rewritten, { flag: 'wx', mode: 0o600 });
-    await webdriver.jsonRequest(base, 'POST', route + '/url', {
-      url: pathToFileURL(preparedHtml).href,
-    });
+    await tools.until(
+      () => execute('return document.readyState === "complete";'),
+      child,
+      'prepared Safari document',
+    );
     const bindings = config.map((s) => ({
       transform_id: s.metadata.transform_id,
       instrumented_sha256: s.metadata.instrumented_sha256,
@@ -161,7 +176,7 @@ async function safari(browser, driver, workload, area) {
     return {
       pid: candidates[0],
       processes: [{ id: candidates[0], type: 'shared Safari application', owned: false }],
-      targets: [{ sessionId: session.sessionId, preparedUrl: pathToFileURL(preparedHtml).href }],
+      targets: [{ sessionId: session.sessionId, preparedUrl }],
       version: session.capabilities,
       async run(payload) {
         const result = await webdriver.jsonRequest(base, 'POST', route + '/execute/async', {
@@ -215,4 +230,4 @@ async function safari(browser, driver, workload, area) {
   }
 }
 
-module.exports = { isWebDriverService, safari };
+module.exports = { isWebDriverService, preparedScriptUrl, safari };
