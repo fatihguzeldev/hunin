@@ -1,23 +1,27 @@
 //! MCP argument and result boundary. Hosts supply project access and effect policy.
-mod jobs;
-mod server;
-pub use jobs::owner;
-pub use server::Server;
 mod admin;
 mod binding;
-mod execution;
-mod host;
-mod workspace;
-use state::State;
 mod control;
 mod evidence;
+mod execution;
 mod guide;
+mod host;
 mod import;
+mod jobs;
 mod numbers;
+mod reply;
+mod server;
 mod state;
 mod tools;
+mod workspace;
+
 use hunin_core::project::Project;
+use reply::{complete, error, render, tool_error};
 use serde_json::{Value, json};
+use state::State;
+
+pub use jobs::owner;
+pub use server::Server;
 pub use tools::{list, names};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -34,73 +38,6 @@ fn only(a: &Value, fields: &str) -> Result<()> {
         }
     }
     Ok(())
-}
-fn complete(data: Value) -> Value {
-    json!({"status":"complete","data":data})
-}
-fn tool_error(code: &str, message: &str) -> Value {
-    json!({"status":"error","error":{"code":code,"message":message,"commit":"none"}})
-}
-
-fn error(e: Box<dyn std::error::Error>) -> Value {
-    if let Some(hunin_core::project::Error::RecordField {
-        row,
-        path,
-        expected,
-        ..
-    }) = e.downcast_ref::<hunin_core::project::Error>()
-    {
-        let mut field = vec![
-            json!("details"),
-            json!("records"),
-            json!(row),
-            json!("payload"),
-        ];
-        field.extend_from_slice(path);
-        let mut v = tool_error("invalid_argument", &format!("expected {expected}"));
-        v["error"]["field"] = json!(field);
-        return v;
-    }
-    let message = e.to_string();
-    if message.contains("denied")
-        || message.contains("foreign project")
-        || message.contains("not found")
-        || message.contains("unavailable")
-    {
-        return tool_error("unavailable", "unavailable in this host or project");
-    }
-    let code = [
-        "binding_required",
-        "stale_binding",
-        "conflict",
-        "busy",
-        "limit",
-        "closed",
-        "unconfirmed",
-    ]
-    .into_iter()
-    .find(|c| message.contains(c))
-    .unwrap_or("invalid_argument");
-    let mut v = tool_error(code, &message);
-    if let Some(err) = e.downcast_ref::<crate::needs::Invalid>() {
-        v["error"]["field"] = json!(err.field)
-    }
-    v
-}
-
-fn render(mut v: Value) -> Value {
-    if numbers::encode(&mut v).is_err() || v.to_string().len() > 65536 {
-        let mut small = tool_error(
-            "limit",
-            "reply exceeds 64 KiB. Narrow the selection or retrieve the receipt.",
-        );
-        if let Some(id) = v.get("receipt").and_then(|r| r.get("request_id")) {
-            small["error"]["commit"] = json!("confirmed");
-            small["request_id"] = id.clone();
-        }
-        v = small;
-    }
-    json!({"isError":v["status"]=="error","content":[{"type":"text","text":v.to_string()}]})
 }
 
 fn prepare(name: &str, args: &mut Value) -> Result<Option<Value>> {

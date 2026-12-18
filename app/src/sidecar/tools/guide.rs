@@ -24,7 +24,7 @@ pub(in crate::sidecar) fn guide(args: &Value) -> Result<Value> {
     let name = text(args, "tool")?;
     let t = find(name)?;
     let mut schema = t.schema();
-    let mut out = json!({"name":name,"description":t.purpose,"read_only":t.read,"effect":if t.read{"read"}else{"write"},"authority":t.authority(),"limits":{"reply_bytes":65536}});
+    let mut out = json!({"name":name,"description":t.purpose,"read_only":t.read,"effect":if t.read{"read"}else{"write"},"authority":t.authority(),"limits":{"reply_bytes":crate::sidecar::reply::MAX_BYTES}});
     if let Some(action) = args["action"].as_str() {
         let b = actions::branch(name, action)?;
         let mut example = json!({"project":{"project":"example","store_id":"…","location":"…"}});
