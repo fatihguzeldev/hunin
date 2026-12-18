@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{AcceptedRequest, Action, Admission, Controller, RequestId, RequestOutcome, load};
+use super::{
+    AcceptedRequest, Action, Admission, Controller, RequestId, RequestOutcome, request::Replay,
+};
 use crate::project::{
     Error, Project, ProjectBinding, Reference, Result, allocate_investigation, allocate_run,
     bump_revision, encode_bounded, require_investigation, validate_id, validate_name,
@@ -128,21 +130,8 @@ impl Controller {
         intent: &RunIntent,
         digest: &[u8],
     ) -> Result<AcceptedRequest> {
-        if let Some(outcome) = load(tx, key)? {
-            let matches: bool = tx.query_row(
-                "SELECT intent_hash IS ?3 FROM control_requests WHERE caller=?1 AND id=?2",
-                params![key.caller, key.id, digest],
-                |row| row.get(0),
-            )?;
-            if !matches {
-                return Err(Error::Conflict(
-                    "request identity reused with different intent".into(),
-                ));
-            }
-            return Ok(AcceptedRequest {
-                outcome,
-                newly_accepted: false,
-            });
+        if let Some(prior) = key.replay(tx, Replay::Submitted(digest))? {
+            return Ok(prior);
         }
 
         crate::knowledge::guard_key(tx, &key.id)?;
@@ -161,10 +150,7 @@ impl Controller {
                          VALUES (?1,?2,?3,'create_run','{}',1,'succeeded',?4,?5)",
                         params![key.caller,key.id,created.id,revision,digest],
                     )?;
-                Ok(AcceptedRequest {
-                    outcome: load(tx, key)?.ok_or_else(|| Error::NotFound("created run".into()))?,
-                    newly_accepted: true,
-                })
+                key.accepted(tx)
             }
             RunIntent::Capture { run, arguments } => {
                 let created = self.allocate_run(tx, run, revision)?;
@@ -235,7 +221,7 @@ impl Controller {
                 if !evidence.as_object().is_some_and(|m| !m.is_empty()) {
                     return Err(Error::Invalid("reconciliation requires evidence".into()));
                 }
-                let target = load(tx, request)?.ok_or_else(|| Error::NotFound("request".into()))?;
+                let target = request.require(tx)?;
                 let (current,last):(i64,u64)=tx.query_row("SELECT generation,(SELECT max(revision) FROM knowledge_controls WHERE caller=?1 AND id=?2) FROM control_scopes WHERE run_id=?3",params![request.caller,request.id,target.run.id],|r|Ok((r.get(0)?,r.get(1)?)))?;
                 if current != *generation || *view < last || *view >= revision {
                     return Err(Error::Conflict("stale reconciliation".into()));
@@ -244,16 +230,12 @@ impl Controller {
                     self.reconcile_in(tx, request, evidence.clone(), *cleanup_complete)?;
                 tx.execute("INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,result,created_revision,intent_hash)
                  VALUES(?1,?2,?3,'reconcile',?4,?5,'succeeded',?6,?7,?8)",params![key.caller,key.id,target.run.id,encode_bounded(intent)?,generation,encode_bounded(&resolved.result)?,revision,digest])?;
-                Ok(AcceptedRequest {
-                    outcome: load(tx, key)?
-                        .ok_or_else(|| Error::NotFound("reconciliation".into()))?,
-                    newly_accepted: true,
-                })
+                key.accepted(tx)
             }
             RunIntent::Cancel { run, launch } => {
                 self.project.check_reference(run)?;
                 self.check(launch)?;
-                let target = load(tx, launch)?.ok_or_else(|| Error::NotFound("launch".into()))?;
+                let target = launch.require(tx)?;
                 if target.run != *run || target.action != "launch" {
                     return Err(Error::Conflict("expected a launch for this run".into()));
                 }

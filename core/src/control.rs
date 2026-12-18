@@ -1,11 +1,12 @@
 mod owner;
 mod recovery;
+mod request;
 mod submission;
 pub(crate) use owner::{OwnerSession, migrate_owners, verify_stopped};
 pub(crate) use submission::CALLER;
 pub use submission::{Investigation, NewRun, RunIntent, RunRequest, Submission};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -99,26 +100,17 @@ impl Controller {
         if key.caller == submission::CALLER {
             return Err(Error::Invalid("use submit for sidecar requests".into()));
         }
-        self.project.check_reference(run)?;
         self.project.check_run(run)?;
         let arguments = encode_bounded(&arguments)?;
         self.project.recover_interrupted()?;
         self.project.transaction(|tx| {
-            if let Some(existing) = load(tx, key)? {
-                let stored: String = tx.query_row(
-                    "SELECT arguments FROM control_requests WHERE caller=?1 AND id=?2",
-                    params![key.caller, key.id],
-                    |row| row.get(0),
-                )?;
-                if stored != arguments || existing.run != *run || existing.action != action.name() {
-                    return Err(Error::Conflict(
-                        "request identity reused with different intent".into(),
-                    ));
-                }
-                return Ok(AcceptedRequest {
-                    outcome: existing,
-                    newly_accepted: false,
-                });
+            let expected = request::Replay::Explicit {
+                run,
+                action,
+                arguments: &arguments,
+            };
+            if let Some(prior) = key.replay(tx, expected)? {
+                return Ok(prior);
             }
             let admission = Admission {
                 key,
@@ -202,37 +194,7 @@ impl Controller {
             params![key.caller,key.id,run.id,action.name(),arguments,generation,revision,intent_hash],
         )?;
         self.project.claim_control(tx, key)?;
-        Ok(AcceptedRequest {
-            outcome: load(tx, key)?.ok_or_else(|| Error::NotFound("accepted request".into()))?,
-            newly_accepted: true,
-        })
-    }
-
-    pub fn lookup(&self, key: &RequestId) -> Result<RequestOutcome> {
-        self.check(key)?;
-        self.project.recover_request_owner(key)?;
-        self.project.with_connection(|connection| {
-            load(connection, key)?.ok_or_else(|| Error::NotFound("control request".into()))
-        })
-    }
-
-    /// Select the launch that supplied a run's measurements. A run with multiple
-    /// launches has no single population or measurement interval.
-    pub fn launch_for_run(&self, run: &Reference) -> Result<RequestOutcome> {
-        self.project.check_reference(run)?;
-        self.project.recover_interrupted()?;
-        self.project.with_connection(|connection| {
-            let mut statement = connection.prepare(
-                "SELECT caller,id FROM control_requests WHERE run_id=?1 AND action='launch' LIMIT 2",
-            )?;
-            let mut rows = statement.query([&run.id])?;
-            let row = rows.next()?.ok_or_else(|| Error::NotFound(format!("launch for run {}", run.id)))?;
-            let key = RequestId { project: run.project.clone(), caller: row.get(0)?, id: row.get(1)? };
-            if rows.next()?.is_some() {
-                return Err(Error::Conflict(format!("multiple launches in run {}", run.id)));
-            }
-            load(connection, &key)?.ok_or_else(|| Error::NotFound("launch request".into()))
-        })
+        key.accepted(tx)
     }
 
     // This compare-and-set must commit before issuing the external effect, even on a retry.
@@ -240,8 +202,7 @@ impl Controller {
         self.check(key)?;
         self.project.recover_request_owner(key)?;
         self.project.transaction(|tx| {
-            let request =
-                load(tx, key)?.ok_or_else(|| Error::NotFound("control request".into()))?;
+            let request = key.require(tx)?;
             if request.state != "accepted" {
                 return Err(Error::Conflict(
                     "only an accepted request can be dispatched".into(),
@@ -264,7 +225,7 @@ impl Controller {
             )?;
             self.project.claim_control(tx, key)?;
             bump_revision(tx)?;
-            load(tx, key)?.ok_or_else(|| Error::NotFound("dispatched request".into()))
+            key.require(tx)
         })
     }
 
@@ -279,8 +240,7 @@ impl Controller {
         self.project.recover_request_owner(key)?;
         let encoded = encode_bounded(&result)?;
         self.project.transaction(|tx| {
-            let request =
-                load(tx, key)?.ok_or_else(|| Error::NotFound("control request".into()))?;
+            let request = key.require(tx)?;
             let current: i64 = tx.query_row(
                 "SELECT generation FROM control_scopes WHERE run_id=?1",
                 [&request.run.id],
@@ -336,7 +296,7 @@ impl Controller {
             if !stale {
                 crate::knowledge::execution(tx, &self.project, &request, &result, revision)?;
             }
-            load(tx, key)?.ok_or_else(|| Error::NotFound("completed request".into()))
+            key.require(tx)
         })
     }
 
@@ -344,13 +304,13 @@ impl Controller {
         self.check(key)?;
         self.project.recover_request_owner(key)?;
         self.project.transaction(|tx| {
-            let request = load(tx,key)?.ok_or_else(||Error::NotFound("control request".into()))?;
+            let request = key.require(tx)?;
             if request.state == "dispatched" {
                 self.check_execution_owner(tx, key)?;
                 tx.execute("UPDATE control_requests SET state='uncertain',result=?3 WHERE caller=?1 AND id=?2",params![key.caller,key.id,encode_bounded(&json!({"reason":"effect result lost across interruption","cleanup_pending":true}))?])?;
                 bump_revision(tx)?;
             }
-            load(tx,key)?.ok_or_else(||Error::NotFound("interrupted request".into()))
+            key.require(tx)
         })
     }
 
@@ -374,7 +334,7 @@ impl Controller {
         evidence: Value,
         cleanup_complete: bool,
     ) -> Result<RequestOutcome> {
-        let request = load(tx, key)?.ok_or_else(|| Error::NotFound("control request".into()))?;
+        let request = key.require(tx)?;
         if request.state != "uncertain" {
             return Err(Error::Conflict(
                 "only uncertain effects can be reconciled".into(),
@@ -408,47 +368,8 @@ impl Controller {
         )?;
         owner::release_control_owner(tx, key)?;
 
-        load(tx, key)?.ok_or_else(|| Error::NotFound("reconciled request".into()))
+        key.require(tx)
     }
-
-    pub fn run_state(&self, run: &Reference) -> Result<Value> {
-        self.project.check_reference(run)?;
-        self.project.check_run(run)?;
-        self.project.recover_interrupted()?;
-        self.project.with_connection(|connection| {
-            let state: Option<(i64, Option<String>)> = connection
-                .query_row(
-                    "SELECT generation,terminal FROM control_scopes WHERE run_id=?1",
-                    [&run.id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            let (generation, terminal) = state.unwrap_or((1, None));
-            let interrupted:bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1 AND action IN ('launch','attach') AND json_extract(result,'$.interrupted')=1)",
-                [&run.id], |row|row.get(0))?;
-            Ok(json!({"generation":generation,"terminal":terminal,"has_interrupted_capture":interrupted}))
-        })
-    }
-}
-
-fn load(connection: &Connection, key: &RequestId) -> Result<Option<RequestOutcome>> {
-    let row: Option<(String,String,String,i64,String,Option<String>)> = connection.query_row("SELECT run_id,action,arguments,generation,state,result FROM control_requests WHERE caller=?1 AND id=?2",params![key.caller,key.id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).optional()?;
-    row.map(|(run, action, arguments, generation, state, result)| {
-        Ok(RequestOutcome {
-            request: key.clone(),
-            run: Reference {
-                project: key.project.clone(),
-                id: run,
-            },
-            action,
-            arguments: serde_json::from_str(&arguments)?,
-            generation,
-            state,
-            result: result.map(|body| serde_json::from_str(&body)).transpose()?,
-        })
-    })
-    .transpose()
 }
 
 #[cfg(test)]

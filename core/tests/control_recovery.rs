@@ -259,3 +259,50 @@ fn a_delayed_control_result_preserves_the_interruption_and_scratch_locator() {
         true
     );
 }
+
+#[test]
+fn explicit_replay_uses_canonical_arguments_and_keeps_the_terminal_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, control, run, key) = prepare(dir.path());
+    assert_eq!(
+        control.run_state(&run).unwrap(),
+        json!({
+            "generation":1, "terminal":null, "has_interrupted_capture":false
+        })
+    );
+    let args = json!({"offset":-0.0, "threads":4});
+    control.accept(&key, &run, Action::Launch, args).unwrap();
+    let cancel = RequestId {
+        id: "cancel".into(),
+        ..key.clone()
+    };
+    control
+        .accept(&cancel, &run, Action::Cancel, json!({}))
+        .unwrap();
+    let view = project.revision().unwrap();
+
+    let retry = control
+        .accept(
+            &key,
+            &run,
+            Action::Launch,
+            json!({"threads":4,"offset":-0.0}),
+        )
+        .unwrap();
+    assert!(!retry.newly_accepted);
+    assert_eq!(retry.outcome.state, "cancelled");
+    assert_eq!(retry.outcome.generation, 1);
+    for (action, offset) in [(Action::Attach, -0.0), (Action::Launch, 0.0)] {
+        assert!(matches!(
+            control.accept(&key, &run, action, json!({"offset":offset,"threads":4})),
+            Err(hunin_core::project::Error::Conflict(_))
+        ));
+    }
+    assert_eq!(
+        control.run_state(&run).unwrap(),
+        json!({
+            "generation":2, "terminal":"cancel:accepted", "has_interrupted_capture":false
+        })
+    );
+    assert_eq!(project.revision().unwrap(), view);
+}
