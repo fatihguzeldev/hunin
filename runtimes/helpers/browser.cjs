@@ -258,10 +258,10 @@ async function chromium(browser, workload, area) {
 
 async function firefox(browser, driver, workload, area) {
   const child = launch(driver, ['--host', '127.0.0.1', '--port', '0', '--profile-root', area], area);
-  const port = await until(() => /Listening on 127\.0\.0\.1:(\d+)/.exec(child.diagnostics())?.[1], child, 'owned firefox listener');
-  const base = `http://127.0.0.1:${port}`;
-  let session, rpc;
+  let base, session, rpc;
   try {
+    const port = await until(() => /Listening on 127\.0\.0\.1:(\d+)/.exec(child.diagnostics())?.[1], child, 'owned firefox listener');
+    base = `http://127.0.0.1:${port}`;
     await until(async () => { try { return (await jsonRequest(base, 'GET', '/status')).ready; } catch { return false; } }, child, 'firefox driver startup');
     session = await jsonRequest(base, 'POST', '/session', { capabilities: { alwaysMatch: { browserName: 'firefox', webSocketUrl: true, 'moz:firefoxOptions': { binary: browser, args: ['-headless'], prefs: { 'browser.download.dir': area, 'browser.download.folderList': 2, 'browser.download.useDownloadDir': true } } } } });
     const caps = session.capabilities;

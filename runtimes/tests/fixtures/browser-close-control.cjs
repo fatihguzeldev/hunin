@@ -34,6 +34,16 @@ const test = `
   assert.equal(captured.some(arg => arg === '--no-sandbox' || arg === '--disable-setuid-sandbox'), false);
  }
  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+ {
+  let killed = false;
+  launch = () => ({
+   child: { kill() { killed = true; }, stdout: { destroy() {} }, stderr: { destroy() {} }, unref() {} },
+   diagnostics: () => 'driver never listened'
+  });
+  until = async () => { throw new Error('listener timeout'); };
+  await assert.rejects(firefox('browser', 'driver', 'workload', 'area'), /listener timeout/);
+  assert.equal(killed, true);
+ }
  for (const fail of [false, true]) {
   const events = [];
   launch = () => ({ child: { kill() { events.push('kill'); }, stdout: {destroy() { events.push('stdout'); }}, stderr: {destroy() { events.push('stderr'); }}, unref() { events.push('unref'); } }});
