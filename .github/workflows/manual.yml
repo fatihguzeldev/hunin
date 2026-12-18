@@ -47,7 +47,7 @@ jobs:
 
       - if: inputs.suite == 'runtime' || inputs.suite == 'sdk'
         uses: ./.github/actions/runtimes
-      - if: inputs.suite == 'browser'
+      - if: inputs.suite == 'browser' && runner.os != 'Linux'
         id: chrome
         uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
       - if: inputs.suite == 'browser'
@@ -63,6 +63,11 @@ jobs:
           CHROME: ${{ steps.chrome.outputs.chrome-path }}
           FIREFOX: ${{ steps.firefox.outputs.firefox-path }}
         run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            # use the runner's chrome installation with its apparmor profile.
+            CHROME=/opt/google/chrome/chrome
+            test -x "$CHROME"
+          fi
           echo "HUNIN_CHROMIUM=$CHROME" >> "$GITHUB_ENV"
           echo "HUNIN_FIREFOX=$FIREFOX" >> "$GITHUB_ENV"
       - if: inputs.suite == 'safari'
@@ -78,8 +83,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y llvm
-          if [ "$(cat /proc/sys/kernel/perf_event_paranoid)" -gt 2 ]; then
-            sudo sysctl -w kernel.perf_event_paranoid=2
+          if [ "$(cat /proc/sys/kernel/perf_event_paranoid)" -gt 0 ]; then
+            sudo sysctl -w kernel.perf_event_paranoid=0
           fi
 
       - if: runner.os == 'Windows'
