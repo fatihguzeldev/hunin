@@ -1,35 +1,21 @@
-# latency and the critical path
+# critical paths and tails
 
-use this when one operation finishes late. pick a slow instance and a typical one with comparable inputs and load. mark the initiating event and the first instant the result is usable. for a shell command that launches a helper, process exit and a readable output file can be different events.
+which dependency kept this result from arriving earlier? in hunin find a slow instance and ordinary ones with comparable input, load and prior state. locate the initiating event and the first instant the consumer could use the result. a command can exit while its helper is still writing the output.
 
-## work backward from completion
+## work backward from the consumer
 
-ask what had to happen immediately before each step could start. follow the result, wakeup, message, lock release or worker slot that allowed progress. carry operation and attempt IDs across handoffs. a thread may run many tasks while one task is suspended. a reused thread ID or two adjacent timestamps give weak evidence of a dependency.
+at each handoff, find what made progress possible and when execution actually resumed. follow operation and attempt identities across messages, workers and callbacks. a thread can run unrelated work while a task waits. adjacent timestamps alone cannot establish a dependency.
 
-- at a join, find the last required arrival. for a race or quorum, identify which results satisfied it and whether cleanup delayed delivery. mark any delay from readiness to actual execution separately.
-- count each elapsed interval once. replace a parent's wait with the chain that explains it. leave gaps visible. summing CPU time across workers, nested spans or stage p99s cannot recover an operation's latency.
-- use a monotonic clock within one clock domain. across hosts, use message order and local durations until clock alignment and uncertainty support finer claims. identify missing events and work already in flight when tracing began.
+- for an all-input join, find the last required arrival. for a race or quorum, identify which valid replies satisfied it. check whether cancellation, timeout handling or cleanup delayed release.
+- replace a parent's wait with the chain that explains it. count elapsed intervals once and leave gaps visible, including work already in flight at the start of observation. across clocks, use causal order and local durations until alignment error permits finer claims.
+- estimate what advancing one branch could save. two build branches start together, finish at 24 and 21 ms, then link for 3 ms. halving the longer branch moves completion from 27 to 24 ms. recompute if this also frees a shared worker or changes I/O.
 
-say two build branches start together, finish at 24 and 21 ms, then link for 3 ms. halving the longer branch saves only 3 ms overall, from 27 to 24 ms, if the rest stays fixed. the shorter branch now controls the join. recompute the path if the change also frees a shared worker or shifts I/O.
+## split the first unexplained delay
 
-## resolve the unexplained interval
+suppose an editor receives suggestions at 8 ms. the callback queues at 9 ms and runs at 43 ms. replay with competing indexing deferred. if dispatch and visible suggestions both advance, check the cost to the next edit. if only dispatch advances, follow the remaining handoff. if only the helper's send time is known, locate receipt and enqueue first.
 
-trace the smallest missing transition. distinguish the logical task from the thread executing it.
+trace a ready callback through [scheduling](concurrency.md), a helper stalled on a full pipe through [the receiving side](io.md), and a gap between request and reply through [the matched attempt](distributed.md).
 
-| observation | evidence to seek |
-| --- | --- |
-| submitted, waiting for a worker | timestamp eligibility, enqueue, dequeue and start. check priority, pool occupancy and which previous item freed a slot. |
-| thread off CPU | match switch-out state, wakeup and next switch-in. separate blocked time from runnable delay. a preempted runnable thread can resume without a wakeup. check competing runnable work, affinity and quota throttling. |
-| waiting for synchronization | identify the lock instance, holder and hold interval, or the producer that satisfies a condition. follow the holder into its own waits. distinguish spinning on CPU, sleeping, waking and reacquiring. |
-| async operation pending | mark submission, dependency completion, callback enqueue and callback start. inspect work occupying the event loop after readiness. subtracting process CPU from elapsed time cannot identify this delay. |
-| parent waiting for a child | follow spawn, pipe traffic, exit and collection of the result. if the child stalls writing a full pipe, check when the parent drains it. |
-| storage request outstanding | match submission, dispatch, device completion and consumer wakeup. verify that the read reached the device. a cache hit may still wait for a page lock. |
-| waiting on a remote call | split connection setup, transfer, peer handling, retries and backoff where observed. a socket read alone leaves the peer and transport unresolved. |
+## explain the tail
 
-## test which dependency matters
-
-suppose an editor's helper returns a completion list at 8 ms, the callback queues at 9 ms and runs at 43 ms. replay the same input while moving a competing indexing task out of that window. if dispatch advances and visible suggestions advance with it, check whether deferred indexing now delays the next edit. if the callback advances alone, follow the next dependency. if only the helper's send time is known, first observe receipt and enqueue.
-
-for a suspected remote delay, replay a recorded reply locally with the same size, decoding and callback path. if the stall disappears, the bypassed stages merit investigation. distinguishing peer execution from transport still takes evidence on both sides.
-
-repeat across slow instances. count how often the same dependency controls completion and how much of the excess delay it explains. when a trace ends at an opaque boundary, report the measured interval and the next event needed to split it.
+count how often each dependency controls completion in slow and ordinary instances and compare its excess delay. a long stage common to both may explain little of the difference. compute percentiles from whole operations. stage percentiles can come from different instances. if timeouts remove slow results, keep those outcomes in the [comparison](comparisons.md) and state which tail remains unknown.
