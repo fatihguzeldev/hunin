@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 mod records;
+pub mod stack;
 
 struct ProjectRead<'a>(&'a ProjectBinding);
 impl Access for ProjectRead<'_> {

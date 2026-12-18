@@ -136,7 +136,7 @@ pub(super) fn related(
 ) -> Result<Value> {
     let run = p.reference(text(r, "run")?);
     let source = text(r, "source")?;
-    let mut reference = RecordRef {
+    let reference = RecordRef {
         project: p.id().into(),
         run: run.id.clone(),
         source: source.into(),
@@ -212,31 +212,26 @@ pub(super) fn related(
     if edges.continuation.is_some() {
         return Err(Error::Limit("stack edges exceed read budget".into()));
     }
-    let mut parents = BTreeMap::new();
-    for e in edges.records {
-        let edge = e.record.ok_or_else(invalid)?;
-        let child = edge.payload["child"].as_u64().ok_or_else(invalid)?;
-        let parent = edge.payload["parent"].as_u64().ok_or_else(invalid)?;
-        if parents.insert(child, parent).is_some() {
-            return Err(invalid());
-        }
+    let mut callers = stack::Callers::default();
+    for edge in edges.records {
+        callers.push(&edge.record.ok_or_else(invalid)?)?;
     }
-    let mut node = row.payload["node"].as_u64().ok_or_else(invalid)?;
-    let mut stack = vec![];
-    let truncated = loop {
-        reference.id = format!("node:{node}");
-        let frame = p.record(&reference, Some(view))?;
-        if frame.schema != "v8.node" {
-            return Err(invalid());
-        }
-        stack.push(json!({"function":frame.function,"location":frame.location,"ref":{"kind":"record","run":reference.run,"source":source,"id":reference.id,"view":view}}));
-        let Some(&parent) = parents.get(&node) else {
-            break false;
-        };
-        if stack.len() == 64 {
-            break true;
-        }
-        node = parent;
-    };
-    Ok(json!({"ref":r,"stack":stack,"truncated":truncated,"order":"sampled leaf first"}))
+    let stack = callers.resolve(p, reference, &row, view)?;
+    let frames: Vec<_> = stack
+        .frames
+        .into_iter()
+        .map(|frame| {
+            json!({
+                "function": frame.function,
+                "location": frame.location,
+                "ref": {
+                    "kind": "record", "run": r["run"], "source": source,
+                    "id": frame.id, "view": view
+                }
+            })
+        })
+        .collect();
+    Ok(json!({
+        "ref": r, "stack": frames, "truncated": stack.truncated, "order": "sampled leaf first"
+    }))
 }

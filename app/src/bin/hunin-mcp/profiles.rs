@@ -326,38 +326,24 @@ pub(super) fn hotspots(project: &Project, run: &str, limit: usize) -> Result<Val
 
 pub(super) fn evidence(project: &Project, run: &str, sample: &str) -> Result<Value> {
     let (source, result) = profile(project, run, "Node")?;
-    let record = project.record(&source.record_ref(sample), None)?;
+    let view = project.revision()?;
+    let reference = source.record_ref(sample);
+    let record = project.record(&reference, Some(view))?;
     if record.schema != "v8.sample" {
         return Err("select a sample returned by hotspots".into());
     }
-    let mut node = record.payload["node"]
-        .as_u64()
-        .ok_or("missing sampled node")?;
-    let mut parents = BTreeMap::new();
-    scan(&source, "v8.edge", |edge| {
-        let child = edge.payload["child"].as_u64().ok_or("missing child node")?;
-        let parent = edge.payload["parent"]
-            .as_u64()
-            .ok_or("missing parent node")?;
-        parents.insert(child, parent);
-        Ok(())
-    })?;
-    let mut stack = Vec::new();
-    let truncated = loop {
-        let frame = project.record(&source.record_ref(format!("node:{node}")), None)?;
-        stack.push(json!({"function":frame.function,"location":frame.location}));
-        let Some(&parent) = parents.get(&node) else {
-            break false;
-        };
-        if stack.len() == 64 {
-            break true;
-        }
-        node = parent;
-    };
+    let mut callers = hunin_app::read::stack::Callers::default();
+    scan(&source, "v8.edge", |edge| Ok(callers.push(&edge)?))?;
+    let stack = callers.resolve(project, reference, &record, view)?;
+    let frames: Vec<_> = stack
+        .frames
+        .into_iter()
+        .map(|frame| json!({"function": frame.function, "location": frame.location}))
+        .collect();
     Ok(json!({
         "run":run,"source":source.id(),"collection_complete":result["collection_complete"],
         "application_success":result["application_success"],"sample":sample,"profile_time_us":record.time,
-        "stack":stack,"stack_truncated":truncated,
+        "stack":frames,"stack_truncated":stack.truncated,
         "scope":"one observed stack, sampled leaf first, followed by its callers. locations are one-based function positions."
     }))
 }

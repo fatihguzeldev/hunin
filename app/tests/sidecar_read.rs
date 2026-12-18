@@ -386,11 +386,60 @@ fn pinned_sample_stack_and_map_do_not_require_a_live_target() {
     let p = Project::create(tmp.path(), "abc").unwrap();
     let i = p.create_investigation("i", "location", json!({})).unwrap();
     let run = p.create_run(&i, "run", json!({})).unwrap();
-    let node = |id, name: &str, children: &[i32]| json!({"id":id,"children":children,"callFrame":{"functionName":name,"scriptId":"1","url":"work.js","lineNumber":0,"columnNumber":0}});
-    let profile = json!({"nodes":[node(1,"run",&[2]),node(2,"draw",&[])],"samples":[2],"timeDeltas":[1],"startTime":0,"endTime":1});
-    let sample =
+    let publish = |id: &str, extraction: &hunin_runtimes::Extraction| {
+        let source = p
+            .register_source(
+                &run,
+                SourceDefinition {
+                    id: id.into(),
+                    target: None,
+                    schemas: extraction.schemas.clone(),
+                    clocks: extraction.clocks.clone(),
+                    interpretation: "fixture".into(),
+                    metadata: json!({}),
+                },
+            )
+            .unwrap();
+        source.ready(json!({})).unwrap();
+        source.append_batch("batch", &extraction.records).unwrap();
+        source.close(json!({})).unwrap();
+    };
+    let node = |id, name: &str, children: &[i32]| {
+        json!({
+            "id": id, "children": children, "callFrame": {
+                "functionName": name, "scriptId": "1", "url": "work.js",
+                "lineNumber": 0, "columnNumber": 0
+            }
+        })
+    };
+    let profile = json!({
+        "nodes": [node(1, "run", &[2]), node(2, "draw", &[])],
+        "samples": [2], "timeDeltas": [1], "startTime": 0, "endTime": 1
+    });
+    let mut sample =
         hunin_runtimes::v8::extract(profile.to_string().as_bytes(), "target", Default::default())
             .unwrap();
+    publish("code", &sample);
+    let mut edge = sample
+        .records
+        .iter()
+        .find(|r| r.schema == "v8.edge")
+        .unwrap()
+        .clone();
+    edge.id = "extra".into();
+    sample.records.push(edge);
+    publish("duplicate-parent", &sample);
+    sample.records.last_mut().unwrap().payload = json!({"parent": 2, "child": 1, "ordinal": 0});
+    publish("cycle", &sample);
+    sample.records.pop();
+    let node = sample
+        .records
+        .iter_mut()
+        .find(|r| r.id == "node:2")
+        .unwrap();
+    node.payload["id"] = json!(3);
+    publish("wrong-node", &sample);
+
     let js = b"draw()";
     let map=br#"{"version":3,"file":"work.js","sources":["source.ts"],"names":["draw"],"mappings":"AAAAA"}"#;
     let bound = BoundMap::parse(
@@ -403,31 +452,28 @@ fn pinned_sample_stack_and_map_do_not_require_a_live_target() {
         Default::default(),
     )
     .unwrap();
-    for (id, extraction) in [("code", sample), ("map", bound.records("script").unwrap())] {
-        let source = p
-            .register_source(
-                &run,
-                SourceDefinition {
-                    id: id.into(),
-                    target: None,
-                    schemas: extraction.schemas,
-                    clocks: extraction.clocks,
-                    interpretation: "fixture".into(),
-                    metadata: json!({}),
-                },
-            )
-            .unwrap();
-        source.ready(json!({})).unwrap();
-        source.append_batch("batch", &extraction.records).unwrap();
-        source.close(json!({})).unwrap();
-    }
+    publish("map", &bound.records("script").unwrap());
     let mut c = Client::new(tmp.path(), &json!(p.binding()));
     let view = p.revision().unwrap().to_string();
     let row = json!({"kind":"record","id":"sample:0","source":"code","run":"run","view":view});
     let proof = c.ok("hunin_open", json!({"action":"stack","ref":row}));
     assert_eq!(proof["data"]["stack"][0]["function"], "draw");
     assert_eq!(proof["data"]["stack"][1]["function"], "run");
-    let mapped=c.ok("hunin_open",json!({"action":"mapping","ref":{"kind":"record","id":"header","source":"map","run":"run","view":view},"details":{"line":0,"column":0}}));
+    assert_eq!(proof["data"]["truncated"], false);
+    for source in ["cycle", "wrong-node", "duplicate-parent"] {
+        let mut bad = row.clone();
+        bad["source"] = json!(source);
+        let reply = c.call("hunin_open", json!({"action":"stack","ref":bad}));
+        assert_eq!(reply["status"], "error", "{source}");
+    }
+    let mapped = c.ok(
+        "hunin_open",
+        json!({
+            "action": "mapping",
+            "ref": {"kind": "record", "id": "header", "source": "map", "run": "run", "view": view},
+            "details": {"line": 0, "column": 0}
+        }),
+    );
     assert_eq!(
         mapped["data"]["position"]["source"], "source.ts",
         "{mapped}"
