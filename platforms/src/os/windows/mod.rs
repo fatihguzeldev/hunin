@@ -27,6 +27,22 @@ use windows_sys::Win32::{
     },
 };
 
+pub(crate) fn system_root() -> Result<std::ffi::OsString> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+
+    let mut path = [0u16; 260];
+    // safety: the writable buffer contains exactly the supplied number of wide characters.
+    let len = unsafe { GetSystemWindowsDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
+    if len == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    if len >= path.len() {
+        return Err(Error::invalid("windows directory exceeds path buffer"));
+    }
+    Ok(std::ffi::OsString::from_wide(&path[..len]))
+}
+
 struct Handle(HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {

@@ -321,6 +321,10 @@ pub fn spawn_prepared_with_environment(
     let mut command = Command::new(&spec.program);
     if !inherit {
         command.env_clear();
+        // node needs the windows system directory for crypto initialization.
+        // ask the os directly so a caller's environment cannot redirect it.
+        #[cfg(windows)]
+        command.env("SystemRoot", os::system_root()?);
     }
     command
         .args(&spec.args)
