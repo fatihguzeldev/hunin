@@ -174,7 +174,7 @@ fn reusing_a_dead_session_slot_preserves_live_owners_and_rejects_source_takeover
     drop(first);
     drop(one);
 
-    // A recycled lock must never become evidence of life for its old owner.
+    // a recycled lock must never become evidence of life for its old owner.
     let stale = second.source(&run, "one").unwrap();
     assert!(matches!(
         stale.report_gap("late", json!({})),

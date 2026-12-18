@@ -90,7 +90,7 @@ fn retry_reuses_the_same_row_and_byte_boundaries_after_a_failed_tail() {
     assert_eq!(project.revision().unwrap(), prefix + 1);
     source.close(json!({})).unwrap();
 
-    // After closure only a previously committed delivery with an identical body can replay.
+    // after closure only a previously committed delivery with an identical body can replay.
     for (id, batch) in [
         ("work-0", &rows[..256]),
         ("work-1", &rows[256..260]),

@@ -1,4 +1,4 @@
-//! Exactly one installed, in-process decoder. The host checks rights to the
+//! exactly one installed, in-process decoder. the host checks rights to the
 //! parser and retained artifact before using this path.
 mod decode;
 use super::{Result, only, text};

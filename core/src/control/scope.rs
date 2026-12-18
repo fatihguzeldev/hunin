@@ -1,4 +1,4 @@
-//! Each terminal control fences the whole run in the admission transaction.
+//! each terminal control fences the whole run in the admission transaction.
 use super::Action;
 use crate::project::{Error, Result, encode_bounded, ensure_run_active};
 use rusqlite::{Transaction, params};
@@ -18,7 +18,7 @@ pub(super) fn admit(tx: &Transaction<'_>, run: &str, action: Action, managed: bo
         "INSERT INTO control_scopes(run_id,generation,terminal) VALUES (?1,1,NULL) ON CONFLICT DO NOTHING",
         [run],
     )?;
-    // Terminal controls fence the entire run. Keep managed attachments
+    // terminal controls fence the entire run. keep managed attachments
     // exclusive and prevent legacy controls from bypassing a live worker.
     if (!managed || action == Action::Launch)
         && tx.query_row(
@@ -32,7 +32,7 @@ pub(super) fn admit(tx: &Transaction<'_>, run: &str, action: Action, managed: bo
             "use the run's managed capture owner".into(),
         ));
     }
-    // Legacy callers can have multiple launches. Once a run uses the
+    // legacy callers can have multiple launches. once a run uses the
     // single-launch contract, enforce it across both entry points.
     if action == Action::Launch {
         let conflict: bool = tx.query_row(

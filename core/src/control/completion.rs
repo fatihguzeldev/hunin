@@ -1,4 +1,4 @@
-//! Publish effect results, interruption evidence and cleanup under the original request.
+//! publish effect results, interruption evidence and cleanup under the original request.
 use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
 
@@ -139,7 +139,7 @@ impl Controller {
         }
         self.check_execution_owner(tx, key)?;
         let mut result = prior_details(request)?;
-        // A worker can attest cleanup with its own late report. Keep one
+        // a worker can attest cleanup with its own late report. keep one
         // copy of that payload within the structured result budget.
         if result["interrupted"] != true && result.get("late_completion") == Some(&evidence) {
             result.as_object_mut().unwrap().remove("late_completion");

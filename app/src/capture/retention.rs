@@ -45,7 +45,7 @@ impl Capture {
             code_records += count;
         }
         let application_success = execution.success && application["outcome"] == "completed";
-        // Ordinary SDK events retain their own coverage even if custom delivery fails.
+        // ordinary sdk events retain their own coverage even if custom delivery fails.
         let mut closure = json!({
             "supported_retention_complete": capture_complete,
             "extraction_metadata": collection.metadata,

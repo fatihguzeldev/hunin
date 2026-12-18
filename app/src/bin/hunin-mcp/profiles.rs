@@ -249,7 +249,7 @@ pub(super) fn requests(
                 call["driver"].as_str().ok_or("missing driver")?,
                 call["operation"].as_str().ok_or("missing operation")?
             );
-            // Bound the summary independently of the selected page.
+            // bound the summary independently of the selected page.
             if counts.len() >= 128 && !counts.contains_key(&key) {
                 unaggregated += 1;
             } else {
@@ -260,7 +260,7 @@ pub(super) fn requests(
         response["unaggregated_calls"] = json!(unaggregated);
         let start = offset.unwrap_or(0);
         let page = calls.get(start..).ok_or("offset exceeds retained calls")?;
-        // Reserve 32 KiB for the bounded labels, request metadata and tool envelope.
+        // reserve 32 KiB for the bounded labels, request metadata and tool envelope.
         let mut remaining = 224 * 1024usize;
         let mut end = start;
         for call in page {

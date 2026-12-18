@@ -23,8 +23,8 @@ pub(super) fn compile(query: &Query, version: Option<u32>, limits: QueryLimits) 
         fields.push(value);
     }
 
-    // The first three parameters are the scan bounds and snapshot revision.
-    // All field predicates reuse the same record window and run.
+    // the first three parameters are the scan bounds and snapshot revision.
+    // all field predicates reuse the same record window and run.
     let mut sql = String::from(
         "SELECT r.seq,r.source,r.id,r.body_bytes FROM records r
          WHERE r.seq>?1 AND r.seq<=?2 AND r.revision<=?3 AND r.run=?4",

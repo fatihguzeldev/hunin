@@ -89,7 +89,7 @@ fn executable<'a>(
         })
 }
 
-/// Resolve sampled PCs in the main executable only. Validate the entire
+/// resolve sampled pcs in the main executable only. validate the entire
 /// expansion before replacing any frame in the recorded profile.
 pub fn resolve_mach_profile(profile: &mut Profile, binary: &Path, temporary: &Path) -> Result<()> {
     let canonical = binary.canonicalize()?;

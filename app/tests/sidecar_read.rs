@@ -1,4 +1,4 @@
-//! Per-request stdio client. All assertions use the public tool result.
+//! per-request stdio client. all assertions use the public tool result.
 use hunin_core::{
     project::Project,
     records::{FieldSchema, FieldType, Record, RecordSchema, SourceDefinition},

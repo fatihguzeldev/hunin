@@ -14,8 +14,8 @@ use std::{
 
 pub(super) const IMPORT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Installed by the host. A decoder is a trusted pure function of bounded bytes.
-/// It must return on its own. The deadline fences publication and a worker
+/// installed by the host. a decoder is a trusted pure function of bounded bytes.
+/// it must return on its own. the deadline fences publication and a worker
 /// retains ownership until even an overdue callback has actually returned.
 #[derive(Clone)]
 pub struct Decoder {
@@ -52,7 +52,7 @@ impl Decoder {
         Ok(rows)
     }
 
-    // The callback can only return data. The owner retains the project and
+    // the callback can only return data. the owner retains the project and
     // joins the scoped decoder even after a deadline fences its output.
     fn decode_until(
         &self,

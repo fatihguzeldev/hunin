@@ -9,7 +9,7 @@ pub(crate) fn prepare_group(command: &mut Command) {
     command.process_group(0);
 }
 
-// Keep the unreaped leader's pid reserved until its group has been stopped.
+// keep the unreaped leader's pid reserved until its group has been stopped.
 pub(crate) fn leader_exited(child: &Child) -> io::Result<bool> {
     let mut information: libc::siginfo_t = unsafe { std::mem::zeroed() };
     if unsafe {
@@ -44,7 +44,7 @@ pub(crate) fn stop_group(leader: &Child) -> Result<()> {
         return Ok(());
     };
     let leader = leader.id();
-    // Darwin reports EPERM for a group whose sole remaining member is its unreaped leader.
+    // darwin reports EPERM for a group whose sole remaining member is its unreaped leader.
     if error.raw_os_error() == Some(libc::EPERM) {
         for pid in crate::os::pids()? {
             if pid != leader && unsafe { libc::getpgid(pid as i32) } == leader as i32 {

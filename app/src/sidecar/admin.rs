@@ -1,5 +1,5 @@
-//! Offline operations acquire the project's exclusive lease themselves.
-//! Holding an ordinary project handle here would block that acquisition.
+//! offline operations acquire the project's exclusive lease themselves.
+//! holding an ordinary project handle here would block that acquisition.
 use super::{Result, only, state::State, text};
 use hunin_core::{
     knowledge::Store,

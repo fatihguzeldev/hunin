@@ -1,5 +1,5 @@
-//! Execution authority is local to this host. Method entries never contain
-//! executable paths. A binding selects one case or one reviewed observation.
+//! execution authority is local to this host. method entries never contain
+//! executable paths. a binding selects one case or one reviewed observation.
 use super::{
     Result, State,
     host::{Config, Producer},

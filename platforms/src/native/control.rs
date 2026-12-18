@@ -101,8 +101,8 @@ impl OwnedProcess {
     }
 }
 
-/// Keeps ownership of an unmodified command even when observation fails or the
-/// process exits before its identity can be read. The callback never owns reaping.
+/// keeps ownership of an unmodified command even when observation fails or the
+/// process exits before its identity can be read. the callback never owns reaping.
 pub struct LaunchedProcess {
     child: Child,
     #[cfg(unix)]
@@ -112,8 +112,8 @@ pub struct LaunchedProcess {
     job: Option<WindowsJob>,
 }
 impl LaunchedProcess {
-    /// Preserve caller-selected stdio. For a Windows job, arm before primary
-    /// thread resume. On Unix arm as soon as spawn returns.
+    /// preserve caller-selected stdio. for a windows job, arm before primary
+    /// thread resume. on unix arm as soon as spawn returns.
     pub fn spawn<T>(
         command: &mut Command,
         scope: OwnedScope,
@@ -301,7 +301,7 @@ pub fn spawn_prepared(
     spawn_prepared_with_environment(spec, scope, true)
 }
 
-/// Capability plans permit only explicitly supplied environment variables.
+/// capability plans permit only explicitly supplied environment variables.
 pub fn spawn_prepared_with_environment(
     spec: &hunin_core::execution::PreparedLaunch,
     scope: OwnedScope,

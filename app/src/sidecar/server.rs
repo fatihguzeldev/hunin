@@ -171,8 +171,8 @@ impl Server {
         let id = text(a, "request_id")?;
         let action = a["action"].as_str().unwrap_or("");
         let mut s = State::writer(root, Some(b))?;
-        // A rejected group must never leave executable unstarted children.
-        // Existing submissions resolve before any current file inspection.
+        // a rejected group must never leave executable unstarted children.
+        // existing submissions resolve before any current file inspection.
         if name == "hunin_measure" && s.receipt(id)?.is_none() {
             let store = Store::new(Project::open_read_only(root, b)?);
             Execution {

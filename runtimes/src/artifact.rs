@@ -6,7 +6,7 @@ use std::{
 
 use crate::{Error, Result};
 
-/// Install a fixed set of helpers in owned scratch before starting a workload.
+/// install a fixed set of helpers in owned scratch before starting a workload.
 pub(crate) fn stage_helpers(directory: &Path, files: &[(&str, &str)]) -> std::io::Result<()> {
     let mut created = Vec::with_capacity(files.len());
     for (name, body) in files {

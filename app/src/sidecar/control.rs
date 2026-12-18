@@ -1,4 +1,4 @@
-//! Host routing is keyed by the launch in this binding. The process handle and
+//! host routing is keyed by the launch in this binding. the process handle and
 //! authority to advance its generation never leave the original worker.
 use super::{Result, only, state::State, text};
 use crate::{

@@ -136,7 +136,7 @@ pub(in crate::sidecar) fn guide(args: &Value) -> Result<Value> {
     Ok(out)
 }
 
-// These reads have no action branch. Keep examples out of the static catalog.
+// these reads have no action branch. keep examples out of the static catalog.
 fn read_example(name: &str) -> Option<(Value, &'static str)> {
     match name {
         "hunin_find" => Some((

@@ -1,5 +1,5 @@
-//! A stdio session is a client. A separate owner keeps process handles alive
-//! through EOF. Only the durable admission token can start an owner.
+//! a stdio session is a client. a separate owner keeps process handles alive
+//! through eof. only the durable admission token can start an owner.
 mod ordered;
 
 use super::{Result, State, execution::Execution, host::Config, state::Admission, text};
@@ -52,7 +52,7 @@ fn spawn(path: &Path, s: &State, a: &Value, admission: Admission<'_>) -> Result<
     thread::spawn(move || {
         let _ = child.wait();
     });
-    // The child cannot claim dispatch before the recorded identity and token agree.
+    // the child cannot claim dispatch before the recorded identity and token agree.
     let worker = hunin_platforms::process::inspect_identity(pid)?;
     s.queue(
         id,
@@ -133,7 +133,7 @@ pub fn owner(path: &Path) -> Result<()> {
         .create(true)
         .truncate(false)
         .open(&lock)?;
-    // A receipt reader may already hold a shared lock during the handoff.
+    // a receipt reader may already hold a shared lock during the handoff.
     file.lock()?;
     if s.get("dispatch", id)?.as_ref() != Some(&message) {
         return Err("stale admission".into());
@@ -151,7 +151,7 @@ pub fn owner(path: &Path) -> Result<()> {
     answer["receipt"]["request_id"] = json!(id);
     s.record(id, &answer)?;
     drop(file);
-    // A resumed owner may already be waiting on this same file.
+    // a resumed owner may already be waiting on this same file.
     if a["intent"]["kind"] != "ordered"
         || matches!(answer["status"].as_str(), Some("terminal" | "error"))
     {

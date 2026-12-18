@@ -72,7 +72,7 @@ pub fn resume(store: &Store, a: &Reference, b: &Reference) {
     let receipt = save(store, &p.binding(), &id(), batch).unwrap();
     assert_eq!(receipt["revision"], v + 1);
     drain(store);
-    // The next process gets only the selected project, without any run or entry identifiers.
+    // the next process gets only the selected project, without any run or entry identifiers.
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "journey::recover_export", "--nocapture"])
         .env(

@@ -1,5 +1,5 @@
-//! The host retains one route per live launch. Waiters may disappear without
-//! cancelling their work. A route never keeps a dead worker's project lock alive.
+//! the host retains one route per live launch. waiters may disappear without
+//! cancelling their work. a route never keeps a dead worker's project lock alive.
 use super::{Host, Invocation};
 use crate::Error;
 use hunin_core::{
@@ -21,7 +21,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Error>;
 
-/// A control may have fenced the launch during finalization. Only the owner
+/// a control may have fenced the launch during finalization. only the owner
 /// can confirm cleanup, and late evidence cannot complete a fenced run.
 pub(crate) fn finish_launch(
     controller: &Controller,
@@ -83,8 +83,8 @@ pub enum Cancellation {
 }
 
 impl Host<'_> {
-    /// The embedding host must outlive its clients and keep this grant valid until
-    /// finalization. Stop requests stay pending through uninterruptible calls.
+    /// the embedding host must outlive its clients and keep this grant valid until
+    /// finalization. stop requests stay pending through uninterruptible calls.
     pub fn background(&self, root: &Path, id: String, request: Invocation) -> Result<Worker> {
         self.store.project().check_binding(self.project)?;
         let project = self.project.clone();
@@ -120,7 +120,7 @@ impl Host<'_> {
                     };
                     let result = host.run(&id, &request, Some(&owner));
                     drop(finish);
-                    // A replay returns the durable status and never becomes another owner.
+                    // a replay returns the durable status and never becomes another owner.
                     let launch = result?;
                     store.authorize(&json!({"kind":"run","id":launch.run.id}))?;
                     Ok(Worker {
@@ -137,7 +137,7 @@ impl Host<'_> {
 }
 
 impl Worker {
-    /// The calling owner retains the live route until it has finished cleanup.
+    /// the calling owner retains the live route until it has finished cleanup.
     pub(crate) fn scoped<T>(
         project: &Project,
         launch: &RequestOutcome,
@@ -163,8 +163,8 @@ impl Worker {
         &self.launch
     }
 
-    /// Give this route only to an authorized controller of this exact launch.
-    /// Abandoning an acknowledgment never abandons an accepted cancellation.
+    /// give this route only to an authorized controller of this exact launch.
+    /// abandoning an acknowledgment never abandons an accepted cancellation.
     pub fn cancel(&self, store: &Store, id: String, wait: Duration) -> Result<Cancellation> {
         let until = Instant::now() + wait.min(Duration::from_secs(2));
         if store.project().binding() != self.project {
@@ -213,7 +213,7 @@ impl Worker {
                     let control = controller.dispatch(&accepted.outcome.request)?;
                     let live = route.ok_or(Error::Invalid("owner unavailable"))?;
                     live.stop.store(true, Ordering::Release);
-                    // Only the worker may touch the process and collectors.
+                    // only the worker may touch the process and collectors.
                     let _ = live
                         .finished
                         .lock()

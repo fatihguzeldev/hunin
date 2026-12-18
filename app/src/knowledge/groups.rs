@@ -117,7 +117,7 @@ impl Calculation<'_> {
             .collect()
     }
 
-    /// A ratio is defined over the same case and observed population.
+    /// a ratio is defined over the same case and observed population.
     pub fn ratio(
         &mut self,
         numerator: &Value,
@@ -163,7 +163,7 @@ impl Calculation<'_> {
         comparison(&inputs, &cells, baseline.len(), view)
     }
 
-    /// Keep the exact same proof format for each case. Grouping is retrospective
+    /// keep the exact same proof format for each case. grouping is retrospective
     /// and never overrides qualifications of the underlying comparison.
     pub(crate) fn compare_cases(
         &mut self,
@@ -244,7 +244,7 @@ impl Calculation<'_> {
         Ok(json!({"view":view,"group_by":by,"groups":proofs,"descriptive":true}))
     }
 
-    /// Group by requested case order. Unplanned controls remain separate.
+    /// group by requested case order. unplanned controls remain separate.
     pub fn series(
         &mut self,
         by: &str,

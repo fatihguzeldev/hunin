@@ -1,5 +1,5 @@
-//! The host binds a trusted workload. A request selects measurement inputs,
-//! never a command. Retries resolve before touching any runtime or probe files.
+//! the host binds a trusted workload. a request selects measurement inputs,
+//! never a command. retries resolve before touching any runtime or probe files.
 mod collector;
 pub use collector::Collector;
 
@@ -48,7 +48,7 @@ pub struct ProbePlan {
     pub workload: PathBuf,
 }
 
-/// Trusted host observations for a one-off probe. Paths and environment are not
+/// trusted host observations for a one-off probe. paths and environment are not
 /// retained as evidence of build or fixture identity.
 pub struct ProbeInput {
     pub input: String,
@@ -102,7 +102,7 @@ impl ProbePlan {
         self.measure_custom(project, binding, request_id, observation, Value::Null)
     }
 
-    /// Validate declarations before accepting the request or preparing a process.
+    /// validate declarations before accepting the request or preparing a process.
     pub fn validate_schemas(
         &self,
         collector: Collector,
@@ -189,7 +189,7 @@ impl ProbePlan {
         if self.runtime == Runtime::Executable && self.workload != self.executable {
             return Err(Error::Invalid("compiled probe must match its executable"));
         }
-        // Keep the original request identity for clients which omit both options.
+        // keep the original request identity for clients which omit both options.
         let mut arguments = json!({
             "sdk":1,"plan":self,"input":input,
             "scope":"one prepared process, resources and project instrumentation"

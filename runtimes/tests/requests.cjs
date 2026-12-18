@@ -276,7 +276,7 @@ test('distinguishes settlement through wrappers from a direct continuation', asy
   await done.promise;
   const calls = finish().requests[0].calls;
   assert.deepEqual(calls.map((c) => c.continued_from), [null, null, null, null]);
-  // The last input settled the join. It is not the join's only dependency.
+  // the last input settled the join. it is not the join's only dependency.
   assert.deepEqual(calls.map((c) => c.resumed_via), [null, 1, 1, 2]);
 });
 

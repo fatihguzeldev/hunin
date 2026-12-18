@@ -6,8 +6,8 @@ use hunin_core::{
 use serde_json::{Value, json};
 use std::cell::Cell;
 
-// Avoid spending a 50 ms summary deadline contending with the other
-// SQLite stress fixtures running in the same integration-test process.
+// avoid spending a 50 ms summary deadline contending with the other
+// sqlite stress fixtures running in the same integration-test process.
 static TIMED_READ: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Default)]
@@ -364,7 +364,7 @@ fn million_unrelated_records_do_not_require_a_read_side_scan() {
     let (dir, s, source) = setup();
     source.append(&[record(0, 0)]).unwrap();
     let db = rusqlite::Connection::open(s.project().directory().join("project.sqlite")).unwrap();
-    // Seed independent publication batches directly so the stress test measures
+    // seed independent publication batches directly so the stress test measures
     // projection and reads, without the cost of a million producer calls.
     db.execute_batch(
         "

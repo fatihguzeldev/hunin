@@ -1,4 +1,4 @@
-//! Keep process creation isolated from in-process lease tests. A child can
+//! keep process creation isolated from in-process lease tests. a child can
 //! briefly inherit another thread's open descriptors before exec.
 use hunin_core::project::{Error, Project};
 

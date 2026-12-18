@@ -247,7 +247,7 @@ fn native_launch_persists_hot_frames_and_never_replays_after_exit() {
     let result = &measured["structuredContent"];
     assert_eq!(result["exit_code"], 17, "{result}");
     assert_eq!(result["application_success"], false);
-    // The last scan may race process exit. Check the report against the
+    // the last scan may race process exit. check the report against the
     // stored scan count instead of requiring a particular exit schedule.
     let capture = call(
         &config,
@@ -334,13 +334,13 @@ fn early_exit_reply_survives_disconnect_and_finalizes_once() {
     assert_eq!(first["exit_code"], 0, "{first}");
     assert_eq!(first["profile_pending"], true);
     assert_eq!(first["state"], "dispatched");
-    // Each call creates a new host. Shutdown must join the previous import.
+    // each call creates a new host. shutdown must join the previous import.
     let completed = call(&config, "request", request);
     let report = &completed["structuredContent"];
     assert_eq!(report["run"], first["run"]);
     assert_eq!(report["exit_code"], 0);
     assert_eq!(report["profile_pending"], false);
-    // A denied perf or ETW session must still retain the same exit result.
+    // a denied perf or etw session must still retain the same exit result.
     assert!(
         report["source"].is_string()
             || report["warnings"].as_array().is_some_and(|v| !v.is_empty()),
@@ -483,7 +483,7 @@ fn collector_replay(runtime: &str, exe: &str, file: &str, code: &str, modes: [&s
             "{runtime} {mode}: {body}"
         );
         assert!(evidence["matches"].as_u64().unwrap() > 0);
-        // Recovery must succeed even after the original workload disappears.
+        // recovery must succeed even after the original workload disappears.
         fs::remove_file(&workload).unwrap();
         assert_eq!(call(&config, "request", retry), result);
         assert_eq!(call(&config, "measure", args.clone()), result);

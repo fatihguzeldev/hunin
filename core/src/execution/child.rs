@@ -57,7 +57,7 @@ impl ExecutionChild for DirectChild {
 }
 
 impl PreparedProcess {
-    // Ownership is this direct child only; descendants are never selected by pid matching.
+    // ownership is this direct child only; descendants are never selected by pid matching.
     pub fn spawn(spec: &PreparedLaunch) -> Result<Self, ExecutionError> {
         if !spec.program.is_absolute()
             || !spec.directory.is_absolute()
@@ -89,7 +89,7 @@ impl PreparedProcess {
         Ok(process)
     }
 
-    /// Adopts a child using the legacy first-line readiness and plain completion protocol.
+    /// adopts a child using the legacy first-line readiness and plain completion protocol.
     pub fn from_child(
         child: Box<dyn ExecutionChild>,
         limit: usize,
@@ -97,7 +97,7 @@ impl PreparedProcess {
         Self::from_child_with_protocol(child, limit, ControlProtocol::legacy())
     }
 
-    /// The protocol must be prepared before starting the child with its resulting environment.
+    /// the protocol must be prepared before starting the child with its resulting environment.
     pub fn from_child_with_protocol(
         mut child: Box<dyn ExecutionChild>,
         limit: usize,

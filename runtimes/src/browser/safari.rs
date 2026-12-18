@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-/// compiles caller-prepared javascript with the explicitly selected Babel toolchain.
+/// compiles caller-prepared javascript with the explicitly selected babel toolchain.
 pub fn instrument(
     node: &Path,
     babel_root: &Path,

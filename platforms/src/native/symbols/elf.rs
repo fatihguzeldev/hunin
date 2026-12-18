@@ -90,7 +90,7 @@ pub fn elf_build_id(path: &Path) -> Result<(String, u16)> {
     ))
 }
 
-// Mapping starts include the executable segment's leading page padding; sampled bytes do not.
+// mapping starts include the executable segment's leading page padding; sampled bytes do not.
 pub(in crate::native) fn elf_virtual_address(
     path: &Path,
     file_offset: u64,

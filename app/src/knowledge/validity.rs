@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Identity of the attested components only. The producer owns the closure claim.
+/// identity of the attested components only. the producer owns the closure claim.
 pub fn condition_identity(components: &BTreeMap<String, Value>) -> Result<Value> {
     if components.iter().any(|(name, v)| {
         name.trim().is_empty() || name.contains(char::is_control) || !condition_value(v)
@@ -31,7 +31,7 @@ fn exact(v: &Value, keys: &[&str]) -> bool {
         .is_some_and(|o| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k)))
 }
 
-/// Host methods are attestations by the embedding application. User contributions
+/// host methods are attestations by the embedding application. user contributions
 /// may cite evidence, but cannot assert that a physical property was observed.
 pub fn validate_snapshot(body: &Value, host: bool) -> Result<()> {
     let invalid = || Error::Invalid("invalid condition snapshot".into());
@@ -133,7 +133,7 @@ fn observed<'a>(snapshot: &'a Value, key: &str) -> std::result::Result<&'a Value
     Ok(fact)
 }
 
-/// Compare two trusted, resolved snapshots. No process is started and the
+/// compare two trusted, resolved snapshots. no process is started and the
 /// result describes conditions only, independently of coverage or correctness.
 pub fn assess(
     original: &Value,
@@ -224,7 +224,7 @@ pub fn assess(
             let reason = match (a, b) {
                 _ if key.starts_with("project.") && !same_definition => "unverified",
                 (Err(reason), _) | (_, Err(reason)) => reason,
-                // A changed requirement invalidates the old premise. Equal
+                // a changed requirement invalidates the old premise. equal
                 // declarations alone cannot establish actual consumer identity.
                 (Ok(a), Ok(b))
                     if key == "consumer"

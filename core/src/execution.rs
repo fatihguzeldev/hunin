@@ -129,7 +129,7 @@ impl PreparedProcess {
         self.wait_for_work(Duration::ZERO)
     }
 
-    /// Wait for the held target's acknowledgment, or return false at the next sampling deadline.
+    /// wait for the held target's acknowledgment, or return false at the next sampling deadline.
     pub fn wait_for_work(&mut self, timeout: Duration) -> Result<bool, ExecutionError> {
         if self.completed_at.is_some() {
             return Ok(true);
@@ -203,7 +203,7 @@ impl PreparedProcess {
                 ExecutionBoundary::ProcessExit
             }
         });
-        // A descendant may retain stdout; never wait indefinitely for that borrowed descriptor.
+        // a descendant may retain stdout; never wait indefinitely for that borrowed descriptor.
         let timeout = Duration::from_millis(100);
         let (stdout, stdout_truncated) = self.output.take(timeout).unwrap_or((Vec::new(), true));
         let (stderr, stderr_truncated) = self.errors.take(timeout).unwrap_or((Vec::new(), true));

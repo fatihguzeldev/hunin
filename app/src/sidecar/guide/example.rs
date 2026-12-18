@@ -1,4 +1,4 @@
-//! The fixture is deliberately literal. No project behavior is inferred.
+//! the fixture is deliberately literal. no project behavior is inferred.
 pub(super) fn records(language: &str, runtime: &str) -> String {
     let snippet = match language {
         "javascript" | "typescript" | "browser" => {

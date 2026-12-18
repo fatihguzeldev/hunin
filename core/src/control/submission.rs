@@ -1,4 +1,4 @@
-//! Request-first run creation. Only the handle that wins acceptance may dispatch.
+//! request-first run creation. only the handle that wins acceptance may dispatch.
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -75,9 +75,9 @@ pub enum Investigation {
 
 #[derive(Clone, Debug)]
 pub enum Submission {
-    /// No request or run has been written. Retain this exact request before submitting it.
+    /// no request or run has been written. retain this exact request before submitting it.
     Prepared(RunRequest),
-    /// Only a newly accepted effect needs dispatch. Create-only requests are already complete.
+    /// only a newly accepted effect needs dispatch. create-only requests are already complete.
     Accepted(AcceptedRequest),
 }
 
@@ -95,16 +95,16 @@ impl Controller {
         })
     }
 
-    /// Resolve a sidecar request against the selected store without any run id.
-    /// On reconnect, use Project::open_bound with the original store binding first.
+    /// resolve a sidecar request against the selected store without any run id.
+    /// on reconnect, use Project::open_bound with the original store binding first.
     pub fn lookup_request(&self, id: &str) -> Result<RequestOutcome> {
         self.project.check_binding(&self.project.binding())?;
         self.lookup(&self.request_key(id)?)
     }
 
-    /// Submit the original intent. Include all workload inputs, resolved defaults and
-    /// output checks in the arguments. The host verifies access before calling core.
-    /// A retry must not depend on re-resolving defaults or re-opening workload files.
+    /// submit the original intent. include all workload inputs, resolved defaults and
+    /// output checks in the arguments. the host verifies access before calling core.
+    /// a retry must not depend on re-resolving defaults or re-opening workload files.
     pub fn submit(&self, mut request: RunRequest) -> Result<Submission> {
         self.project.check_binding(&request.project)?;
         let digest = Sha256::digest(encode_bounded(&("run-intent-v1", &request.intent))?);
@@ -259,7 +259,7 @@ impl Controller {
             ));
         }
         self.check_execution_owner(tx, launch)?;
-        // Terminal control fences the whole run. Never cancel a sibling
+        // terminal control fences the whole run. never cancel a sibling
         // launch or a concurrent attachment by naming only one launch.
         let ambiguous: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1

@@ -56,8 +56,8 @@ impl<'de> Visitor<'de> for Json {
     }
 }
 
-// Check integer tokens before serde_json can round overflow into binary64.
-// The deserializer is still responsible for syntax, escaping and UTF-8.
+// check integer tokens before serde_json can round overflow into binary64.
+// the deserializer is still responsible for syntax, escaping and utf-8.
 pub fn parse(bytes: &[u8]) -> Result<Value> {
     if bytes.len() > project::MAX_VALUE_BYTES {
         return Err(Error::Limit("intent bytes".into()));
@@ -65,7 +65,7 @@ pub fn parse(bytes: &[u8]) -> Result<Value> {
     parse_envelope(bytes)
 }
 
-/// Bound framing separately from the per-value and per-batch limits. A
+/// bound framing separately from the per-value and per-batch limits. a
 /// complete 4 MiB delivery can carry additional routing and numeric tags.
 pub const MAX_ENVELOPE_BYTES: usize = 6 * 1024 * 1024;
 pub fn parse_envelope(bytes: &[u8]) -> Result<Value> {

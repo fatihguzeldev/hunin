@@ -1,4 +1,4 @@
-//! Exact history at a selected revision. Search ranking and pagination live in retrieval.
+//! exact history at a selected revision. search ranking and pagination live in retrieval.
 use super::{Store, check_view, one, resolve, string, unavailable};
 use crate::project::{Error, Reference, Result};
 use rusqlite::{Connection, OptionalExtension, Params, params};

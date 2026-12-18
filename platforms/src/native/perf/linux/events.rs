@@ -53,7 +53,7 @@ impl Attr {
                 break raw;
             }
             let error = std::io::Error::last_os_error();
-            // PERF_FORMAT_LOST was added in Linux 6.0. Older kernels
+            // PERF_FORMAT_LOST was added in linux 6.0. older kernels
             // support inline loss notifications but no final count.
             if first && self.read_format != 0 && error.raw_os_error() == Some(libc::EINVAL) {
                 self.read_format = 0;
@@ -166,7 +166,7 @@ impl Events {
             }
             for (index, &cpu) in cpus.iter().enumerate() {
                 let fd = attr.open(tid, cpu as i32, events.is_empty())?;
-                // The first thread owns the mappings in CPU order. Redirect
+                // the first thread owns the mappings in cpu order. redirect
                 // subsequent threads before enabling any producer.
                 if let Some(owner) = events.get(index) {
                     let set_output = libc::_IO(b'$' as u32, 5);

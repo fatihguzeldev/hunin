@@ -150,7 +150,7 @@ fn builtins(p: &Value, o: &Value) -> Vec<Value> {
         if matches!(signal, "events" | "intervals") {
             let (fields, clock) = if source == "node.http.request" {
                 // requests.cjs supplies one local clock per request and a
-                // unique dispatch id. Only closed calls supply intervals.
+                // unique dispatch id. only closed calls supply intervals.
                 candidate["path"] = json!(["calls"]);
                 candidate["identity"] = json!(["request.id", "call.id"]);
                 (
@@ -378,7 +378,7 @@ fn builtins(p: &Value, o: &Value) -> Vec<Value> {
     out
 }
 
-// A selected probe is narrower than the runtime catalog. Its approved
+// a selected probe is narrower than the runtime catalog. its approved
 // collector must be capable of the actual signal in the same invocation.
 fn probe_signals(p: &Value, o: &Value, driver: &Value) -> Vec<Value> {
     if o.get("quantity").is_some() || o.get("need").is_none() {
@@ -411,8 +411,8 @@ fn probe_signals(p: &Value, o: &Value, driver: &Value) -> Vec<Value> {
         return vec![];
     }
     let mut question = o.clone();
-    // A single one-off records the approved launch boundary on its
-    // envelope. Per-item scope still needs an explicit matching declaration.
+    // a single one-off records the approved launch boundary on its
+    // envelope. per-item scope still needs an explicit matching declaration.
     if p["kind"] == "one_off" && p.get("observations").is_none() {
         question.as_object_mut().unwrap().remove("boundary");
     }
@@ -599,7 +599,7 @@ pub fn plan(p: &Value, methods: &[Value]) -> Result<Value> {
     Ok(reply)
 }
 
-/// Direct submission must prove every constraint on the same producer.
+/// direct submission must prove every constraint on the same producer.
 /// `method` is the exact definition resolved by the authorized host.
 pub fn check(intent: &Value, method: Option<&Value>) -> Result<()> {
     let d = method.unwrap_or(intent);

@@ -24,21 +24,21 @@ fn defaults(batch: &mut Value) -> Result<()> {
 }
 
 impl Store {
-    /// Submit participant statements. Only app-owned paths can publish derived entries.
+    /// submit participant statements. only app-owned paths can publish derived entries.
     pub fn write(&self, binding: &ProjectBinding, id: &str, mut batch: Value) -> Result<Value> {
         defaults(&mut batch)?;
         let intent = json!({"action":"contribute","batch":batch});
         self.commit(binding, id, &intent, batch, Publication::Participant)
     }
 
-    /// Host API for already validated, immutable app results.
+    /// host api for already validated, immutable app results.
     pub fn publish(&self, binding: &ProjectBinding, id: &str, mut batch: Value) -> Result<Value> {
         defaults(&mut batch)?;
         let intent = json!({"action":"publish","batch":batch});
         self.commit(binding, id, &intent, batch, Publication::Host)
     }
 
-    /// Check the frozen intent before accessing mutable material.
+    /// check the frozen intent before accessing mutable material.
     pub fn prepare_write(
         &self,
         binding: &ProjectBinding,
@@ -67,7 +67,7 @@ impl Store {
         })
     }
 
-    /// Trusted app publication after preparation. Never accept a participant's
+    /// trusted app publication after preparation. never accept a participant's
     /// choice of digest input separately from their submitted operation.
     pub fn commit_write(
         &self,

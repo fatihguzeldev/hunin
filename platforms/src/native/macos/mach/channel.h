@@ -1,5 +1,5 @@
 #include <stddef.h>
-// Only the freshly launched child and its parent participate. Never accept a
+// only the freshly launched child and its parent participate. never accept a
 // port from a sender identified solely by application-supplied message data.
 #include <mach/mach.h>
 #include <servers/bootstrap.h>

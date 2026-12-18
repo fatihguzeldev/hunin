@@ -15,7 +15,7 @@ fn snapshot() {
 }
 #[inline(never)]
 fn thread_work(mut n: u64) -> u64 {
-    // Distinct physical code prevents identical-function folding in this attribution control.
+    // distinct physical code prevents identical-function folding in this attribution control.
     std::hint::black_box(1_u8);
     for i in 0..50_000_000 {
         n = n

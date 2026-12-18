@@ -16,7 +16,7 @@ function field(object, key) {
   }
 }
 
-// Only label simple statements. Never search through string literals or comments for a relation.
+// only label simple statements. never search through string literals or comments for a relation.
 function sqlOperation(query) {
   const text = typeof query === 'string' ? query : field(query, 'text');
   if (typeof text !== 'string') return 'other';
@@ -36,7 +36,7 @@ function sqlOperation(query) {
   return relation ? verb + ' ' + (relation[1] || relation[2]) : verb;
 }
 
-// Count each interval once even when multiple clients are in flight.
+// count each interval once even when multiple clients are in flight.
 function clientTime(calls) {
   const result = { timed_calls: 0, in_flight_ms: 0, pg_ms: 0, redis_ms: 0, overlap_ms: 0, peak: 0 };
   const events = [];
@@ -85,9 +85,9 @@ module.exports = function observe(workloadPath) {
     });
   }
 
-  // Attaching a then handler would consume unhandled rejections. Observe the
+  // attaching a then handler would consume unhandled rejections. observe the
   // original promise instead, including settlements inside the driver method.
-  // A continuation can be registered before its parent settles. Share only
+  // a continuation can be registered before its parent settles. share only
   // attribution metadata, never a strong reference to the parent promise.
   const origins = new WeakMap();
   function origin(promise) {
@@ -133,8 +133,8 @@ module.exports = function observe(workloadPath) {
         if (entries) { for (const entry of entries) complete(entry, 'promise', now); }
       }
       if (!entries && current?.active.open && context.getStore() === current.active) {
-        // This identifies the settlement chain, including the last input to a
-        // join. It cannot enumerate all promises awaited by that join.
+        // this identifies the settlement chain, including the last input to a
+        // join. it cannot enumerate all promises awaited by that join.
         origin(promise).via = current.indirect ? current : { ...current, indirect: true };
       }
     },
@@ -146,8 +146,8 @@ module.exports = function observe(workloadPath) {
     if (entry.call.driver === 'pg' && typeof callback === 'function') {
       args[index] = function (...values) {
         complete(entry, 'callback');
-        // A pooled connection can invoke a late callback inside another request.
-        // Keep the closed owner while observing, and leave disabled storage alone.
+        // a pooled connection can invoke a late callback inside another request.
+        // keep the closed owner while observing, and leave disabled storage alone.
         if (!entry.active.open && !context.getStore()) return Reflect.apply(callback, this, values);
         const prior = current;
         current = entry;
@@ -163,7 +163,7 @@ module.exports = function observe(workloadPath) {
     try {
       const result = Reflect.apply(original, receiver, args);
       if (isPromise(result)) {
-        // Retries can return the same command promise.
+        // retries can return the same command promise.
         const entries = origin(result).entries ??= [];
         entries.push(entry);
         const settled = inDispatch.get(result);

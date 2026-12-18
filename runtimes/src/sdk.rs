@@ -1,4 +1,4 @@
-//! One bounded, end-of-work batch. Only explicit SDK launches interpret this format.
+//! one bounded, end-of-work batch. only explicit sdk launches interpret this format.
 use crate::{Error, Extraction, Limits, Result, schema};
 use hunin_core::{
     execution::PreparedLaunch,

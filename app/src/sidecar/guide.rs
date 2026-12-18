@@ -1,4 +1,4 @@
-//! Guide content and the stage receipt refer to the same embedded bytes.
+//! guide content and the stage receipt refer to the same embedded bytes.
 use super::{Result, text, tools};
 use hunin_runtimes::sdk;
 use serde_json::{Value, json};
@@ -158,7 +158,7 @@ pub fn guide(a: &Value) -> Result<Value> {
     } else {
         binding_entry
     };
-    // Use the same explicit name for compilers that add .exe and those that don't.
+    // use the same explicit name for compilers that add .exe and those that don't.
     let (build, binding_entry) = if cfg!(windows) && binding_entry == "probe" {
         let command = match lang {
             "go" => "go build -o probe.exe probe.go hunin.go",

@@ -22,7 +22,7 @@ pub(super) enum OpenMode {
 }
 
 impl Project {
-    /// Reopen an existing selection without creating a missing project.
+    /// reopen an existing selection without creating a missing project.
     pub fn open_bound(root: impl AsRef<Path>, binding: &ProjectBinding) -> Result<Self> {
         Self::load(
             root.as_ref(),
@@ -36,7 +36,7 @@ impl Project {
         Self::load(data_root.as_ref(), id, OpenMode::Create, None)
     }
 
-    /// Explicit project creation cannot implicitly adopt an existing store.
+    /// explicit project creation cannot implicitly adopt an existing store.
     pub fn create_new(data_root: impl AsRef<Path>, id: &str) -> Result<Self> {
         Self::load(data_root.as_ref(), id, OpenMode::New, None)
     }
@@ -83,13 +83,13 @@ impl Project {
         Ok(project)
     }
 
-    /// Resolve a host-authorized project id without migration, recovery or writes.
-    /// A later operation must still present this binding to open_bound/open_read_only.
+    /// resolve a host-authorized project id without migration, recovery or writes.
+    /// a later operation must still present this binding to open_bound/open_read_only.
     pub fn discover_binding(root: impl AsRef<Path>, id: &str) -> Result<ProjectBinding> {
         Ok(Self::load_reader(root.as_ref(), id, None)?.binding())
     }
 
-    /// Open only an existing, current store. Never recover owners or allocate scratch.
+    /// open only an existing, current store. never recover owners or allocate scratch.
     pub fn open_read_only(root: impl AsRef<Path>, binding: &ProjectBinding) -> Result<Self> {
         Self::load_reader(root.as_ref(), binding.project_id(), Some(binding))
     }

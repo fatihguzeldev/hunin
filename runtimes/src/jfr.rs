@@ -146,7 +146,7 @@ pub struct Costs<'a> {
     pub unresolved: usize,
 }
 
-/// Aggregate a single retained recording. Frame order in storage is immaterial.
+/// aggregate a single retained recording. frame order in storage is immaterial.
 pub fn costs(records: &[Record]) -> Result<Costs<'_>> {
     let mut methods = BTreeMap::new();
     let mut seen = BTreeSet::new();

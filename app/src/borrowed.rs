@@ -1,5 +1,5 @@
-//! Foreground observation of one existing process. The host keeps the observation
-//! alive across client disconnects. Losing the owner ends collection, never the target.
+//! foreground observation of one existing process. the host keeps the observation
+//! alive across client disconnects. losing the owner ends collection, never the target.
 use crate::Error;
 use hunin_core::{
     control::{Controller, NewRun, RequestOutcome, RunIntent, RunRequest, Submission},
@@ -31,7 +31,7 @@ pub struct Observation {
     ended: bool,
 }
 
-/// Supply the exact discovered instance and the original key on retry. The first
+/// supply the exact discovered instance and the original key on retry. the first
 /// acquisition is committed before the caller receives a live observation.
 pub fn begin(
     project: &Project,
@@ -127,7 +127,7 @@ fn fail(
 }
 
 impl Observation {
-    /// The dispatch receipt. Use Controller::lookup_request for current status.
+    /// the dispatch receipt. use Controller::lookup_request for current status.
     pub fn attachment(&self) -> &RequestOutcome {
         &self.attachment
     }
@@ -140,8 +140,8 @@ impl Observation {
         &self.source
     }
 
-    /// Persist one more acquisition. A failed read ends the series at the last
-    /// committed point. Never retry against a replacement process.
+    /// persist one more acquisition. a failed read ends the series at the last
+    /// committed point. never retry against a replacement process.
     pub fn snapshot(&mut self) -> Result<ResourceSnapshot, Error> {
         if self.ended {
             return Err(Error::Invalid("borrowed observation ended"));
@@ -172,12 +172,12 @@ impl Observation {
         }
     }
 
-    /// Close at the last committed snapshot. No final read or wait for target exit.
+    /// close at the last committed snapshot. no final read or wait for target exit.
     pub fn stop(&mut self, request_id: String) -> Result<RequestOutcome, Error> {
         self.detach(request_id, false)
     }
 
-    /// End the observation as incomplete while retaining its committed prefix.
+    /// end the observation as incomplete while retaining its committed prefix.
     pub fn cancel(&mut self, request_id: String) -> Result<RequestOutcome, Error> {
         self.detach(request_id, true)
     }
@@ -214,7 +214,7 @@ impl Observation {
             report["error"] = json!(error.to_string());
             report["cleanup_pending"] = json!(!self.source.status().is_ok_and(|s| s.closed));
         }
-        // Detach advanced the generation. Confirm cleanup without making the
+        // detach advanced the generation. confirm cleanup without making the
         // original attachment appear to have completed before the fence.
         self.controller.reconcile(
             &self.attachment.request,
@@ -230,7 +230,7 @@ impl Observation {
         )?)
     }
 
-    /// End a foreground owner session without a stop acknowledgment.
+    /// end a foreground owner session without a stop acknowledgment.
     pub fn disconnect(mut self) -> Result<RequestOutcome, Error> {
         self.abort(&Error::Invalid("borrowed observation owner disconnected"))
     }

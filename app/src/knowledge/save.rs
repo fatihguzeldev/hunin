@@ -6,7 +6,7 @@ use hunin_core::{
 use serde_json::{Value, json};
 
 impl Calculation<'_> {
-    // Evaluation context can be newer than the observation. Never use it
+    // evaluation context can be newer than the observation. never use it
     // as an evidence input when rebuilding the original membership.
     fn context(&mut self, body: &Value, prior: &[Value]) -> Result<Value> {
         let eval = &body["evaluation"];
@@ -87,7 +87,7 @@ impl Calculation<'_> {
         Ok(())
     }
 
-    /// Reopen a saved descriptor using only its pinned inputs, never current heads.
+    /// reopen a saved descriptor using only its pinned inputs, never current heads.
     pub fn verify(&mut self, body: &Value) -> Result<()> {
         if body.get("evaluation").is_some() {
             let bare = self.context(body, &[])?;
@@ -167,8 +167,8 @@ impl Calculation<'_> {
     }
 }
 
-/// Admit contributions and independently recomputed selections in one keyed
-/// write. Hosts use dedicated registration and artifact paths for those grants.
+/// admit contributions and independently recomputed selections in one keyed
+/// write. hosts use dedicated registration and artifact paths for those grants.
 pub fn save(store: &Store, binding: &ProjectBinding, id: &str, batch: Value) -> Result<Value> {
     let intent = json!({"action":"save","batch":batch});
     if let Some(receipt) = store.prepare_write(binding, id, &intent)? {

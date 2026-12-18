@@ -59,7 +59,7 @@ impl Server {
         })
     }
 
-    // One worker per host. Reads stay available during import. A subsequent
+    // one worker per host. reads stay available during import. a subsequent
     // measurement waits for the previous owner to publish and clean up.
     fn early_exit(
         &self,

@@ -1,4 +1,4 @@
-//! Spelling searches only propose exact keys. Check membership using the
+//! spelling searches only propose exact keys. check membership using the
 //! same scoped selection and source authority as an exact request.
 use super::page::{Key, Page, partial};
 use super::*;
@@ -24,7 +24,7 @@ pub(super) fn validate(q: &Value) -> Result<()> {
     Ok(())
 }
 
-// Optimal string alignment needs only the preceding two rows.
+// optimal string alignment needs only the preceding two rows.
 fn distance(a: &[char], b: &[char]) -> Option<usize> {
     let bound = if a.len() > 7 { 2 } else { 1 };
     if a.len().abs_diff(b.len()) > bound {

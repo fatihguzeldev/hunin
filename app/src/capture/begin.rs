@@ -36,7 +36,7 @@ pub fn begin_with_cache(
     begin_runtime(project, plan, None, Some(cache))
 }
 
-/// Run an existing Python file as `__main__` with its normal arguments and project directory.
+/// run an existing python file as `__main__` with its normal arguments and project directory.
 pub fn begin_python_script(
     project: Project,
     plan: CapturePlan,

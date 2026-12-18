@@ -1,4 +1,4 @@
-//! Evidence collected at admission and completion belongs to the control transaction.
+//! evidence collected at admission and completion belongs to the control transaction.
 use super::{entry, head, invalid, resolve, string};
 use crate::{
     control::{CALLER, RequestOutcome},
@@ -7,7 +7,7 @@ use crate::{
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-// Called only on a newly accepted launch. The head check and its observed
+// called only on a newly accepted launch. the head check and its observed
 // preparation evidence share the run's transaction and cannot race retirement.
 pub(crate) fn preparation(
     db: &Connection,
@@ -52,8 +52,8 @@ pub(crate) fn preparation(
     insert(db, project, run, revision, snapshot.clone())
 }
 
-/// Persist the execution boundary with terminal control. A preflight digest
-/// cannot be promoted to an execution observation. A successful in-process
+/// persist the execution boundary with terminal control. a preflight digest
+/// cannot be promoted to an execution observation. a successful in-process
 /// decoder, however, consumes exactly the retained bytes identified here.
 pub(crate) fn execution(
     db: &Connection,

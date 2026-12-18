@@ -1,4 +1,4 @@
-//! Single-owner recorder. Static names keep per-event allocations out of the workload.
+//! single-owner recorder. static names keep per-event allocations out of the workload.
 use std::{
     collections::HashMap,
     fs::File,

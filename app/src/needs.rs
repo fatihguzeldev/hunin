@@ -1,5 +1,5 @@
-//! A declaration describes what a successful observation could establish.
-//! Availability, permission, and the outcome of a real run are separate.
+//! a declaration describes what a successful observation could establish.
+//! availability, permission, and the outcome of a real run are separate.
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -62,7 +62,7 @@ fn merge(dst: &mut Value, src: &Value, path: &[Value]) -> Result<()> {
     Ok(())
 }
 
-/// Merge only inert, explicitly supplied fields. A proposal never retains
+/// merge only inert, explicitly supplied fields. a proposal never retains
 /// project authority, a transport id, or permission to inspect the host.
 pub fn proposal(args: &Value) -> Result<Value> {
     let mut p = args.get("proposal").cloned().unwrap_or_else(|| json!({}));

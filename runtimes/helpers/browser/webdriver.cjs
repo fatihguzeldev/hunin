@@ -31,7 +31,7 @@ async function discardSession(base, session) {
   try {
     await jsonRequest(base, 'DELETE', `/session/${session.sessionId}`);
   } catch {
-    // Keep the original startup failure. The caller also terminates the driver.
+    // keep the original startup failure. the caller also terminates the driver.
   }
 }
 

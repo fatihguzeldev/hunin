@@ -203,7 +203,7 @@ fn condition_chunks_stay_bound_to_their_store_after_reopen_or_replacement() {
     let reopened = Project::open(first.path(), "p").unwrap();
     assert_eq!(reopened.read_value(&reference, 1, 3).unwrap().bytes, b"aaa");
 
-    // Both roots use exactly the same project, row, revision, run id and byte count.
+    // both roots use exactly the same project, row, revision, run id and byte count.
     let other = populate(second.path(), "b");
     assert!(matches!(
         other.read_value(&reference, 1, 3),

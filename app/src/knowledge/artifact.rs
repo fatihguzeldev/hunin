@@ -1,4 +1,4 @@
-//! Retain only explicitly selected material. No path or locator is executable.
+//! retain only explicitly selected material. no path or locator is executable.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hunin_core::{
     knowledge::Store,
@@ -68,8 +68,8 @@ impl Import {
         }
     }
 
-    /// The host grants access to one pinned object, never a participant path.
-    /// Keep the grant for the entire call, including a receipt replay. Resolve
+    /// the host grants access to one pinned object, never a participant path.
+    /// keep the grant for the entire call, including a receipt replay. resolve
     /// the handle lazily so a retry does not require a surviving input.
     pub fn retain<'a>(
         &self,
@@ -148,8 +148,8 @@ impl Import {
     }
 }
 
-/// Explicitly pin the external identity. Later locator contents cannot
-/// replace the original. This operation never fetches a locator itself.
+/// explicitly pin the external identity. later locator contents cannot
+/// replace the original. this operation never fetches a locator itself.
 pub fn materialize<'a>(
     store: &Store,
     binding: &ProjectBinding,

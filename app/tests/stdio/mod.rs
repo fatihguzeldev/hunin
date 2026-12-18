@@ -1,4 +1,4 @@
-//! A fresh host per exchange makes replay tests independent of process-local state.
+//! a fresh host per exchange makes replay tests independent of process-local state.
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};

@@ -124,7 +124,7 @@ impl Jdk {
 
     fn installed(compiler: &Path) -> Option<Self> {
         let home = compiler.parent()?.parent()?;
-        // The JDK release identifies the build. Check large module images by stamp within the session.
+        // the jdk release identifies the build. check large module images by stamp within the session.
         let modules = fs::metadata(home.join("lib/modules")).ok()?;
         if !modules.is_file() {
             return None;
@@ -161,7 +161,7 @@ fn compile_java(
     let Some(jdk) = Jdk::identify(compiler) else {
         return one_shot();
     };
-    // Only the embedded helper and fixed compiler options survive across workloads.
+    // only the embedded helper and fixed compiler options survive across workloads.
     let mut entry = cache
         .jfr
         .lock()

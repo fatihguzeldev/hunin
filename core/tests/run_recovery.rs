@@ -1,4 +1,4 @@
-//! Count committed control transitions separately from starts observed by a real workload.
+//! count committed control transitions separately from starts observed by a real workload.
 
 use hunin_core::{
     control::{
@@ -42,7 +42,7 @@ fn fixture() -> tempfile::TempDir {
              BEGIN INSERT INTO dispatch_log VALUES (NEW.id); END;",
         )
         .unwrap();
-    // Each fixture may unlink its program while other workers are starting.
+    // each fixture may unlink its program while other workers are starting.
     fs::copy(env::current_exe().unwrap(), executable(root)).unwrap();
     fs::write(root.join("starts"), []).unwrap();
     dir
@@ -112,7 +112,7 @@ fn accept(c: &Controller, request: RunRequest) -> Result<AcceptedRequest> {
     Ok(accepted)
 }
 
-// Only the client that won acceptance can dispatch and start an external effect.
+// only the client that won acceptance can dispatch and start an external effect.
 fn launch(root: &Path, c: Controller, request: RunRequest) -> Result<AcceptedRequest> {
     let accepted = accept(&c, request)?;
     if accepted.newly_accepted {
@@ -268,9 +268,9 @@ fn killing_the_writer_during_acceptance_leaves_no_orphan_run() {
     let dir = fixture();
     let root = dir.path();
     let request = capture(root);
-    // The first lock file appears after inserting the request. Hold the
+    // the first lock file appears after inserting the request. hold the
     // transaction open at owner registration until the parent sees the file.
-    // Even if the parent stalls, this trigger cannot commit the fixture.
+    // even if the parent stalls, this trigger cannot commit the fixture.
     let marker = project(root).directory().join("control-owner-0.lock");
     assert!(!marker.exists());
     database(root)
@@ -333,7 +333,7 @@ fn kill_at<T>(
         }
         thread::sleep(Duration::from_millis(5));
     }
-    // Reap even when the control under test returns an error.
+    // reap even when the control under test returns an error.
     let outcome = before_kill();
     child.kill().unwrap();
     let status = child.wait().unwrap();
@@ -485,7 +485,7 @@ fn an_empty_client_can_find_both_identical_inputs_including_interrupted_work() {
         let unfinished = accept(&c, capture(root)).unwrap();
         c.dispatch(&unfinished.outcome.request).unwrap();
     }
-    // Reconnect with only the project, no request, run or investigation ids.
+    // reconnect with only the project, no request, run or investigation ids.
     let reopened = project(root);
     let control = Controller::new(reopened.clone());
     let runs = reopened.all_runs(Default::default(), None).unwrap().items;

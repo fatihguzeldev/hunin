@@ -112,7 +112,7 @@ internal static class HuninTrace
     static long ClockField(TraceEventSource source, string name)
     {
         // TraceEvent 4.0.0 exposes raw timestamps publicly, but keeps its decoded
-        // source frequency/anchor internal. Fail if the pinned layout changes.
+        // source frequency/anchor internal. fail if the pinned layout changes.
         var field = typeof(TraceEventSource).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException($"pinned TraceEvent clock field is unavailable: {name}");
         return (long)(field.GetValue(source) ?? throw new InvalidOperationException("missing trace clock"));

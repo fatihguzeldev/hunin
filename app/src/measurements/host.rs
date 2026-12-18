@@ -1,4 +1,4 @@
-//! A host resolves project definitions against its approved local grants.
+//! a host resolves project definitions against its approved local grants.
 mod approval;
 mod decoder;
 mod inputs;
@@ -33,13 +33,13 @@ pub enum Plan {
     Import(Decoder),
 }
 
-/// Host configuration only. The host must keep these roots immutable and
+/// host configuration only. the host must keep these roots immutable and
 /// enforce the approved effects for the entire lifetime of the borrowed grant.
-/// A hash check alone is not an execution boundary.
+/// a hash check alone is not an execution boundary.
 #[derive(Clone)]
 pub struct Grant {
     pub plan: Plan,
-    /// The single primary output of the selected driver. A new role in a
+    /// the single primary output of the selected driver. a new role in a
     /// definition cannot implicitly select a different source.
     pub source_role: String,
     pub protected_roots: Vec<PathBuf>,
@@ -68,14 +68,14 @@ fn ensure(test: bool, reason: &'static str) -> Result<()> {
     Ok(())
 }
 
-/// A borrowed grant is limited to one host, selected project and permitted plans.
-/// Revoking execution removes bindings from this slice. It never removes history.
+/// a borrowed grant is limited to one host, selected project and permitted plans.
+/// revoking execution removes bindings from this slice. it never removes history.
 pub struct Host<'a> {
     pub store: &'a Store,
     pub project: &'a ProjectBinding,
     pub name: &'a str,
     pub execute: bool,
-    /// Only this exact input is approved for a new decoder invocation.
+    /// only this exact input is approved for a new decoder invocation.
     pub artifact: Option<&'a Value>,
     pub bindings: &'a [Binding],
 }

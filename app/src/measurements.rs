@@ -1,4 +1,4 @@
-//! Portable measurement definitions. Executable plans are separate host grants.
+//! portable measurement definitions. executable plans are separate host grants.
 use crate::probe::Collector;
 use hunin_core::project::{Error, Result};
 use hunin_core::records::{CustomSchemas, FieldType};
@@ -213,7 +213,7 @@ pub(super) fn custom_schemas(v: &Value) -> Result<CustomSchemas> {
         .unwrap_or_default())
 }
 
-/// Validate a portable definition before constructing a capability revision.
+/// validate a portable definition before constructing a capability revision.
 pub fn validate(v: &Value) -> Result<()> {
     require(
         serde_json::to_vec(v)?.len() <= 65536,
@@ -391,8 +391,8 @@ pub use register::{FromRun, Origin};
 
 use hunin_core::{knowledge::Store, project::ProjectBinding};
 
-/// The host holds the policy grant for the entire call, including publication.
-/// Registration cannot install an executable or authorize a launch.
+/// the host holds the policy grant for the entire call, including publication.
+/// registration cannot install an executable or authorize a launch.
 pub struct Registry<'a> {
     pub store: &'a Store,
     pub project: &'a ProjectBinding,

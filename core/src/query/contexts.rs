@@ -66,7 +66,7 @@ impl Project {
         self.write_context(run, context, None)
     }
 
-    /// Only a check grant may extend a contributed check chain, in its original scope.
+    /// only a check grant may extend a contributed check chain, in its original scope.
     pub fn contribute_context(
         &self,
         run: &Reference,

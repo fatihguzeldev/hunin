@@ -1,4 +1,4 @@
-//! Investigations, runs and targets share the caller's project revision.
+//! investigations, runs and targets share the caller's project revision.
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value;
 

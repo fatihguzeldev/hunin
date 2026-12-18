@@ -11,7 +11,7 @@
 #include <windows.h>
 #endif
 
-/* Views are borrowed for the duration of hunin_record only. */
+/* views are borrowed for the duration of hunin_record only. */
 typedef struct hunin_field hunin_field;
 typedef struct hunin_value {
     char kind;
@@ -128,7 +128,7 @@ static inline int hunin_quote(hunin_writer *w, const char *s) {
             if (!hunin_put(w, s++, 1))
                 return 0;
         } else {
-            /* Validate UTF-8 before copying, excluding surrogates and overlong forms. */
+            /* validate utf-8 before copying, excluding surrogates and overlong forms. */
             if (c < 0xc2 || c > 0xf4)
                 return 0;
             size_t n = c < 0xe0 ? 2 : (c < 0xf0 ? 3 : 4);
@@ -225,7 +225,7 @@ static inline hunin_status *hunin_lookup(hunin_custom *c, const char *name) {
     return NULL;
 }
 
-/* One recorder per probe. Name and unit strings must outlive the run. */
+/* one recorder per probe. name and unit strings must outlive the run. */
 typedef struct {
     const char *kind, *name, *unit;
     int64_t integer;
@@ -273,7 +273,7 @@ static inline int hunin_record(hunin *h, const char *name, hunin_value value) {
         c->invalid = 1;
         return 0;
     }
-    /* Every row costs one separator, including the first one omitted on export. */
+    /* every row costs one separator, including the first one omitted on export. */
     if (c->rows == 256 || c->used + w.used + 1 > 960 * 1024) {
         if (++s->dropped == 0)
             c->invalid = 1;

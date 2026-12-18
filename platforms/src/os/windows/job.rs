@@ -15,12 +15,12 @@ pub(crate) fn wait_child(child: &Child, remaining: Duration) -> Result<()> {
         Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::Threading::{INFINITE, WaitForSingleObject},
     };
-    // Keep the wait finite even for durations larger than a DWORD.
+    // keep the wait finite even for durations larger than a DWORD.
     let ms = remaining
         .as_nanos()
         .div_ceil(1_000_000)
         .min(u128::from(INFINITE - 1)) as u32;
-    // SAFETY: the child owns this process handle for the whole wait.
+    // safety: the child owns this process handle for the whole wait.
     match unsafe { WaitForSingleObject(child.as_raw_handle(), ms) } {
         WAIT_OBJECT_0 | WAIT_TIMEOUT => (),
         WAIT_FAILED => return Err(std::io::Error::last_os_error().into()),
@@ -35,8 +35,8 @@ pub(crate) fn wait_child(child: &Child, remaining: Duration) -> Result<()> {
     Ok(())
 }
 
-// std::process::Child does not expose its primary thread on stable Rust.
-// Inspect only the suspended child and keep its thread handle through arming.
+// std::process::Child does not expose its primary thread on stable rust.
+// inspect only the suspended child and keep its thread handle through arming.
 fn suspended_thread(child: &Child) -> Result<OwnedHandle> {
     use windows_sys::Win32::{
         Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS},
@@ -87,7 +87,7 @@ fn suspended_thread(child: &Child) -> Result<OwnedHandle> {
     if raw.is_null() {
         return Err(std::io::Error::last_os_error().into());
     }
-    // SAFETY: OpenThread returned a new owned handle.
+    // safety: OpenThread returned a new owned handle.
     let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
     if entry.ProcessId != child.id() || unsafe { GetProcessIdOfThread(raw) } != child.id() {
         return Err(Error::new(
@@ -113,7 +113,7 @@ impl WindowsJob {
         if raw.is_null() {
             return Err(std::io::Error::last_os_error().into());
         }
-        // SAFETY: CreateJobObjectW returned a new, non-null handle.
+        // safety: CreateJobObjectW returned a new, non-null handle.
         let job = Self(unsafe { OwnedHandle::from_raw_handle(raw) });
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -132,7 +132,7 @@ impl WindowsJob {
         let primary = suspended_thread(child)?;
         let observation = arm();
         if !release() {
-            // Keep the primary thread suspended for the owner's cancellation.
+            // keep the primary thread suspended for the owner's cancellation.
             return Ok((job, observation));
         }
         match unsafe { ResumeThread(primary.as_raw_handle()) } {

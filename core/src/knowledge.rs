@@ -1,4 +1,4 @@
-//! Project-scoped evidence and contributions.
+//! project-scoped evidence and contributions.
 mod conditions;
 mod entry;
 mod grant;
@@ -55,7 +55,7 @@ fn check_view(db: &Connection, view: u64) -> Result<()> {
 }
 
 impl Store {
-    /// Trusted host access to a selected project. Use a scoped writer and
+    /// trusted host access to a selected project. use a scoped writer and
     /// reader for calls on behalf of participants with restricted grants.
     pub fn new(project: Project) -> Self {
         Self {

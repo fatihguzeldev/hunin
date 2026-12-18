@@ -129,7 +129,7 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
     let id = header.EventDescriptor.Id;
     let manifest_image = equal(header.ProviderId, KERNEL_PROCESS) && matches!(id, 5 | 6);
     if thread || image || manifest_image || equal(header.ProviderId, PROCESS) {
-        // Kernel events can run in another process context. Ask TDH for payload
+        // kernel events can run in another process context. ask tdh for payload
         // ownership before decoding every field of a machine-wide rundown.
         let pid_name = if manifest_image {
             windows_sys::core::w!("ProcessID")
@@ -323,8 +323,8 @@ pub(super) fn extract(
                     .push("missing or mismatched main executable load event".into());
             }
         } else {
-            // DCStart identifies what was mapped at arm time. Windows reports
-            // the same range as a Load when the primary thread starts running.
+            // DCStart identifies what was mapped at arm time. windows reports
+            // the same range as a load when the primary thread starts running.
             let matching = |event: &&serde_json::Value| {
                 event["provider"] == image && event["properties"]["FileName"] == name
             };

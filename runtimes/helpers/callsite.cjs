@@ -4,7 +4,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { runInNewContext } = require('node:vm');
 
-// Keep V8's await frames without invoking or changing the application's stack formatter.
+// keep v8's await frames without invoking or changing the application's stack formatter.
 const frames = runInNewContext(`
   Error.stackTraceLimit = 32;
   Error.prepareStackTrace = (_, sites) => sites;

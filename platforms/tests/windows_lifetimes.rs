@@ -77,7 +77,7 @@ fn windows_lifetime_fixture() {
     line.clear();
     std::io::stdin().read_line(&mut line).unwrap();
     assert_eq!(line.trim(), "HUNIN_EXIT");
-    // The accepted Windows job owns cleanup of this still-running descendant.
+    // the accepted windows job owns cleanup of this still-running descendant.
     let _ = child.try_wait().unwrap();
 }
 #[test]

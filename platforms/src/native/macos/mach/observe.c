@@ -21,8 +21,8 @@ mach_port_t hunin_listen(char *name) {
     return 0;
 }
 
-// A successful receive may consume only a fraction of its requested wait.
-// Keep a single deadline for both exchanges, including sends.
+// a successful receive may consume only a fraction of its requested wait.
+// keep a single deadline for both exchanges, including sends.
 static unsigned remaining_ms(uint64_t deadline, unsigned cap) {
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (now >= deadline)
@@ -36,8 +36,8 @@ int hunin_accept(mach_port_t server, pid_t child, unsigned budget, uint64_t *bas
     uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)budget * 1000000;
     Message msg = {0};
     int kr;
-    // Cold launches can take hundreds of milliseconds before dyld runs. A
-    // protected executable may finish with no handshake. Never reap it here.
+    // cold launches can take hundreds of milliseconds before dyld runs. a
+    // protected executable may finish with no handshake. never reap it here.
     do {
         kr = receive_from(&msg, HELLO, server, child, remaining_ms(deadline, 20));
         if (kr != MACH_RCV_TIMED_OUT)
@@ -85,7 +85,7 @@ typedef struct {
     unsigned count, unavailable, over_capacity;
 } Scan;
 
-// The caller owns the returned thread send rights. Cap work per scan even if
+// the caller owns the returned thread send rights. cap work per scan even if
 // the process rapidly creates and retires threads.
 int hunin_threads(task_t task, Worker *out, unsigned capacity, Scan *scan) {
     thread_act_array_t list = NULL;
@@ -106,7 +106,7 @@ int hunin_threads(task_t task, Worker *out, unsigned capacity, Scan *scan) {
                 (Worker){id.thread_id, micros(info.user_time) + micros(info.system_time), list[i],
                          info.run_state == TH_STATE_RUNNING};
         } else {
-            // A thread may exit between task_threads and thread_info.
+            // a thread may exit between task_threads and thread_info.
             if (i < capacity)
                 scan->unavailable++;
             mach_port_deallocate(mach_task_self(), list[i]);
@@ -120,8 +120,8 @@ typedef struct {
     uint64_t pc, sp, fp, lr, bytes;
 } Snapshot;
 
-// No allocation, callbacks or symbol lookup while the thread is suspended.
-// All paths after a successful suspend make exactly one resume attempt.
+// no allocation, callbacks or symbol lookup while the thread is suspended.
+// all paths after a successful suspend make exactly one resume attempt.
 int hunin_snapshot(task_t task, thread_t thread, Snapshot *out, uint8_t *stack, size_t size) {
     int kr = thread_suspend(thread);
     if (kr)

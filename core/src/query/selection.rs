@@ -2,9 +2,9 @@ use super::*;
 use crate::records::SourceStatus;
 
 impl Project {
-    /// Stream one schema in publication order. The callback receives the encoded
+    /// stream one schema in publication order. the callback receives the encoded
     /// size so a calculation can share its input budget across multiple sources.
-    /// Discard any accumulated answer on error, including interruption.
+    /// discard any accumulated answer on error, including interruption.
     pub fn visit_source(
         &self,
         run: &Reference,

@@ -1,4 +1,4 @@
-//! A fresh stdio process for every operation. The workload's own file is
+//! a fresh stdio process for every operation. the workload's own file is
 //! independent of the control journal and tells us how many starts occurred.
 use hunin_core::project::Project;
 use serde_json::{Value, json};
@@ -317,7 +317,7 @@ fn manual_approval_is_checked_again_on_release_and_stale_projects_are_rejected()
     let a = json!({"request_id":id,"intent":i});
     f.call("hunin_measure", a.clone());
     let live = f.until(&id, "ready");
-    // The launch stays gated. A retry can wait longer without changing the intent.
+    // the launch stays gated. a retry can wait longer without changing the intent.
     let mut retry = a.clone();
     retry["wait_ms"] = json!(100);
     let start = Instant::now();

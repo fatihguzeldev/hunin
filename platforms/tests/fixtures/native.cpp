@@ -14,7 +14,7 @@ int main(int argc, char** argv) {
     auto now = start;
     const auto minimum = start + std::chrono::seconds(3);
     const auto deadline = start + std::chrono::seconds(20);
-    // The macOS caller needs the target alive through its post-sample resource read.
+    // the macos caller needs the target alive through its post-sample resource read.
     while (now < minimum || (argc == 2 && now < deadline && access(argv[1], F_OK) != 0)) {
         n = render_block(n);
         ++count;

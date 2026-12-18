@@ -1,4 +1,4 @@
-//! The index owns all bytes used by addr2line. A running build can replace
+//! the index owns all bytes used by addr2line. a running build can replace
 //! either artifact without invalidating pointers into a previous lookup.
 use super::uuid_regex;
 use crate::native::{Image, SourceLocation};
@@ -107,7 +107,7 @@ impl Entry {
     }
 }
 
-// Bound the number and total input size of retained indexes. addr2line
+// bound the number and total input size of retained indexes. addr2line
 // materializes additional tables lazily, so this is not a heap-size bound.
 const MAX_INDEXES: usize = 4;
 static CACHE: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
@@ -133,7 +133,7 @@ pub(super) fn index_for(
             return Ok(index);
         }
     }
-    // Never wait for filesystem reads or DWARF parsing under the cache lock.
+    // never wait for filesystem reads or dwarf parsing under the cache lock.
     let index = Arc::new(Mutex::new(Index::open(&binary, debug.as_ref(), image)?));
     let entry = Entry {
         identity: image.identity.clone(),
@@ -222,8 +222,8 @@ impl Index {
         };
         let mut symbols = Vec::new();
         if dwarf.is_none() {
-            // Mach-O nlist records carry no function size. Keep nearest-name
-            // results distinct from DWARF and never cross a section boundary.
+            // mach-o nlist records carry no function size. keep nearest-name
+            // results distinct from dwarf and never cross a section boundary.
             let mut remaining = MAX_INPUT as usize;
             for symbol in file
                 .symbols()

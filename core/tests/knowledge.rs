@@ -278,7 +278,7 @@ fn exact_control_history_and_keyed_reconciliation() {
             cleanup_complete: true,
         },
     };
-    // A failed review must leave the key available for a corrected submission.
+    // a failed review must leave the key available for a corrected submission.
     for (expected, inspected) in [(generation, 2), (generation, 4), (generation + 1, 3)] {
         let mut stale = resolve.clone();
         let RunIntent::Reconcile {

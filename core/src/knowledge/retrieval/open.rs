@@ -1,4 +1,4 @@
-//! Opening a citation may defer large values. Export requires every selected
+//! opening a citation may defer large values. export requires every selected
 //! original and its qualifications to fit in one response.
 use super::{Frame, Reader, invalid, size};
 use crate::{
@@ -21,7 +21,7 @@ const RECORD_AT_VIEW: &str = "
     FROM records WHERE run=?1 AND source=?2 AND id=?3 AND revision<=?4";
 
 impl Frame<'_> {
-    /// Each citation keeps the publication revision even if its body is deferred.
+    /// each citation keeps the publication revision even if its body is deferred.
     pub(super) fn data(&self, r: &Value) -> Result<(Value, u64)> {
         if r["kind"] != "record" {
             let body = self.resolve(r)?;
@@ -82,7 +82,7 @@ impl Reader<'_> {
     }
 
     /// export 1–64 exact citations in order, with their original evidence and
-    /// current qualifications in one read. the entire JSON must fit 64 KiB.
+    /// current qualifications in one read. the entire json must fit 64 KiB.
     /// linked evidence stays referenced unless selected separately. records
     /// over 32 KiB require a separate bounded value read.
     pub fn export(&self, binding: &ProjectBinding, references: &[Value]) -> Result<Value> {

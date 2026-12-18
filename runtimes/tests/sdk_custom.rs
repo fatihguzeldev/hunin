@@ -1,4 +1,4 @@
-//! End-to-end recorder conformance. Run with the named loaders and build tools on PATH.
+//! end-to-end recorder conformance. run with the named loaders and build tools on PATH.
 use hunin_core::{execution::PreparedProcess, records::CustomSchemas};
 use hunin_runtimes::{
     Limits,
@@ -98,7 +98,7 @@ fn check(
         }
     }
 
-    // A numeric case lists string lengths. Each {"i":""} costs 8 bytes,
+    // a numeric case lists string lengths. each {"i":""} costs 8 bytes,
     // plus 10 for ["many",...] and its separator in the recorder's buffer.
     const WIDTH: usize = 65536 - 8;
     for offset in [-1, 0, 1] {
@@ -147,7 +147,7 @@ fn run(
     let area = tempfile::tempdir().unwrap();
     let mut probe = sdk::prepare(runtime, exe, entry, area.path()).unwrap();
     sdk::configure_custom(&mut probe.launch, schemas);
-    // Deno's scoped grants allow the fixture directory but no extra env keys.
+    // deno's scoped grants allow the fixture directory but no extra env keys.
     if matches!(runtime, Runtime::Node | Runtime::Bun | Runtime::Deno) {
         fs::write(entry.with_file_name("case"), case).unwrap();
     } else {
@@ -179,7 +179,7 @@ fn run(
     let report = &extraction.records.last().unwrap().payload;
     assert_eq!(report["output"], true);
     if matches!(runtime, Runtime::Python | Runtime::Pypy) && case == "full" {
-        // GetTickCount64 can read the same tick across the entire batch on Windows PyPy.
+        // GetTickCount64 can read the same tick across the entire batch on windows pypy.
         let span = extraction.records[0].payload["value"].as_u64().unwrap();
         let mark = extraction.records[1].payload["value"].as_u64().unwrap();
         assert!(span > 0 && span <= mark && mark <= report["duration_ns"].as_u64().unwrap());

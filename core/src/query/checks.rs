@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 pub(super) const CHECK_SUBJECT: &str = "hunin.output-check";
 
 impl Project {
-    /// Record the caller's independent verdict for a named output requirement.
+    /// record the caller's independent verdict for a named output requirement.
     pub fn record_output_check(
         &self,
         run: &Reference,
@@ -30,7 +30,7 @@ impl Project {
         )
     }
 
-    /// Return effective checks at the selected evidence revision, including the
+    /// return effective checks at the selected evidence revision, including the
     /// original output-check context convention and corrections to those checks.
     pub fn output_checks(
         &self,

@@ -1,4 +1,4 @@
-//! Bind the request key to the normalized intent before looking up or recording a receipt.
+//! bind the request key to the normalized intent before looking up or recording a receipt.
 use super::{Store, input, invalid, one};
 use crate::{
     control::CALLER,
@@ -120,7 +120,7 @@ impl Store {
             Ok(item)
         })
     }
-    /// The next page starts strictly before the last returned revision.
+    /// the next page starts strictly before the last returned revision.
     pub fn receipts(
         &self,
         home: Option<&str>,
@@ -131,7 +131,7 @@ impl Store {
         if !(1..=64).contains(&limit) {
             return Err(invalid("receipt limit"));
         }
-        // An absent cursor includes every revision, even the last writable one.
+        // an absent cursor includes every revision, even the last writable one.
         let through = before.map_or(i64::MAX as u64, |revision| revision.saturating_sub(1));
         self.read(|db| {
             let mut statement = db.prepare(

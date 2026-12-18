@@ -1,4 +1,4 @@
-//! editable SDK bundles shared by the CLI, MCP guide and staging workspace.
+//! editable sdk bundles shared by the cli, mcp guide and staging workspace.
 use crate::{Error, Result};
 use sha2::{Digest, Sha256};
 use std::{
@@ -134,8 +134,8 @@ pub fn bundle_digest(language: &str) -> Result<String> {
     Ok(format!("{:x}", sha.finalize()))
 }
 
-/// The editable entry and the code to replace within it. The browser embeds
-/// the JavaScript probe in a page with the recorder and the runner.
+/// the editable entry and the code to replace within it. the browser embeds
+/// the javascript probe in a page with the recorder and the runner.
 pub fn example(language: &str) -> Result<File> {
     let &(name, source) = bundle(language)?
         .iter()

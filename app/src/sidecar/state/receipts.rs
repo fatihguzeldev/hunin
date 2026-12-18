@@ -26,8 +26,8 @@ impl State {
             && !matches!(v["phase"].as_str(), Some("stopped" | "unstarted"))
         {
             let owner = group.as_deref().unwrap_or(id);
-            // The stdio client and its worker can both disappear before the
-            // first lease. Confirm the token is still unconsumed after inspection.
+            // the stdio client and its worker can both disappear before the
+            // first lease. confirm the token is still unconsumed after inspection.
             if v["phase"] == "queued"
                 && let Some(dispatch) = self.get("dispatch", owner)?
             {
@@ -55,8 +55,8 @@ impl State {
                 }
                 return Ok(Some(v));
             }
-            // A visible file alone proves nothing. The owner consumes dispatch
-            // only after locking it. A terminal answer can also race this read.
+            // a visible file alone proves nothing. the owner consumes dispatch
+            // only after locking it. a terminal answer can also race this read.
             if let Ok(file) = std::fs::File::open(self.owner_path(owner)?)
                 && file.try_lock_shared().is_ok()
                 && self.db.query_row(

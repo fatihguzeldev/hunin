@@ -1,4 +1,4 @@
-//! Discovery over immutable evidence. Maintenance never runs on a reader.
+//! discovery over immutable evidence. maintenance never runs on a reader.
 use super::Store;
 use crate::project::{Error, Result};
 use rusqlite::{Connection, params};

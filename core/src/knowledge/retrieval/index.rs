@@ -1,7 +1,7 @@
 use super::*;
 use crate::project::revision;
 
-/// Each call makes at most one bounded advance. `cutoff` is the last complete
+/// each call makes at most one bounded advance. `cutoff` is the last complete
 /// pass, including while a replacement generation is under construction.
 #[derive(Clone, Copy, Debug)]
 pub struct Progress {
@@ -10,7 +10,7 @@ pub struct Progress {
     pub complete: bool,
 }
 
-// Only relations supplying selectors need postings. Source closures, control
+// only relations supplying selectors need postings. source closures, control
 // transitions and reverse links are qualified directly against indexed authority.
 const PARTS: &[(&str, &str, &str, &str)] = &[
     (
@@ -36,7 +36,7 @@ const PARTS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-// Schema versions are source-local. An ordinary schema sharing the name
+// schema versions are source-local. an ordinary schema sharing the name
 // of a custom declaration on another source is never a custom hit.
 pub(super) fn contract(
     db: &Connection,
@@ -61,7 +61,7 @@ pub(super) fn pinned_keys(db: &Connection, data: &Value, view: u64) -> Result<Ke
 }
 
 impl Store {
-    /// Set rebuild on the initial call only. Subsequent slices resume the
+    /// set rebuild on the initial call only. subsequent slices resume the
     /// pending pass, even when new evidence has arrived in the meantime.
     pub fn maintain(&self, rebuild: bool) -> Result<Progress> {
         self.require(super::super::Permission::Maintain)?;
@@ -73,10 +73,10 @@ impl Store {
     }
 }
 
-// Derived tables may be discarded independently of the authority. A read
+// derived tables may be discarded independently of the authority. a read
 // cannot recreate them or treat their absence as evidence of no matches.
 pub(super) fn available(db: &Connection) -> Result<bool> {
-    // The declaration index also marks the first generation with schema postings.
+    // the declaration index also marks the first generation with schema postings.
     let present:bool=db.query_row("SELECT count(*)=3 FROM sqlite_schema WHERE name IN ('search_state','search_postings','search_source_declarations_v2')",[],|r|r.get(0))?;
     Ok(present
         && db.query_row("SELECT EXISTS(SELECT 1 FROM search_state)", [], |r| {
@@ -129,7 +129,7 @@ fn advance(tx: &Connection, rebuild: bool) -> Result<Progress> {
             });
         }
         building = if rebuild || generation == 0 {
-            // Losing the projection must invalidate previously issued cursors,
+            // losing the projection must invalidate previously issued cursors,
             // even when the new pass covers the exact same revisions.
             tx.query_row("SELECT 1 + abs(random() >> 1)", [], |r| r.get(0))?
         } else {
@@ -223,9 +223,9 @@ fn advance(tx: &Connection, rebuild: bool) -> Result<Progress> {
 }
 
 impl Store {
-    /// Enable indexing for this host session and its reopened execution owners.
-    /// The worker sleeps between publications, never performs recovery and
-    /// exits when the last publishing handle goes away. Failed slices leave
+    /// enable indexing for this host session and its reopened execution owners.
+    /// the worker sleeps between publications, never performs recovery and
+    /// exits when the last publishing handle goes away. failed slices leave
     /// the previous cutoff intact for an explicit retry or the next wake-up.
     pub fn with_indexer(mut self) -> Result<Self> {
         self.require(super::super::Permission::Maintain)?;

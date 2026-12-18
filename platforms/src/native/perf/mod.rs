@@ -116,7 +116,7 @@ pub fn parse_maps(text: &str) -> Result<Vec<Image>> {
 mod bindings;
 
 // perf requires one metadata page followed by a power of two data pages.
-// A CPU can have at most one running task, so all its producers share one ring.
+// a cpu can have at most one running task, so all its producers share one ring.
 #[cfg(any(target_os = "linux", test))]
 fn data_pages(cpu_count: usize, page: usize) -> Result<usize> {
     const MAX_MAPPED_BYTES: usize = 128 * 1024 * 1024;
@@ -152,8 +152,8 @@ fn callchain_coverage(samples: &[Sample], stack_limit: usize) -> serde_json::Val
     })
 }
 
-// A full ring can only report dropped records when a later write succeeds.
-// PERF_FORMAT_LOST also counts that unreported tail. Publish only the
+// a full ring can only report dropped records when a later write succeeds.
+// PERF_FORMAT_LOST also counts that unreported tail. publish only the
 // difference, so summing lifetime events never counts it twice.
 #[cfg(any(target_os = "linux", test))]
 fn reconcile_loss(metadata: &mut serde_json::Value, total: u64) -> Result<u64> {

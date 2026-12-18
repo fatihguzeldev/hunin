@@ -51,7 +51,7 @@ pub struct RecordRef {
     pub id: String,
 }
 
-/// matches a stored JSON scalar representation, including its numeric representation.
+/// matches a stored json scalar representation, including its numeric representation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FieldFilter {
     pub name: String,
@@ -187,7 +187,7 @@ impl Project {
             .map_err(query_error)
     }
 
-    /// Read the cited publication view even on the first page. A caller
+    /// read the cited publication view even on the first page. a caller
     /// selecting a schema version must keep that selection across pages.
     pub fn query_at(
         &self,

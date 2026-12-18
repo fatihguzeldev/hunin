@@ -338,7 +338,7 @@ fn advance(db: &Connection, item: &Value, revision: u64) -> Result<()> {
     Ok(())
 }
 
-/// Only a snapshot collected by control may cite a run created in the same transaction.
+/// only a snapshot collected by control may cite a run created in the same transaction.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Publication {
     Participant,

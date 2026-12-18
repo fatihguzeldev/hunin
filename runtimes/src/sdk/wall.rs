@@ -1,4 +1,4 @@
-//! Periodic wall-time snapshots. A blocked thread can occur in every round.
+//! periodic wall-time snapshots. a blocked thread can occur in every round.
 use super::{Observation, Probe, Runtime, bundles, launch::as_string};
 use crate::{Error, Extraction, Result, artifact::bounded_file, record};
 use hunin_core::records::{FieldType, RecordSchema};

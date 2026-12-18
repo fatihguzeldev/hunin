@@ -1,4 +1,4 @@
-# Wall-clock observations across interpreter threads, including blocked work.
+# wall-clock observations across interpreter threads, including blocked work.
 require "json"
 
 unless RUBY_ENGINE == "ruby" && ENV.fetch("HUNIN_STACK_RUNTIME") == "ruby"
@@ -12,7 +12,7 @@ class HuninWallSampler
     end
     @report = ENV.fetch("HUNIN_STACK_REPORT")
     @stacks = {}
-    # Allow for the outer document and for the final count on every row.
+    # allow for the outer document and for the final count on every row.
     @remaining = 4 * 1024 * 1024 - 256
     @ticks = @lost = @truncated = 0
   end

@@ -45,7 +45,7 @@ async function safari(browser, driver, workload, area) {
         try {
           const status = await webdriver.jsonRequest(base, 'GET', '/status');
           child.check();
-          // The temporary port lease alone cannot prove which process won the bind.
+          // the temporary port lease alone cannot prove which process won the bind.
           const listening = execFileSync('/usr/sbin/lsof', [
             '-nP',
             '-iTCP:' + port,
@@ -63,7 +63,7 @@ async function safari(browser, driver, workload, area) {
             timeout: 2000,
             maxBuffer: 65536,
           }).toString().trim();
-          // Apple's listener is a launchd XPC service, not the safaridriver client PID.
+          // apple's listener is a launchd xpc service, not the safaridriver client pid.
           const expected =
             '/System/Library/PrivateFrameworks/WebDriver.framework/Versions/A/XPCServices/com.apple.WebDriver.HTTPService.xpc/Contents/MacOS/com.apple.WebDriver.HTTPService';
           return status.ready && fs.realpathSync(executable) === fs.realpathSync(expected);
@@ -88,7 +88,7 @@ async function safari(browser, driver, workload, area) {
     if (Buffer.byteLength(html) > 1024 * 1024) {
       throw new Error('Safari prepared HTML exceeds budget');
     }
-    // DOMParser is inert. Only the resulting owned HTML is ever navigated, so startup runs once.
+    // DOMParser is inert. only the resulting owned html is ever navigated, so startup runs once.
     const rewritten = await execute(
       `
       const [html, originalUrl, scripts] = arguments;

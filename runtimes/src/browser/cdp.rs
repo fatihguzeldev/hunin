@@ -12,7 +12,7 @@ enum Scope {
     Mixed,
 }
 
-// a CDP profiler session observes an isolate, which can include several page contexts.
+// a cdp profiler session observes an isolate, which can include several page contexts.
 fn project_contexts(extraction: &mut Extraction, body: &Value, profile: &Value) -> Result<()> {
     let isolate = profile["isolateId"].as_str();
     let nodes = profile["profile"]["nodes"].as_array().unwrap();

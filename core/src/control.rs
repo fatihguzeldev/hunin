@@ -48,8 +48,8 @@ pub struct RequestId {
     pub id: String,
 }
 
-/// Managed runs and knowledge receipts share the sidecar request namespace.
-/// Explicit callers can still supply their own project-local identifiers.
+/// managed runs and knowledge receipts share the sidecar request namespace.
+/// explicit callers can still supply their own project-local identifiers.
 pub fn is_sidecar_request_id(id: &str) -> bool {
     id.len() == 32
         && id
@@ -98,7 +98,7 @@ impl Controller {
         validate_id(&key.id)
     }
 
-    // Request identities are retained for the lifetime of their project, including uncertain effects.
+    // request identities are retained for the lifetime of their project, including uncertain effects.
     pub fn accept(
         &self,
         key: &RequestId,
@@ -164,7 +164,7 @@ impl Controller {
         key.accepted(tx)
     }
 
-    // This compare-and-set must commit before issuing the external effect, even on a retry.
+    // this compare-and-set must commit before issuing the external effect, even on a retry.
     pub fn dispatch(&self, key: &RequestId) -> Result<RequestOutcome> {
         self.check(key)?;
         self.project.recover_request_owner(key)?;

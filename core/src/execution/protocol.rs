@@ -14,7 +14,7 @@ impl ControlProtocol {
         Self { token: None }
     }
 
-    /// Built-in helpers opt in; an unmarked launch explicitly keeps the legacy line protocol.
+    /// built-in helpers opt in; an unmarked launch explicitly keeps the legacy line protocol.
     pub fn prepare(environment: &mut BTreeMap<String, String>) -> Result<Self, ExecutionError> {
         for key in environment.keys() {
             if key.eq_ignore_ascii_case("HUNIN_CONTROL_TOKEN") {
@@ -127,7 +127,7 @@ fn nonce_stdout(
                     }
                     pending.push(buffer[offset]);
                     offset += 1;
-                    // Only a marker prefix stays pending; ordinary output needs no newline.
+                    // only a marker prefix stays pending; ordinary output needs no newline.
                     while !markers.iter().any(|marker| marker.starts_with(&pending)) {
                         retain_output(&mut bytes, &mut truncated, &pending[..1], limit);
                         pending.remove(0);

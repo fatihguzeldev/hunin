@@ -53,7 +53,7 @@ pub(super) struct Slice {
 }
 
 impl Calculation<'_> {
-    /// Return one page of exact record references after verifying the whole
+    /// return one page of exact record references after verifying the whole
     /// pinned slice, including the membership digest and coverage.
     pub fn members(&mut self, body: &Value, offset: usize, limit: usize) -> Result<Vec<Value>> {
         if !(1..=256).contains(&limit) || offset > 100_000 {

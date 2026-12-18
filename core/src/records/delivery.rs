@@ -164,7 +164,7 @@ impl SourceHandle {
                 return Err(Error::Conflict(format!("singleton {}", record.schema)));
             }
             if inserted == 0 {
-                // A plain append can replay after close. A fresh delivery id already
+                // a plain append can replay after close. a fresh delivery id already
                 // required an open source, even if every observation was a replay.
                 if !keyed {
                     self.require_open(tx)?;

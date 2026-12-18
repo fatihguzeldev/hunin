@@ -1,4 +1,4 @@
-//! Explicit, host-administered storage operations. Never run on capture or lookup.
+//! explicit, host-administered storage operations. never run on capture or lookup.
 use super::{Error, Project, ProjectBinding, Result, revision};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -28,8 +28,8 @@ pub struct UnresolvedEffect {
     pub cleanup_pending: bool,
 }
 
-/// Logical payload sizes overlap the database file sizes. Filesystem sizes are
-/// observations, not part of SQLite's snapshot or a promise of reclaimable space.
+/// logical payload sizes overlap the database file sizes. filesystem sizes are
+/// observations, not part of sqlite's snapshot or a promise of reclaimable space.
 #[derive(Debug, Serialize)]
 pub struct StorageReport {
     pub binding: ProjectBinding,
@@ -118,8 +118,8 @@ fn count(db: &Connection, sql: &str) -> Result<u64> {
 }
 
 impl Project {
-    /// Requires administrative access to the entire selected project.
-    /// Inspect at most 32 largest sources and 64 unresolved requests with exact totals.
+    /// requires administrative access to the entire selected project.
+    /// inspect at most 32 largest sources and 64 unresolved requests with exact totals.
     pub fn storage_report(&self) -> Result<StorageReport> {
         self.check_binding(&self.binding())?;
         let dir = self.directory();

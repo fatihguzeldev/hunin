@@ -55,7 +55,7 @@ fn run_investigation(kind: RuntimeKind, variable: &str, fixture: &str) {
             executable: executable.clone(),
             workload: workload.clone(),
             conditions: json!({"input":"fixed pixel vector"}),
-            // Seven Python batches can finish inside a single Linux CPU tick.
+            // seven python batches can finish inside a single linux cpu tick.
             environment: if kind == RuntimeKind::CPython {
                 BTreeMap::from([("PREVIEW_REPETITIONS".into(), batches.to_string())])
             } else {

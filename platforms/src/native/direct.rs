@@ -1,5 +1,5 @@
-//! Profile one host-selected command without requiring a workload protocol.
-//! The wait result survives skipped collection, sampler loss and import errors.
+//! profile one host-selected command without requiring a workload protocol.
+//! the wait result survives skipped collection, sampler loss and import errors.
 use super::{
     Language, Profile,
     control::{LaunchedProcess, OwnedScope},
@@ -18,15 +18,15 @@ use std::{
 pub struct Outcome {
     pub status: ExitStatus,
     pub timed_out: bool,
-    /// Spawn through observing the application exit, excluding profile export.
+    /// spawn through observing the application exit, excluding profile export.
     pub elapsed: Duration,
     pub instance: Option<ProcessInstance>,
     pub profile: Result<Profile>,
 }
 
-/// Launch exactly once, with caller-selected standard streams. Use inherited,
-/// null or file streams. A pipe without a concurrent reader can block the child.
-/// A collector failure never authorizes another execution.
+/// launch exactly once, with caller-selected standard streams. use inherited,
+/// null or file streams. a pipe without a concurrent reader can block the child.
+/// a collector failure never authorizes another execution.
 pub fn run(
     command: &mut Command,
     language: Language,
@@ -37,8 +37,8 @@ pub fn run(
     run_with_exit(command, language, timeout, area, pdb, |_, _, _| {})
 }
 
-/// Notify the owner after reaping the command, before importing the profile.
-/// The callback must not block. The owner still finalizes the same capture.
+/// notify the owner after reaping the command, before importing the profile.
+/// the callback must not block. the owner still finalizes the same capture.
 pub fn run_with_exit(
     command: &mut Command,
     language: Language,
@@ -50,8 +50,8 @@ pub fn run_with_exit(
     run_controlled(command, language, timeout, area, pdb, None, exit)
 }
 
-/// The caller signals a stop. Only the owner holding the child and collector
-/// may act on it. A failed wait cannot establish that cleanup finished.
+/// the caller signals a stop. only the owner holding the child and collector
+/// may act on it. a failed wait cannot establish that cleanup finished.
 pub fn run_controlled(
     command: &mut Command,
     language: Language,
@@ -139,7 +139,7 @@ pub fn run_controlled(
         }
         #[cfg(windows)]
         {
-            // ETW runs independently. Wake for control only when a route exists.
+            // etw runs independently. wake for control only when a route exists.
             let remaining = timeout.saturating_sub(start.elapsed());
             let wait = if stop.is_some() {
                 remaining.min(Duration::from_millis(20))

@@ -20,7 +20,7 @@ class Sampler:
         self.stopped = threading.Event()
         self.worker = threading.Thread(target=self._poll, daemon=True)
         self.stacks = {}
-        # Allow for the outer document and for the final count on every row.
+        # allow for the outer document and for the final count on every row.
         self.remaining = 4 * 1024 * 1024 - 256
         self.ticks = self.lost = self.truncated = 0
 
@@ -60,7 +60,7 @@ class Sampler:
             self.truncated += 1
 
     def _snapshot(self):
-        # Do not retain any live frames while the sampler sleeps.
+        # do not retain any live frames while the sampler sleeps.
         frames = sys._current_frames()
         frames.pop(threading.get_ident(), None)
         if not frames:

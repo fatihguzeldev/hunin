@@ -1,8 +1,8 @@
-//! Expanded contracts are requested one action at a time and stay out of tools/list.
+//! expanded contracts are requested one action at a time and stay out of tools/list.
 use super::Result;
 use serde_json::{Value, json};
 
-// Validation only needs field names. Build the sample (including any SDK
+// validation only needs field names. build the sample (including any sdk
 // digest) only for the requested guide.
 type Example = fn(&str) -> Result<Value>;
 type Fields = (&'static str, &'static str, Example, &'static str);

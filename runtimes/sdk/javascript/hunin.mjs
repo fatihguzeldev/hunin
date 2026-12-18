@@ -1,4 +1,4 @@
-// Only own data properties are allowed. Copy before encoding so getters, toJSON
+// only own data properties are allowed. copy before encoding so getters, toJSON
 // and changes made after record() cannot change the reported values.
 function customRecorder(declarations) {
   const status = Object.create(null);
@@ -87,7 +87,7 @@ function customRecorder(declarations) {
   };
 }
 
-// A recorder belongs to one invocation. No transport or clock read per counter update.
+// a recorder belongs to one invocation. no transport or clock read per counter update.
 export function createRecorder(now = () => Math.round(performance.now() * 1e6), declarations = "") {
   const custom = customRecorder(declarations);
   const events = [];

@@ -12,7 +12,7 @@ pub(super) struct Ring {
     data_offset: usize,
     data_size: usize,
 }
-// Each ring is drained by the owning collector thread; the kernel publishes head with release ordering.
+// each ring is drained by the owning collector thread; the kernel publishes head with release ordering.
 unsafe impl Send for Ring {}
 impl Drop for Ring {
     fn drop(&mut self) {

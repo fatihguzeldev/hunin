@@ -1,4 +1,4 @@
-//! Host policy lives outside the project. Re-read it at each authorization
+//! host policy lives outside the project. re-read it at each authorization
 //! boundary, including dispatch by a detached owner.
 use super::{Result, State, complete, text};
 use crate::{

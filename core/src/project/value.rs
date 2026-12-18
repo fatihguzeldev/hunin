@@ -1,4 +1,4 @@
-//! Stable, bounded JSON for persisted values and replay comparisons.
+//! stable, bounded json for persisted values and replay comparisons.
 use serde::Serialize;
 use serde_json::Value;
 

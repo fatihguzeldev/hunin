@@ -89,7 +89,7 @@ impl Calculation<'_> {
                 )?;
                 self.charge(row.value.bytes)?;
                 let ctx = row.context.ok_or_else(|| limit("check size"))?;
-                // Context pages contain effective leaves only. The original
+                // context pages contain effective leaves only. the original
                 // check owns the scope even when a correction changes its name.
                 let mut root = ctx.clone();
                 let mut valid = true;

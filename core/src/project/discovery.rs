@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Error, Project, Result, schema, validate_project_id};
 
-/// An opaque selection saved before a submission. The host checks access on each
+/// an opaque selection saved before a submission. the host checks access on each
 /// call independently of the binding, including after a reconnect.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProjectBinding {
@@ -28,7 +28,7 @@ impl ProjectBinding {
         if store_id.len() != 32 || !store_id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::Invalid("invalid project store identity".into()));
         }
-        // A database copied to another data root must require a new selection.
+        // a database copied to another data root must require a new selection.
         let hash = Sha256::digest(directory.as_os_str().as_encoded_bytes());
         Ok(Self {
             project: project.to_owned(),
@@ -38,8 +38,8 @@ impl ProjectBinding {
     }
 }
 
-/// Run in the opening transaction so a stale request cannot migrate or recover a
-/// different store. Only explicit creation and legacy migration assign an id.
+/// run in the opening transaction so a stale request cannot migrate or recover a
+/// different store. only explicit creation and legacy migration assign an id.
 pub(super) fn bind(
     transaction: &Transaction<'_>,
     directory: &Path,
@@ -66,7 +66,7 @@ impl Project {
         self.inner.binding.clone()
     }
 
-    /// Recheck the store at its current location, even for a long-lived handle.
+    /// recheck the store at its current location, even for a long-lived handle.
     pub fn check_binding(&self, binding: &ProjectBinding) -> Result<()> {
         if self.inner.binding != *binding {
             return Err(Error::ForeignProject);
@@ -74,8 +74,8 @@ impl Project {
         self.check_store(&inspect(self.directory(), self.id())?)
     }
 
-    /// Rotate the store identity after an offline restore, before admitting any
-    /// clients. The operator must close other processes first. A restored copy
+    /// rotate the store identity after an offline restore, before admitting any
+    /// clients. the operator must close other processes first. a restored copy
     /// at the same path cannot otherwise be distinguished from its original.
     pub fn invalidate_bindings(self) -> Result<()> {
         if Arc::strong_count(&self.inner) != 1 {
@@ -95,8 +95,8 @@ impl Project {
         })
     }
 
-    /// List verified ids within one host-selected root. Each page sees the
-    /// current directory and permissions. Explicitly open a selection before use.
+    /// list verified ids within one host-selected root. each page sees the
+    /// current directory and permissions. explicitly open a selection before use.
     pub fn discover(
         root: impl AsRef<Path>,
         after: Option<&str>,
@@ -121,7 +121,7 @@ impl Project {
             Ok(_) => return Err(Error::Invalid("expected a project directory".into())),
             Err(error) => return Err(error.into()),
         }
-        // Directory iteration has no stable order. Keep only the smallest
+        // directory iteration has no stable order. keep only the smallest
         // eligible ids and one extra to determine whether a next page exists.
         let mut ids = BTreeSet::new();
         for entry in fs::read_dir(projects)? {
@@ -155,7 +155,7 @@ impl Project {
     }
 }
 
-// A directory alone is not a project. Listing must not initialize, migrate,
+// a directory alone is not a project. listing must not initialize, migrate,
 // recover owners or create a missing database.
 pub(super) fn inspect(directory: &Path, id: &str) -> Result<Connection> {
     let database = directory.join("project.sqlite");

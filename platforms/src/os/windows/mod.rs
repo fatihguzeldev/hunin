@@ -171,7 +171,7 @@ pub(crate) fn discover() -> Result<Discovery> {
             Err(error) => result.unavailable.push(UnavailableTarget { pid, error }),
         }
     }
-    // Hold process objects while taking parent entries so their ids cannot identify replacements.
+    // hold process objects while taking parent entries so their ids cannot identify replacements.
     let parents: std::collections::BTreeMap<_, _> = process_entries()?.into_iter().collect();
     for (pid, handle) in held {
         match inspect_handle(pid, &handle, parents.get(&pid).copied()) {

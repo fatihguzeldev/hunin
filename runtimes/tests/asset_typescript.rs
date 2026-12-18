@@ -177,7 +177,7 @@ fn asset_typescript_locations_remain_queryable_after_all_generated_inputs_are_re
                 .ends_with("asset-preview.cts")
         );
         let mapped_id = format!("{key}-original");
-        // Distinct CPU profile nodes can map to the same original function location.
+        // distinct cpu profile nodes can map to the same original function location.
         let expected = projected
             .records
             .iter()

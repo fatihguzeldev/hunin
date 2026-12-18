@@ -56,7 +56,7 @@ fn main() -> Result<()> {
     let server = Server {
         cache: Default::default(),
         runtime,
-        // Resolving a python symlink would bypass its virtual environment.
+        // resolving a python symlink would bypass its virtual environment.
         executable: if runtime == RuntimeKind::CPython {
             std::path::absolute(executable)?
         } else {

@@ -1,4 +1,4 @@
-//! Only a released OS lease authorizes recovery. Close open sources and
+//! only a released os lease authorizes recovery. close open sources and
 //! checkpoint every affected request in the same writer transaction.
 use std::path::Path;
 
@@ -9,7 +9,7 @@ use super::{RequestId, owner::lock_slot};
 use crate::project::{Error, Project, Result, bump_revision, encode_bounded, revision};
 
 impl Project {
-    /// A fresh open and status reads both detect interrupted owners. Other project
+    /// a fresh open and status reads both detect interrupted owners. other project
     /// handles in the same process use independent open file descriptions.
     pub(crate) fn recover_interrupted(&self) -> Result<()> {
         let own = self.active_owner_slot().unwrap_or(-1);
@@ -57,7 +57,7 @@ impl Project {
         if slots.is_empty() {
             return Ok(());
         }
-        // Serialize the liveness decision with dispatch and other recoveries. A
+        // serialize the liveness decision with dispatch and other recoveries. a
         // simultaneous opener must not mistake another recoverer's lock for a live owner.
         self.transaction(|tx| {
             let previous_view = revision(tx)?;
@@ -133,7 +133,7 @@ fn recovery_result(mut interruption: Value, prior: &str, view: u64) -> Result<St
             interruption[key] = value.take();
         }
     }
-    // A near-limit reply must never prevent reopening the store. Its complete
+    // a near-limit reply must never prevent reopening the store. its complete
     // contents are still available in the request history at the previous view.
     match encode_bounded(&interruption) {
         Err(Error::Limit(_)) => {

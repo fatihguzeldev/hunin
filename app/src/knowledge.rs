@@ -1,4 +1,4 @@
-//! Calculations and decisions over authorized, revision-pinned project evidence.
+//! calculations and decisions over authorized, revision-pinned project evidence.
 pub mod access;
 mod arithmetic;
 pub mod artifact;
@@ -26,7 +26,7 @@ use std::{
 
 type Authorization<'a> = dyn Fn(&Value) -> Result<()> + 'a;
 
-/// A budget spans every cell and every dependency of one calculation.
+/// a budget spans every cell and every dependency of one calculation.
 pub struct Calculation<'a> {
     authorization: Option<&'a Authorization<'a>>,
     store: Store,
@@ -135,8 +135,8 @@ impl Calculation<'_> {
         self.charge(serde_json::to_vec(&launch)?.len())?;
         Ok(launch)
     }
-    /// Supplying a quantity descriptor selects a concrete source on an ad hoc run.
-    /// Otherwise the accepted capability definition owns source and quantity.
+    /// supplying a quantity descriptor selects a concrete source on an ad hoc run.
+    /// otherwise the accepted capability definition owns source and quantity.
     pub fn select(
         &mut self,
         run: &Reference,

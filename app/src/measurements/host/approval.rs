@@ -89,7 +89,7 @@ impl Binding {
         self.descriptor["plan_sha256"].as_str().unwrap()
     }
 
-    /// Restore only from the host's own durable approval for this exact case and plan.
+    /// restore only from the host's own durable approval for this exact case and plan.
     pub fn restore_revision(mut self, revision: &str, plan_sha256: &str) -> Result<Self> {
         ensure(
             name(revision, 256) && self.plan_sha256() == plan_sha256,

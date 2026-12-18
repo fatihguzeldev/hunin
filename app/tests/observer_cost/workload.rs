@@ -108,7 +108,7 @@ fn observer_effect() {
     report.write(json!({"runtime":runtime,"version":version.trim(),"executable_sha256":sha256(&exe).unwrap(),"steps":steps,"checksum":checksum}));
     let probes = root.join("probes");
     hunin_runtimes::sdk::scaffold(language, &probes).unwrap();
-    // Remove comment prefixes before launch so plain work pays no per-step branch.
+    // remove comment prefixes before launch so plain work pays no per-step branch.
     let mut trials = Vec::new();
     for (mode, driver, counter) in [
         ("plain", "plain", ""),
@@ -143,7 +143,7 @@ fn observer_effect() {
         });
         trials.push(Trial { mode, path, client });
     }
-    // One warmup block, then every mode gets each position once.
+    // one warmup block, then every mode gets each position once.
     for i in 0..=trials.len() {
         for trial in &mut trials {
             eprintln!("block {i} {}", trial.mode);

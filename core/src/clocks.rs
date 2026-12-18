@@ -75,7 +75,7 @@ impl TimeBounds {
     }
 }
 
-// Offsets use equal-rate clocks over this exchange, with nonnegative transit delays.
+// offsets use equal-rate clocks over this exchange, with nonnegative transit delays.
 pub fn exchange_offset(
     core_send: i128,
     producer_receive: i128,
@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn asymmetric_transit_contains_independently_known_offset() {
-        // Core is 800 ns ahead; transit delays are 30 and 70 ns, processing is 12 ns.
+        // core is 800 ns ahead; transit delays are 30 and 70 ns, processing is 12 ns.
         let offset = exchange_offset(1000, 230, 242, 1112, 0).unwrap();
         assert_eq!(
             offset,

@@ -24,7 +24,7 @@ pub struct CatalogCursor {
 }
 
 impl CatalogCursor {
-    /// Starting at a pinned view bypasses live owner recovery.
+    /// starting at a pinned view bypasses live owner recovery.
     fn at(binding: project::ProjectBinding, scope: CatalogScope, revision: u64) -> Self {
         Self {
             binding,
@@ -79,7 +79,7 @@ pub struct RunInfo {
     pub conditions: StoredValue<Value>,
 }
 
-/// Immutable request identity at the catalog revision. Use
+/// immutable request identity at the catalog revision. use
 /// [`Controller::lookup`](crate::control::Controller::lookup) for live status.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RequestInfo {
@@ -170,7 +170,7 @@ impl Project {
         )
     }
 
-    /// Includes unfinished runs and runs created without a launch.
+    /// includes unfinished runs and runs created without a launch.
     pub fn all_runs(
         &self,
         limits: QueryLimits,
@@ -242,8 +242,8 @@ impl Project {
         )
     }
 
-    /// Enumerate all controls for a run, including multiple legacy launches.
-    /// The catalog omits mutable outcomes and potentially large launch arguments.
+    /// enumerate all controls for a run, including multiple legacy launches.
+    /// the catalog omits mutable outcomes and potentially large launch arguments.
     pub fn requests(
         &self,
         run: &Reference,
@@ -276,7 +276,7 @@ impl Project {
         )
     }
 
-    /// List registered instances even if collection failed before source registration.
+    /// list registered instances even if collection failed before source registration.
     pub fn targets(
         &self,
         run: &Reference,

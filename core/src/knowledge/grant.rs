@@ -1,5 +1,5 @@
-//! Admission checks on a host-held project grant. The host owns the policy
-//! lock. Neither an entry nor a receipt conveys authority for a later call.
+//! admission checks on a host-held project grant. the host owns the policy
+//! lock. neither an entry nor a receipt conveys authority for a later call.
 use super::{Store, resolve, retrieval};
 use crate::project::{Error, Project, Result};
 use rusqlite::Connection;
@@ -29,8 +29,8 @@ fn denied() -> Error {
 }
 
 impl Store {
-    /// Bind the writer for a single policy generation. Adapters hold the
-    /// host's grant through publication. Scoped reads go through Reader.
+    /// bind the writer for a single policy generation. adapters hold the
+    /// host's grant through publication. scoped reads go through Reader.
     pub fn writer(project: Project, policy: Arc<dyn WriteAccess>) -> Result<Self> {
         let generation = policy.generation(&project.binding()).ok_or_else(denied)?;
         Ok(Self {
@@ -157,7 +157,7 @@ impl Grant {
 }
 
 impl Store {
-    /// An execution owner must use its own connection and retain the same selection.
+    /// an execution owner must use its own connection and retain the same selection.
     pub fn reopen(&self, mut project: Project) -> Result<Self> {
         self.authorized()?;
         project.check_binding(&self.project.binding())?;

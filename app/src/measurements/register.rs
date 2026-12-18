@@ -15,7 +15,7 @@ pub struct FromRun {
     pub request: Option<Value>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub sources: std::collections::BTreeMap<String, Value>,
-    /// Quantity name to one pinned exemplar. Its reading is never an expectation.
+    /// quantity name to one pinned exemplar. its reading is never an expectation.
     pub records: std::collections::BTreeMap<String, Value>,
     pub additions: Value,
 }
@@ -83,7 +83,7 @@ impl Registry<'_> {
         }
         Ok(())
     }
-    /// A preview can be incomplete. It never writes, launches or reads a workload.
+    /// a preview can be incomplete. it never writes, launches or reads a workload.
     pub fn preview(&self, spec: &FromRun) -> Result<Value> {
         self.check()?;
         let run = &spec.run;

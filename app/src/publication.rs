@@ -1,4 +1,4 @@
-//! Independent producers. The host grants the action and supplies the producer identity.
+//! independent producers. the host grants the action and supplies the producer identity.
 use hunin_core::{
     knowledge::Store,
     project::{Error, Project, Reference, Result, TargetRef},

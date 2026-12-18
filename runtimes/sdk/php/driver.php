@@ -19,7 +19,7 @@ if ($huninMonitor !== '') {
         hunin_monitor_boundary();
         xdebug_stop_function_monitor();
         $batch = $recorder->finish($output);
-        // Xdebug buffers one row per hit. Drain once and export only the count.
+        // xdebug buffers one row per hit. drain once and export only the count.
         $rows = xdebug_get_monitored_functions(true);
         $last = count($rows) - 1;
         if ($last < 1 || $rows[0]['function'] !== 'hunin_monitor_boundary' ||

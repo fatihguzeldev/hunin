@@ -42,7 +42,7 @@ impl EtwRecording {
     }
     fn arm(target: &ProcessInstance, directory: &Path, suspended: bool) -> Result<Self> {
         validate_pid(target.pid)?;
-        // Parent discovery enumerates the machine and is not part of instance identity.
+        // parent discovery enumerates the machine and is not part of instance identity.
         let observed = crate::os::inspect_identity(target.pid)?;
         if !target.same_instance(&observed) {
             return Err(Error::new(ErrorKind::InstanceChanged, "etw target changed"));
@@ -73,7 +73,7 @@ impl EtwRecording {
             p.MaximumFileSize = 256;
             p.LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL | EVENT_TRACE_SYSTEM_LOGGER_MODE;
             p.FlushTimer = 1;
-            // System configuration rundown is unrelated to the requested process.
+            // system configuration rundown is unrelated to the requested process.
             p.EnableFlags = EVENT_TRACE_FLAG_NO_SYSCONFIG
                 | EVENT_TRACE_FLAG_PROFILE
                 | EVENT_TRACE_FLAG_PROCESS
@@ -121,7 +121,7 @@ impl EtwRecording {
     fn configure(&mut self, observed: &ProcessInstance, suspended: bool) -> Result<()> {
         let handle = self.handle;
         if suspended {
-            // A new child has not run its loader. Observe its live image events
+            // a new child has not run its loader. observe its live image events
             // before resume, avoiding a system-wide image rundown at both ends.
             let status = unsafe {
                 EnableTraceEx2(
@@ -155,8 +155,8 @@ impl EtwRecording {
         if status != 0 {
             return Err(win_error(status, "enable sampled-profile stacks"));
         }
-        // Enable lifetime events before enumerating modules to close the
-        // snapshot-to-trace gap. Do not bind samples taken during enumeration.
+        // enable lifetime events before enumerating modules to close the
+        // snapshot-to-trace gap. do not bind samples taken during enumeration.
         self.modules = if suspended {
             modules::pending_main(observed, true)?
         } else {

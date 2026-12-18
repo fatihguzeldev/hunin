@@ -16,10 +16,10 @@ pub struct CalculationBudget {
     pub control: crate::query::QueryControl,
 }
 
-/// Host authority for the current call. No cached search or cursor grants access.
+/// host authority for the current call. no cached search or cursor grants access.
 pub trait Access {
     fn generation(&self, binding: &ProjectBinding) -> Option<u64>;
-    /// Receives a typed identity or a selector. Refusal fails a dependent
+    /// receives a typed identity or a selector. refusal fails a dependent
     /// read as a whole rather than silently removing contrary evidence.
     fn permits(&self, value: &Value) -> bool;
     fn cancellation(&self) -> Option<Arc<AtomicBool>> {
@@ -52,7 +52,7 @@ pub struct Reader<'a> {
 }
 
 impl Store {
-    /// Use the same host secret across pages and across authorized clients.
+    /// use the same host secret across pages and across authorized clients.
     pub fn reader<'a>(&'a self, key: [u8; 32], access: &'a dyn Access) -> Reader<'a> {
         Reader {
             store: self,
@@ -181,8 +181,8 @@ impl Frame<'_> {
         }
         Ok(())
     }
-    // A reference inside an otherwise readable statement can itself cite
-    // a restricted premise. Traverse only typed links, once per read. A
+    // a reference inside an otherwise readable statement can itself cite
+    // a restricted premise. traverse only typed links, once per read. a
     // shared ancestor or a correction pointing back must not recurse forever.
     pub fn authorize(&self, data: &Value) -> Result<()> {
         let mut queue = std::collections::VecDeque::new();
@@ -348,7 +348,7 @@ impl Frame<'_> {
     }
 }
 
-/// A restart invalidates local continuations. A host owning a durable key
+/// a restart invalidates local continuations. a host owning a durable key
 /// may supply its own key instead.
 pub fn session_key() -> Result<[u8; 32]> {
     static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();

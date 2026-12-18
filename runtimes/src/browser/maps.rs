@@ -243,7 +243,7 @@ pub fn project_gecko(
     }
     let (stream, window) = windows[0];
     // Firefox160 registers GeckoMain as its native page main-thread name.
-    // A worker's creator window does not bind that worker's executed script bytes.
+    // a worker's creator window does not bind that worker's executed script bytes.
     let main_threads: Vec<_> = stream
         .extraction
         .records

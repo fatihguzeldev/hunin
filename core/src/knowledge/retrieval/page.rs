@@ -207,7 +207,7 @@ pub(super) fn pack(reply: &mut Value, items: Vec<Value>, limit: usize) -> usize 
 }
 
 impl Reader<'_> {
-    // Wrap the adapter's normalized arguments and the underlying page
+    // wrap the adapter's normalized arguments and the underlying page
     // position together so a client needs only one continuation.
     fn route(&self, tool: &str) -> Result<Hmac<Sha256>> {
         let binding = self.store.project().binding();

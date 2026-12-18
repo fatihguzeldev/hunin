@@ -1,4 +1,4 @@
-//! A host-defined native command runs once, even when its profile cannot be imported.
+//! a host-defined native command runs once, even when its profile cannot be imported.
 use crate::{
     Error,
     capture::{check_cancelled, cleanup_area, publish},
@@ -56,7 +56,7 @@ struct Report {
 }
 
 impl NativeCommand {
-    /// Only the input label is caller-supplied. Never interpret it as an argument.
+    /// only the input label is caller-supplied. never interpret it as an argument.
     pub fn measure(
         &self,
         project: &Project,
@@ -67,7 +67,7 @@ impl NativeCommand {
         self.measure_with_exit(project, binding, request_id, input, |_| {})
     }
 
-    /// Notify a connected client of application exit before finalization. Replays
+    /// notify a connected client of application exit before finalization. replays
     /// return the stored outcome and never emit a second application exit.
     pub fn measure_with_exit(
         &self,
@@ -92,7 +92,7 @@ impl NativeCommand {
             return Err(Error::Invalid("expected absolute PDB path"));
         }
 
-        // Bind retries to the entire host plan without publishing its arguments.
+        // bind retries to the entire host plan without publishing its arguments.
         let digest = Sha256::digest(serde_json::to_vec(self)?);
         let controller = Controller::new(project.clone());
         let submission = controller.submit(RunRequest {
@@ -167,7 +167,7 @@ impl NativeCommand {
                 pdb,
                 stop.as_deref(),
                 |status, timed_out, elapsed| {
-                    // Capture the wait result before any fallible profile or storage work.
+                    // capture the wait result before any fallible profile or storage work.
                     report.application_success = Some(status.success() && !timed_out);
                     report.timed_out = Some(timed_out);
                     report.exit_code = status.code();
@@ -213,7 +213,7 @@ impl NativeCommand {
         if report.cleanup_pending {
             report.collection_complete = false;
         }
-        // Raw profile records keep the full issues. Bound the control reply so
+        // raw profile records keep the full issues. bound the control reply so
         // repeated warnings cannot prevent persisting the actual exit status.
         if report.warnings.len() > 32 {
             let omitted = report.warnings.len() - 32;
@@ -306,7 +306,7 @@ mod tests {
         assert!(result["exit_code"].is_null());
         assert_eq!(result["collection_complete"], false);
         assert!(!result["warnings"].as_array().unwrap().is_empty());
-        // A fresh launch would now hit a different filesystem error.
+        // a fresh launch would now hit a different filesystem error.
         std::fs::create_dir(&plan.executable).unwrap();
         let replay = measure(&plan).unwrap();
         assert_eq!(first.run, replay.run);

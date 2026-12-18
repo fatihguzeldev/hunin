@@ -1,4 +1,4 @@
-//! External measurements of the release stdio server. Run with --ignored.
+//! external measurements of the release stdio server. run with --ignored.
 mod client;
 mod session;
 mod workload;

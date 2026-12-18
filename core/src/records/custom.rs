@@ -93,7 +93,7 @@ fn normalize_type(field: &mut Value, path: &str, depth: usize) -> Result<()> {
     Ok(())
 }
 
-// Bare object fields can themselves be named "nullable", "optional", "meaning" or "unit".
+// bare object fields can themselves be named "nullable", "optional", "meaning" or "unit".
 fn option<'a>(field: &'a Value, key: &str) -> Option<&'a Value> {
     field.get("$type")?;
     field.get(key)
@@ -117,7 +117,7 @@ fn kind(field: &Value) -> FieldType {
     }
 }
 
-// Build the diagnostic path on failure only. Field names can contain dots
+// build the diagnostic path on failure only. field names can contain dots
 // and brackets, so a display string cannot serve as a machine-readable path.
 struct Issue {
     path: Vec<Value>,

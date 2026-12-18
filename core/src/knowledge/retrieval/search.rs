@@ -132,7 +132,7 @@ impl Reader<'_> {
                     other => other?,
                 }
             }
-            // Names are the public identity of custom contracts. Keep the
+            // names are the public identity of custom contracts. keep the
             // storage projection version out of exact lookup suggestions.
             if let Some(name) = custom_name
                 && matches!(request["match"].as_str(), Some("text" | "fuzzy"))
@@ -146,8 +146,8 @@ impl Reader<'_> {
     }
 }
 
-// Bound every search by a publication tuple. The catalog and per-run fallback
-// use authority even with no postings. All fragments are constant SQL.
+// bound every search by a publication tuple. the catalog and per-run fallback
+// use authority even with no postings. all fragments are constant sql.
 const CATALOG:&str="
  SELECT coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta)), 'run','','','',id FROM runs WHERE created_revision<=?1
  UNION ALL SELECT revision,'entry','','','',id FROM knowledge_entries WHERE revision<=?1";
@@ -386,7 +386,7 @@ impl Frame<'_> {
 }
 
 impl Frame<'_> {
-    // Keep the record citation and each distinct containing group. The
+    // keep the record citation and each distinct containing group. the
     // group can satisfy a quantity query even if its selector was omitted.
     fn expand(&self, q: &Value, p: &Page, items: &mut Vec<Value>) -> Result<()> {
         let mut seen: BTreeSet<_> = items
@@ -420,8 +420,8 @@ impl Frame<'_> {
 }
 
 impl Reader<'_> {
-    /// Committed request identities, including attempts with no records.
-    /// Reads only the versioned journal, never the live controller.
+    /// committed request identities, including attempts with no records.
+    /// reads only the versioned journal, never the live controller.
     pub fn requests(&self, q: &Value) -> Result<Value> {
         let short = summary(q, &[])?;
         self.read(short,|f|{

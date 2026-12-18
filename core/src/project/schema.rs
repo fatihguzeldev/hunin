@@ -44,7 +44,7 @@ pub(super) fn initialize(
     mode: OpenMode,
     expected: Option<&ProjectBinding>,
 ) -> Result<ProjectBinding> {
-    // Keep schema inspection, identity checks and migration in the same
+    // keep schema inspection, identity checks and migration in the same
     // transaction when several processes first open an older project.
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (app, version) = header(&transaction)?;

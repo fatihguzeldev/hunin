@@ -9,7 +9,7 @@ pub(in crate::sidecar) enum Admission<'a> {
 }
 
 impl State {
-    /// Reserve all keys before dispatch. Never execute a child through the
+    /// reserve all keys before dispatch. never execute a child through the
     /// public single-trial path, even while its coordinator is stopped.
     pub fn reserve(&mut self, kind: &str, a: &Value) -> Result<Option<Value>> {
         let mut frozen = a.clone();
@@ -79,7 +79,7 @@ impl State {
         Ok(())
     }
 
-    /// A second client must see the queued receipt even after the worker
+    /// a second client must see the queued receipt even after the worker
     /// has consumed its dispatch token and before it starts the first trial.
     pub fn queue(&self, id: &str, dispatch: &Value, admission: Admission<'_>) -> Result<()> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
@@ -110,7 +110,7 @@ impl State {
         Ok(())
     }
 
-    // Admission and a concurrent stop have one order across stdio clients.
+    // admission and a concurrent stop have one order across stdio clients.
     pub fn admit(&self, group: &str, id: &str) -> Result<bool> {
         let body = json!({
             "status":"pending", "phase":"starting",

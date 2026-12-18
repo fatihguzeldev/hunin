@@ -1,4 +1,4 @@
-//! Read the outcome and the identity used to admit it from the same row.
+//! read the outcome and the identity used to admit it from the same row.
 use rusqlite::{Connection, Row, Transaction, params, types::ValueRef};
 use serde_json::{Value, json};
 
@@ -99,7 +99,7 @@ impl Controller {
         self.project.with_connection(|db| key.require(db))
     }
 
-    /// Multiple launches have no single measurement population or interval.
+    /// multiple launches have no single measurement population or interval.
     pub fn launch_for_run(&self, run: &Reference) -> Result<RequestOutcome> {
         self.project.check_reference(run)?;
         self.project.recover_interrupted()?;

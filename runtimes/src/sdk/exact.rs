@@ -1,4 +1,4 @@
-//! SDK probes under the existing call, event and cost collectors.
+//! sdk probes under the existing call, event and cost collectors.
 use super::bundles;
 use crate::{Error, PreparedRuntime, Result, RuntimeKind};
 use std::path::Path;

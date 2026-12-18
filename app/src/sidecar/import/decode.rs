@@ -1,4 +1,4 @@
-//! A deliberately small portable file format. Schemas and authorizations are
+//! a deliberately small portable file format. schemas and authorizations are
 //! supplied by the pinned invocation, never by the retained bytes.
 use hunin_core::{
     knowledge::parse,

@@ -1,4 +1,4 @@
-// This initializer runs only for an explicitly profiled launch. Leave all
+// this initializer runs only for an explicitly profiled launch. leave all
 // workload descriptors alone and fail open if the parent has disappeared.
 #include "channel.h"
 #include <mach-o/dyld.h>
@@ -25,7 +25,7 @@ __attribute__((constructor)) static void announce(void) {
         goto done;
     if (receive_from(&msg, ACCEPT, reply, owner, 1000))
         goto done;
-    // The public rendezvous only receives a reply address. The kernel
+    // the public rendezvous only receives a reply address. the kernel
     // authenticated our parent on a fresh channel before this transfer.
     mach_port_t observer = msg.header.msgh_remote_port;
     const struct mach_header_64 *header = NULL;

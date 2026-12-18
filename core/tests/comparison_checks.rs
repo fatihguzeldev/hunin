@@ -33,7 +33,7 @@ fn retained_checks_follow_corrections_and_launch_selection_rejects_ambiguity() {
         .unwrap();
     assert!(controller.launch_for_run(&run).is_err());
 
-    // Original projects wrote this check as an ordinary context contribution.
+    // original projects wrote this check as an ordinary context contribution.
     project
         .add_context(
             &run,

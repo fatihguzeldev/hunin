@@ -123,7 +123,7 @@ impl Project {
         }
     }
 
-    /// Resolve a citation without materializing its body. This also lets a
+    /// resolve a citation without materializing its body. this also lets a
     /// caller reopen a large source definition after losing the catalog page.
     pub fn value_reference(
         &self,

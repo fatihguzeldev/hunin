@@ -1,4 +1,4 @@
-//! Connect the host's grants to the app's calculations on retained evidence.
+//! connect the host's grants to the app's calculations on retained evidence.
 use hunin_core::{
     knowledge::retrieval::{Access, CalculationBudget},
     project::{Error, Project, ProjectBinding, Reference, Result},

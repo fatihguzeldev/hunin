@@ -122,7 +122,7 @@ impl PerfCollector {
         before_enable();
         let enabled_start = crate::os::monotonic_ns()?;
         events.enable()?;
-        // Initial bindings are acquired only while every ring can report mapping changes.
+        // initial bindings are acquired only while every ring can report mapping changes.
         let image_snapshot_start = crate::os::monotonic_ns()?;
         let maps = fs::read_to_string(format!("/proc/{}/maps", target.pid))?;
         let mut images = parse_maps(&maps)?;
@@ -259,7 +259,7 @@ impl PerfCollector {
             self.profile.issues.push(format!("perf_lost:{missing}"));
         }
         if self.profile.metadata["lost_records"] != 0 {
-            // Mapping events share the ring. Loss can hide executable replacements.
+            // mapping events share the ring. loss can hide executable replacements.
             for frame in self.profile.samples.iter_mut().flat_map(|s| &mut s.frames) {
                 if frame.image.take().is_some() {
                     frame.resolution =

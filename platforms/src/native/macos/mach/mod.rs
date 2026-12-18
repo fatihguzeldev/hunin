@@ -1,5 +1,5 @@
-//! Cooperative launch only. The helper runs before main, transfers no data on
-//! application streams, and has no attach or arbitrary PID entry point.
+//! cooperative launch only. the helper runs before main, transfers no data on
+//! application streams, and has no attach or arbitrary pid entry point.
 mod sample;
 use crate::process::{Error, ErrorKind, Result};
 use mach2::{
@@ -48,7 +48,7 @@ fn verified(path: &Path) -> Result<()> {
     Ok(())
 }
 
-// A packaged installation may provide the exact helper. Single-file installs
+// a packaged installation may provide the exact helper. single-file installs
 // publish it once per build, atomically, outside any workload directory.
 fn installed() -> Result<PathBuf> {
     let bundled = std::env::current_exe()?.with_file_name("lib").join(NAME);
@@ -113,7 +113,7 @@ impl Launch {
             hunin_core::project::Project::new_id().map_err(|e| Error::invalid(e.to_string()))?;
         let service = format!("hunin.{id}");
         let name = CString::new(service.as_str()).unwrap();
-        // SAFETY: nul-terminated service name, fresh receive right per launch.
+        // safety: nul-terminated service name, fresh receive right per launch.
         let port = unsafe { hunin_listen(name.as_ptr()) };
         if port == 0 {
             return Err(Error::new(
@@ -132,7 +132,7 @@ impl Launch {
             base: 0,
             uuid: [0; 16],
         };
-        // SAFETY: each output is uniquely borrowed for this bounded handshake.
+        // safety: each output is uniquely borrowed for this bounded handshake.
         let kr = unsafe {
             hunin_accept(
                 self.0,

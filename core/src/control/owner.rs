@@ -8,8 +8,8 @@ use std::{
     sync::OnceLock,
 };
 
-// Each independently opened project handle owns its dispatched work. The OS releases
-// the lock on process exit, including a crash. Slot files are reused, never unlinked.
+// each independently opened project handle owns its dispatched work. the os releases
+// the lock on process exit, including a crash. slot files are reused, never unlinked.
 #[derive(Default)]
 pub(crate) struct OwnerSession(OnceLock<OwnerSlot>);
 
@@ -34,7 +34,7 @@ pub(super) fn lock_slot(directory: &Path, slot: i64) -> Result<Option<FileLease>
 }
 
 impl Project {
-    // Called under the connection's immediate transaction. A slot carrying
+    // called under the connection's immediate transaction. a slot carrying
     // durable ownership cannot be reused until recovery commits.
     fn owner_slot(&self, tx: &Transaction<'_>) -> Result<i64> {
         let session = &self.owner_session().0;
@@ -126,7 +126,7 @@ impl RequestId {
 }
 
 pub(super) fn release_control_owner(tx: &Transaction<'_>, key: &RequestId) -> Result<()> {
-    // A late reply or partial cleanup cannot transfer a live managed owner's authority.
+    // a late reply or partial cleanup cannot transfer a live managed owner's authority.
     tx.execute(
         "DELETE FROM control_owners WHERE caller=?1 AND id=?2
          AND NOT EXISTS (
@@ -191,8 +191,8 @@ impl super::Controller {
         Ok(())
     }
 
-    /// Record an empty capture directory before preparation can put producer
-    /// output there. Recovery retains the locator even if a child outlives its owner.
+    /// record an empty capture directory before preparation can put producer
+    /// output there. recovery retains the locator even if a child outlives its owner.
     pub fn bind_capture_directory(&self, request: &RequestId, path: &Path) -> Result<()> {
         self.check(request)?;
         if path.parent() != Some(self.project.directory().join("tmp").as_path()) {
@@ -231,7 +231,7 @@ impl super::Controller {
 pub(crate) fn migrate_owners(tx: &Transaction<'_>, upgrading: bool) -> Result<()> {
     tx.execute_batch(SCHEMA)?;
     if upgrading {
-        // An older writer may still be alive. Its database carries no
+        // an older writer may still be alive. its database carries no
         // ownership witness that would justify closing a request or source.
         let changed = tx.execute(
             "UPDATE control_requests
@@ -261,7 +261,7 @@ fn a_duplicate_descriptor_does_not_extend_capture_ownership() {
     let project = Project::create(root.path(), "p").unwrap();
     let slot = project.transaction(|tx| project.owner_slot(tx)).unwrap();
     let dir = project.directory().to_owned();
-    // A concurrent fork holds another reference to the same open file description until exec.
+    // a concurrent fork holds another reference to the same open file description until exec.
     let duplicate = project
         .owner_session()
         .0
@@ -277,8 +277,8 @@ fn a_duplicate_descriptor_does_not_extend_capture_ownership() {
     drop(duplicate);
 }
 
-// The immediate migration transaction excludes new admissions. An existing
-// worker can still be outside SQLite operating on its target.
+// the immediate migration transaction excludes new admissions. an existing
+// worker can still be outside sqlite operating on its target.
 pub(crate) fn verify_stopped(tx: &Transaction<'_>, directory: &Path) -> Result<()> {
     let mut slots = tx.prepare("SELECT DISTINCT slot FROM control_owners")?;
     for slot in slots.query_map([], |r| r.get(0))? {

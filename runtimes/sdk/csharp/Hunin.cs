@@ -16,7 +16,7 @@ public sealed class Hunin {
     private int remaining = 960 * 1024;
     private bool invalid, finished;
     private static readonly System.Text.UTF8Encoding Utf8 = new(false, true);
-    // Count and export with the same escaping so a retained row cannot grow on disk.
+    // count and export with the same escaping so a retained row cannot grow on disk.
     private static readonly JsonSerializerOptions Json = new() {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };

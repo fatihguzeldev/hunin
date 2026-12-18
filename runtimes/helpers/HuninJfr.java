@@ -80,7 +80,7 @@ public class HuninJfr {
             String sourceName=null,digest=null;RecordedClassLoader classLoader=type.getClassLoader();
             String loader=classLoader==null?null:classLoader.getName();
             String loaderType=classLoader==null||classLoader.getType()==null?null:classLoader.getType().getName();
-            // Bind only the prepared class loaded by the ordinary application loader.
+            // bind only the prepared class loaded by the ordinary application loader.
             if((type.getName().equals(workload)||type.getName().startsWith(workload+"$"))&&"app".equals(loader)&&"jdk.internal.loader.ClassLoaders$AppClassLoader".equals(loaderType)) {
                 SourceBinding binding=classFiles.get(type.getId());
                 if(binding==null) {

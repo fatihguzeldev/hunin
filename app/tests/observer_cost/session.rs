@@ -41,7 +41,7 @@ fn check(reply: &Value) {
     assert_eq!(measurement["value"].as_f64(), Some(4096.0));
 }
 
-// Logical file lengths include the live WAL and shared memory, which can be reused.
+// logical file lengths include the live wal and shared memory, which can be reused.
 fn store_bytes(root: &Path, project: &str) -> u64 {
     fs::read_dir(root.join("projects").join(project))
         .unwrap()

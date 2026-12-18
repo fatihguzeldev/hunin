@@ -18,8 +18,8 @@ pub(in crate::native) fn kernel_only(addresses: &[u64]) -> bool {
     !addresses.is_empty() && addresses.iter().all(|&a| a >= 0xffff_8000_0000_0000)
 }
 
-// PerfView's TraceLog.StackWalkStack also distinguishes kernel fragments.
-// Require a matching leaf and reject mixed or noncanonical x64 fragments.
+// perfview's TraceLog.StackWalkStack also distinguishes kernel fragments.
+// require a matching leaf and reject mixed or noncanonical x64 fragments.
 fn split(mut first: Vec<u64>, mut second: Vec<u64>, ip: u64) -> Option<(Vec<u64>, usize)> {
     if first.is_empty() || second.is_empty() || first.len() + second.len() > MAX_FRAMES {
         return None;

@@ -1,8 +1,8 @@
 use crate::native::Image;
 use serde_json::Value;
 
-// An unload invalidates the overlapping snapshot mapping from that QPC
-// tick onward. A subsequent load cannot inherit its identity.
+// an unload invalidates the overlapping snapshot mapping from that qpc
+// tick onward. a subsequent load cannot inherit its identity.
 struct Mapping {
     image: usize,
     low: u64,
@@ -22,8 +22,8 @@ pub(in crate::native) fn range(properties: &Value) -> Option<(u64, u64)> {
     Some((low, low.checked_add(size.checked_sub(1)?)?))
 }
 
-// Only the first load can establish the suspended executable's identity.
-// Never recover a missed launch by borrowing a later mapping of that path.
+// only the first load can establish the suspended executable's identity.
+// never recover a missed launch by borrowing a later mapping of that path.
 pub(in crate::native) fn launch(
     events: &[Value],
     provider: &str,

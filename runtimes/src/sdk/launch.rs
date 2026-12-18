@@ -1,4 +1,4 @@
-//! Prepare SDK processes and declare what they may deliver.
+//! prepare sdk processes and declare what they may deliver.
 use super::{Observation, Probe, Runtime, bundles, exact};
 use crate::{Error, Result, RuntimeKind};
 use hunin_core::execution::PreparedLaunch;
@@ -23,7 +23,7 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
     let report = area.join("sdk.json");
     let script_path = |path: &Path| {
         let value = as_string(path)?;
-        // PHP fopen cannot create reports through verbatim Windows paths.
+        // php fopen cannot create reports through verbatim windows paths.
         Ok::<_, Error>(if runtime == Runtime::Php {
             crate::php::php_path(path)
         } else {
@@ -175,8 +175,8 @@ pub fn prepare_profile(
     Ok(prepared)
 }
 
-/// The launch owns this value even when empty. A schema name cannot contain
-/// a newline. Each line starts with the cardinality marker, then the exact name.
+/// the launch owns this value even when empty. a schema name cannot contain
+/// a newline. each line starts with the cardinality marker, then the exact name.
 pub fn configure_custom(launch: &mut PreparedLaunch, schemas: &hunin_core::records::CustomSchemas) {
     let declarations = schemas
         .iter()

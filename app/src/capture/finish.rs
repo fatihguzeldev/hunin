@@ -196,7 +196,7 @@ impl Capture {
             Ok(execution)
         };
         if matches!(self.backend, Backend::Native(_)) {
-            // Sample the final counters or stop the sampler while the target is held.
+            // sample the final counters or stop the sampler while the target is held.
             let mut collection = self.backend.extract(&subject)?;
             let execution = finish_process()?;
             collection

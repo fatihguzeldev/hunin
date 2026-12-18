@@ -1,4 +1,4 @@
-//! A refresh walks publication transitions rather than diffing two summaries.
+//! a refresh walks publication transitions rather than diffing two summaries.
 use super::page::{Key, Page, pack, partial, summary};
 use super::*;
 
@@ -64,7 +64,7 @@ const CHANGES:&str="
  OR old.entry IN (SELECT json_extract(body,'$.arguments.measurement.definition.id') FROM controls))";
 
 impl Reader<'_> {
-    /// Opens a durable inquiry or one independently pageable section.
+    /// opens a durable inquiry or one independently pageable section.
     pub fn resume(&self, request: &Value) -> Result<Value> {
         let mut q = request.clone();
         if q["kind"] == "investigation" {
@@ -88,7 +88,7 @@ impl Reader<'_> {
         self.read(short, |frame| frame.resume(&q, section))
     }
 
-    /// `since` is exclusive. The destination view is pinned on the first page.
+    /// `since` is exclusive. the destination view is pinned on the first page.
     pub fn refresh(&self, q: &Value) -> Result<Value> {
         summary(q, &["investigation", "since"])?;
         self.read(false, |f| {

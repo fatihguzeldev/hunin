@@ -88,7 +88,7 @@ impl Project {
         self.register_source_for(run, definition, None)
     }
 
-    /// Tie this source to the lifetime of a dispatched capture. External producers
+    /// tie this source to the lifetime of a dispatched capture. external producers
     /// can retain independent lifetimes through ordinary source registration.
     pub fn register_capture_source(
         &self,

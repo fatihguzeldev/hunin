@@ -28,7 +28,7 @@ fn pe_image(path: PathBuf, load_address: u64, end_address: Option<u64>) -> Image
     }
 }
 
-// A suspended process does not yet have an initialized loader list. Capture
+// a suspended process does not yet have an initialized loader list. capture
 // the executable identity from the verified process, never from a trace path.
 pub(super) fn pending_main(target: &ProcessInstance, suspended: bool) -> Result<Modules> {
     use windows_sys::Win32::System::Threading::{

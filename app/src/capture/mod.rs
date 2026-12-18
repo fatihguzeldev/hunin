@@ -1,4 +1,4 @@
-//! A prepared capture owns one launch generation until finalization or cancellation.
+//! a prepared capture owns one launch generation until finalization or cancellation.
 mod backend;
 mod begin;
 mod cleanup;

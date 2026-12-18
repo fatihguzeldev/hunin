@@ -1,4 +1,4 @@
-//! One case-sensitive Xdebug function or method during the SDK entry point.
+//! one case-sensitive xdebug function or method during the sdk entry point.
 use super::{Observation, Probe, Runtime};
 use crate::{Error, Extraction, Result, artifact::bounded_file, php::php_path, record};
 use hunin_core::records::{FieldType, RecordSchema};

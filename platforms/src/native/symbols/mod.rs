@@ -15,7 +15,7 @@ use crate::process::{Error, Result};
 use budget::{SymbolBudget, encoded_size};
 use std::collections::BTreeMap;
 
-// Both resolvers replace function, source and resolution. Only charge and
+// both resolvers replace function, source and resolution. only charge and
 // publish the additional field that this resolver actually owns.
 #[derive(serde::Serialize)]
 #[serde(untagged)]

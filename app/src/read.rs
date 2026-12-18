@@ -1,4 +1,4 @@
-//! Queries for a host-authorized whole project. Read paths never acquire
+//! queries for a host-authorized whole project. read paths never acquire
 //! a writable project or ask the execution controller to recover work.
 use crate::knowledge::{Calculation, access::Evaluator};
 use hunin_core::{

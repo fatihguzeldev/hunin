@@ -44,7 +44,7 @@ pub struct PreparedRuntime {
     pub kind: RuntimeKind,
 }
 
-/// Reuse compiler outputs only within one project session. Drop ends reuse.
+/// reuse compiler outputs only within one project session. Drop ends reuse.
 #[derive(Default)]
 pub struct BuildCache {
     go: std::sync::OnceLock<Option<tempfile::TempDir>>,

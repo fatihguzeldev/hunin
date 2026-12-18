@@ -20,8 +20,8 @@ impl Calculation<'_> {
         Ok(!corrections.is_empty())
     }
 
-    /// Evaluate a saved finding or transient selection without refreshing its
-    /// membership. Current corrections affect support, never the cited result.
+    /// evaluate a saved finding or transient selection without refreshing its
+    /// membership. current corrections affect support, never the cited result.
     pub fn evaluate(
         &mut self,
         finding: &Value,

@@ -1,4 +1,4 @@
-//! Keep record values exact across JSON clients with only binary64 numbers.
+//! keep record values exact across json clients with only binary64 numbers.
 use super::Result;
 use serde_json::{Value, json};
 
@@ -23,7 +23,7 @@ fn walk(
                 Some("cases" | "quantities" | "observations" | "records" | "sources")
             );
             for (k, x) in map {
-                // Map keys are local names. A quantity named "value" must
+                // map keys are local names. a quantity named "value" must
                 // not hide references inside its selection descriptor.
                 let opaque = domain
                     || !project_keys

@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::{fmt, io, path::PathBuf};
 
-/// Keep the server's pipe endpoints out of detached workers. Redirecting
+/// keep the server's pipe endpoints out of detached workers. redirecting
 /// a child's three standard handles alone leaves the original inheritable
-/// handles open on Windows, delaying EOF until the last worker exits.
+/// handles open on windows, delaying eof until the last worker exits.
 #[cfg(windows)]
 pub fn isolate_stdio() -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
@@ -18,8 +18,8 @@ pub fn isolate_stdio() -> io::Result<()> {
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             continue;
         }
-        // SAFETY: These are borrowed standard handles of this process.
-        // Only the child-inheritance flag changes. Ownership is unchanged.
+        // safety: these are borrowed standard handles of this process.
+        // only the child-inheritance flag changes. ownership is unchanged.
         if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -176,7 +176,7 @@ pub(crate) fn validate_pid(pid: u32) -> Result<()> {
     }
     Ok(())
 }
-/// Check one process identity without enumerating other processes for parent metadata.
+/// check one process identity without enumerating other processes for parent metadata.
 pub fn inspect_identity(pid: u32) -> Result<ProcessInstance> {
     validate_pid(pid)?;
     crate::os::inspect_identity(pid)

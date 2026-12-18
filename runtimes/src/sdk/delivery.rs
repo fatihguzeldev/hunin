@@ -1,4 +1,4 @@
-//! Custom rows are validated and committed together, separately from the probe output.
+//! custom rows are validated and committed together, separately from the probe output.
 use crate::{Error, Result, record};
 use hunin_core::records::{CustomSchemas, Record};
 use serde::{Deserialize, Serialize};

@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 )
 
-// A single goroutine owns the recorder during run.
+// a single goroutine owns the recorder during run.
 type Hunin struct {
 	start             time.Time
 	events            [][4]any
@@ -68,8 +68,8 @@ type rowStatus struct {
 
 func (h *Hunin) fail() bool { h.invalid = true; return false }
 
-// Reject unsupported types before encoding/json can invoke a custom marshaler,
-// replace invalid UTF-8 or silently turn a nil collection into null.
+// reject unsupported types before encoding/json can invoke a custom marshaler,
+// replace invalid utf-8 or silently turn a nil collection into null.
 func check(value any, depth int, left *int) bool {
 	if *left <= 0 {
 		return false

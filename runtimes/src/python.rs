@@ -10,9 +10,9 @@ const SCHEMA_VERSION: u32 = 2;
 pub(crate) const THREAD_SCOPE: &str =
     "cProfile function and caller/callee aggregates do not identify their contributing threads";
 
-/// Interprets a retained cProfile header, including profiles from the v1
+/// interprets a retained cProfile header, including profiles from the v1
 /// recorder which labeled all entries as bootstrap-thread observations.
-/// The original producer metadata remains available in `header.payload`.
+/// the original producer metadata remains available in `header.payload`.
 pub fn profile_metadata(header: &Record) -> Result<Cow<'_, Value>> {
     if header.schema != "python.cprofile" || !header.payload.is_object() {
         return Err(Error("expected a python.cprofile header".into()));
@@ -116,7 +116,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         ));
     }
     root.remove("functions");
-    // getstats() has no thread identities. Older helpers inferred the population
+    // getstats() has no thread identities. older helpers inferred the population
     // from the thread which enabled the profiler.
     root.insert("thread_coverage".into(), json!("unknown"));
     extracted.push(profile_record(

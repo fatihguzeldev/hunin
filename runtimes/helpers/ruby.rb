@@ -27,7 +27,7 @@ workload_file = File.expand_path(workload)
 selected = [:call, :return, :raise, :thread_begin, :thread_end, :fiber_switch]
 trace = TracePoint.new(*selected) do |point|
   path = point.path
-  # Simple VM labels cannot name the helper. Resolve relative aliases after each chdir.
+  # simple vm labels cannot name the helper. resolve relative aliases after each chdir.
   unless path == workload_file || path&.match?(/\A<internal:\w+>\z/)
     next if File.expand_path(path || '') == helper
   end

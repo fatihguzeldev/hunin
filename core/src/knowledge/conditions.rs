@@ -1,7 +1,7 @@
 use super::invalid;
 use crate::project::{Result, validate_id};
 
-/// The same condition identifies a measurement control and a premise of a claim.
+/// the same condition identifies a measurement control and a premise of a claim.
 pub fn validate_condition_key(s: &str) -> Result<()> {
     if !matches!(
         s,

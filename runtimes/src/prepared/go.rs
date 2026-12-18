@@ -66,7 +66,7 @@ fn compile_go(
     area: &Path,
     cache: Option<&BuildCache>,
 ) -> Result<()> {
-    // Go owns the content keys, concurrent writers and trimming. Never share modules or scratch.
+    // go owns the content keys, concurrent writers and trimming. never share modules or scratch.
     let local = area.join("go-cache");
     let build_cache = match cache.and_then(BuildCache::go_cache) {
         Some(path) => path,

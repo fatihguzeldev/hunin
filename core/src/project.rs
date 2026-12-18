@@ -81,7 +81,7 @@ struct Inner {
     directory: PathBuf,
     connection: Mutex<Connection>,
     owner: crate::control::OwnerSession,
-    // Drop the connection and control locks before admitting maintenance.
+    // drop the connection and control locks before admitting maintenance.
     _lease: Option<crate::lease::FileLease>,
 }
 
@@ -188,7 +188,7 @@ impl Project {
                 None => false,
             };
             transaction.commit()?;
-            // A full channel already has a wake-up pending. Never wait for the index.
+            // a full channel already has a wake-up pending. never wait for the index.
             if published && let Some(wake) = &self.publications {
                 let _ = wake.try_send(());
             }
@@ -212,7 +212,7 @@ impl Project {
         self.replace_metadata(None, metadata)
     }
 
-    /// Compare against the reviewed project revision inside the write transaction.
+    /// compare against the reviewed project revision inside the write transaction.
     pub fn set_metadata_at(&self, expected: u64, metadata: Value) -> Result<u64> {
         self.replace_metadata(Some(expected), metadata)
     }

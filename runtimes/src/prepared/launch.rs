@@ -42,7 +42,7 @@ pub fn prepare_with_cache(
         ));
     }
     let area = fs::canonicalize(area).map_err(|e| Error(e.to_string()))?;
-    // Python locates pyvenv.cfg relative to the invoked executable, including a venv symlink.
+    // python locates pyvenv.cfg relative to the invoked executable, including a venv symlink.
     let executable = if matches!(kind, RuntimeKind::CPython | RuntimeKind::PyPy) {
         executable.to_path_buf()
     } else {

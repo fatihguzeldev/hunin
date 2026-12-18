@@ -28,7 +28,7 @@ fn slice_matches(body: &Value, r: &Value, data: &Value, rev: u64) -> bool {
     })
 }
 
-// The reverse index omits caller and event_kind. Check these candidates
+// the reverse index omits caller and event_kind. check these candidates
 // against the typed citations before following an unrelated item's links.
 fn cites(value: &Value, r: &Value) -> bool {
     match value {

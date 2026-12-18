@@ -18,7 +18,7 @@ fn contract(def: &Value, schemas: &[RecordSchema]) -> Result<Vec<RecordSchema>> 
         .filter(|c| c["mode"] == "record_equals");
     for q in quantities.chain(checks) {
         if q.get("version").is_none() {
-            // The full declaration has already checked predicates, units and expectations.
+            // the full declaration has already checked predicates, units and expectations.
             continue;
         }
         let mut matched = schemas
@@ -74,7 +74,7 @@ pub fn validate_probe_outputs(
 ) -> Result<()> {
     let custom = measurements::custom_schemas(intent)?;
     let outputs = json!({"quantities":intent.get("quantities").cloned().unwrap_or(json!({})), "checks":intent.get("checks").cloned().unwrap_or(json!([]))});
-    // A one-off can check the application result without declaring a metric.
+    // a one-off can check the application result without declaring a metric.
     if intent.get("quantities").is_none() && custom.is_empty() {
         measurements::validate_checks(&outputs, &custom)?;
     } else {

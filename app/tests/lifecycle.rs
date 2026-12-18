@@ -450,7 +450,7 @@ fn imported_capture_keeps_scratch_while_a_detached_descriptor_holder_is_unconfir
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(fs::read_to_string(&marker).unwrap(), "done");
-    // The last-use marker and process disappearance are caller-owned reconciliation evidence.
+    // the last-use marker and process disappearance are caller-owned reconciliation evidence.
     fs::remove_dir_all(&area).unwrap();
     let controller = Controller::new(project);
     assert_eq!(controller.reconcile(&request,json!({"application_owned_scratch_use_finished":true,"temporary_area_removed":area}),true).unwrap().state,"reconciled");
@@ -744,7 +744,7 @@ fn an_interrupted_owner_closes_only_its_sources_and_preserves_committed_records(
     child.stdin.take().unwrap().write_all(b"crash\n").unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(77));
 
-    // Status on a reader that was open during the crash must also recover.
+    // status on a reader that was open during the crash must also recover.
     let owned = sources.iter().find(|s| s.id != "independent").unwrap();
     let status = live_reader
         .source(&run, &owned.id)

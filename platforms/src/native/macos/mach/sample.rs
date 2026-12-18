@@ -47,7 +47,7 @@ impl Workers {
     fn read(&mut self, task: u32) -> (i32, Scan) {
         debug_assert_eq!(self.active, 0);
         let mut scan = Scan::default();
-        // SAFETY: C writes at most the slot count. Only the returned prefix
+        // safety: c writes at most the slot count. only the returned prefix
         // owns thread send rights, including on partial scans.
         let kr = unsafe {
             hunin_threads(
@@ -63,7 +63,7 @@ impl Workers {
 
     fn release(&mut self) {
         for w in &self.slots[..self.active] {
-            // SAFETY: each successful acquisition owns one send right.
+            // safety: each successful acquisition owns one send right.
             unsafe {
                 mach_port_deallocate(mach_task_self(), w.port);
             }
@@ -92,7 +92,7 @@ impl Program {
     pub(in crate::native) fn read(path: &Path) -> Result<Self> {
         let mut bytes = vec![];
         use std::os::unix::fs::OpenOptionsExt;
-        // This validation runs before the timed launch. Opening a FIFO must
+        // this validation runs before the timed launch. opening a fifo must
         // not wait for an unrelated writer to appear.
         let input = std::fs::OpenOptions::new()
             .read(true)
@@ -333,7 +333,7 @@ impl Recorder {
         let mut registers = Snapshot::default();
         let mut stack = [0u8; 16384];
         let timestamp = self.start.elapsed().as_nanos() as u64;
-        // SAFETY: live task and thread rights; the snapshot routine writes only
+        // safety: live task and thread rights; the snapshot routine writes only
         // to these two buffers and resumes before returning.
         let kr = unsafe {
             hunin_snapshot(
@@ -459,7 +459,7 @@ mod tests {
             slots: vec![],
             active: 0,
         };
-        // SAFETY: the test enumerates only the calling process.
+        // safety: the test enumerates only the calling process.
         let task = unsafe { mach_task_self() };
         let (kr, scan) = workers.read(task);
         assert_eq!(kr, 0);

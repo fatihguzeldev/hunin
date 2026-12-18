@@ -67,12 +67,12 @@ async function main() {
   for (const value of [workloadPath, profilePath, reportPath]) {
     if (!value || !path.isAbsolute(value)) throw new Error('helper paths must be absolute');
   }
-  // Bun's loader and debugger URLs use conventional Windows paths, not Rust's verbatim spelling.
+  // bun's loader and debugger urls use conventional windows paths, not rust's verbatim spelling.
   const workload = fs.realpathSync.native(workloadPath);
   const captureScripts = process.env.HUNIN_SCRIPT_SOURCES === '1';
   const bunInspector = captureScripts && process.versions.bun;
   const isWorkload = (filename) => {
-    // A build can disappear between loading and Bun's script enumeration.
+    // a build can disappear between loading and bun's script enumeration.
     if (bunInspector && filename === workload) return true;
     try {
       return fs.realpathSync.native(filename) === workload;
@@ -107,7 +107,7 @@ async function main() {
       }
     };
     if (bunInspector) {
-      // Bun can enumerate loaded scripts after stop. Debugging during work distorts CPU profiles.
+      // bun can enumerate loaded scripts after stop. debugging during work distorts cpu profiles.
       debugPost = await connectDebugger(inspector.url(), onScript);
     } else {
       session.on('Debugger.scriptParsed', ({ params }) => onScript(params));

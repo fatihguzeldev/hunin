@@ -1,4 +1,4 @@
-//! Count observations before publication, never by scanning a live store on retry.
+//! count observations before publication, never by scanning a live store on retry.
 use super::backend::{Backend, Extracted};
 use hunin_core::records::Record;
 use hunin_runtimes::{RuntimeKind, browser::BrowserKind, sdk};
@@ -154,7 +154,7 @@ fn count<'a>(
             unresolved += n;
         }
         if let Some(name) = function {
-            // Count a recursive name at most once per thread snapshot.
+            // count a recursive name at most once per thread snapshot.
             let found = if schema == "wall.stack" {
                 row.payload["frames"]
                     .as_array()
@@ -176,7 +176,7 @@ fn count<'a>(
     } else {
         "target_observed"
     };
-    // Counts may exceed u64 for a malformed aggregate. Never wrap or panic.
+    // counts may exceed u64 for a malformed aggregate. never wrap or panic.
     let number = |n: u128| u64::try_from(n).map_or_else(|_| json!(n.to_string()), |v| json!(v));
     let mut result =
         json!({"status":status,"observed":number(observed),"unnamed":number(unresolved)});

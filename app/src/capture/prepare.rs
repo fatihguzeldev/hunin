@@ -178,7 +178,7 @@ pub(crate) fn prepare_capture(
 }
 
 impl Preparation<'_> {
-    // Enroll the source in rollback before any record or readiness write can fail.
+    // enroll the source in rollback before any record or readiness write can fail.
     fn register(
         &mut self,
         project: &Project,

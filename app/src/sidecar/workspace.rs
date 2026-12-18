@@ -1,4 +1,4 @@
-//! Editable workspaces and host execution snapshots have independent lifetimes.
+//! editable workspaces and host execution snapshots have independent lifetimes.
 use super::{Result, complete, guide, only, state::State, text};
 use hunin_core::project::Project;
 use hunin_runtimes::sdk;
@@ -32,7 +32,7 @@ fn location(item: &Value) -> Result<PathBuf> {
     Ok(root)
 }
 
-// Hash exactly the tree being copied. Limit work before reading or creating
+// hash exactly the tree being copied. limit work before reading or creating
 // any file from an editor-controlled tree and never follow links.
 fn tree(root: &Path, destination: Option<&Path>) -> Result<String> {
     let mut paths = vec![PathBuf::new()];
@@ -145,8 +145,8 @@ pub(super) fn stage(project: &Project, a: &Value, state: &State) -> Result<Value
     if !state.try_put("workspace", &id, &item)? {
         return Err("workspace identity conflict".into());
     }
-    // MinGW and MSBuild cannot reliably build from a verbatim working directory.
-    // Keep the canonical identity in state and shorten only a verified client path.
+    // mingw and msbuild cannot reliably build from a verbatim working directory.
+    // keep the canonical identity in state and shorten only a verified client path.
     #[cfg(windows)]
     let item = {
         let mut item = item;

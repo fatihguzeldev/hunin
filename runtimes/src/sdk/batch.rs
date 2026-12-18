@@ -1,4 +1,4 @@
-//! Bound and validate the same batch in standalone reports and profiled output.
+//! bound and validate the same batch in standalone reports and profiled output.
 use super::Delivery;
 use crate::{Error, Extraction, Limits, Result, artifact::bounded_file, record};
 use serde::Deserialize;
@@ -226,7 +226,7 @@ mod tests {
             check(&events.to_string(), valid);
             let padding = " ".repeat(MAX_BATCH_BYTES - 1 + extra - body.len());
             check(&format!("{{{padding}{}", &body[1..]), valid);
-            // Both strings occupy 65,535–65,537 bytes on the wire, including quotes.
+            // both strings occupy 65,535–65,537 bytes on the wire, including quotes.
             let tail = "x".repeat(1 + extra);
             for prefix in ["é".repeat(32766), r"\u0061".repeat(10922)] {
                 with_output(&format!(r#""{prefix}{tail}""#), valid);

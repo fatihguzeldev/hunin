@@ -1,4 +1,4 @@
-//! Host receipts and route ownership. Evidence stays in the project store.
+//! host receipts and route ownership. evidence stays in the project store.
 mod receipts;
 mod requests;
 
@@ -71,7 +71,7 @@ impl State {
         Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
     }
 
-    // Look up the approved immutable entry, independent of the view at
+    // look up the approved immutable entry, independent of the view at
     // which a later client rediscovered it or the size of the host catalog.
     pub fn method(&self, definition: &Value, case: &str) -> Result<Option<Value>> {
         let body: Option<String> = self
@@ -147,7 +147,7 @@ impl State {
         self.lock_path("owner", id)
     }
 
-    /// Shared across simultaneous trials, exclusive for removal. A dead
+    /// shared across simultaneous trials, exclusive for removal. a dead
     /// process cannot strand a producer in a permanently busy state.
     pub fn binding_lease(&self, id: &str, exclusive: bool) -> Result<std::fs::File> {
         let path = self.lock_path("binding", id)?;

@@ -128,7 +128,7 @@ fn native_job_reaps_before_confirming_control_and_never_relaunches() {
         assert_eq!(launch().launch().run, run);
         assert!(!root.join("finished").exists());
         let starts = fs::read_to_string(root.join("starts")).unwrap();
-        // On Windows ETW setup can consume the deadline before primary resume.
+        // on windows etw setup can consume the deadline before primary resume.
         if mode == "timeout" && cfg!(windows) {
             assert!((index..=index + 1).contains(&starts.lines().count()));
         } else {

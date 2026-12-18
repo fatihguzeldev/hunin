@@ -98,7 +98,7 @@ pub(super) fn rank(reply: &mut Value, items: &mut Vec<Value>, q: &Value) {
 }
 
 impl Reader<'_> {
-    /// The host opts in for one task and retains the set of already used facts.
+    /// the host opts in for one task and retains the set of already used facts.
     pub fn hint(&self, request: &Value, seen: &mut BTreeSet<String>) -> Option<Value> {
         if request.get("selector").is_none()
             || request.get("use").is_none()

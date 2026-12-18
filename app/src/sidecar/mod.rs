@@ -1,4 +1,4 @@
-//! MCP argument and result boundary. Hosts supply project access and effect policy.
+//! mcp argument and result boundary. hosts supply project access and effect policy.
 mod admin;
 mod binding;
 mod control;

@@ -24,13 +24,13 @@ function chromiumEndpoint(filename) {
 }
 
 function launchOptions(profileDirectory, platform) {
-  // this disposable, credential-free profile must never access the user's OS secret store.
+  // this disposable, credential-free profile must never access the user's os secret store.
   const secretStore = platform === 'darwin'
     ? ['--use-mock-keychain']
     : platform === 'linux'
     ? ['--password-store=basic']
     : [];
-  // fresh Windows profiles otherwise probe a blank OS password and can lock the user's account (chromium issue 541310282).
+  // fresh windows profiles otherwise probe a blank os password and can lock the user's account (chromium issue 541310282).
   const deviceAuthentication = platform === 'win32'
     ? ['--disable-features=AutofillAiWalletPrivatePasses']
     : [];

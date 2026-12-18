@@ -593,7 +593,7 @@ pub(crate) fn php_path(path: &Path) -> String {
     let value = path.to_string_lossy().into_owned();
     #[cfg(windows)]
     {
-        // PHP's ini parser does not recognize verbatim Windows paths as absolute.
+        // php's ini parser does not recognize verbatim windows paths as absolute.
         if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
             return format!(r"\\{rest}");
         }

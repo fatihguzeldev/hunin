@@ -97,7 +97,7 @@ pub fn target_stack_event(
 }
 
 // StackWalk may emit a kernel fragment and a user fragment for a single
-// SampledProfile event. Only pair them on the original QPC and thread.
+// SampledProfile event. only pair them on the original qpc and thread.
 #[cfg(any(windows, test))]
 pub(super) mod images;
 #[cfg(any(windows, test))]

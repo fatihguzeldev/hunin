@@ -1,4 +1,4 @@
-//! Offline administration within a private data root. A lock outside the
+//! offline administration within a private data root. a lock outside the
 //! removable directory serializes opens with maintenance across processes.
 use super::{
     Error, Project, ProjectBinding, Result, ScratchArea, discovery, revision, storage,
@@ -46,7 +46,7 @@ pub(super) fn writer_lease(projects: &Path, id: &str) -> Result<FileLease> {
 
 pub(super) fn reader_lease(projects: &Path, id: &str) -> Result<Option<FileLease>> {
     match gate(projects, id, Access::Reader) {
-        // Pre-lease stores remain readable without creating files. As for
+        // pre-lease stores remain readable without creating files. as for
         // migrations, stop legacy readers before the first writable open.
         Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
         r => r.map(Some),
@@ -106,8 +106,8 @@ impl Offline {
 }
 
 impl Project {
-    /// Host-only. Discard one reviewed, inactive capture area, including any
-    /// unimported output. A changed inventory or new project revision requires review.
+    /// host-only. discard one reviewed, inactive capture area, including any
+    /// unimported output. a changed inventory or new project revision requires review.
     pub fn discard_scratch(
         root: impl AsRef<Path>,
         binding: &ProjectBinding,
@@ -125,7 +125,7 @@ impl Project {
 }
 
 impl Offline {
-    // Outside the project id grammar. A new store may reuse the public name
+    // outside the project id grammar. a new store may reuse the public name
     // without sharing the old store's retirement or deletion identity.
     fn retired(&self, binding: &ProjectBinding) -> Result<PathBuf> {
         let store = binding.store_id();
@@ -162,8 +162,8 @@ fn check_contents(directory: &Path) -> Result<()> {
 }
 
 impl Project {
-    /// Host administration only. Atomically remove a reviewed project from discovery.
-    /// No implicit cleanup, cancellation, in-place pruning or restore.
+    /// host administration only. atomically remove a reviewed project from discovery.
+    /// no implicit cleanup, cancellation, in-place pruning or restore.
     pub fn retire(root: impl AsRef<Path>, binding: &ProjectBinding, expected: u64) -> Result<()> {
         let offline = Offline::acquire(root.as_ref(), binding)?;
         let retired = offline.retired(binding)?;
@@ -176,8 +176,8 @@ impl Project {
         Ok(())
     }
 
-    /// Separately authorized, irreversible purge of the retired store only.
-    /// A retry never follows a replacement at the project's former path.
+    /// separately authorized, irreversible purge of the retired store only.
+    /// a retry never follows a replacement at the project's former path.
     pub fn purge_retired(
         root: impl AsRef<Path>,
         binding: &ProjectBinding,

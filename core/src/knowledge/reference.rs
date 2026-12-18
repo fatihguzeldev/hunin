@@ -1,10 +1,10 @@
-//! Resolve a single typed reference against its original publication boundary.
+//! resolve a single typed reference against its original publication boundary.
 use super::{Store, check_view, invalid, one, string, unavailable};
 use crate::{control::CALLER, project::Result};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
-// Return the original payload. Mutable fields are visible only with a
+// return the original payload. mutable fields are visible only with a
 // transition proving that they had already been published at this view.
 pub(super) fn resolve(db: &Connection, r: &Value) -> Result<Value> {
     let view = r["view"].as_u64().ok_or_else(|| invalid("view"))?;

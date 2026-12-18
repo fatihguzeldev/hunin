@@ -1,5 +1,5 @@
-//! Native workloads use the prepared stdin/stdout gates. On macOS an instrumented
-//! build flushes LLVM counters before acknowledging readiness and completion.
+//! native workloads use the prepared stdin/stdout gates. on macos an instrumented
+//! build flushes llvm counters before acknowledging readiness and completion.
 use super::{
     BeginCapture,
     backend::{Backend, Extracted},
@@ -19,9 +19,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The application owns its arguments, working directory and workload completion signal.
-/// On macOS the LLVM tools must match the instrumented build. On Windows supply
-/// the matching PDB. Linux uses the executable's ELF build ID and debug symbols.
+/// the application owns its arguments, working directory and workload completion signal.
+/// on macos the llvm tools must match the instrumented build. on windows supply
+/// the matching pdb. linux uses the executable's elf build id and debug symbols.
 pub struct NativeCapturePlan {
     pub request: RequestId,
     pub run: Reference,
@@ -36,10 +36,10 @@ pub struct NativeCapturePlan {
     pub pdb: PathBuf,
 }
 
-/// Capture a prepared native application with the platform's code and resource collectors.
-/// The application signals readiness on stdout, waits for `HUNIN_GO` on stdin,
-/// signals completion and waits for `HUNIN_EXIT`. Trusted drivers may use the
-/// legacy `HUNIN_READY` and `HUNIN_WORK_COMPLETE` lines. Nonce-aware drivers
+/// capture a prepared native application with the platform's code and resource collectors.
+/// the application signals readiness on stdout, waits for `HUNIN_GO` on stdin,
+/// signals completion and waits for `HUNIN_EXIT`. trusted drivers may use the
+/// legacy `HUNIN_READY` and `HUNIN_WORK_COMPLETE` lines. nonce-aware drivers
 /// select `nonce-lines-v1` using `HUNIN_CONTROL_PROTOCOL` on their launch.
 pub fn begin_native(project: Project, plan: NativeCapturePlan) -> Result<BeginCapture, Error> {
     if !plan.launch.program.is_absolute() || !plan.launch.directory.is_absolute() {

@@ -1,4 +1,4 @@
-//! Compare measurements from finalized captures in a retained project.
+//! compare measurements from finalized captures in a retained project.
 use crate::{Error, knowledge::Calculation};
 use hunin_core::{
     compare::{Comparison, ComparisonStatus, MeasurementMeaning, Series, Trial, compare},
@@ -11,13 +11,13 @@ use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy, Debug)]
 pub enum CaptureMetric {
-    /// Delta of user and system counters across the observed process population.
+    /// delta of user and system counters across the observed process population.
     ProcessCpu,
-    /// Controller release through the helper's completion acknowledgment, including exporter work.
+    /// controller release through the helper's completion acknowledgment, including exporter work.
     CaptureElapsed,
 }
 
-/// Equality of the input identities declared by the caller across all repetitions.
+/// equality of the input identities declared by the caller across all repetitions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeclaredInputs {
     Match,
@@ -32,16 +32,16 @@ pub struct RunComparison {
     pub revision: u64,
     pub baseline: Series,
     pub changed: Series,
-    /// Descriptive differences; conditions qualify comparability and output checks.
+    /// descriptive differences; conditions qualify comparability and output checks.
     pub summary: Comparison,
 }
 
-/// Select distinct runs, each containing a single launch with recorded measurements.
-/// A caller can declare the workload input under `input`, `inputs`, or `input_sha256`
-/// in the run or capture conditions. Without an input identity, the difference is conditional.
-/// Grouping repetitions with different CPU population sizes is rejected.
-/// Output checks come from the caller that knows the expected output.
-/// Sources, runs and checks may be read after the original programs and recordings are gone.
+/// select distinct runs, each containing a single launch with recorded measurements.
+/// a caller can declare the workload input under `input`, `inputs`, or `input_sha256`
+/// in the run or capture conditions. without an input identity, the difference is conditional.
+/// grouping repetitions with different cpu population sizes is rejected.
+/// output checks come from the caller that knows the expected output.
+/// sources, runs and checks may be read after the original programs and recordings are gone.
 pub fn compare_runs(
     project: &Project,
     baseline: &[Reference],
@@ -302,8 +302,8 @@ fn recorded_trial(
     if result["application_success"] != true {
         qualifications.insert("an application did not report a successful outcome");
     }
-    // Keep comparison inputs bounded and avoid returning target environment values.
-    // The original values are retained on the run, launch and collection source.
+    // keep comparison inputs bounded and avoid returning target environment values.
+    // the original values are retained on the run, launch and collection source.
     let fingerprint = |v: &Value| format!("{:x}", Sha256::digest(v.to_string().as_bytes()));
     let mut conditions = BTreeMap::from([
         ("host boot and namespace".into(), fingerprint(&host)),
@@ -316,7 +316,7 @@ fn recorded_trial(
         ("collector interpretation".into(), code.interpretation),
     ]);
     if !inputs.is_empty() {
-        // Tuples preserve origin, field name and JSON type in the identity.
+        // tuples preserve origin, field name and json type in the identity.
         let entries: Vec<_> = inputs.into_iter().collect();
         conditions.insert(
             INPUT_IDENTITY.into(),
