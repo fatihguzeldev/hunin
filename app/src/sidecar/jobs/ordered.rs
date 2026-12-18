@@ -1,4 +1,4 @@
-use super::{Config, Result, State, single, spawn, text};
+use super::{Admission, Config, Result, State, single, spawn, text};
 use hunin_core::knowledge::Store;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -66,10 +66,7 @@ pub(in crate::sidecar) fn control(path: &Path, s: &State, a: &Value) -> Result<V
         if !remaining {
             return Err("conflict: no unstarted trials".into());
         }
-        if s.get("stop", id)?.is_some() {
-            s.remove("stop", id)?
-        }
-        spawn(path, s, &submitted, None)?;
+        spawn(path, s, &submitted, Admission::Resume)?;
     }
     Ok(json!({"status":"committed","receipt":{"coordination":id,"action":a["action"]}}))
 }

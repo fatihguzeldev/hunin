@@ -242,11 +242,31 @@ fn stop_admission_then_resume_only_unstarted_trials() {
     assert_eq!(stop["status"], "committed", "{stop}");
     f.until(id, "stopped");
     assert!(f.starts() < 3);
-    let resume = f.call(
-        "hunin_control",
-        json!({"request_id":key(),"action":"continue","coordination":id}),
+    let attempts = std::thread::scope(|scope| {
+        let handles = [(); 3].map(|_| {
+            scope.spawn(|| {
+                f.call(
+                    "hunin_control",
+                    json!({"request_id":key(),"action":"continue","coordination":id}),
+                )
+            })
+        });
+        handles.map(|handle| handle.join().unwrap())
+    });
+    assert_eq!(
+        attempts
+            .iter()
+            .filter(|r| r["status"] == "committed")
+            .count(),
+        1,
+        "{attempts:?}"
     );
-    assert_eq!(resume["status"], "committed", "{resume}");
+    for r in attempts.iter().filter(|r| r["status"] != "committed") {
+        assert!(
+            matches!(r["error"]["code"].as_str(), Some("busy" | "conflict")),
+            "{r}"
+        );
+    }
     f.until(id, "succeeded");
     assert_eq!(f.starts(), 3);
 }

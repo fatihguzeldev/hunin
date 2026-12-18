@@ -2,7 +2,7 @@
 //! through EOF. Only the durable admission token can start an owner.
 mod ordered;
 
-use super::{Result, State, execution::Execution, host::Config, text};
+use super::{Result, State, execution::Execution, host::Config, state::Admission, text};
 use hunin_core::{
     knowledge::Store,
     project::{Project, ProjectBinding},
@@ -31,7 +31,7 @@ pub fn wait(s: &State, id: &str, ms: u64) -> Result<Option<Value>> {
         thread::sleep(Duration::from_millis(10))
     }
 }
-fn spawn(path: &Path, s: &State, a: &Value, queued: Option<&Value>) -> Result<()> {
+fn spawn(path: &Path, s: &State, a: &Value, admission: Admission<'_>) -> Result<()> {
     let id = text(a, "request_id")?;
     let token = Project::new_id()?;
     let mut cmd = Command::new(std::env::current_exe()?);
@@ -54,16 +54,11 @@ fn spawn(path: &Path, s: &State, a: &Value, queued: Option<&Value>) -> Result<()
     });
     // The child cannot claim dispatch before the recorded identity and token agree.
     let worker = hunin_platforms::process::inspect_identity(pid)?;
-    if !s.try_put(
-        "dispatch",
+    s.queue(
         id,
         &json!({"token":token,"args":a,"worker":worker}),
-    )? {
-        return Err("busy".into());
-    }
-    if let Some(answer) = queued {
-        s.record(id, answer)?;
-    }
+        admission,
+    )?;
     pipe.write_all(
         json!({"project":a["project"],"request_id":id,"token":token})
             .to_string()
@@ -85,7 +80,7 @@ pub fn submit(path: &Path, s: &State, a: &Value) -> Result<Value> {
         answer["receipt"]["coordination"] = json!(id);
         answer["data"] = json!({"trials":keys});
     }
-    if spawn(path, s, a, Some(&answer)).is_err() {
+    if spawn(path, s, a, Admission::Start(&answer)).is_err() {
         answer["status"] = json!("uncertain");
         answer["phase"] = json!("owner_unconfirmed");
         s.record(id, &answer)?;
@@ -156,6 +151,11 @@ pub fn owner(path: &Path) -> Result<()> {
     answer["receipt"]["request_id"] = json!(id);
     s.record(id, &answer)?;
     drop(file);
-    let _ = std::fs::remove_file(lock);
+    // A resumed owner may already be waiting on this same file.
+    if a["intent"]["kind"] != "ordered"
+        || matches!(answer["status"].as_str(), Some("terminal" | "error"))
+    {
+        let _ = std::fs::remove_file(lock);
+    }
     Ok(())
 }

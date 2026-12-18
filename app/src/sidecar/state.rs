@@ -2,6 +2,8 @@
 mod receipts;
 mod requests;
 
+pub(super) use requests::Admission;
+
 use super::Result;
 use hunin_core::project::ProjectBinding;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};

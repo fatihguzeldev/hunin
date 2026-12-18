@@ -1,7 +1,12 @@
 use super::{Result, State, fingerprint};
 use crate::sidecar::text;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
+
+pub(in crate::sidecar) enum Admission<'a> {
+    Start(&'a Value),
+    Resume,
+}
 
 impl State {
     /// Reserve all keys before dispatch. Never execute a child through the
@@ -13,7 +18,7 @@ impl State {
         let digest = fingerprint(&Value::Array(vec![json!(kind), frozen]));
         let tx = self
             .db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let prior: Option<(String, Option<String>)> = tx
             .query_row(
                 "SELECT digest,group_id FROM requests WHERE scope=? AND id=?",
@@ -74,6 +79,37 @@ impl State {
         Ok(())
     }
 
+    /// A second client must see the queued receipt even after the worker
+    /// has consumed its dispatch token and before it starts the first trial.
+    pub fn queue(&self, id: &str, dispatch: &Value, admission: Admission<'_>) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        match admission {
+            Admission::Start(answer) => self.record(id, answer)?,
+            Admission::Resume => {
+                let prior = self.receipt(id)?.ok_or("unknown coordination")?;
+                if prior["phase"] != "stopped" && prior["status"] != "uncertain" {
+                    return Err("busy".into());
+                }
+                tx.execute(
+                    "DELETE FROM objects WHERE scope=? AND kind='stop' AND id=?",
+                    params![self.scope, id],
+                )?;
+                self.record(
+                    id,
+                    &json!({
+                        "status": "accepted", "phase": "queued",
+                        "receipt": {"request_id":id, "coordination":id}
+                    }),
+                )?;
+            }
+        }
+        if !self.try_put("dispatch", id, dispatch)? {
+            return Err("busy".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     // Admission and a concurrent stop have one order across stdio clients.
     pub fn admit(&self, group: &str, id: &str) -> Result<bool> {
         let body = json!({
@@ -96,6 +132,46 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resume_owns_the_handoff_even_after_the_dispatch_token_is_consumed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = State::writer(tmp.path(), None).unwrap();
+        let other = state.peer().unwrap();
+        state
+            .reserve(
+                "hunin_measure",
+                &json!({
+                    "request_id":"g", "intent":{"kind":"ordered","trials":[{"request_id":"x"}]}
+                }),
+            )
+            .unwrap();
+        let stopped = json!({"status":"pending","phase":"stopped"});
+        state.record("g", &stopped).unwrap();
+        state.put("stop", "g", &json!(true)).unwrap();
+        state.put("dispatch", "g", &json!({"token":"old"})).unwrap();
+        let dispatch = json!({"token":"new"});
+        assert!(other.queue("g", &dispatch, Admission::Resume).is_err());
+        assert_eq!(state.receipt("g").unwrap().unwrap(), stopped);
+        assert!(!state.admit("g", "x").unwrap());
+
+        state.remove("dispatch", "g").unwrap();
+        state.queue("g", &dispatch, Admission::Resume).unwrap();
+        let owner = std::fs::File::create(state.owner_path("g").unwrap()).unwrap();
+        owner.lock().unwrap();
+        state.remove("dispatch", "g").unwrap();
+        assert_eq!(other.receipt("g").unwrap().unwrap()["phase"], "queued");
+        assert_eq!(
+            other
+                .queue("g", &dispatch, Admission::Resume)
+                .unwrap_err()
+                .to_string(),
+            "busy"
+        );
+        assert!(state.get("dispatch", "g").unwrap().is_none());
+        assert!(state.admit("g", "x").unwrap());
+        assert!(!other.admit("g", "x").unwrap());
+    }
+
     #[test]
     fn group_reservations_are_atomic_and_block_independent_dispatch() {
         let tmp = tempfile::tempdir().unwrap();
