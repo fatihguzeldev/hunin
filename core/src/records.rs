@@ -388,7 +388,7 @@ impl Project {
         }
         let body = crate::project::encode_bounded(&definition)?;
         self.transaction(|transaction| {
-            crate::project::require_id(transaction,"runs",&run.id)?;
+            crate::project::require_run(transaction, &run.id)?;
             if let Some(target)=&definition.target {
                 let found=transaction.query_row("SELECT 1 FROM targets WHERE run=?1 AND id=?2",params![run.id,target.id],|_|Ok(())).optional()?.is_some();
                 if !found { return Err(Error::NotFound(format!("target {}",target.id))); }

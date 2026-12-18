@@ -405,7 +405,7 @@ impl Project {
         }
         let mut connection = self.reader(budget)?;
         let transaction = connection.transaction()?;
-        project::require_id(&transaction, "runs", &query.run.id)?;
+        project::require_run(&transaction, &query.run.id)?;
         let current = project::revision(&transaction)?;
         let revision = cursor.map_or(current, |cursor| cursor.revision);
         if revision > current {

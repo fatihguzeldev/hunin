@@ -390,7 +390,7 @@ pub(super) fn insert(
         return Err(invalid("envelope"));
     }
     if item.get("investigation").is_some() {
-        project::require_id(db, "investigations", string(item, "investigation")?)?
+        project::require_investigation(db, string(item, "investigation")?)?
     }
     let selectors = list(item, "selectors")?;
     if selectors.len() > 16 {

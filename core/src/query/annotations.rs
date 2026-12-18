@@ -114,7 +114,7 @@ impl Project {
         }
         let body = project::encode_bounded(&context)?;
         self.transaction(|transaction| {
-            project::require_id(transaction,"runs",&run.id)?;
+            project::require_run(transaction, &run.id)?;
             if let Some(check)=check {
                 let mut current=context.clone();
                 loop {
@@ -157,7 +157,7 @@ impl Project {
         let budget = QueryControl::default().budget()?;
         let mut connection = self.reader(&budget)?;
         let transaction = connection.transaction()?;
-        project::require_id(&transaction, "runs", &run.id)?;
+        project::require_run(&transaction, &run.id)?;
         let revision = checked_view(&transaction, cursor.map(|cursor| cursor.revision).or(view))?;
         let mut after = cursor.map_or(0, |cursor| cursor.after);
         let token = ContextCursor {
@@ -255,13 +255,13 @@ impl Project {
         }
         let budget = QueryControl::default().budget()?;
         self.transaction(|transaction| {
-            project::require_id(transaction,"runs",&run.id)?;
+            project::require_run(transaction, &run.id)?;
             let mut revision=project::revision(transaction)?;let mut changed=false;
             for (relationship,body) in relationships.iter().zip(bodies) {
                 budget.check()?;
                 let existing:Option<(String,u64)>=transaction.query_row("SELECT body,revision FROM relationships WHERE run=?1 AND id=?2",params![run.id,relationship.id],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
                 if let Some((existing,prior))=existing {if existing==body {if relationships.len()==1{return Ok(prior);}continue;}return Err(Error::Conflict(format!("relationship {}",relationship.id)));}
-                for endpoint in [&relationship.from,&relationship.to] {project::require_id(transaction,"runs",&endpoint.run)?;}
+                for endpoint in [&relationship.from,&relationship.to] {project::require_run(transaction, &endpoint.run)?;}
                 if let Some(corrects)=&relationship.corrects
                     && transaction.query_row("SELECT 1 FROM relationships WHERE run=?1 AND id=?2",params![run.id,corrects],|_|Ok(())).optional()?.is_none() {return Err(Error::NotFound(format!("relationship {corrects}")));}
                 if !changed {revision=project::bump_revision(transaction)?;changed=true;}

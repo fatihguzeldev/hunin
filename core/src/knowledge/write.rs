@@ -203,10 +203,10 @@ fn append(
         entry::fields(new, &["name", "metadata"])?;
         let name = string(new, "name")?;
         project::validate_name(name)?;
-        let metadata = encode_bounded(new.get("metadata").ok_or_else(|| invalid("metadata"))?)?;
-        let id = Project::new_id()?;
-        project::insert_investigation(tx, &id, name, &metadata, revision)?;
-        Some(id)
+        let metadata = new.get("metadata").ok_or_else(|| invalid("metadata"))?;
+        Some(project::allocate_investigation(
+            tx, name, metadata, revision,
+        )?)
     } else {
         None
     };

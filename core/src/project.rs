@@ -1,3 +1,4 @@
+mod catalog;
 mod discovery;
 mod maintenance;
 mod open;
@@ -5,6 +6,10 @@ mod schema;
 mod storage;
 mod value;
 
+pub(crate) use catalog::{
+    allocate_investigation, allocate_run, ensure_run_active, require_investigation, require_run,
+    validate_name,
+};
 pub use discovery::{ProjectBinding, ProjectPage};
 pub use storage::{ScratchArea, SourceUsage, StorageReport, UnresolvedEffect};
 pub use value::MAX_VALUE_BYTES;
@@ -15,7 +20,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -136,7 +141,7 @@ impl Project {
 
     pub(crate) fn check_run(&self, run: &Reference) -> Result<()> {
         self.check_reference(run)?;
-        self.with_connection(|connection| require_id(connection, "runs", &run.id))
+        self.with_connection(|connection| require_run(connection, &run.id))
     }
 
     pub(crate) fn with_connection<T>(
@@ -224,154 +229,6 @@ impl Project {
             bump_revision(transaction)
         })
     }
-
-    pub fn create_investigation(&self, id: &str, name: &str, metadata: Value) -> Result<Reference> {
-        validate_id(id)?;
-        validate_name(name)?;
-        let body = encode_bounded(&metadata)?;
-        self.transaction(|transaction| {
-            let existing: Option<(String, String)> = transaction
-                .query_row(
-                    "SELECT name,metadata FROM investigations WHERE id=?1",
-                    [id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            if let Some(existing) = existing {
-                if existing != (name.to_owned(), body.clone()) {
-                    return Err(Error::Conflict(format!("investigation {id}")));
-                }
-            } else {
-                insert_investigation(transaction, id, name, &body, bump_revision(transaction)?)?;
-            }
-            Ok(self.reference(id))
-        })
-    }
-
-    pub fn create_run(
-        &self,
-        investigation: &Reference,
-        id: &str,
-        conditions: Value,
-    ) -> Result<Reference> {
-        self.check_reference(investigation)?;
-        validate_id(id)?;
-        let body = encode_bounded(&conditions)?;
-        self.transaction(|transaction| {
-            require_id(transaction, "investigations", &investigation.id)?;
-            let existing: Option<(String, String)> = transaction
-                .query_row(
-                    "SELECT investigation,conditions FROM runs WHERE id=?1",
-                    [id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            if let Some(existing) = existing {
-                if existing != (investigation.id.clone(), body.clone()) {
-                    return Err(Error::Conflict(format!("run {id}")));
-                }
-            } else {
-                insert_run(
-                    transaction,
-                    id,
-                    &investigation.id,
-                    &body,
-                    None,
-                    bump_revision(transaction)?,
-                )?;
-            }
-            Ok(self.reference(id))
-        })
-    }
-
-    pub fn register_target(
-        &self,
-        run: &Reference,
-        id: &str,
-        identity: Value,
-        owned: bool,
-    ) -> Result<TargetRef> {
-        self.check_reference(run)?;
-        validate_id(id)?;
-        let body = encode_bounded(&identity)?;
-        self.transaction(|transaction| {
-            require_id(transaction, "runs", &run.id)?;
-            let existing: Option<(String, bool)> = transaction
-                .query_row(
-                    "SELECT identity,owned FROM targets WHERE run=?1 AND id=?2",
-                    params![run.id, id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            if let Some(existing) = existing {
-                if existing != (body.clone(), owned) {
-                    return Err(Error::Conflict(format!("target {id}")));
-                }
-            } else {
-                ensure_run_active(transaction, &run.id)?;
-                let revision = bump_revision(transaction)?;
-                transaction.execute(
-                    "INSERT INTO targets(run,id,identity,owned,created_revision) VALUES (?1,?2,?3,?4,?5)",
-                    params![run.id, id, body, owned, revision],
-                )?;
-            }
-            Ok(TargetRef { project: self.id().to_owned(), run: run.id.clone(), id: id.to_owned() })
-        })
-    }
-
-    pub fn run_conditions(&self, run: &Reference) -> Result<Value> {
-        self.check_reference(run)?;
-        self.with_connection(|connection| {
-            let body: String = connection
-                .query_row(
-                    "SELECT conditions FROM runs WHERE id=?1",
-                    [&run.id],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| Error::NotFound(format!("run {}", run.id)))?;
-            Ok(serde_json::from_str(&body)?)
-        })
-    }
-}
-
-pub(crate) fn validate_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 4096 {
-        return Err(Error::Invalid(
-            "investigation name must contain 1..=4096 bytes".into(),
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn insert_investigation(
-    tx: &Transaction<'_>,
-    id: &str,
-    name: &str,
-    metadata: &str,
-    revision: u64,
-) -> Result<()> {
-    tx.execute(
-        "INSERT INTO investigations(id,name,metadata,created_revision) VALUES (?1,?2,?3,?4)",
-        params![id, name, metadata, revision],
-    )?;
-    Ok(())
-}
-
-pub(crate) fn insert_run(
-    tx: &Transaction<'_>,
-    id: &str,
-    investigation: &str,
-    conditions: &str,
-    label: Option<&str>,
-    revision: u64,
-) -> Result<()> {
-    tx.execute(
-        "INSERT INTO runs(id,investigation,conditions,created_revision,created_at_ms,label)
-         VALUES (?1,?2,?3,?4,CAST(unixepoch('subsec')*1000 AS INTEGER),?5)",
-        params![id, investigation, conditions, revision, label],
-    )?;
-    Ok(())
 }
 
 pub(crate) fn validate_id(id: &str) -> Result<()> {
@@ -398,39 +255,6 @@ pub(crate) fn bump_revision(transaction: &Transaction<'_>) -> Result<u64> {
         return Err(Error::Limit("project revision exhausted".into()));
     }
     revision(transaction)
-}
-
-pub(crate) fn require_id(connection: &Connection, table: &str, id: &str) -> Result<()> {
-    let sql = match table {
-        "runs" => "SELECT 1 FROM runs WHERE id=?1",
-        "investigations" => "SELECT 1 FROM investigations WHERE id=?1",
-        _ => return Err(Error::Invalid("invalid identifier owner".into())),
-    };
-    if connection
-        .query_row(sql, [id], |row| row.get::<_, i64>(0))
-        .optional()?
-        .is_none()
-    {
-        return Err(Error::NotFound(format!("{table}/{id}")));
-    }
-    Ok(())
-}
-
-pub(crate) fn ensure_run_active(connection: &Connection, run: &str) -> Result<()> {
-    require_id(connection, "runs", run)?;
-    let terminal: Option<Option<String>> = connection
-        .query_row(
-            "SELECT terminal FROM control_scopes WHERE run_id=?1",
-            [run],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if terminal.flatten().is_some() {
-        return Err(Error::Conflict(
-            "run is terminal; new work needs a new run".into(),
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

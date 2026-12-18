@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 
 use super::{AcceptedRequest, Action, Admission, Controller, RequestId, RequestOutcome, load};
 use crate::project::{
-    Error, Project, ProjectBinding, Reference, Result, bump_revision, encode_bounded,
-    insert_investigation, insert_run, require_id, validate_id, validate_name,
+    Error, Project, ProjectBinding, Reference, Result, allocate_investigation, allocate_run,
+    bump_revision, encode_bounded, require_investigation, validate_id, validate_name,
 };
 
 pub(crate) const CALLER: &str = "hunin-sidecar-v1";
@@ -287,36 +287,21 @@ impl Controller {
         let investigation = match &run.investigation {
             Investigation::Existing(reference) => {
                 self.project.check_reference(reference)?;
-                require_id(tx, "investigations", &reference.id)?;
+                require_investigation(tx, &reference.id)?;
                 reference.id.clone()
             }
             Investigation::New { name, metadata } => {
                 validate_name(name)?;
-                let id = available_id(tx, "investigations")?;
-                insert_investigation(tx, &id, name, &encode_bounded(metadata)?, revision)?;
-                id
+                allocate_investigation(tx, name, metadata, revision)?
             }
         };
-        let id = available_id(tx, "runs")?;
-        insert_run(
+        let id = allocate_run(
             tx,
-            &id,
             &investigation,
-            &encode_bounded(&run.conditions)?,
+            &run.conditions,
             run.label.as_deref(),
             revision,
         )?;
-        Ok(self.project.reference(&id))
-    }
-}
-
-fn available_id(tx: &Transaction<'_>, table: &str) -> Result<String> {
-    loop {
-        let id = Project::new_id()?;
-        match require_id(tx, table, &id) {
-            Err(Error::NotFound(_)) => return Ok(id),
-            Ok(()) => continue,
-            Err(error) => return Err(error),
-        }
+        Ok(self.project.reference(id))
     }
 }

@@ -41,7 +41,7 @@ impl Project {
         let budget = QueryControl::default().budget()?;
         let mut connection = self.reader(&budget)?;
         let tx = connection.transaction()?;
-        project::require_id(&tx, "runs", &run.id)?;
+        project::require_run(&tx, &run.id)?;
         checked_view(&tx, Some(revision))?;
         let mut statement = tx.prepare(
             "WITH RECURSIVE checks(id) AS (

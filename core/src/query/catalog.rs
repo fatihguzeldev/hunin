@@ -406,11 +406,11 @@ impl Project {
                 CatalogScope::Investigations | CatalogScope::AllRuns | CatalogScope::Run { .. } => {
                 }
                 CatalogScope::Runs { investigation } => {
-                    project::require_id(&transaction, "investigations", investigation)?
+                    project::require_investigation(&transaction, investigation)?
                 }
                 CatalogScope::Targets { run }
                 | CatalogScope::Sources { run }
-                | CatalogScope::Requests { run } => project::require_id(&transaction, "runs", run)?,
+                | CatalogScope::Requests { run } => project::require_run(&transaction, run)?,
                 CatalogScope::Events { run, source } => {
                     if transaction
                         .query_row(
