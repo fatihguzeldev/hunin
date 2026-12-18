@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+mod budget;
+
+use budget::{Budget, Connections, Reservation, Slot, project_budget};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -12,8 +13,6 @@ use crate::records::{IngestOutcome, Record, SourceHandle};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
-const PROJECT_INGRESS_BYTES: usize = 64 * 1024 * 1024;
-const SOURCE_CONNECTIONS: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChannelError {
@@ -70,68 +69,6 @@ pub enum ProducerEvent {
     Published(IngestOutcome),
     Gap(Value),
     Finished(Value),
-}
-
-struct Budget {
-    used: AtomicUsize,
-    sources: Mutex<HashMap<(String, String), Weak<AtomicUsize>>>,
-}
-
-struct Reservation {
-    budget: Arc<Budget>,
-    bytes: usize,
-}
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        self.budget.used.fetch_sub(self.bytes, Ordering::AcqRel);
-    }
-}
-
-fn project_budget(source: &SourceHandle) -> Arc<Budget> {
-    static BUDGETS: OnceLock<Mutex<HashMap<std::path::PathBuf, Weak<Budget>>>> = OnceLock::new();
-    let mut budgets = BUDGETS
-        .get_or_init(Mutex::default)
-        .lock()
-        .expect("ingress budgets");
-    budgets.retain(|_, budget| budget.strong_count() > 0);
-    let key = source.project().directory().to_path_buf();
-    if let Some(budget) = budgets.get(&key).and_then(Weak::upgrade) {
-        return budget;
-    }
-    let budget = Arc::new(Budget {
-        used: AtomicUsize::new(0),
-        sources: Mutex::new(HashMap::new()),
-    });
-    budgets.insert(key, Arc::downgrade(&budget));
-    budget
-}
-
-impl Budget {
-    fn source_connections(&self, source: &SourceHandle) -> Arc<AtomicUsize> {
-        let mut sources = self.sources.lock().expect("source ingress limits");
-        sources.retain(|_, count| count.strong_count() > 0);
-        let key = (source.run().id, source.id().to_owned());
-        if let Some(count) = sources.get(&key).and_then(Weak::upgrade) {
-            return count;
-        }
-        let count = Arc::new(AtomicUsize::new(0));
-        sources.insert(key, Arc::downgrade(&count));
-        count
-    }
-
-    fn reserve(self: &Arc<Self>, bytes: usize) -> Result<Reservation, ChannelError> {
-        self.used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes)
-                    .filter(|n| *n <= PROJECT_INGRESS_BYTES)
-            })
-            .map_err(|_| ChannelError::Invalid("project ingress budget exhausted"))?;
-        Ok(Reservation {
-            budget: self.clone(),
-            bytes,
-        })
-    }
 }
 
 fn remaining(until: Instant) -> Result<Duration, ChannelError> {
@@ -226,7 +163,7 @@ pub struct ProducerListener {
     source: SourceHandle,
     credential: String,
     budget: Arc<Budget>,
-    connections: Arc<AtomicUsize>,
+    connections: Arc<Connections>,
 }
 
 impl ProducerListener {
@@ -272,16 +209,11 @@ impl ProducerListener {
             return Err(ChannelError::Invalid("non-loopback producer"));
         }
         stream.set_nonblocking(false)?;
-        self.connections
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < SOURCE_CONNECTIONS).then_some(n + 1)
-            })
-            .map_err(|_| ChannelError::Invalid("source connection limit reached"))?;
         let mut session = ProducerSession {
             stream,
             source: self.source.clone(),
             budget: self.budget.clone(),
-            connections: self.connections.clone(),
+            _slot: self.connections.acquire()?,
             ready: false,
             terminal: false,
         };
@@ -327,7 +259,7 @@ pub struct ProducerSession {
     stream: TcpStream,
     source: SourceHandle,
     budget: Arc<Budget>,
-    connections: Arc<AtomicUsize>,
+    _slot: Slot,
     ready: bool,
     terminal: bool,
 }
@@ -400,12 +332,6 @@ impl ProducerSession {
                 Ok(ProducerEvent::Finished(outcome))
             }
         }
-    }
-}
-
-impl Drop for ProducerSession {
-    fn drop(&mut self) {
-        self.connections.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
