@@ -78,8 +78,7 @@ pub(super) fn ingest_events(
 ) {
     let text = std::fs::read_to_string(path).unwrap();
     assert!(text.len() < 65536);
-    for line in text.lines() {
-        let value: Value = serde_json::from_str(line).unwrap();
+    for value in completed_events(&text) {
         let id = value["id"].as_str().unwrap().to_string();
         if seen.contains_key(&id) {
             continue;
@@ -115,4 +114,25 @@ pub(super) fn expected(mut n: u64) -> u64 {
             ^ i;
     }
     n
+}
+
+fn completed_events(text: &str) -> impl Iterator<Item = Value> + '_ {
+    text.split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n'))
+        .map(|line| serde_json::from_str(line).unwrap())
+}
+
+#[test]
+fn live_reads_wait_for_the_journal_newline() {
+    let journal = "{\"id\":1}\n{\"id\":2}\n";
+    for split in 0..=journal.len() {
+        let mut events = completed_events(&journal[..split]);
+        if split >= journal.len() / 2 {
+            assert_eq!(events.next(), Some(json!({"id": 1})));
+        }
+        if split == journal.len() {
+            assert_eq!(events.next(), Some(json!({"id": 2})));
+        }
+        assert_eq!(events.next(), None);
+    }
 }
