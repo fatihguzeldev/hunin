@@ -46,12 +46,15 @@ fn check(
     let work = root.path().join("work");
     sdk::scaffold(language, &work).unwrap();
     fs::write(work.join(file), source).unwrap();
-    if !build.is_empty() {
-        let output = Command::new(build[0])
-            .args(&build[1..])
+    if let Some((compiler, args)) = build.split_first() {
+        let compiler = executable(compiler);
+        let output = Command::new(&compiler)
+            .args(args)
             .current_dir(&work)
             .output()
-            .unwrap();
+            .unwrap_or_else(|error| {
+                panic!("failed to build {language} with {compiler:?}: {error}")
+            });
         assert!(output.status.success(), "{output:?}");
     }
     let entry = work.join(entry);
