@@ -7,14 +7,10 @@ mod mach_launch;
 mod mach_symbols;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+#[path = "../support/output.rs"]
+mod output;
 #[cfg(unix)]
-#[cfg_attr(
-    target_os = "macos",
-    expect(
-        dead_code,
-        reason = "the coverage limit test cancels before output verification"
-    )
-)]
 #[path = "../support/mod.rs"]
 mod support;
 #[cfg(windows)]

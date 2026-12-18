@@ -1,3 +1,5 @@
+#[path = "../../../platforms/tests/support/output.rs"]
+mod output;
 #[path = "../../../platforms/tests/support/mod.rs"]
 mod support;
 use hunin_app::{BeginCapture, CaptureMetric, NativeCapturePlan, begin_native, compare_runs};
@@ -14,7 +16,7 @@ use serde_json::json;
 use std::{collections::BTreeMap, time::Duration};
 #[cfg(target_os = "macos")]
 use support::coverage_tools;
-use support::{assets, check_outputs, compile};
+use support::{assets, compile};
 
 fn known_function(
     project: &Project,
@@ -225,7 +227,7 @@ fn investigation(language: Language) {
                     1
                 );
             }
-            let checks = check_outputs(&output, &expected);
+            let checks = output::check_outputs(&output, &expected);
             project
                 .add_context(
                     &run,

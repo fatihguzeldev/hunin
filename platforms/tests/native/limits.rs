@@ -231,7 +231,7 @@ fn real_perf_sample_limit_stops_collection_and_keeps_other_evidence() {
         assert!(start.elapsed() < Duration::from_secs(15));
         std::thread::sleep(Duration::from_millis(10));
     }
-    support::check_outputs(&output, &expected);
+    super::output::check_outputs(&output, &expected);
     let last = read_resources(&instance).unwrap();
     resources
         .append(&[last.to_record("final", "target").unwrap()])

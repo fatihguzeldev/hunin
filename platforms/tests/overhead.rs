@@ -1,3 +1,5 @@
+#[path = "support/output.rs"]
+mod output;
 mod support;
 use hunin_core::{
     control::{Action, Controller, RequestId},
@@ -363,7 +365,7 @@ fn observer_worker() {
         source.close(json!({"complete":true})).unwrap();
     }
     let inputs = support::assets(&directory.join("expected-inputs"));
-    let checks = support::check_outputs(&output, &inputs);
+    let checks = output::check_outputs(&output, &inputs);
     process.finish().unwrap();
     assert!(process.wait(Duration::from_secs(5)).unwrap().success);
     controller
