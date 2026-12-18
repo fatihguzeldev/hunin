@@ -2,58 +2,48 @@
 //! checkpoint every affected request in the same writer transaction.
 use std::path::Path;
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{MAIN_DB, Params, Transaction, params};
 use serde_json::{Value, json};
 
 use super::{RequestId, owner::lock_slot};
 use crate::project::{Error, Project, Result, bump_revision, encode_bounded, revision};
 
 impl Project {
-    /// a fresh open and status reads both detect interrupted owners. other project
-    /// handles in the same process use independent open file descriptions.
+    /// only writers recover interrupted owners. readers see the last committed
+    /// state until a writer checkpoints the interruption.
     pub(crate) fn recover_interrupted(&self) -> Result<()> {
-        let own = self.active_owner_slot().unwrap_or(-1);
-        let slots = self.with_connection(|db| {
-            let mut statement =
-                db.prepare("SELECT DISTINCT slot FROM control_owners WHERE slot!=?1")?;
-            Ok(statement
-                .query_map([own], |row| row.get(0))?
-                .collect::<rusqlite::Result<Vec<i64>>>()?)
-        })?;
-        self.recover_slots(&slots)
+        self.recover_slots(
+            "SELECT DISTINCT slot FROM control_owners WHERE slot!=?1",
+            [self.active_owner_slot().unwrap_or(-1)],
+        )
     }
 
     pub(super) fn recover_request_owner(&self, key: &RequestId) -> Result<()> {
-        let own = self.active_owner_slot().unwrap_or(-1);
-        let slot = self.with_connection(|db| {
-            Ok(db
-                .query_row(
-                    "SELECT slot FROM control_owners WHERE caller=?1 AND id=?2 AND slot!=?3",
-                    params![key.caller, key.id, own],
-                    |row| row.get(0),
-                )
-                .optional()?)
-        })?;
-        self.recover_slots(slot.as_slice())
+        self.recover_slots(
+            "SELECT slot FROM control_owners WHERE caller=?1 AND id=?2 AND slot!=?3",
+            params![key.caller, key.id, self.active_owner_slot().unwrap_or(-1)],
+        )
     }
 
     pub(crate) fn recover_source_owner(&self, run: &str, source: &str) -> Result<()> {
-        let own = self.active_owner_slot().unwrap_or(-1);
-        let slot = self.with_connection(|db| {
-            Ok(db
-                .query_row(
-                    "SELECT c.slot FROM owned_sources o
-                 JOIN control_owners c ON (c.caller,c.id)=(o.caller,o.request)
-                 WHERE o.run=?1 AND o.source=?2 AND c.slot!=?3",
-                    params![run, source, own],
-                    |row| row.get(0),
-                )
-                .optional()?)
-        })?;
-        self.recover_slots(slot.as_slice())
+        self.recover_slots(
+            "SELECT c.slot FROM owned_sources o
+             JOIN control_owners c ON (c.caller,c.id)=(o.caller,o.request)
+             WHERE o.run=?1 AND o.source=?2 AND c.slot!=?3",
+            params![run, source, self.active_owner_slot().unwrap_or(-1)],
+        )
     }
 
-    fn recover_slots(&self, slots: &[i64]) -> Result<()> {
+    fn recover_slots(&self, query: &str, args: impl Params) -> Result<()> {
+        let slots = self.with_connection(|db| {
+            if db.is_readonly(MAIN_DB)? {
+                return Ok(Vec::new());
+            }
+            Ok(db
+                .prepare(query)?
+                .query_map(args, |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?)
+        })?;
         if slots.is_empty() {
             return Ok(());
         }
@@ -61,7 +51,7 @@ impl Project {
         // simultaneous opener must not mistake another recoverer's lock for a live owner.
         self.transaction(|tx| {
             let previous_view = revision(tx)?;
-            for &slot in slots {
+            for slot in slots {
                 if let Some(_lock) = lock_slot(self.directory(), slot)? {
                     recover_slot(tx, self.directory(), slot, previous_view)?;
                 }

@@ -306,3 +306,29 @@ fn explicit_replay_uses_canonical_arguments_and_keeps_the_terminal_fence() {
     );
     assert_eq!(project.revision().unwrap(), view);
 }
+
+#[test]
+fn readers_observe_the_last_dispatch_until_a_writer_recovers_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, controller, run, key) = prepare(dir.path());
+    controller
+        .accept(&key, &run, Action::Launch, json!({}))
+        .unwrap();
+    controller.dispatch(&key).unwrap();
+    let binding = project.binding();
+    let dispatched = project.revision().unwrap();
+    drop(controller);
+    drop(project);
+
+    let reader = Project::open_read_only(dir.path(), &binding).unwrap();
+    let observer = Controller::new(reader.clone());
+    assert_eq!(observer.launch_for_run(&run).unwrap().state, "dispatched");
+    assert_eq!(observer.lookup(&key).unwrap().state, "dispatched");
+    assert_eq!(reader.revision().unwrap(), dispatched);
+
+    let writer = Project::open(dir.path(), &key.project).unwrap();
+    assert!(writer.revision().unwrap() > dispatched);
+    let recovered = observer.lookup(&key).unwrap();
+    assert_eq!(recovered.state, "uncertain");
+    assert_eq!(recovered.result.unwrap()["interrupted"], true);
+}
