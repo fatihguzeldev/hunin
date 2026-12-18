@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -9,6 +9,21 @@ pub struct MeasurementMeaning {
     pub population: String,
     pub denominator: String,
     pub aggregation: String,
+}
+
+impl MeasurementMeaning {
+    fn is_explicit(&self) -> bool {
+        [
+            &self.quantity,
+            &self.unit,
+            &self.method,
+            &self.population,
+            &self.denominator,
+            &self.aggregation,
+        ]
+        .into_iter()
+        .all(|field| !field.is_empty())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -64,7 +79,7 @@ impl fmt::Display for ComparisonError {
 
 impl std::error::Error for ComparisonError {}
 
-fn mean(series: &Series) -> Result<f64, ComparisonError> {
+fn mean<'a>(series: &'a Series, runs: &mut BTreeSet<&'a str>) -> Result<f64, ComparisonError> {
     if series.trials.is_empty() || series.trials.len() > 10_000 {
         return Err(ComparisonError(
             "comparison requires between 1 and 10000 trials per series",
@@ -79,8 +94,7 @@ fn mean(series: &Series) -> Result<f64, ComparisonError> {
             "trial requires a run identity and a finite value",
         ));
     }
-    let mut ids = std::collections::BTreeSet::new();
-    if series.trials.iter().any(|t| !ids.insert(&t.run)) {
+    if series.trials.iter().any(|t| !runs.insert(&t.run)) {
         return Err(ComparisonError("repetitions must refer to distinct runs"));
     }
     let n = series.trials.len() as f64;
@@ -92,8 +106,9 @@ fn mean(series: &Series) -> Result<f64, ComparisonError> {
 }
 
 pub fn compare(baseline: &Series, changed: &Series) -> Result<Comparison, ComparisonError> {
-    let baseline_mean = mean(baseline)?;
-    let changed_mean = mean(changed)?;
+    let mut runs = BTreeSet::new();
+    let baseline_mean = mean(baseline, &mut runs)?;
+    let changed_mean = mean(changed, &mut runs)?;
     let mut result = Comparison {
         status: ComparisonStatus::Compatible,
         baseline_mean,
@@ -105,23 +120,7 @@ pub fn compare(baseline: &Series, changed: &Series) -> Result<Comparison, Compar
     };
     let a = &baseline.meaning;
     let b = &changed.meaning;
-    let fields_a = [
-        &a.quantity,
-        &a.unit,
-        &a.method,
-        &a.population,
-        &a.denominator,
-        &a.aggregation,
-    ];
-    let fields_b = [
-        &b.quantity,
-        &b.unit,
-        &b.method,
-        &b.population,
-        &b.denominator,
-        &b.aggregation,
-    ];
-    if fields_a.iter().chain(fields_b.iter()).any(|s| s.is_empty()) {
+    if !a.is_explicit() || !b.is_explicit() {
         return Err(ComparisonError("measurement meaning must be explicit"));
     }
     if a != b {
@@ -131,37 +130,31 @@ pub fn compare(baseline: &Series, changed: &Series) -> Result<Comparison, Compar
             .push("measurement meaning, population or denominator differs".into());
         return Ok(result);
     }
-    let trials: Vec<&Trial> = baseline.trials.iter().chain(&changed.trials).collect();
+    let mut trials = baseline.trials.iter().chain(&changed.trials);
     if baseline.trials.len() < 2 || changed.trials.len() < 2 {
         result
             .conditions
             .push("fewer than two repetitions in a compared variant".into());
     }
-    if trials.iter().any(|t| !t.complete_coverage) {
+    if trials.clone().any(|t| !t.complete_coverage) {
         result
             .conditions
             .push("incomplete observation coverage".into());
     }
-    let expected_checks: Vec<&String> = baseline.trials[0].required_output_checks.keys().collect();
-    let same_check_scopes = trials
-        .iter()
-        .all(|t| t.required_output_checks.keys().collect::<Vec<_>>() == expected_checks);
-    result.declared_output_checks_preserved = !expected_checks.is_empty()
-        && same_check_scopes
-        && trials.iter().all(|t| {
-            t.required_output_checks
-                .values()
-                .all(|v| *v == CheckOutcome::Passed)
-        });
+    let required = &baseline.trials[0].required_output_checks;
+    result.declared_output_checks_preserved = !required.is_empty()
+        && required
+            .values()
+            .all(|outcome| *outcome == CheckOutcome::Passed)
+        && trials
+            .clone()
+            .all(|trial| trial.required_output_checks == *required);
     if !result.declared_output_checks_preserved {
         result
             .conditions
             .push("required output checks are absent, failed or have different scopes".into());
     }
-    if trials
-        .iter()
-        .any(|t| t.conditions != baseline.trials[0].conditions)
-    {
+    if trials.any(|t| t.conditions != baseline.trials[0].conditions) {
         result
             .conditions
             .push("recorded inputs, builds or collection conditions differ".into());
@@ -252,6 +245,28 @@ mod tests {
         let result = compare(&a, &b).unwrap();
         assert_eq!(result.status, ComparisonStatus::Conditional);
         assert_eq!(result.conditions.len(), 4);
+        assert!(!result.declared_output_checks_preserved);
+    }
+
+    #[test]
+    fn one_run_cannot_count_as_a_repetition_on_both_sides() {
+        let baseline = series("a", &[10., 12.]);
+        let mut changed = series("b", &[8., 10.]);
+        changed.trials[1].run = baseline.trials[0].run.clone();
+        assert_eq!(
+            compare(&baseline, &changed).unwrap_err().0,
+            "repetitions must refer to distinct runs"
+        );
+    }
+
+    #[test]
+    fn passed_checks_must_cover_the_same_outputs_in_every_trial() {
+        let baseline = series("a", &[10., 12.]);
+        let mut changed = series("b", &[8., 10.]);
+        changed.trials[1].required_output_checks =
+            BTreeMap::from([("different".into(), CheckOutcome::Passed)]);
+        let result = compare(&baseline, &changed).unwrap();
+        assert_eq!(result.status, ComparisonStatus::Conditional);
         assert!(!result.declared_output_checks_preserved);
     }
 
