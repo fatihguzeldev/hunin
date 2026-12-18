@@ -145,6 +145,7 @@ mod page;
 use reader::{Frame, invalid, size};
 mod continuity;
 mod inspect;
+mod open;
 mod rank;
 mod search;
 mod spelling;

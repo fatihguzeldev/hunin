@@ -235,7 +235,7 @@ impl Frame<'_> {
                 answer["more"] = json!("yes");
                 break;
             }
-            let data = self.data(&r)?;
+            let (data, _) = self.data(&r)?;
             let mut item = if changes {
                 let mut change = json!({"revision":revision,"ref":r});
                 for field in ["kind", "state", "replaces", "closed", "cutoff", "corrects"] {
