@@ -358,12 +358,12 @@ fn actual_browser_contexts_workers_and_missing_source_control_survive_reopen() {
 }
 
 #[test]
-#[ignore = "requires an actual headless Chromium capture whose worker exited after completing its work"]
+#[ignore = "requires HUNIN_BROWSER_TERMINATED_WORKER_RECORDING from headless Chromium"]
 fn terminated_worker_retains_main_evidence_and_an_explicit_durable_gap() {
     let input = tempfile::tempdir().unwrap();
     let raw = input.path().join("raw.json");
     std::fs::copy(
-        std::env::var_os("HUNIN_BROWSER_SCOPE_RECORDING").unwrap(),
+        std::env::var_os("HUNIN_BROWSER_TERMINATED_WORKER_RECORDING").unwrap(),
         &raw,
     )
     .unwrap();
