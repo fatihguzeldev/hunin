@@ -51,14 +51,17 @@ impl Grant {
                     if let Some(p) = &b.driver {
                         pin("browser_driver", p);
                     }
-                    if let Some(p) = &b.babel_node {
-                        pin("babel", p);
-                    }
-                    for (i, p) in b.safari_scripts.iter().enumerate() {
-                        pin(&format!("script{i}"), p);
-                    }
-                    if let Some(p) = &b.babel_root {
-                        self.directory(p)?;
+                    #[cfg(target_os = "macos")]
+                    {
+                        if let Some(p) = &b.babel_node {
+                            pin("babel", p);
+                        }
+                        for (i, p) in b.safari_scripts.iter().enumerate() {
+                            pin(&format!("script{i}"), p);
+                        }
+                        if let Some(p) = &b.babel_root {
+                            self.directory(p)?;
+                        }
                     }
                 }
             }

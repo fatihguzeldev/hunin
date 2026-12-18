@@ -41,10 +41,7 @@ fn files(p: &ProbePlan) -> Result<Value> {
     let mut paths = vec![&p.executable, &p.workload];
     paths.extend(p.xdebug_extension.iter());
     if let Some(b) = &p.browser {
-        paths.push(&b.executable);
-        paths.extend(b.driver.iter());
-        paths.extend(b.babel_node.iter());
-        paths.extend(b.safari_scripts.iter());
+        paths.extend(b.files());
     }
     let mut hashes = vec![];
     for path in paths {
@@ -140,11 +137,7 @@ fn method(store: &Store, b: &Value, driver: Producer) -> Result<Binding> {
                 )
             }
             if let Some(browser) = &p.browser {
-                for path in std::iter::once(&browser.executable)
-                    .chain(browser.driver.iter())
-                    .chain(browser.babel_node.iter())
-                    .chain(browser.safari_scripts.iter())
-                {
+                for path in browser.files() {
                     roots.push(
                         path.canonicalize()?
                             .parent()
@@ -152,6 +145,7 @@ fn method(store: &Store, b: &Value, driver: Producer) -> Result<Binding> {
                             .to_owned(),
                     )
                 }
+                #[cfg(target_os = "macos")]
                 roots.extend(browser.babel_root.iter().cloned());
             }
             Plan::Probe(*p)

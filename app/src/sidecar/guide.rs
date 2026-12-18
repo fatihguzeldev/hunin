@@ -86,7 +86,7 @@ pub fn guide(a: &Value) -> Result<Value> {
         ),
         "browser" => (
             "node",
-            "edit only the inline run(h,input) function in probe.html. one-off input is null. use the browser collector with a configured Chromium executable or Firefox and geckodriver. Safari needs the separate classic-script capture route.",
+            "edit only the inline run(h,input) function in probe.html. one-off input is null. use the browser collector with a configured Chromium executable or Firefox and geckodriver.",
             "",
             "h.measure(name,value,unit='1'), h.counter(name,delta=1), h.mark(name), h.span(name) returns an end function. h.record(name,object), h.complete(name). use dense arrays, safe integers and plain objects.",
         ),

@@ -113,7 +113,7 @@ fn safari_loss_keeps_available_prefix_and_does_not_invent_missing_completion() {
     assert_eq!(extracted.records.last().unwrap().payload["lost_events"], 1);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn safari_compiler_rejects_a_symlink_as_the_owned_output_area() {
     use std::{os::unix::fs::symlink, path::Path};

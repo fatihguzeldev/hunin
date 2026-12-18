@@ -29,10 +29,22 @@ pub struct Browser {
     pub kind: BrowserKind,
     pub executable: PathBuf,
     pub driver: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
     #[serde(default)]
     pub safari_scripts: Vec<PathBuf>,
+    #[cfg(target_os = "macos")]
     pub babel_root: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
     pub babel_node: Option<PathBuf>,
+}
+
+impl Browser {
+    pub(crate) fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        let files = std::iter::once(&self.executable).chain(&self.driver);
+        #[cfg(target_os = "macos")]
+        let files = files.chain(&self.babel_node).chain(&self.safari_scripts);
+        files
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -108,6 +120,7 @@ impl ProbePlan {
         collector: Collector,
         schemas: &Value,
     ) -> Result<CustomSchemas, Error> {
+        #[cfg(target_os = "macos")]
         if self
             .browser
             .as_ref()
@@ -352,8 +365,11 @@ impl ProbePlan {
                             environment: Default::default(),
                             read_paths: vec![],
                             write_paths: vec![],
+                            #[cfg(target_os = "macos")]
                             safari_scripts: browser.safari_scripts.clone(),
+                            #[cfg(target_os = "macos")]
                             babel_root: browser.babel_root.clone(),
+                            #[cfg(target_os = "macos")]
                             babel_node: browser.babel_node.clone(),
                         },
                         area,

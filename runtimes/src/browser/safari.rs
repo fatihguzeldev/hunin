@@ -3,14 +3,11 @@ use crate::{
 };
 use hunin_core::records::{Clock, FieldType, RecordSchema, RecordTime};
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::Path,
-    process::Command,
-    time::Duration,
-};
+use std::collections::{BTreeMap, BTreeSet};
+#[cfg(target_os = "macos")]
+use std::{fs, path::Path, process::Command, time::Duration};
 
+#[cfg(target_os = "macos")]
 /// compiles caller-prepared javascript with the explicitly selected babel toolchain.
 pub fn instrument(
     node: &Path,

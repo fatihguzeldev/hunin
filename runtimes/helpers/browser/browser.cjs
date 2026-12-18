@@ -11,9 +11,6 @@ const path = require('node:path');
 const readline = require('node:readline');
 const crypto = require('node:crypto');
 const { browserPath } = require('./tools.cjs');
-const { chromium } = require('./chromium.cjs');
-const { firefox } = require('./firefox.cjs');
-const { safari } = require('./safari.cjs');
 
 function writeNew(filename, value) {
   const fd = fs.openSync(filename, 'wx', 0o600);
@@ -52,13 +49,13 @@ async function main() {
   try {
     switch (kind) {
       case 'chromium':
-        observation = await chromium(browser, workload, area);
+        observation = await require('./chromium.cjs').chromium(browser, workload, area);
         break;
       case 'firefox':
-        observation = await firefox(browser, driver, workload, area);
+        observation = await require('./firefox.cjs').firefox(browser, driver, workload, area);
         break;
       case 'safari':
-        observation = await safari(browser, driver, workload, area);
+        observation = await require('./safari.cjs').safari(browser, driver, workload, area);
         break;
       default:
         throw new Error('unsupported browser collector');

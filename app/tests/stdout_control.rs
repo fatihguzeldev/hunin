@@ -172,8 +172,11 @@ fn browser_driver_stdout_cannot_rewrite_or_complete_the_control_channel() {
         environment: BTreeMap::new(),
         read_paths: vec![],
         write_paths: vec![],
+        #[cfg(target_os = "macos")]
         safari_scripts: vec![],
+        #[cfg(target_os = "macos")]
         babel_root: None,
+        #[cfg(target_os = "macos")]
         babel_node: None,
     };
     let BeginCapture::Started(mut capture) = hunin_app::begin_browser(project, plan).unwrap()

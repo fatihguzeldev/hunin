@@ -474,6 +474,34 @@ fn actual_browser_profile_retains_function_source_and_all_typed_rows_after_input
 }
 
 #[test]
+fn only_supported_browsers_can_be_selected_and_only_their_helper_is_staged() {
+    let binary = std::env::current_exe().unwrap();
+    for name in ["chromium", "firefox", "safari"] {
+        let kind = serde_json::from_value::<browser::BrowserKind>(json!(name));
+        if name == "safari" && !cfg!(target_os = "macos") {
+            assert!(kind.is_err());
+            continue;
+        }
+        let area = tempfile::tempdir().unwrap();
+        browser::prepare(
+            kind.unwrap(),
+            &binary,
+            &binary,
+            Some(&binary),
+            &binary,
+            area.path(),
+        )
+        .unwrap();
+        for helper in ["chromium", "firefox", "safari"] {
+            assert_eq!(
+                area.path().join(format!("browser/{helper}.cjs")).is_file(),
+                helper == name
+            );
+        }
+    }
+}
+
+#[test]
 fn sdk_reports_and_browser_streams_share_record_and_byte_limits() {
     let area = tempfile::tempdir().unwrap();
     let binary = std::env::current_exe().unwrap();

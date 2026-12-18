@@ -104,7 +104,7 @@ pub fn begin_browser(project: Project, plan: BrowserCapturePlan) -> Result<Begin
             "browser capture needs absolute executable and workload paths",
         ));
     }
-    let intent = json!({
+    let mut intent = json!({
         "browser_kind": format!("{:?}", plan.kind),
         "browser": plan.browser,
         "node": plan.node,
@@ -115,11 +115,33 @@ pub fn begin_browser(project: Project, plan: BrowserCapturePlan) -> Result<Begin
         "environment": plan.environment,
         "read_paths": plan.read_paths,
         "write_paths": plan.write_paths,
-        "safari_scripts": plan.safari_scripts,
-        "babel_root": plan.babel_root,
-        "babel_node": plan.babel_node,
-        "ownership": "owned observer process group or job; shared Safari application remains borrowed; resource scope does not imply page cpu ownership"
+        "ownership": "owned observer process group or job; resource scope does not imply page cpu ownership"
     });
+    // older requests included the script fields for every browser. preserve their
+    // exact identity on retry without adding those fields to new profiler runs.
+    let with_scripts = match Controller::new(project.clone()).lookup(&plan.request) {
+        Ok(previous) => previous.arguments.get("safari_scripts").is_some(),
+        Err(hunin_core::project::Error::NotFound(_)) => false,
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(target_os = "macos")]
+    let with_scripts = with_scripts
+        || plan.kind == hunin_runtimes::browser::BrowserKind::Safari
+        || !plan.safari_scripts.is_empty()
+        || plan.babel_root.is_some()
+        || plan.babel_node.is_some();
+    if with_scripts {
+        #[cfg(target_os = "macos")]
+        let (scripts, root, node) = (&plan.safari_scripts, &plan.babel_root, &plan.babel_node);
+        #[cfg(not(target_os = "macos"))]
+        let (scripts, root, node) = (Vec::<PathBuf>::new(), None::<PathBuf>, None::<PathBuf>);
+        intent["safari_scripts"] = json!(scripts);
+        intent["babel_root"] = json!(root);
+        intent["babel_node"] = json!(node);
+        intent["ownership"] = json!(
+            "owned observer process group or job; shared Safari application remains borrowed; resource scope does not imply page cpu ownership"
+        );
+    }
     let mut artifacts = vec![
         ("browser", plan.browser.clone()),
         ("node", plan.node.clone()),

@@ -20,6 +20,7 @@ use collection::collect;
 pub enum BrowserKind {
     Chromium,
     Firefox,
+    #[cfg(target_os = "macos")]
     Safari,
 }
 
@@ -49,6 +50,11 @@ impl BrowserStream {
 
 impl PreparedBrowser {
     pub fn definition(&self, id: &str, target: &TargetRef) -> SourceDefinition {
+        let method = match self.kind {
+            BrowserKind::Chromium | BrowserKind::Firefox => "browser profiler",
+            #[cfg(target_os = "macos")]
+            BrowserKind::Safari => "compiler-inserted function observation",
+        };
         SourceDefinition {
             id: id.into(),
             target: Some(target.clone()),
@@ -62,7 +68,7 @@ impl PreparedBrowser {
             clocks: vec![],
             interpretation: "browser-collection-v2".into(),
             metadata: json!({
-                "method": if self.kind==BrowserKind::Safari {"compiler-inserted function observation"}else{"browser profiler"},
+                "method": method,
                 "kind": format!("{:?}",self.kind),
                 "stream_registration": "source-specific streams are declared before durable extraction; data may become available only at source stop"
             }),

@@ -75,6 +75,7 @@ pub(crate) fn summarize(
                 "samples",
                 "first named frame per Firefox sample across recorded processes, including other windows",
             ),
+            #[cfg(target_os = "macos")]
             BrowserKind::Safari => (
                 "browser",
                 "safari.call",

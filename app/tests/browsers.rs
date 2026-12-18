@@ -1,7 +1,7 @@
 use hunin_app::{BeginCapture, BrowserCapturePlan, CaptureMetric, compare_runs};
 use hunin_core::{
     compare::{CheckOutcome, ComparisonStatus},
-    control::RequestId,
+    control::{Action, Controller, RequestId},
     project::Project,
     query::{Context, Origin, Query, QueryLimits},
 };
@@ -10,6 +10,61 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
 
+#[test]
+fn chromium_retries_match_the_original_launch_without_a_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::create(dir.path(), "p").unwrap();
+    let investigation = project
+        .create_investigation("i", "browser", json!({}))
+        .unwrap();
+    let run = project.create_run(&investigation, "r", json!({})).unwrap();
+    let request = RequestId {
+        project: "p".into(),
+        caller: "agent".into(),
+        id: "retry".into(),
+    };
+    let path = dir.path().join("removed");
+    let original = json!({
+        "browser_kind":"Chromium", "browser":path, "node":path, "workload":path,
+        "driver":null, "driver_script":null, "environment":{}, "conditions":{},
+        "read_paths":[], "write_paths":[], "safari_scripts":[], "babel_root":null, "babel_node":null,
+        "ownership":"owned observer process group or job; shared Safari application remains borrowed; resource scope does not imply page cpu ownership"
+    });
+    Controller::new(project.clone())
+        .accept(&request, &run, Action::Launch, original)
+        .unwrap();
+    let plan = |workload| BrowserCapturePlan {
+        request: request.clone(),
+        run: run.clone(),
+        kind: BrowserKind::Chromium,
+        browser: path.clone(),
+        node: path.clone(),
+        workload,
+        driver: None,
+        driver_script: None,
+        environment: BTreeMap::new(),
+        conditions: json!({}),
+        read_paths: vec![],
+        write_paths: vec![],
+        #[cfg(target_os = "macos")]
+        safari_scripts: vec![],
+        #[cfg(target_os = "macos")]
+        babel_root: None,
+        #[cfg(target_os = "macos")]
+        babel_node: None,
+    };
+    assert!(matches!(
+        hunin_app::begin_browser(project.clone(), plan(path.clone())).unwrap(),
+        BeginCapture::Existing(_)
+    ));
+    assert!(matches!(
+        hunin_app::begin_browser(project, plan(path.with_extension("other"))),
+        Err(hunin_app::Error::Core(
+            hunin_core::project::Error::Conflict(_)
+        ))
+    ));
+}
+
 fn asset_investigation(kind: BrowserKind, variable: &str) {
     let browser = PathBuf::from(std::env::var_os(variable).expect("set selected browser"));
     let node = PathBuf::from(std::env::var_os("HUNIN_NODE").expect("set selected Node observer"));
@@ -17,6 +72,7 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
         BrowserKind::Firefox => Some(PathBuf::from(
             std::env::var_os("HUNIN_GECKODRIVER").expect("set selected geckodriver"),
         )),
+        #[cfg(target_os = "macos")]
         BrowserKind::Safari => Some(PathBuf::from(
             std::env::var_os("HUNIN_SAFARIDRIVER").expect("set selected safaridriver"),
         )),
@@ -59,11 +115,12 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
     let mut retained = Vec::new();
     for variant in 0..2 {
         for repetition in 0..2 {
-            let passes = if kind == BrowserKind::Safari {
-                100
-            } else {
-                10000
-            } * (variant + 1);
+            let (base, minimum_targets) = match kind {
+                BrowserKind::Chromium | BrowserKind::Firefox => (10000, 2),
+                #[cfg(target_os = "macos")]
+                BrowserKind::Safari => (100, 1),
+            };
+            let passes = base * (variant + 1);
             let run = project
                 .create_run(
                     &investigation,
@@ -100,17 +157,20 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
                 ]),
                 read_paths: vec![input.clone()],
                 write_paths: vec![output.clone()],
+                #[cfg(target_os = "macos")]
                 safari_scripts: if kind == BrowserKind::Safari {
                     vec![fixtures.join("browser-assets.js")]
                 } else {
                     vec![]
                 },
+                #[cfg(target_os = "macos")]
                 babel_root: (kind == BrowserKind::Safari).then(|| {
                     PathBuf::from(
                         std::env::var_os("HUNIN_BABEL_ROOT")
                             .expect("set selected Babel installation"),
                     )
                 }),
+                #[cfg(target_os = "macos")]
                 babel_node: (kind == BrowserKind::Safari).then(|| {
                     PathBuf::from(
                         std::env::var_os("HUNIN_BABEL_NODE").expect("set selected compiler Node"),
@@ -124,13 +184,13 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
             };
             let primary = capture.resource_source().definition().unwrap();
             assert_eq!(primary.target.as_ref().unwrap(), capture.target());
+            #[cfg(target_os = "macos")]
             let actual_pid = primary.metadata["instance"]["pid"].as_u64().unwrap() as u32;
             let actual_executable = primary.metadata["instance"]["executable"].as_str().unwrap();
             assert!(
                 !actual_executable.ends_with("/node"),
                 "primary resources must describe actual browser rather than observer helper"
             );
-            let minimum_targets = if kind == BrowserKind::Safari { 1 } else { 2 };
             assert!(capture.resource_sources().count() >= minimum_targets);
             project.add_context(&run,Context{id:"caller-operation".into(),subject:"preview-operation".into(),origin:Origin::Contributed,value:json!({"assets":["asset-0.ppm","asset-1.ppm"],"resource_attribution":"none; selected process resources include other activity"}),corrects:None}).unwrap();
             capture.release().unwrap();
@@ -139,12 +199,20 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
                 .unwrap();
             let summary = &report.request.result.as_ref().unwrap()["evidence_quality"];
             assert_eq!(summary["collector"], "browser");
+            if matches!(kind, BrowserKind::Chromium | BrowserKind::Firefox) {
+                let arguments = &report.request.arguments;
+                assert!(arguments.get("safari_scripts").is_none());
+                assert!(arguments.get("babel_root").is_none());
+                assert!(arguments.get("babel_node").is_none());
+                assert!(!arguments["ownership"].as_str().unwrap().contains("Safari"));
+            }
             assert_eq!(summary["streams"], report.code_sources.len());
             assert!(summary["observed"].as_u64().unwrap() > 0, "{summary}");
             assert_eq!(summary["function"], "resizePreview");
             assert!(report.application_success, "{}", report.application);
             assert!(!report.code_sources.is_empty());
             assert!(report.targets.len() >= minimum_targets);
+            #[cfg(target_os = "macos")]
             if kind == BrowserKind::Safari {
                 hunin_platforms::inspect_process(actual_pid)
                     .expect("borrowed Safari application must survive observer cleanup");
@@ -257,6 +325,7 @@ fn chromium_asset_investigation() {
 fn firefox_asset_investigation() {
     asset_investigation(BrowserKind::Firefox, "HUNIN_FIREFOX");
 }
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires selected Safari/safaridriver, helper Node and explicit Babel/compiler Node"]
 fn safari_asset_investigation() {

@@ -30,8 +30,11 @@ pub struct BrowserCapturePlan {
     pub environment: BTreeMap<String, String>,
     pub read_paths: Vec<PathBuf>,
     pub write_paths: Vec<PathBuf>,
+    #[cfg(target_os = "macos")]
     pub safari_scripts: Vec<PathBuf>,
+    #[cfg(target_os = "macos")]
     pub babel_root: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
     pub babel_node: Option<PathBuf>,
 }
 
@@ -115,6 +118,7 @@ impl Backend {
         if let Some(driver) = &plan.driver_script {
             browser.configure_driver(driver)?;
         }
+        #[cfg(target_os = "macos")]
         if plan.kind == BrowserKind::Safari {
             let compiler = plan.babel_node.as_deref().ok_or(Error::Invalid(
                 "Safari capture requires its explicit compiler Node executable",
@@ -209,7 +213,11 @@ impl Backend {
         matches!(self, Self::Browser(_))
     }
     pub fn owns_resources(&self) -> bool {
-        !matches!(self,Self::Browser(source)if source.kind==BrowserKind::Safari)
+        #[cfg(target_os = "macos")]
+        if matches!(self, Self::Browser(source) if source.kind == BrowserKind::Safari) {
+            return false;
+        }
+        true
     }
     pub fn instances(
         &self,

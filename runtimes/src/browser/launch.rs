@@ -1,15 +1,14 @@
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
 };
 
 use hunin_core::execution::PreparedLaunch;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{BrowserKind, safari};
+use super::BrowserKind;
 use crate::{Error, Result, artifact::bounded_file};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -26,11 +25,12 @@ pub struct PreparedBrowser {
     pub profile_path: PathBuf,
     pub report_path: PathBuf,
     pub targets_path: PathBuf,
+    #[cfg(target_os = "macos")]
     safari_scripts: Vec<Value>,
     pub sdk_output: bool,
 }
 
-fn stage_helper(area: &Path) -> std::io::Result<PathBuf> {
+fn stage_helper(kind: BrowserKind, area: &Path) -> std::io::Result<PathBuf> {
     let directory = area.join("browser");
     fs::create_dir(&directory)?;
     let files = [
@@ -38,19 +38,22 @@ fn stage_helper(area: &Path) -> std::io::Result<PathBuf> {
             "browser.cjs",
             include_str!("../../helpers/browser/browser.cjs"),
         ),
-        (
-            "chromium.cjs",
-            include_str!("../../helpers/browser/chromium.cjs"),
-        ),
-        (
-            "firefox.cjs",
-            include_str!("../../helpers/browser/firefox.cjs"),
-        ),
+        match kind {
+            BrowserKind::Chromium => (
+                "chromium.cjs",
+                include_str!("../../helpers/browser/chromium.cjs"),
+            ),
+            BrowserKind::Firefox => (
+                "firefox.cjs",
+                include_str!("../../helpers/browser/firefox.cjs"),
+            ),
+            #[cfg(target_os = "macos")]
+            BrowserKind::Safari => (
+                "safari.cjs",
+                include_str!("../../helpers/browser/safari.cjs"),
+            ),
+        },
         ("rpc.cjs", include_str!("../../helpers/browser/rpc.cjs")),
-        (
-            "safari.cjs",
-            include_str!("../../helpers/browser/safari.cjs"),
-        ),
         ("tools.cjs", include_str!("../../helpers/browser/tools.cjs")),
         (
             "webdriver.cjs",
@@ -96,15 +99,17 @@ pub fn prepare(
             "firefox requires an explicit matching geckodriver".into(),
         ));
     }
-    if kind == BrowserKind::Safari && (!cfg!(target_os = "macos") || driver.is_none()) {
+    #[cfg(target_os = "macos")]
+    if kind == BrowserKind::Safari && driver.is_none() {
         return Err(Error(
-            "Safari requires macOS and the explicit bundled safaridriver".into(),
+            "Safari requires the explicit bundled safaridriver".into(),
         ));
     }
-    let helper = stage_helper(&area).map_err(|e| Error(e.to_string()))?;
+    let helper = stage_helper(kind, &area).map_err(|e| Error(e.to_string()))?;
     let kind_name = match kind {
         BrowserKind::Chromium => "chromium",
         BrowserKind::Firefox => "firefox",
+        #[cfg(target_os = "macos")]
         BrowserKind::Safari => "safari",
     };
     let driver = driver
@@ -137,18 +142,22 @@ pub fn prepare(
         profile_path: area.join("browser-profile.json"),
         report_path: area.join("browser-report.json"),
         targets_path: area.join("browser-targets.json"),
+        #[cfg(target_os = "macos")]
         safari_scripts: vec![],
         sdk_output: false,
     })
 }
 
 impl PreparedBrowser {
+    #[cfg(target_os = "macos")]
     pub fn instrument_safari_script(
         &mut self,
         source: &Path,
         compiler_node: &Path,
         babel_root: &Path,
     ) -> Result<()> {
+        use std::{fs::OpenOptions, io::Write};
+
         if self.kind != BrowserKind::Safari || self.safari_scripts.len() >= 16 {
             return Err(Error(
                 "Safari instrumentation requires a Safari collector and at most 16 scripts".into(),
@@ -159,9 +168,9 @@ impl PreparedBrowser {
         let area = &self.launch.directory;
         let output = area.join(format!("safari-script-{index}.js"));
         let binding = area.join(format!("safari-script-{index}.json"));
-        safari::instrument(compiler_node, babel_root, &source, &output, &binding, area)?;
+        super::safari::instrument(compiler_node, babel_root, &source, &output, &binding, area)?;
         self.safari_scripts
-            .push(json!({"original":source,"instrumented":output,"binding":binding}));
+            .push(serde_json::json!({"original":source,"instrumented":output,"binding":binding}));
         let config = area.join("safari-scripts.json");
         let mut file = OpenOptions::new()
             .write(true)
