@@ -5,7 +5,7 @@ use hunin_platforms::{
 };
 use std::{
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[test]
@@ -53,7 +53,7 @@ fn owned_group_is_gated_and_cleaned_without_touching_an_unrelated_process() {
 
 #[test]
 fn bounded_tool_kills_descendants_when_its_leader_exits() {
-    use std::{fs, time::Instant};
+    use std::fs;
     let temporary = tempfile::tempdir().unwrap();
     let pidfile = temporary.path().join("child.pid");
     let mut command = Command::new("sh");
@@ -63,9 +63,17 @@ fn bounded_tool_kills_descendants_when_its_leader_exits() {
     hunin_platforms::tools::run(&mut command, temporary.path(), Duration::from_secs(2), 4096)
         .unwrap();
     let pid: u32 = fs::read_to_string(pidfile).unwrap().trim().parse().unwrap();
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(1) {
+    assert_descendant_stopped(pid);
+}
+
+// kill(pid, 0) can succeed briefly after the group was signalled. orphan
+// reaping is asynchronous, and linux containers may retain zombies.
+fn assert_descendant_stopped(pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
         if unsafe { libc::kill(pid as i32, 0) } != 0 {
+            let error = std::io::Error::last_os_error();
+            assert_eq!(error.raw_os_error(), Some(libc::ESRCH), "{error}");
             return;
         }
         #[cfg(target_os = "linux")]
@@ -78,12 +86,12 @@ fn bounded_tool_kills_descendants_when_its_leader_exits() {
         {
             return;
         }
+        assert!(
+            Instant::now() < deadline,
+            "owned descendant {pid} survived leader exit"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
-    unsafe {
-        libc::kill(pid as i32, libc::SIGKILL);
-    }
-    panic!("tool descendant survived leader exit");
 }
 
 #[test]
@@ -111,21 +119,7 @@ fn prepared_factory_uses_the_owned_group_for_core_cleanup() {
         .trim()
         .parse()
         .unwrap();
-    #[cfg(target_os = "linux")]
-    if std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .is_some_and(|s| {
-            s.rsplit_once(')')
-                .is_some_and(|(_, tail)| tail.trim_start().starts_with('Z'))
-        })
-    {
-        return;
-    }
-    assert_ne!(
-        unsafe { libc::kill(pid as i32, 0) },
-        0,
-        "owned descendant still executes after controller exit"
-    );
+    assert_descendant_stopped(pid);
 }
 
 #[test]
