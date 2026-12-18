@@ -56,6 +56,21 @@ pub struct ValueRef {
 }
 
 impl ValueRef {
+    pub(super) fn load<T: serde::de::DeserializeOwned>(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+    ) -> Result<T> {
+        let sql = format!(
+            "SELECT {} FROM {} WHERE rowid=?1",
+            self.kind.column(),
+            self.kind.table()
+        );
+        let body: String = tx
+            .prepare_cached(&sql)?
+            .query_row([self.row], |row| row.get(0))?;
+        Ok(serde_json::from_str(&body)?)
+    }
+
     pub(crate) fn record(
         binding: &project::ProjectBinding,
         run: &str,

@@ -123,15 +123,33 @@ impl Project {
         limits: QueryLimits,
         cursor: Option<&CatalogCursor>,
     ) -> Result<CatalogPage<InvestigationInfo>> {
-        self.catalog(CatalogScope::Investigations, limits, cursor,
-            "SELECT rowid,id,name,length(CAST(metadata AS BLOB)) FROM investigations WHERE created_revision<=?1 AND rowid>?2 ORDER BY rowid LIMIT ?3", Vec::new(),
-            |transaction,row,revision,remaining| {
-                let seq=row.get(0)?;let id:String=row.get(1)?;let bytes=row.get(3)?;
-                let mut item=InvestigationInfo{reference:self.reference(&id),name:row.get(2)?,metadata:StoredValue{value:None,reference:self.stored_value(StoredKind::Investigation,seq,("",None),id,bytes,revision)}};
-                if encoded_size(&item)?+bytes<=remaining {item.metadata.value=Some(read_json(transaction,"investigations","metadata",seq)?);}
-                if encoded_size(&item)?>remaining {item.metadata.value=None;}
-                Ok(item)
-            })
+        self.catalog(
+            CatalogScope::Investigations,
+            limits,
+            cursor,
+            "SELECT rowid,id,name,length(CAST(metadata AS BLOB)) FROM investigations
+             WHERE created_revision<=?1 AND rowid>?2 ORDER BY rowid LIMIT ?3",
+            Vec::new(),
+            |tx, row, revision, remaining| {
+                let id: String = row.get(1)?;
+                let item = InvestigationInfo {
+                    reference: self.reference(&id),
+                    name: row.get(2)?,
+                    metadata: StoredValue {
+                        value: None,
+                        reference: self.stored_value(
+                            StoredKind::Investigation,
+                            row.get(0)?,
+                            ("", None),
+                            id,
+                            row.get(3)?,
+                            revision,
+                        ),
+                    },
+                };
+                inline_value(tx, item, remaining, |item| &mut item.metadata)
+            },
+        )
     }
 
     pub fn runs(
@@ -201,7 +219,7 @@ impl Project {
                 let seq = row.get(0)?;
                 let id: String = row.get(1)?;
                 let bytes = row.get(6)?;
-                let mut item = RunInfo {
+                let item = RunInfo {
                     reference: self.reference(&id),
                     investigation: self.reference(&row.get::<_, String>(2)?),
                     label: row.get(3)?,
@@ -219,14 +237,7 @@ impl Project {
                         ),
                     },
                 };
-                if encoded_size(&item)? + bytes <= remaining {
-                    item.conditions.value =
-                        Some(read_json(transaction, "runs", "conditions", seq)?);
-                }
-                if encoded_size(&item)? > remaining {
-                    item.conditions.value = None;
-                }
-                Ok(item)
+                inline_value(transaction, item, remaining, |item| &mut item.conditions)
             },
         )
     }
@@ -287,7 +298,7 @@ impl Project {
                 let seq = row.get(0)?;
                 let id: String = row.get(1)?;
                 let bytes = row.get(3)?;
-                let mut item = TargetInfo {
+                let item = TargetInfo {
                     reference: project::TargetRef {
                         project: self.id().into(),
                         run: run.id.clone(),
@@ -306,13 +317,7 @@ impl Project {
                         ),
                     },
                 };
-                if encoded_size(&item)? + bytes <= remaining {
-                    item.identity.value = Some(read_json(tx, "targets", "identity", seq)?);
-                    if encoded_size(&item)? > remaining {
-                        item.identity.value = None;
-                    }
-                }
-                Ok(item)
+                inline_value(tx, item, remaining, |item| &mut item.identity)
             },
         )
     }
@@ -327,15 +332,45 @@ impl Project {
         if cursor.is_none() {
             self.recover_interrupted()?;
         }
-        self.catalog(CatalogScope::Sources{run:run.id.clone()},limits,cursor,
-            "SELECT s.rowid,s.id,length(CAST(s.definition AS BLOB)),s.closed AND s.cutoff<=?1,CASE WHEN s.cutoff<=?1 THEN s.cutoff END,EXISTS(SELECT 1 FROM source_events e WHERE e.run=s.run AND e.source=s.id AND e.kind='ready' AND e.revision<=?1),(SELECT count(*) FROM source_events e WHERE e.run=s.run AND e.source=s.id AND e.kind='gap' AND e.revision<=?1) FROM sources s WHERE s.created_revision<=?1 AND s.rowid>?2 AND s.run=?4 ORDER BY s.rowid LIMIT ?3",vec![SqlValue::Text(run.id.clone())],
-            |transaction,row,revision,remaining| {
-                let seq=row.get(0)?;let id:String=row.get(1)?;let bytes=row.get(2)?;
-                let mut item=SourceInfo{run:run.clone(),id:id.clone(),closed:row.get(3)?,cutoff:row.get(4)?,ready:row.get(5)?,gap_count:row.get(6)?,definition:StoredValue{value:None,reference:self.stored_value(StoredKind::Source,seq,(&run.id,Some(id.clone())),id,bytes,revision)}};
-                if encoded_size(&item)?+bytes<=remaining {item.definition.value=Some(read_json(transaction,"sources","definition",seq)?);}
-                if encoded_size(&item)?>remaining {item.definition.value=None;}
-                Ok(item)
-            })
+        self.catalog(
+            CatalogScope::Sources {
+                run: run.id.clone(),
+            },
+            limits,
+            cursor,
+            "SELECT s.rowid,s.id,length(CAST(s.definition AS BLOB)),s.closed AND s.cutoff<=?1,
+                    CASE WHEN s.cutoff<=?1 THEN s.cutoff END,
+                    EXISTS(SELECT 1 FROM source_events e WHERE e.run=s.run AND e.source=s.id
+                           AND e.kind='ready' AND e.revision<=?1),
+                    (SELECT count(*) FROM source_events e WHERE e.run=s.run AND e.source=s.id
+                           AND e.kind='gap' AND e.revision<=?1)
+             FROM sources s WHERE s.created_revision<=?1 AND s.rowid>?2 AND s.run=?4
+             ORDER BY s.rowid LIMIT ?3",
+            vec![SqlValue::Text(run.id.clone())],
+            |tx, row, revision, remaining| {
+                let id: String = row.get(1)?;
+                let item = SourceInfo {
+                    run: run.clone(),
+                    id: id.clone(),
+                    closed: row.get(3)?,
+                    cutoff: row.get(4)?,
+                    ready: row.get(5)?,
+                    gap_count: row.get(6)?,
+                    definition: StoredValue {
+                        value: None,
+                        reference: self.stored_value(
+                            StoredKind::Source,
+                            row.get(0)?,
+                            (&run.id, Some(id.clone())),
+                            id,
+                            row.get(2)?,
+                            revision,
+                        ),
+                    },
+                };
+                inline_value(tx, item, remaining, |item| &mut item.definition)
+            },
+        )
     }
 
     pub fn source_events(
@@ -347,15 +382,42 @@ impl Project {
     ) -> Result<CatalogPage<SourceEventInfo>> {
         self.check_reference(run)?;
         project::validate_id(source)?;
-        self.catalog(CatalogScope::Events{run:run.id.clone(),source:source.to_owned()},limits,cursor,
-            "SELECT seq,id,kind,revision,length(CAST(body AS BLOB)) FROM source_events WHERE revision<=?1 AND seq>?2 AND run=?4 AND source=?5 ORDER BY seq LIMIT ?3",vec![SqlValue::Text(run.id.clone()),SqlValue::Text(source.to_owned())],
-            |transaction,row,revision,remaining| {
-                let seq=row.get(0)?;let id:String=row.get(1)?;let bytes=row.get(4)?;
-                let mut item=SourceEventInfo{run:run.clone(),source:source.to_owned(),id:id.clone(),kind:row.get(2)?,revision:row.get(3)?,metadata:StoredValue{value:None,reference:self.stored_value(StoredKind::SourceEvent,seq,(&run.id,Some(source.to_owned())),id,bytes,revision)}};
-                if encoded_size(&item)?+bytes<=remaining {item.metadata.value=Some(read_json(transaction,"source_events","body",seq)?);}
-                if encoded_size(&item)?>remaining {item.metadata.value=None;}
-                Ok(item)
-            })
+        self.catalog(
+            CatalogScope::Events {
+                run: run.id.clone(),
+                source: source.to_owned(),
+            },
+            limits,
+            cursor,
+            "SELECT seq,id,kind,revision,length(CAST(body AS BLOB)) FROM source_events
+             WHERE revision<=?1 AND seq>?2 AND run=?4 AND source=?5 ORDER BY seq LIMIT ?3",
+            vec![
+                SqlValue::Text(run.id.clone()),
+                SqlValue::Text(source.to_owned()),
+            ],
+            |tx, row, revision, remaining| {
+                let id: String = row.get(1)?;
+                let item = SourceEventInfo {
+                    run: run.clone(),
+                    source: source.to_owned(),
+                    id: id.clone(),
+                    kind: row.get(2)?,
+                    revision: row.get(3)?,
+                    metadata: StoredValue {
+                        value: None,
+                        reference: self.stored_value(
+                            StoredKind::SourceEvent,
+                            row.get(0)?,
+                            (&run.id, Some(source.to_owned())),
+                            id,
+                            row.get(4)?,
+                            revision,
+                        ),
+                    },
+                };
+                inline_value(tx, item, remaining, |item| &mut item.metadata)
+            },
+        )
     }
 
     fn catalog<T: Serialize>(
@@ -467,16 +529,18 @@ impl Project {
     }
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(
-    transaction: &Transaction<'_>,
-    table: &str,
-    column: &str,
-    row: i64,
+fn inline_value<T: Serialize, V: serde::de::DeserializeOwned>(
+    tx: &Transaction<'_>,
+    mut item: T,
+    remaining: usize,
+    field: impl Fn(&mut T) -> &mut StoredValue<V>,
 ) -> Result<T> {
-    let body: String = transaction.query_row(
-        &format!("SELECT {column} FROM {table} WHERE rowid=?1"),
-        [row],
-        |row| row.get(0),
-    )?;
-    Ok(serde_json::from_str(&body)?)
+    if encoded_size(&item)? + field(&mut item).reference.bytes <= remaining {
+        let stored = field(&mut item);
+        stored.value = Some(stored.reference.load(tx)?);
+        if encoded_size(&item)? > remaining {
+            field(&mut item).value = None;
+        }
+    }
+    Ok(item)
 }
