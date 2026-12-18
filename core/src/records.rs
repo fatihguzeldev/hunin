@@ -249,7 +249,9 @@ impl SourceHandle {
                 outcome.inserted+=1;
             }
             if let Some(delivery)=delivery {
-                if outcome.inserted==0 && !custom.is_empty() {outcome.revision=crate::project::bump_revision(transaction)?;}
+                if outcome.inserted == 0 {
+                    outcome.revision = crate::project::bump_revision(transaction)?;
+                }
                 transaction.execute("INSERT INTO delivery_batches(run,source,id,digest,record_count,revision) VALUES (?1,?2,?3,?4,?5,?6)",params![self.run,self.id,delivery,digest,records.len(),outcome.revision])?;
             }
             Ok(outcome)

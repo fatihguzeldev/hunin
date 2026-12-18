@@ -239,3 +239,36 @@ fn descriptor_option_names_are_ordinary_object_fields() {
     )
     .unwrap();
 }
+
+#[test]
+fn new_receipts_have_their_own_publication_boundary_even_without_new_records() {
+    use hunin_core::project::Error;
+
+    let root = tempfile::tempdir().unwrap();
+    let (project, run, source) = setup(root.path());
+    let records = [record("a", 1), record("b", 2)];
+    source.append(&records).unwrap();
+    for (delivery, batch) in [("empty", &records[..0]), ("reused", &records[..])] {
+        let before = project.revision().unwrap();
+        let receipt = source.append_batch(delivery, batch).unwrap();
+        assert_eq!(receipt.inserted, 0);
+        assert_eq!(receipt.replayed, batch.len());
+        assert!(matches!(
+            project.delivery(&run, source.id(), delivery, before),
+            Err(Error::NotFound(_))
+        ));
+        assert_eq!(receipt.revision, before + 1);
+        let visible = project
+            .delivery(&run, source.id(), delivery, receipt.revision)
+            .unwrap();
+        assert_eq!(visible["records"], batch.len());
+        assert_eq!(source.append_batch(delivery, batch).unwrap(), receipt);
+        assert_eq!(project.revision().unwrap(), receipt.revision);
+    }
+    let mut reversed = records;
+    reversed.reverse();
+    assert!(matches!(
+        source.append_batch("reused", &reversed),
+        Err(Error::Conflict(_))
+    ));
+}
