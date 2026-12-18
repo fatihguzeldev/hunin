@@ -1,5 +1,4 @@
-use super::record;
-use crate::fixtures::prepared_source;
+use crate::source::{prepared_source, record};
 use hunin_core::project::{Error, Project};
 use hunin_core::query::{Query, QueryLimits};
 use serde_json::json;

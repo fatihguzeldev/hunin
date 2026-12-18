@@ -1,3 +1,4 @@
+use super::fresh;
 use hunin_core::{
     knowledge::{Store, retrieval::Access},
     project::{Error, Project, ProjectBinding},
@@ -22,12 +23,6 @@ impl Access for Grant {
         }
         self.denied.is_null() || item["id"] != self.denied
     }
-}
-
-fn fresh() -> (tempfile::TempDir, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let project = Project::create(dir.path(), "project").unwrap();
-    (dir, Store::new(project))
 }
 
 fn contribute(store: &Store, entry: Value) -> Value {

@@ -1,5 +1,4 @@
-use super::record;
-use crate::fixtures::prepared_source;
+use crate::source::{prepared_source, record};
 use hunin_core::project::{Error, Project};
 use hunin_core::query::{Context, FieldFilter, Origin, Query, QueryLimits, TimeFilter};
 use hunin_core::records::Record;

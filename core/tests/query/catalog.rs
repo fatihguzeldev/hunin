@@ -1,6 +1,4 @@
-mod fixtures;
-
-use fixtures::prepared_source;
+use crate::source::prepared_source;
 use hunin_core::{
     project::{Error, Project},
     query::QueryLimits,

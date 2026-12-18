@@ -76,7 +76,7 @@ fn workload() {
 
 fn start(root: &Path) {
     let output = Command::new(executable(root))
-        .args(["--exact", "workload"])
+        .args(["--exact", "runs::workload"])
         .env("HUNIN_START_LOG", root.join("starts"))
         .output()
         .unwrap();
@@ -391,7 +391,7 @@ fn missing_reply_and_removed_executable_do_not_prevent_recovery() {
 
 fn kill_worker_at(root: &Path, id: &str, point: &str, marker: &Path) {
     let worker = Command::new(env::current_exe().unwrap())
-        .args(["--exact", "capture_worker", "--nocapture"])
+        .args(["--exact", "runs::capture_worker", "--nocapture"])
         .env("HUNIN_RUN_ROOT", root)
         .env("HUNIN_RUN_KEY", id)
         .env("HUNIN_RUN_POINT", point)
@@ -448,7 +448,7 @@ fn a_lost_cancellation_reply_does_not_issue_a_second_stop() {
     ));
     request.request_id = Some(Project::new_id().unwrap());
     let child = Command::new(executable(root))
-        .args(["--exact", "workload", "--nocapture"])
+        .args(["--exact", "runs::workload", "--nocapture"])
         .env("HUNIN_START_LOG", root.join("starts"))
         .env("HUNIN_WAIT_FOR_STOP", root)
         .stdout(Stdio::null())

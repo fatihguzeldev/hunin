@@ -1,6 +1,9 @@
 use hunin_core::{
     project::{Project, Reference},
-    records::{Clock, FieldSchema, FieldType, RecordSchema, SourceDefinition, SourceHandle},
+    records::{
+        Clock, FieldSchema, FieldType, Record, RecordSchema, RecordTime, SourceDefinition,
+        SourceHandle,
+    },
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -42,4 +45,23 @@ pub fn prepared_source(project: &Project) -> (Reference, SourceHandle) {
     };
     let source = project.register_source(&run, definition).unwrap();
     (run, source)
+}
+
+pub fn record(id: &str, count: u64) -> Record {
+    Record {
+        id: id.into(),
+        schema: "measure".into(),
+        schema_version: 1,
+        subject: "target".into(),
+        time: Some(RecordTime {
+            clock: "clock-a".into(),
+            start: 10,
+            end: Some(20),
+            uncertainty: 1,
+        }),
+        function: Some("preparePreview".into()),
+        location: Some("fixture.rs:12".into()),
+        operation: Some("preview".into()),
+        payload: json!({"count":count,"extra":{"preserved":true}}),
+    }
 }

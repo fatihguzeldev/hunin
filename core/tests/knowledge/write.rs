@@ -1,3 +1,4 @@
+use super::fresh;
 use hunin_core::{
     control::{Controller, Investigation, NewRun, RunIntent, RunRequest, Submission},
     knowledge::{Store, parse},
@@ -9,11 +10,7 @@ use std::sync::Barrier;
 fn key() -> String {
     Project::new_id().unwrap()
 }
-fn fresh() -> (tempfile::TempDir, Store) {
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::new(Project::create(root.path(), "project").unwrap());
-    (root, store)
-}
+
 fn inquiry() -> Value {
     json!({"new_investigation":{"name":"export","metadata":{}},"entries":[
         {"version":1,"kind":"question","investigation":{"new":true},"body":{"text":"encode?","state":"open"}},
