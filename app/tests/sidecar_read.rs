@@ -1,5 +1,6 @@
 //! per-request stdio client. all assertions use the public tool result.
 use hunin_core::{
+    control::{Action, Controller, RequestId},
     project::Project,
     records::{FieldSchema, FieldType, Record, RecordSchema, SourceDefinition},
 };
@@ -186,11 +187,17 @@ fn reopen_contributions_and_reject_stale_reviews_without_relabeling_history() {
 }
 
 #[test]
-fn four_frozen_selections_compare_without_executing_or_changing_the_project() {
+fn frozen_and_run_selections_compare_without_executing_or_changing_the_project() {
     let tmp = tempfile::tempdir().unwrap();
     let p = Project::create(tmp.path(), "abc").unwrap();
     let b = json!(p.binding());
     let i = p.create_investigation("i", "duration", json!({})).unwrap();
+    let controller = Controller::new(p.clone());
+    let duration = json!({
+        "source": "trace", "schema": "event", "version": 1, "where": {},
+        "derive": "sum", "population": "observed events", "boundary": "one run",
+        "field": "n", "unit": "ns"
+    });
     for (r, n) in [("a", 10), ("b", 14), ("c", 6), ("d", 12), ("range", 20)] {
         let run = p
             .create_run(
@@ -199,6 +206,23 @@ fn four_frozen_selections_compare_without_executing_or_changing_the_project() {
                 json!({"input":"fixed","project.tier":matches!(r,"a"|"c")}),
             )
             .unwrap();
+        let request = RequestId {
+            project: p.id().into(),
+            caller: "fixture".into(),
+            id: r.into(),
+        };
+        controller
+            .accept(
+                &request,
+                &run,
+                Action::Launch,
+                json!({
+                    "measurement": {"version": 1, "roles": {"trace": "source"}},
+                    "intent": {"quantities": {"duration": duration}}
+                }),
+            )
+            .unwrap();
+        let effect = controller.dispatch(&request).unwrap();
         let source = p
             .register_source(
                 &run,
@@ -242,6 +266,17 @@ fn four_frozen_selections_compare_without_executing_or_changing_the_project() {
         source.append_batch("batch", &rows).unwrap();
         source
             .close(json!({"complete":true,"exhaustive":true}))
+            .unwrap();
+        controller
+            .complete(
+                &request,
+                effect.generation,
+                true,
+                json!({
+                    "source": "trace", "collection_complete": true, "application_success": true,
+                    "elapsed_ns": n
+                }),
+            )
             .unwrap();
     }
     let view = p.revision().unwrap().to_string();
@@ -300,6 +335,26 @@ fn four_frozen_selections_compare_without_executing_or_changing_the_project() {
             "{answer}"
         );
     }
+    let run_ref = |id: &str| json!({"kind": "run", "id": id, "view": before.to_string()});
+    let mut live = compare.clone();
+    live["baseline"] = json!([run_ref("a"), run_ref("b")]);
+    live["changed"] = json!([run_ref("c"), run_ref("d")]);
+    let fresh = c.ok("hunin_compare", live.clone());
+    assert_eq!(
+        fresh["data"]["result"]["difference"], result["difference"],
+        "{fresh}"
+    );
+    let mut mixed = live.clone();
+    mixed["changed"] = compare["changed"].clone();
+    let answer = c.ok("hunin_compare", mixed.clone());
+    assert_eq!(answer["data"]["result"]["difference"], result["difference"]);
+    mixed["changed"][0] = entries[0].clone();
+    assert_eq!(c.call("hunin_compare", mixed)["status"], "error");
+    let mut wrong = compare.clone();
+    wrong["quantity"] = json!("other");
+    assert_eq!(c.call("hunin_compare", wrong)["status"], "error");
+    live["changed"][1]["view"] = json!(view);
+    assert_eq!(c.call("hunin_compare", live)["status"], "error");
     let mut grouped = compare.clone();
     grouped["group_by"] = json!("project.tier");
     grouped["controls"] = json!(["host", "input"]);

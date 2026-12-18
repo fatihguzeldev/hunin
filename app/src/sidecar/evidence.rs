@@ -174,43 +174,18 @@ fn retained(view: u64, data: Value) -> Value {
     reply
 }
 
-fn inputs(arm: &Value) -> Result<Vec<Value>> {
-    let items = if arm.is_object() {
-        vec![arm.clone()]
-    } else {
-        arm.as_array()
-            .ok_or("expected run references or a selection")?
-            .clone()
+fn inputs(arm: &Value) -> Result<&[Value]> {
+    let items = match arm {
+        Value::Object(_) => std::slice::from_ref(arm),
+        Value::Array(items) => items.as_slice(),
+        _ => return Err("expected run references or a selection".into()),
     };
     if items.is_empty() || items.len() > 256 {
         return Err("expected 1..256 trials per arm".into());
     }
     Ok(items)
 }
-fn cells(project: &Project, arm: &Value, quantity: &str, view: u64) -> Result<Vec<Value>> {
-    let mut calc = Calculation::new(project);
-    let store = Store::new(project.clone());
-    inputs(arm)?
-        .into_iter()
-        .map(|r| {
-            if r["view"].as_u64().is_none_or(|x| x > view) {
-                return Err("invalid reference view".into());
-            }
-            if r["kind"] == "entry" {
-                let saved = store.resolve(&r)?;
-                if saved["kind"] != "selection" || saved["body"]["meaning"]["quantity"] != quantity
-                {
-                    return Err("selection quantity mismatch".into());
-                }
-                return Ok(r);
-            }
-            if r["kind"] != "run" || r["view"] != view {
-                return Err("expected run references pinned at the same view".into());
-            }
-            Ok(calc.select(&project.reference(text(&r, "id")?), quantity, None, view)?)
-        })
-        .collect()
-}
+
 pub fn compare(project: &Project, a: &Value) -> Result<Value> {
     let quantity = text(a, "quantity")?;
     let arm = inputs(&a["baseline"])?;
@@ -220,18 +195,18 @@ pub fn compare(project: &Project, a: &Value) -> Result<Value> {
         serde_json::from_value(a.get("controls").cloned().unwrap_or(json!([])))?;
     let grouped = group.is_some() || !controls.is_empty();
     let revision = project.revision()?;
-    for r in arm.iter().chain(&other) {
+    for r in arm.iter().chain(other) {
         reference(project, r, revision)?;
     }
     let view = arm
         .iter()
-        .chain(&other)
+        .chain(other)
         .find(|r| r["kind"] == "run")
         .map(|r| r["view"].as_u64().ok_or("pin the run view"))
         .transpose()?
         .unwrap_or(revision);
     if matches!(quantity, "process_cpu" | "capture_elapsed")
-        && arm.iter().chain(&other).all(|r| r["kind"] == "run")
+        && arm.iter().chain(other).all(|r| r["kind"] == "run")
     {
         if grouped {
             return Err("select a retained quantity to group by case or check controls".into());
@@ -252,7 +227,7 @@ pub fn compare(project: &Project, a: &Value) -> Result<Value> {
                 })
                 .collect::<Result<Vec<_>>>()
         };
-        let c = crate::compare_runs(project, &runs(&arm)?, &runs(&other)?, metric)?;
+        let c = crate::compare_runs(project, &runs(arm)?, &runs(other)?, metric)?;
         if c.revision != revision {
             return Err("evidence view changed".into());
         }
@@ -262,18 +237,11 @@ pub fn compare(project: &Project, a: &Value) -> Result<Value> {
             "result":{"difference":c.summary.difference,"ratio":c.summary.ratio,"status":format!("{:?}",c.summary.status).to_lowercase(),"baseline_mean":c.summary.baseline_mean,"changed_mean":c.summary.changed_mean,"qualifications":c.summary.conditions,"checks_preserved":c.summary.declared_output_checks_preserved}}),
         ));
     }
-    let lhs = cells(project, &a["baseline"], quantity, view)?;
-    let rhs = cells(project, &a["changed"], quantity, view)?;
-    let mut calc = Calculation::new(project);
-    Ok(retained(
-        view,
-        if grouped {
-            calc.compare_cases(&lhs, &rhs, view, group, &controls)?
-        } else {
-            calc.compare(&lhs, &rhs, view)?
-        },
-    ))
+    let result = Calculation::new(project)
+        .compare_references(arm, other, view, quantity, group, &controls)?;
+    Ok(retained(view, result))
 }
+
 pub fn calculate(project: &Project, a: &Value) -> Result<Value> {
     let d = &a["details"];
     only(a, "action ref lookup details project")?;

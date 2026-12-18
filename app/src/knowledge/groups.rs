@@ -90,30 +90,34 @@ fn distinct(cells: &[Value]) -> Result<()> {
 }
 
 impl Calculation<'_> {
+    fn verified_cell(&mut self, input: &Value, view: u64, quantity: Option<&str>) -> Result<Value> {
+        let cell = if input["kind"] == "entry" {
+            if input["view"].as_u64().is_none_or(|v| v > view) {
+                return Err(invalid("input view"));
+            }
+            let mut entry = self.read(input)?;
+            if entry["kind"] != "selection" {
+                return Err(invalid("input kind"));
+            }
+            entry["body"].take()
+        } else {
+            if input["view"] != view {
+                return Err(invalid("mixed revisions"));
+            }
+            input.clone()
+        };
+        if quantity.is_some_and(|expected| cell["meaning"]["quantity"] != expected) {
+            return Err(invalid("quantity mismatch"));
+        }
+        run(&cell)?;
+        self.verify_scalar(&cell)?;
+        Ok(cell)
+    }
+
     fn cells(&mut self, inputs: &[Value], view: u64) -> Result<Vec<Value>> {
         inputs
             .iter()
-            .map(|input| {
-                let entry;
-                let cell = if input["kind"] == "entry" {
-                    if input["view"].as_u64().is_none_or(|v| v > view) {
-                        return Err(invalid("input view"));
-                    }
-                    entry = self.read(input)?;
-                    if entry["kind"] != "selection" {
-                        return Err(invalid("input kind"));
-                    }
-                    &entry["body"]
-                } else {
-                    if input["view"] != view {
-                        return Err(invalid("mixed revisions"));
-                    }
-                    input
-                };
-                run(cell)?;
-                self.verify_scalar(cell)?;
-                Ok(cell.clone())
-            })
+            .map(|input| self.verified_cell(input, view, None))
             .collect()
     }
 
@@ -163,13 +167,14 @@ impl Calculation<'_> {
         comparison(&inputs, &cells, baseline.len(), view)
     }
 
-    /// keep the exact same proof format for each case. grouping is retrospective
-    /// and never overrides qualifications of the underlying comparison.
-    pub(crate) fn compare_cases(
+    /// resolve both arms under one budget. stored selections need replay,
+    /// while run references already produce a fresh selection at this view.
+    pub(crate) fn compare_references(
         &mut self,
         baseline: &[Value],
         changed: &[Value],
         view: u64,
+        quantity: &str,
         by: Option<&str>,
         controls: &[String],
     ) -> Result<Value> {
@@ -181,9 +186,26 @@ impl Calculation<'_> {
         {
             return Err(invalid("comparison conditions"));
         }
-        let inputs = [baseline, changed].concat();
-        let cells = self.cells(&inputs, view)?;
+        let mut inputs = [baseline, changed].concat();
+        let mut cells = Vec::with_capacity(inputs.len());
+        for input in &mut inputs {
+            let cell = match input["kind"].as_str() {
+                Some("entry") => self.verified_cell(input, view, Some(quantity))?,
+                Some("run") if input["view"] == view => {
+                    let id = input["id"].as_str().ok_or_else(|| invalid("run id"))?;
+                    let run = self.store.project().reference(id);
+                    let selected = self.select(&run, quantity, None, view)?;
+                    *input = selected.clone();
+                    selected
+                }
+                _ => return Err(invalid("comparison reference or view")),
+            };
+            cells.push(cell);
+        }
         distinct(&cells)?;
+        if by.is_none() && controls.is_empty() {
+            return comparison(&inputs, &cells, baseline.len(), view);
+        }
         let mut groups = BTreeMap::<String, Vec<usize>>::new();
         for (i, cell) in cells.iter().enumerate() {
             let c = &cell["conditions"];
@@ -205,12 +227,9 @@ impl Calculation<'_> {
             let split = indices.partition_point(|i| *i < baseline.len());
             let inputs = indices
                 .iter()
-                .map(|&i| inputs[i].clone())
+                .map(|&i| inputs[i].take())
                 .collect::<Vec<_>>();
-            let cells = indices
-                .iter()
-                .map(|&i| cells[i].clone())
-                .collect::<Vec<_>>();
+            let cells = indices.iter().map(|&i| cells[i].take()).collect::<Vec<_>>();
             let mut group = json!({"case":serde_json::from_str::<Value>(&case)?,"controls":{}});
             for k in controls {
                 let mut missing = false;
@@ -232,10 +251,21 @@ impl Calculation<'_> {
                     "matched"
                 });
             }
-            group["trials"] = json!(cells.iter().map(|c| json!({"run":c["inputs"][0]["run"],"conditions":c["conditions"],"result":c["result"]})).collect::<Vec<_>>());
+            group["trials"] = Value::Array(
+                cells
+                    .iter()
+                    .map(|cell| {
+                        json!({
+                            "run": cell["inputs"][0]["run"],
+                            "conditions": cell["conditions"],
+                            "result": cell["result"]
+                        })
+                    })
+                    .collect(),
+            );
             if split == 0 || split == cells.len() {
                 group["missing"] = json!(if split == 0 { "baseline" } else { "changed" });
-                group["inputs"] = json!(inputs);
+                group["inputs"] = Value::Array(inputs);
             } else {
                 group["comparison"] = comparison(&inputs, &cells, split, view)?;
             }
