@@ -384,3 +384,39 @@ fn a_large_late_reply_cannot_block_owner_recovery_or_lose_its_history() {
         .unwrap();
     assert_eq!(prior["result"]["late_completion"], reply);
 }
+
+#[test]
+fn a_create_only_receipt_has_no_effect_to_reconcile() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "p").unwrap();
+    let controller = Controller::new(p.clone());
+    let mut create = request(&p);
+    let RunIntent::Capture { run, .. } = create.intent else {
+        panic!()
+    };
+    create.intent = RunIntent::Create { run };
+    let Submission::Accepted(created) = controller.submit(create).unwrap() else {
+        panic!()
+    };
+    let view = p.revision().unwrap();
+    let key = created.outcome.request;
+    let evidence = json!({"process":"absent"});
+    assert!(matches!(
+        controller.reconcile(&key, evidence.clone(), true),
+        Err(Error::Conflict(_))
+    ));
+    let resolve = RunRequest {
+        project: p.binding(),
+        request_id: Some(Project::new_id().unwrap()),
+        intent: RunIntent::Reconcile {
+            request: key,
+            generation: created.outcome.generation,
+            view,
+            evidence,
+            cleanup_complete: true,
+        },
+    };
+    let rejected = controller.submit(resolve).unwrap_err();
+    assert!(matches!(rejected, Error::Conflict(_)), "{rejected}");
+    assert_eq!(p.revision().unwrap(), view);
+}

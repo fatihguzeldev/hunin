@@ -221,15 +221,29 @@ impl Controller {
                 if !evidence.as_object().is_some_and(|m| !m.is_empty()) {
                     return Err(Error::Invalid("reconciliation requires evidence".into()));
                 }
-                let target = request.require(tx)?;
-                let (current,last):(i64,u64)=tx.query_row("SELECT generation,(SELECT max(revision) FROM knowledge_controls WHERE caller=?1 AND id=?2) FROM control_scopes WHERE run_id=?3",params![request.caller,request.id,target.run.id],|r|Ok((r.get(0)?,r.get(1)?)))?;
-                if current != *generation || *view < last || *view >= revision {
-                    return Err(Error::Conflict("stale reconciliation".into()));
-                }
-                let resolved =
-                    self.reconcile_in(tx, request, evidence.clone(), *cleanup_complete)?;
-                tx.execute("INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,result,created_revision,intent_hash)
-                 VALUES(?1,?2,?3,'reconcile',?4,?5,'succeeded',?6,?7,?8)",params![key.caller,key.id,target.run.id,encode_bounded(intent)?,generation,encode_bounded(&resolved.result)?,revision,digest])?;
+                let review = super::Review {
+                    generation: *generation,
+                    view: *view,
+                    revision,
+                };
+                self.reconcile_in(
+                    tx,
+                    request,
+                    evidence.clone(),
+                    *cleanup_complete,
+                    Some(review),
+                )?;
+                tx.execute(
+                    "INSERT INTO control_requests(
+                         caller,id,run_id,action,arguments,generation,state,result,created_revision,intent_hash
+                     )
+                     SELECT ?1,?2,run_id,'reconcile',?3,?4,'succeeded',result,?5,?6
+                     FROM control_requests WHERE caller=?7 AND id=?8",
+                    params![
+                        key.caller, key.id, encode_bounded(intent)?, generation, revision,
+                        digest, request.caller, request.id
+                    ],
+                )?;
                 key.accepted(tx)
             }
             RunIntent::Cancel { run, launch } => {

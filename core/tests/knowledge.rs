@@ -278,6 +278,21 @@ fn exact_control_history_and_keyed_reconciliation() {
             cleanup_complete: true,
         },
     };
+    // A failed review must leave the key available for a corrected submission.
+    for (expected, inspected) in [(generation, 2), (generation, 4), (generation + 1, 3)] {
+        let mut stale = resolve.clone();
+        let RunIntent::Reconcile {
+            generation, view, ..
+        } = &mut stale.intent
+        else {
+            unreachable!()
+        };
+        *generation = expected;
+        *view = inspected;
+        assert!(matches!(peer.submit(stale), Err(Error::Conflict(_))));
+        assert_eq!(p.revision().unwrap(), 3);
+        assert_eq!(status(3)["state"], "uncertain");
+    }
     let Submission::Accepted(result) = peer.submit(resolve.clone()).unwrap() else {
         panic!()
     };

@@ -75,6 +75,12 @@ struct Admission<'a> {
     intent_hash: Option<&'a [u8]>,
 }
 
+struct Review {
+    generation: i64,
+    view: u64,
+    revision: u64,
+}
+
 impl Controller {
     pub fn new(project: Project) -> Self {
         Self { project }
@@ -270,7 +276,8 @@ impl Controller {
         self.project.recover_request_owner(key)?;
         self.project.transaction(|tx| {
             bump_revision(tx)?;
-            self.reconcile_in(tx, key, evidence, cleanup_complete)
+            self.reconcile_in(tx, key, evidence, cleanup_complete, None)?;
+            key.require(tx)
         })
     }
     fn reconcile_in(
@@ -279,12 +286,25 @@ impl Controller {
         key: &RequestId,
         evidence: Value,
         cleanup_complete: bool,
-    ) -> Result<RequestOutcome> {
+        review: Option<Review>,
+    ) -> Result<()> {
         let request = key.require(tx)?;
         if request.state != "uncertain" {
             return Err(Error::Conflict(
                 "only uncertain effects can be reconciled".into(),
             ));
+        }
+        if let Some(review) = review {
+            let current = scope::generation(tx, &request.run.id)?;
+            let last: u64 = tx.query_row(
+                "SELECT max(revision) FROM knowledge_controls WHERE caller=?1 AND id=?2",
+                params![key.caller, key.id],
+                |row| row.get(0),
+            )?;
+            if current != review.generation || review.view < last || review.view >= review.revision
+            {
+                return Err(Error::Conflict("stale reconciliation".into()));
+            }
         }
         self.check_execution_owner(tx, key)?;
         let mut result = request.result.unwrap_or_else(|| json!({}));
@@ -312,9 +332,7 @@ impl Controller {
                 body
             ],
         )?;
-        owner::release_control_owner(tx, key)?;
-
-        key.require(tx)
+        owner::release_control_owner(tx, key)
     }
 }
 
