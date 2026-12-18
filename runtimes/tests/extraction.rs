@@ -96,6 +96,48 @@ fn v8_rejects_missing_sample_nodes_and_cycles_and_mismatched_delta_counts() {
 }
 
 #[test]
+fn v8_resolves_sparse_nodes_in_source_order_and_requires_a_single_tree() {
+    let node = |id: u64, children: &[u64]| {
+        json!({
+            "id": id, "children": children,
+            "callFrame": {
+                "functionName": format!("f{id}"), "scriptId": "1", "url": "f.js",
+                "lineNumber": 0, "columnNumber": 0,
+            },
+        })
+    };
+    let extract = |nodes: Vec<serde_json::Value>| {
+        let input = json!({
+            "startTime": 0, "endTime": 10,
+            "nodes": nodes, "samples": [19, 5, 81], "timeDeltas": [1, 1, 1],
+        });
+        v8::extract(&serde_json::to_vec(&input).unwrap(), "p", Limits::default())
+    };
+    let tree = extract(vec![node(5, &[]), node(81, &[5, 19]), node(19, &[])]).unwrap();
+    let functions: Vec<_> = tree
+        .records
+        .iter()
+        .filter(|row| row.schema == "v8.sample")
+        .map(|row| row.function.as_deref().unwrap())
+        .collect();
+    assert_eq!(functions, ["f19", "f5", "f81"]);
+    for invalid in [
+        vec![node(5, &[]), node(81, &[5, 19]), node(19, &[5])],
+        vec![node(5, &[]), node(81, &[5, 19, 20]), node(19, &[])],
+        vec![node(5, &[]), node(81, &[19]), node(19, &[81])],
+        vec![node(5, &[]), node(81, &[19]), node(19, &[])],
+        vec![
+            node(5, &[]),
+            node(81, &[5, 19]),
+            node(19, &[]),
+            node(5, &[]),
+        ],
+    ] {
+        assert!(extract(invalid).is_err());
+    }
+}
+
+#[test]
 fn python_keeps_call_edges_and_recursion_separate_from_elapsed_cost() {
     let input = json!({"runtime":"cpython","version":"3.14.6","thread_coverage":"bootstrap thread only","functions":[
       {"id":0,"name":"parent","file":"fixture.py","line":2,"calls":3,"recursive_calls":1,"total_seconds":0.4,"self_seconds":0.1,"callees":[{"callee":1,"calls":3,"recursive_calls":0,"total_seconds":0.3,"self_seconds":0.2}]},
