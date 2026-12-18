@@ -34,23 +34,26 @@ CREATE INDEX IF NOT EXISTS search_relations ON relationships(revision);
 CREATE INDEX IF NOT EXISTS search_edges ON knowledge_edges(kind,run,source,id,entry);
 ";
 
+pub const SELECTOR_KINDS: [&str; 9] = [
+    "operation",
+    "test",
+    "artifact",
+    "location",
+    "symbol",
+    "subject",
+    "metric",
+    "capability",
+    "schema",
+];
+
 pub fn validate_selector(selector: &Value) -> Result<()> {
-    let valid = matches!(
-        selector["kind"].as_str(),
-        Some(
-            "operation"
-                | "test"
-                | "artifact"
-                | "location"
-                | "symbol"
-                | "subject"
-                | "metric"
-                | "schema"
-                | "capability"
-        )
-    ) && selector["key"].as_str().is_some_and(|key| {
-        key.len() <= 512 && !key.trim().is_empty() && !key.chars().any(char::is_control)
-    }) && selector.as_object().is_some_and(|o| o.len() == 2);
+    let valid = selector["kind"]
+        .as_str()
+        .is_some_and(|kind| SELECTOR_KINDS.contains(&kind))
+        && selector["key"].as_str().is_some_and(|key| {
+            key.len() <= 512 && !key.trim().is_empty() && !key.chars().any(char::is_control)
+        })
+        && selector.as_object().is_some_and(|o| o.len() == 2);
     if !valid {
         return Err(Error::Invalid("invalid knowledge selector".into()));
     }

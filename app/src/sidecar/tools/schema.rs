@@ -1,13 +1,16 @@
 use super::{MEASURE_KINDS, Tool};
 use serde_json::{Value, json};
 
+pub(super) const MAX_CONTROLS: usize = 64;
+pub(super) const MAX_WAIT_MS: u64 = 2000;
+
 fn choice(s: &str) -> Value {
     json!({"type":"string","enum":s.split_whitespace().collect::<Vec<_>>()})
 }
 fn field(k: &str) -> Value {
     match k {
         "request_id" => json!({"type":"string","pattern":"^[a-f0-9]{32}$"}),
-        "wait_ms" => json!({"type":"integer","minimum":0,"maximum":2000}),
+        "wait_ms" => json!({"type":"integer","minimum":0,"maximum":MAX_WAIT_MS}),
         "need" => json!({"type":"string","enum":crate::needs::NEEDS}),
         "mode" => choice("summary browse"),
         "match" => choice("exact fuzzy text"),
@@ -16,7 +19,15 @@ fn field(k: &str) -> Value {
             "roots projects investigations runs requests receipts groups capabilities history",
         ),
         "selector" => {
-            json!({"type":"object","required":["kind","key"],"properties":{"kind":choice("operation test artifact location symbol subject metric capability schema"),"key":{"type":"string"}},"additionalProperties":false})
+            json!({
+                "type": "object",
+                "required": ["kind", "key"],
+                "properties": {
+                    "kind": {"type": "string", "enum": hunin_core::knowledge::retrieval::SELECTOR_KINDS},
+                    "key": {"type": "string"}
+                },
+                "additionalProperties": false
+            })
         }
         "verify_inputs" | "withdrawn" => json!({"type":"boolean"}),
         "selectors" | "numbers" | "links" | "replaces" | "observations" | "trials" => {
@@ -27,7 +38,7 @@ fn field(k: &str) -> Value {
             json!({"type":"object","required":["kind"],"properties":{"kind":choice(MEASURE_KINDS)}})
         }
         "controls" => {
-            json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})
+            json!({"type":"array","maxItems":MAX_CONTROLS,"uniqueItems":true,"items":{"type":"string"}})
         }
         "group_by" => {
             json!({"type":"string","description":"case or one condition key for retained quantities"})
