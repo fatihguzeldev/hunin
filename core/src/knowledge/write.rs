@@ -1,7 +1,11 @@
 use super::entry::Publication;
-use super::*;
-use crate::project::{ProjectBinding, bump_revision, encode_bounded};
-use rusqlite::Transaction;
+use super::{Permission, Store, entry, input, invalid, one, string};
+use crate::{
+    control::CALLER,
+    project::{self, Error, ProjectBinding, Result, bump_revision, encode_bounded},
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 fn key(id: &str) -> Result<()> {
@@ -19,6 +23,17 @@ fn digest(intent: &Value) -> Result<[u8; 32]> {
         .chain_update(encode_bounded(&normalized)?)
         .finalize()
         .into())
+}
+
+pub(crate) fn guard_key(db: &Connection, id: &str) -> Result<()> {
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM knowledge_receipts WHERE id=?)",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error::Conflict("request key bound to knowledge".into()));
+    }
+    Ok(())
 }
 
 fn prior(db: &Connection, id: &str, hash: &[u8]) -> Result<Option<Value>> {
