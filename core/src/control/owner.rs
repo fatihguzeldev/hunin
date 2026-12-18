@@ -61,7 +61,7 @@ impl Project {
         Err(Error::Limit("no available control owner slot".into()))
     }
 
-    pub(crate) fn active_owner_slot(&self) -> Option<i64> {
+    pub(super) fn active_owner_slot(&self) -> Option<i64> {
         self.owner_session().0.get().map(|slot| slot.number)
     }
 
@@ -157,6 +157,58 @@ fn recover_slot(tx: &Transaction<'_>, directory: &Path, slot: i64) -> Result<()>
     }
     tx.execute("DELETE FROM control_owners WHERE slot=?1", [slot])?;
     Ok(())
+}
+
+impl Project {
+    pub(crate) fn require_capture_owner(
+        &self,
+        tx: &Transaction<'_>,
+        request: &RequestId,
+        run: &str,
+        existing_source: Option<&str>,
+    ) -> Result<()> {
+        let slot = self
+            .active_owner_slot()
+            .ok_or_else(|| Error::Conflict("source requires an execution owner".into()))?;
+        let owned: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM control_owners o JOIN control_requests r USING(caller,id)
+                WHERE r.run_id=?1 AND r.caller=?2 AND r.id=?3 AND o.slot=?4
+                  AND r.action IN ('launch','attach') AND r.state='dispatched'
+            )",
+            params![run, request.caller, request.id, slot],
+            |row| row.get(0),
+        )?;
+        if !owned {
+            return Err(Error::Conflict(
+                "source requires a dispatched capture owned by this session".into(),
+            ));
+        }
+        if let Some(source) = existing_source {
+            let same: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM owned_sources
+                               WHERE run=?1 AND source=?2 AND caller=?3 AND request=?4)",
+                params![run, source, request.caller, request.id],
+                |row| row.get(0),
+            )?;
+            if !same {
+                return Err(Error::Conflict(
+                    "source already belongs to another producer".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RequestId {
+    pub(crate) fn bind_source(&self, tx: &Transaction<'_>, run: &str, source: &str) -> Result<()> {
+        tx.execute(
+            "INSERT INTO owned_sources(run,source,caller,request) VALUES (?1,?2,?3,?4)",
+            params![run, source, self.caller, self.id],
+        )?;
+        Ok(())
+    }
 }
 
 impl super::Controller {

@@ -9,6 +9,7 @@ use crate::project::{Error, Project, Reference, Result, TargetRef};
 
 mod coverage;
 mod custom;
+mod registration;
 pub use custom::{CustomSchema, CustomSchemas};
 
 #[cfg(test)]
@@ -321,107 +322,6 @@ impl SourceHandle {
 }
 
 impl Project {
-    pub fn register_source(
-        &self,
-        run: &Reference,
-        definition: SourceDefinition,
-    ) -> Result<SourceHandle> {
-        self.register_source_for(run, definition, None)
-    }
-
-    /// Tie this source to the lifetime of a dispatched capture. External producers
-    /// can retain independent lifetimes through ordinary source registration.
-    pub fn register_capture_source(
-        &self,
-        run: &Reference,
-        definition: SourceDefinition,
-        request: &crate::control::RequestId,
-    ) -> Result<SourceHandle> {
-        if request.project != self.id() {
-            return Err(Error::ForeignProject);
-        }
-        self.register_source_for(run, definition, Some(request))
-    }
-
-    fn register_source_for(
-        &self,
-        run: &Reference,
-        definition: SourceDefinition,
-        request: Option<&crate::control::RequestId>,
-    ) -> Result<SourceHandle> {
-        self.check_reference(run)?;
-        crate::project::validate_id(&definition.id)?;
-        crate::project::validate_id(&definition.interpretation)?;
-        if definition.schemas.len() > 64 || definition.clocks.len() > 64 {
-            return Err(Error::Limit("source exceeds 64 schemas or clocks".into()));
-        }
-        definition.custom_schemas()?;
-        let mut schemas = std::collections::BTreeSet::new();
-        for schema in &definition.schemas {
-            schema.validate_definition()?;
-            if !schemas.insert((&schema.name, schema.version)) {
-                return Err(Error::Invalid("duplicate source schema".into()));
-            }
-        }
-        let mut clocks = std::collections::BTreeSet::new();
-        for clock in &definition.clocks {
-            crate::project::validate_id(&clock.id)?;
-            if clock.ticks_per_second == 0
-                || clock.description.is_empty()
-                || !clocks.insert(&clock.id)
-            {
-                return Err(Error::Invalid(
-                    "clock needs unique identity, nonzero rate and meaning".into(),
-                ));
-            }
-        }
-        if let Some(target) = &definition.target {
-            if target.project != self.id() {
-                return Err(Error::ForeignProject);
-            }
-            if target.run != run.id {
-                return Err(Error::Conflict(
-                    "source target belongs to another run".into(),
-                ));
-            }
-            crate::project::validate_id(&target.id)?;
-        }
-        let body = crate::project::encode_bounded(&definition)?;
-        self.transaction(|transaction| {
-            crate::project::require_run(transaction, &run.id)?;
-            if let Some(target)=&definition.target {
-                let found=transaction.query_row("SELECT 1 FROM targets WHERE run=?1 AND id=?2",params![run.id,target.id],|_|Ok(())).optional()?.is_some();
-                if !found { return Err(Error::NotFound(format!("target {}",target.id))); }
-            }
-            let existing:Option<String>=transaction.query_row("SELECT definition FROM sources WHERE run=?1 AND id=?2",params![run.id,definition.id],|row|row.get(0)).optional()?;
-            if let Some(request) = request {
-                let slot = self.active_owner_slot().ok_or_else(|| Error::Conflict("source requires an execution owner".into()))?;
-                let owned: bool = transaction.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM control_owners o JOIN control_requests r USING(caller,id) WHERE r.run_id=?1 AND r.caller=?2 AND r.id=?3 AND o.slot=?4 AND r.action IN ('launch','attach') AND r.state='dispatched')",
-                    params![run.id,request.caller,request.id,slot],|row| row.get(0))?;
-                if !owned { return Err(Error::Conflict("source requires a dispatched capture owned by this session".into())); }
-                if existing.is_some() {
-                    let same: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM owned_sources WHERE run=?1 AND source=?2 AND caller=?3 AND request=?4)",params![run.id,definition.id,request.caller,request.id],|row|row.get(0))?;
-                    if !same { return Err(Error::Conflict("source already belongs to another producer".into())); }
-                }
-            }
-            if let Some(existing)=existing {
-                if existing!=body { return Err(Error::Conflict(format!("source {}",definition.id))); }
-            } else {
-                crate::project::ensure_run_active(transaction,&run.id)?;
-                let revision=crate::project::bump_revision(transaction)?;
-                transaction.execute("INSERT INTO sources(run,id,definition,created_revision) VALUES (?1,?2,?3,?4)",params![run.id,definition.id,body,revision])?;
-                if let Some(request) = request {
-                    transaction.execute("INSERT INTO owned_sources(run,source,caller,request) VALUES (?1,?2,?3,?4)",params![run.id,definition.id,request.caller,request.id])?;
-                }
-                for schema in &definition.schemas {
-                    transaction.execute("INSERT INTO source_schemas(run,source,name,version,body) VALUES (?1,?2,?3,?4,?5)",params![run.id,definition.id,schema.name,schema.version,crate::project::encode_bounded(schema)?])?;
-                }
-            }
-            Ok(SourceHandle { project:self.clone(),run:run.id.clone(),id:definition.id.clone() })
-        })
-    }
-
     pub fn source(&self, run: &Reference, id: &str) -> Result<SourceHandle> {
         self.check_reference(run)?;
         crate::project::validate_id(id)?;

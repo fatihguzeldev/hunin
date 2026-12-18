@@ -139,6 +139,14 @@ fn reusing_a_dead_session_slot_preserves_live_owners_and_rejects_source_takeover
     let s = one
         .register_capture_source(&run, definition("one"), &a)
         .unwrap();
+    let registered = one.revision().unwrap();
+    one.register_capture_source(&run, definition("one"), &a)
+        .unwrap();
+    let mut changed = definition("one");
+    changed.metadata = json!({"changed": true});
+    assert!(one.register_capture_source(&run, changed, &a).is_err());
+    assert_eq!(one.revision().unwrap(), registered);
+    assert_eq!(s.definition().unwrap(), definition("one"));
     s.ready(json!({})).unwrap();
     assert!(
         second
