@@ -472,3 +472,79 @@ fn actual_browser_profile_retains_function_source_and_all_typed_rows_after_input
         assert_eq!(actual, count);
     }
 }
+
+#[test]
+fn sdk_reports_and_browser_streams_share_record_and_byte_limits() {
+    let area = tempfile::tempdir().unwrap();
+    let binary = std::env::current_exe().unwrap();
+    let mut prepared = browser::prepare(
+        browser::BrowserKind::Firefox,
+        &binary,
+        &binary,
+        Some(&binary),
+        &binary,
+        area.path(),
+    )
+    .unwrap();
+    prepared.sdk_output = true;
+    let report = json!({
+        "outcome":"completed",
+        "output": {
+            "version": 1, "duration_ns": 10, "events": [["counter","items",1,"count"]],
+            "dropped": 0, "output": {"items": 1}
+        }
+    });
+    std::fs::write(
+        &prepared.profile_path,
+        serde_json::to_vec(&synthetic_gecko()).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&prepared.report_path, serde_json::to_vec(&report).unwrap()).unwrap();
+
+    let result = prepared.extract("target", Limits::default()).unwrap();
+    let records = result
+        .collection
+        .records
+        .iter()
+        .chain(
+            result
+                .streams
+                .iter()
+                .flat_map(|s| s.extraction.records.iter()),
+        )
+        .collect::<Vec<_>>();
+    assert!(records.iter().any(|r| r.schema == "sdk.event"));
+    assert!(records.len() > result.collection.records.len());
+    let total_bytes: usize = records
+        .iter()
+        .map(|record| serde_json::to_vec(record).unwrap().len())
+        .sum();
+    let exact = Limits {
+        max_records: records.len(),
+        max_output_bytes: total_bytes,
+        ..Limits::default()
+    };
+    prepared.extract("target", exact).unwrap();
+    assert!(
+        prepared
+            .extract(
+                "target",
+                Limits {
+                    max_records: records.len() - 1,
+                    ..exact
+                }
+            )
+            .is_err()
+    );
+    assert!(
+        prepared
+            .extract(
+                "target",
+                Limits {
+                    max_output_bytes: total_bytes - 1,
+                    ..exact
+                }
+            )
+            .is_err()
+    );
+}

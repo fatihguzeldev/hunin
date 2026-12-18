@@ -404,22 +404,22 @@ impl PreparedBrowser {
         let bytes = bounded_file(&self.profile_path, limits.max_input_bytes)?;
         let body: Value = serde_json::from_slice(&bytes).map_err(|e| Error(e.to_string()))?;
         let report_bytes = bounded_file(&self.report_path, limits.max_input_bytes)?;
-        let mut report: Value =
+        let report: Value =
             serde_json::from_slice(&report_bytes).map_err(|e| Error(e.to_string()))?;
         if !self.sdk_output {
             return extract(&body, subject, limits, Some(report));
         }
-        let mut extracted = extract(&body, subject, limits, None)?;
-        let collection = &mut extracted.collection;
+        let (kind, mut collection) = collect(&body, subject, limits, None)?;
+        let mut report = report;
         collection.schemas.push(crate::sdk::event_schema());
-        crate::sdk::project_output(&report_bytes, subject, &mut report, collection)?;
+        crate::sdk::project_output(&report_bytes, subject, &mut report, &mut collection)?;
         collection.push(record(
             "prepared-report".into(),
             "prepared.report",
             subject,
             report,
         ))?;
-        Ok(extracted)
+        extract_streams(kind, &body, subject, collection)
     }
 }
 
@@ -589,6 +589,16 @@ pub fn extract(
     limits: Limits,
     report: Option<Value>,
 ) -> Result<BrowserExtraction> {
+    let (kind, collection) = collect(body, subject, limits, report)?;
+    extract_streams(kind, body, subject, collection)
+}
+
+fn collect<'a>(
+    body: &'a Value,
+    subject: &str,
+    limits: Limits,
+    report: Option<Value>,
+) -> Result<(&'a str, Extraction)> {
     let kind = body["kind"]
         .as_str()
         .ok_or_else(|| Error("missing browser source kind".into()))?;
@@ -675,6 +685,16 @@ pub fn extract(
             chunk += 1;
         }
     }
+    Ok((kind, collection))
+}
+
+fn extract_streams(
+    kind: &str,
+    body: &Value,
+    subject: &str,
+    collection: Extraction,
+) -> Result<BrowserExtraction> {
+    let limits = collection.limits;
     let mut remaining_limits = limits;
     remaining_limits.max_records = limits
         .max_records
