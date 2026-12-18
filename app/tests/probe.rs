@@ -21,7 +21,13 @@ fn cli_run_emits_a_replayable_measurement_for_an_sdk_probe() {
         .output()
         .unwrap();
     assert!(created.status.success(), "{created:?}");
-    let config = dir.path().join("config.json");
+    #[cfg(target_os = "linux")]
+    let config = {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        dir.path().join(OsStr::from_bytes(b"config-\xff.json"))
+    };
+    #[cfg(not(target_os = "linux"))]
+    let config = dir.path().join("probe config.json");
     let host = json!({
         "data_root":dir.path(), "project":"cli",
         "probe":{"runtime":"python", "executable":python::executable(), "workload":work.join("probe.py")}
