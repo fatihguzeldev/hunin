@@ -58,6 +58,33 @@ fn xdebug_keeps_exact_self_costs_compressed_names_and_call_counts() {
 }
 
 #[test]
+fn xdebug_uses_declared_counter_order_for_both_self_and_call_costs() {
+    let reversed = PROFILE.replace("Time_(10ns) Memory_(bytes)", "Memory_(bytes) Time_(10ns)");
+    let extracted = php::extract(reversed.as_bytes(), "php", Limits::default()).unwrap();
+    for (kind, time, memory) in [("xdebug.cost", 8, u64::MAX), ("xdebug.call", 32, 120)] {
+        let cost = extracted
+            .records
+            .iter()
+            .find(|row| row.schema == kind)
+            .unwrap();
+        assert_eq!(cost.payload["time_10ns"], time);
+        assert_eq!(cost.payload["memory_bytes"], memory);
+    }
+    for invalid in [
+        "18 120",
+        "18 120 32 1",
+        "18 x 32",
+        "18 120 18446744073709551616",
+    ] {
+        let input = reversed.replace("18 120 32", invalid);
+        assert!(
+            php::extract(input.as_bytes(), "php", Limits::default()).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
 fn xdebug_truncation_keeps_a_marked_prefix_and_incompatible_units_fail() {
     let prefix = PROFILE.split("summary:").next().unwrap();
     let extracted = php::extract(prefix.as_bytes(), "php", Limits::default()).unwrap();
