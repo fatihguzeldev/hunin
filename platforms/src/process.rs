@@ -7,31 +7,8 @@ pub use procfs::{LinuxStat, parse_linux_stat, parse_smaps_rollup};
 use serde::{Deserialize, Serialize};
 use std::{fmt, io, path::PathBuf};
 
-/// keep the server's pipe endpoints out of detached workers. redirecting
-/// a child's three standard handles alone leaves the original inheritable
-/// handles open on windows, delaying eof until the last worker exits.
 #[cfg(windows)]
-pub fn isolate_stdio() -> io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{
-        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-    };
-    for handle in [
-        io::stdin().as_raw_handle(),
-        io::stdout().as_raw_handle(),
-        io::stderr().as_raw_handle(),
-    ] {
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            continue;
-        }
-        // safety: these are borrowed standard handles of this process.
-        // only the child-inheritance flag changes. ownership is unchanged.
-        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
-}
+pub use crate::os::isolate_stdio;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -192,23 +169,8 @@ pub fn inspect_process(pid: u32) -> Result<ProcessInstance> {
     crate::os::inspect(pid)
 }
 
-#[cfg(windows)]
 pub fn discover_processes() -> Result<Discovery> {
     crate::os::discover()
-}
-#[cfg(not(windows))]
-pub fn discover_processes() -> Result<Discovery> {
-    let mut result = Discovery {
-        processes: Vec::new(),
-        unavailable: Vec::new(),
-    };
-    for pid in crate::os::pids()? {
-        match inspect_process(pid) {
-            Ok(process) => result.processes.push(process),
-            Err(error) => result.unavailable.push(UnavailableTarget { pid, error }),
-        }
-    }
-    Ok(result)
 }
 
 pub fn read_resources(expected: &ProcessInstance) -> Result<ResourceSnapshot> {

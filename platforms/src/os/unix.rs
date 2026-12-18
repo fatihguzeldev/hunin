@@ -1,4 +1,4 @@
-use crate::process::Result;
+use crate::process::{Discovery, Result, UnavailableTarget, inspect_process};
 use std::{
     io,
     process::{Child, Command},
@@ -54,4 +54,18 @@ pub(crate) fn stop_group(leader: &Child) -> Result<()> {
         return Ok(());
     }
     Err(error.into())
+}
+
+pub(crate) fn discover() -> Result<Discovery> {
+    let mut result = Discovery {
+        processes: Vec::new(),
+        unavailable: Vec::new(),
+    };
+    for pid in crate::os::pids()? {
+        match inspect_process(pid) {
+            Ok(process) => result.processes.push(process),
+            Err(error) => result.unavailable.push(UnavailableTarget { pid, error }),
+        }
+    }
+    Ok(result)
 }

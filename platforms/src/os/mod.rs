@@ -13,6 +13,8 @@ pub(crate) use macos::*;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
+pub use windows::isolate_stdio;
+#[cfg(target_os = "windows")]
 pub(crate) use windows::*;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]

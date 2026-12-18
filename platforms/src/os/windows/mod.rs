@@ -1,4 +1,5 @@
 mod job;
+pub use job::isolate_stdio;
 pub(crate) use job::{WindowsJob, prepare_group, wait_child};
 
 use crate::process::{

@@ -1,9 +1,34 @@
 use crate::process::{Error, ErrorKind, Result};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{
+    io,
     process::{Child, Command},
     time::Duration,
 };
+
+/// keep the server's pipe endpoints out of detached workers. redirecting
+/// a child's three standard handles alone leaves the original inheritable
+/// handles open on windows, delaying eof until the last worker exits.
+pub fn isolate_stdio() -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    for handle in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        // safety: these are borrowed standard handles of this process.
+        // only the child-inheritance flag changes. ownership is unchanged.
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn prepare_group(command: &mut Command) {
     use std::os::windows::process::CommandExt;
