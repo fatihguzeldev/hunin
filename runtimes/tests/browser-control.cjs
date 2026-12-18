@@ -3,7 +3,9 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { test } = require('node:test');
-const { chromiumEndpoint, launchOptions } = require('../helpers/browser/chromium.cjs');
+const { chromiumEndpoint, launchOptions, watchWorkers } = require(
+  '../helpers/browser/chromium.cjs',
+);
 const { firefox } = require('../helpers/browser/firefox.cjs');
 const { Rpc } = require('../helpers/browser/rpc.cjs');
 const tools = require('../helpers/browser/tools.cjs');
@@ -119,3 +121,47 @@ for (const fail of [false, true]) {
     assert.deepEqual(events, ['rpc.close', 'delete', 'kill', 'stdout', 'stderr', 'unref']);
   });
 }
+
+test('chromium releases workers even when the session budget is exhausted', async () => {
+  const sessions = Array(128).fill({});
+  const calls = [];
+  const rpc = {
+    call(method, _, id) {
+      calls.push([method, id]);
+    },
+  };
+  const failures = [];
+  const arming = watchWorkers(rpc, sessions, failures, new Set());
+  for (const id of ['first', 'second']) {
+    await rpc.attached({
+      sessionId: id,
+      waitingForDebugger: true,
+      targetInfo: { targetId: id, type: 'worker' },
+    });
+  }
+  assert.deepEqual(calls, [
+    ['Runtime.runIfWaitingForDebugger', 'first'],
+    ['Runtime.runIfWaitingForDebugger', 'second'],
+  ]);
+  assert.deepEqual(failures, ['worker source budget exceeded']);
+  assert.equal(arming.length, 0);
+  assert.equal(sessions.length, 128);
+});
+
+test('partial worker setup releases the worker and preserves the failure', async () => {
+  const calls = [];
+  const rpc = {
+    call(method) {
+      calls.push(method);
+      if (method === 'Runtime.enable') throw new Error('no worker');
+    },
+  };
+  const sessions = [];
+  const failures = [];
+  const arming = watchWorkers(rpc, sessions, failures, new Set());
+  rpc.attached({ sessionId: 'session', targetInfo: { targetId: 'target', type: 'worker' } });
+  await Promise.all(arming);
+  assert.deepEqual(calls, ['Runtime.enable', 'Runtime.runIfWaitingForDebugger']);
+  assert.deepEqual(failures, ['target: Error: no worker']);
+  assert.equal(sessions[0].ready, undefined);
+});

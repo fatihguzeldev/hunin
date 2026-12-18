@@ -51,6 +51,55 @@ function launchOptions(profileDirectory, platform) {
   return { args, secretStore, deviceAuthentication };
 }
 
+function watchWorkers(rpc, sessions, sourceFailures, identityOnlyTargets) {
+  const arming = [];
+  let overflow = false;
+  async function resume(identity, admitted) {
+    try {
+      await rpc.call('Runtime.runIfWaitingForDebugger', {}, identity.sessionId);
+    } catch (error) {
+      if (admitted) {
+        sourceFailures.push(`resume ${identity.targetId}: ${String(error)}`);
+      } else if (!sourceFailures.includes('could not resume an unprofiled worker')) {
+        sourceFailures.push('could not resume an unprofiled worker');
+      }
+    }
+  }
+  rpc.attached = (target, parentSessionId) => {
+    if (identityOnlyTargets.has(target.targetInfo.targetId)) return;
+    const identity = {
+      targetId: target.targetInfo.targetId,
+      sessionId: target.sessionId,
+      type: target.targetInfo.type,
+      parentSessionId,
+      targetInfo: target.targetInfo,
+    };
+    if (sessions.length >= 128) {
+      if (!overflow) sourceFailures.push('worker source budget exceeded');
+      overflow = true;
+      if (target.waitingForDebugger) return resume(identity, false);
+      return;
+    }
+    sessions.push(identity);
+    arming.push((async () => {
+      try {
+        await rpc.call('Runtime.enable', {}, identity.sessionId);
+        identity.isolateId = (await rpc.call('Runtime.getIsolateId', {}, identity.sessionId)).id;
+        await rpc.call('Debugger.enable', {}, identity.sessionId);
+        await rpc.call('Profiler.enable', {}, identity.sessionId);
+        await rpc.call('Profiler.setSamplingInterval', { interval: 1000 }, identity.sessionId);
+        await rpc.call('Profiler.start', {}, identity.sessionId);
+        identity.ready = true;
+      } catch (error) {
+        sourceFailures.push(`${identity.targetId}: ${String(error)}`);
+      } finally {
+        await resume(identity, true);
+      }
+    })());
+  };
+  return arming;
+}
+
 async function chromium(browser, workload, area) {
   const profileDirectory = path.join(area, 'chrome-profile');
   fs.mkdirSync(profileDirectory);
@@ -72,43 +121,9 @@ async function chromium(browser, workload, area) {
     const { targetId } = await rpc.call('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await rpc.call('Target.attachToTarget', { targetId, flatten: true });
     const sessions = [{ targetId, sessionId, type: 'page', selected: true }];
-    const arming = [];
     const sourceFailures = [];
     const identityOnlyTargets = new Set();
-    rpc.attached = (target, parentSessionId) => {
-      if (identityOnlyTargets.has(target.targetInfo.targetId)) return;
-      const identity = {
-        targetId: target.targetInfo.targetId,
-        sessionId: target.sessionId,
-        type: target.targetInfo.type,
-        parentSessionId,
-        targetInfo: target.targetInfo,
-      };
-      if (sessions.length >= 128) {
-        sourceFailures.push('worker source budget exceeded');
-        return;
-      }
-      sessions.push(identity);
-      arming.push((async () => {
-        try {
-          await rpc.call('Runtime.enable', {}, identity.sessionId);
-          identity.isolateId = (await rpc.call('Runtime.getIsolateId', {}, identity.sessionId)).id;
-          await rpc.call('Debugger.enable', {}, identity.sessionId);
-          await rpc.call('Profiler.enable', {}, identity.sessionId);
-          await rpc.call('Profiler.setSamplingInterval', { interval: 1000 }, identity.sessionId);
-          await rpc.call('Profiler.start', {}, identity.sessionId);
-          identity.ready = true;
-        } catch (error) {
-          sourceFailures.push(`${identity.targetId}: ${String(error)}`);
-        } finally {
-          try {
-            await rpc.call('Runtime.runIfWaitingForDebugger', {}, identity.sessionId);
-          } catch (error) {
-            sourceFailures.push(`resume ${identity.targetId}: ${String(error)}`);
-          }
-        }
-      })());
-    };
+    const arming = watchWorkers(rpc, sessions, sourceFailures, identityOnlyTargets);
     await rpc.call('Target.setAutoAttach', {
       autoAttach: true,
       waitForDebuggerOnStart: true,
@@ -298,4 +313,4 @@ async function chromium(browser, workload, area) {
   }
 }
 
-module.exports = { chromium, chromiumEndpoint, launchOptions };
+module.exports = { chromium, chromiumEndpoint, launchOptions, watchWorkers };
