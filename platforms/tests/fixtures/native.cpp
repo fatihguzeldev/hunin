@@ -1,5 +1,6 @@
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <cstdio>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -15,7 +16,9 @@ int main(int argc, char** argv) {
     const auto minimum = start + std::chrono::seconds(3);
     const auto deadline = start + std::chrono::seconds(20);
     // the macos caller needs the target alive through its post-sample resource read.
-    while (now < minimum || (argc == 2 && now < deadline && access(argv[1], F_OK) != 0)) {
+    // a busy shared runner may deliver much less cpu time than wall time.
+    while (now < deadline && (now < minimum || std::clock() <= CLOCKS_PER_SEC ||
+           (argc == 2 && access(argv[1], F_OK) != 0))) {
         n = render_block(n);
         ++count;
         now = std::chrono::steady_clock::now();

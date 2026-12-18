@@ -164,7 +164,7 @@ fn diagnostic_sample_resolves_only_matching_build_and_cpu_matches_getrusage() {
         - before.user_cpu.nanoseconds().unwrap()
         - before.system_cpu.nanoseconds().unwrap();
     assert!(cpu_delta > 100_000_000);
-    assert!(process.wait(Duration::from_secs(6)).unwrap().success());
+    assert!(process.wait(Duration::from_secs(21)).unwrap().success());
     let mut output = String::new();
     stdout.read_to_string(&mut output).unwrap();
     let values: Vec<u64> = output
