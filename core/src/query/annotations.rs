@@ -47,7 +47,7 @@ pub enum Direction {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ContextCursor {
-    project: String,
+    binding: project::ProjectBinding,
     run: Reference,
     revision: u64,
     after: i64,
@@ -68,7 +68,7 @@ pub struct ContextPage {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationshipCursor {
-    project: String,
+    binding: project::ProjectBinding,
     record: RecordRef,
     direction: Direction,
     revision: u64,
@@ -147,10 +147,13 @@ impl Project {
         self.check_reference(run)?;
         limits.validate()?;
         if let Some(cursor) = cursor {
-            if cursor.project != self.id() {
+            if cursor.binding != self.binding() {
                 return Err(Error::ForeignProject);
             }
-            if cursor.run != *run || view.is_some_and(|view| view != cursor.revision) {
+            if cursor.run != *run
+                || cursor.after < 0
+                || view.is_some_and(|view| view != cursor.revision)
+            {
                 return Err(Error::Conflict("context continuation mismatch".into()));
             }
         }
@@ -161,7 +164,7 @@ impl Project {
         let revision = checked_view(&transaction, cursor.map(|cursor| cursor.revision).or(view))?;
         let mut after = cursor.map_or(0, |cursor| cursor.after);
         let token = ContextCursor {
-            project: self.id().to_owned(),
+            binding: self.binding(),
             run: run.clone(),
             revision,
             after: i64::MAX,
@@ -283,11 +286,12 @@ impl Project {
         self.check_record_ref(record)?;
         limits.validate()?;
         if let Some(cursor) = cursor {
-            if cursor.project != self.id() {
+            if cursor.binding != self.binding() {
                 return Err(Error::ForeignProject);
             }
             if cursor.record != *record
                 || cursor.direction != direction
+                || cursor.after < 0
                 || view.is_some_and(|view| view != cursor.revision)
             {
                 return Err(Error::Conflict("relationship continuation mismatch".into()));
@@ -299,7 +303,7 @@ impl Project {
         let revision = checked_view(&transaction, cursor.map(|cursor| cursor.revision).or(view))?;
         let mut after = cursor.map_or(0, |cursor| cursor.after);
         let token = RelationshipCursor {
-            project: self.id().to_owned(),
+            binding: self.binding(),
             record: record.clone(),
             direction,
             revision,

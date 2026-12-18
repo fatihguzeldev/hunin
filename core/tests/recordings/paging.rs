@@ -160,3 +160,120 @@ fn equal_source_local_clock_names_cannot_imply_cross_source_alignment() {
         Err(Error::Invalid(_))
     ));
 }
+
+#[test]
+fn record_continuations_pin_the_schema_version_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::create(dir.path(), "p").unwrap();
+    let (run, source) = prepared_source(&project);
+    let view = source
+        .append(&[record("a", 1), record("b", 2)])
+        .unwrap()
+        .revision;
+    let mut query = Query::new(run);
+    query.source = Some(source.id().into());
+    query.schema = Some("measure".into());
+    let limits = QueryLimits {
+        max_rows: 1,
+        ..QueryLimits::default()
+    };
+    let page = project
+        .query_at(&query, limits, view, Some(1), None)
+        .unwrap();
+    let saved = serde_json::to_vec(&page.continuation.unwrap()).unwrap();
+    drop(source);
+    drop(project);
+    let project = Project::open(dir.path(), "p").unwrap();
+    let token = serde_json::from_slice(&saved).unwrap();
+    let next = project
+        .query_at(&query, limits, view, Some(1), Some(&token))
+        .unwrap();
+    assert_eq!(next.records[0].reference.id, "b");
+    for version in [None, Some(2)] {
+        assert!(matches!(
+            project.query_at(&query, limits, view, version, Some(&token)),
+            Err(Error::Conflict(_))
+        ));
+    }
+    assert!(matches!(
+        project.query(&query, limits, Some(&token)),
+        Err(Error::Conflict(_))
+    ));
+}
+
+#[test]
+fn rotated_store_rejects_record_context_and_relationship_continuations() {
+    use hunin_core::query::{Direction, Relationship};
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::create(dir.path(), "p").unwrap();
+    let (run, source) = prepared_source(&project);
+    source
+        .append(&[record("root", 0), record("a", 1), record("b", 2)])
+        .unwrap();
+    let root = source.record_ref("root");
+    for id in ["a", "b"] {
+        project
+            .add_context(
+                &run,
+                Context {
+                    id: id.into(),
+                    subject: "root".into(),
+                    origin: Origin::Contributed,
+                    value: json!({}),
+                    corrects: None,
+                },
+            )
+            .unwrap();
+        project
+            .add_relationship(
+                &run,
+                Relationship {
+                    id: id.into(),
+                    from: root.clone(),
+                    to: source.record_ref(id),
+                    kind: "causes".into(),
+                    origin: Origin::Instrumented,
+                    corrects: None,
+                    metadata: json!({}),
+                },
+            )
+            .unwrap();
+    }
+    let query = Query::new(run.clone());
+    let limits = QueryLimits {
+        max_rows: 1,
+        ..QueryLimits::default()
+    };
+    let direction = Direction::Forward;
+    let records = project
+        .query(&query, limits, None)
+        .unwrap()
+        .continuation
+        .unwrap();
+    let contexts = project
+        .contexts(&run, None, limits, None)
+        .unwrap()
+        .continuation
+        .unwrap();
+    let edges = project
+        .relationships(&root, direction, None, limits, None)
+        .unwrap()
+        .continuation
+        .unwrap();
+    drop(source);
+    project.invalidate_bindings().unwrap();
+    let reopened = Project::open(dir.path(), "p").unwrap();
+    assert!(matches!(
+        reopened.query(&query, limits, Some(&records)),
+        Err(Error::ForeignProject)
+    ));
+    assert!(matches!(
+        reopened.contexts(&run, None, limits, Some(&contexts)),
+        Err(Error::ForeignProject)
+    ));
+    assert!(matches!(
+        reopened.relationships(&root, direction, None, limits, Some(&edges)),
+        Err(Error::ForeignProject)
+    ));
+}

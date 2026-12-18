@@ -154,7 +154,8 @@ impl QueryLimits {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Continuation {
-    project: String,
+    binding: project::ProjectBinding,
+    version: Option<u32>,
     query: Query,
     revision: u64,
     after: i64,
@@ -314,7 +315,7 @@ impl Project {
         cursor: Option<&Continuation>,
         control: &QueryControl,
     ) -> Result<RecordPage> {
-        self.query_inner(query, limits, cursor, None, &control.budget()?)
+        self.query_inner(query, limits, cursor, None, None, &control.budget()?)
             .map_err(query_error)
     }
 
@@ -335,16 +336,11 @@ impl Project {
                 "ambiguous query view or schema version".into(),
             ));
         }
-        let first = Continuation {
-            project: self.id().into(),
-            query: query.clone(),
-            revision: view,
-            after: 0,
-        };
         self.query_inner(
             query,
             limits,
-            Some(cursor.unwrap_or(&first)),
+            cursor,
+            Some(view),
             version,
             &QueryControl::default().budget()?,
         )
@@ -356,6 +352,7 @@ impl Project {
         query: &Query,
         limits: QueryLimits,
         cursor: Option<&Continuation>,
+        view: Option<u64>,
         version: Option<u32>,
         budget: &QueryBudget,
     ) -> Result<RecordPage> {
@@ -392,10 +389,11 @@ impl Project {
             }
         }
         if let Some(cursor) = cursor {
-            if cursor.project != self.id() {
+            if cursor.binding != self.binding() {
                 return Err(Error::ForeignProject);
             }
             if project::encode_bounded(&cursor.query)? != project::encode_bounded(query)?
+                || cursor.version != version
                 || cursor.after < 0
             {
                 return Err(Error::Conflict(
@@ -406,16 +404,13 @@ impl Project {
         let mut connection = self.reader(budget)?;
         let transaction = connection.transaction()?;
         project::require_run(&transaction, &query.run.id)?;
-        let current = project::revision(&transaction)?;
-        let revision = cursor.map_or(current, |cursor| cursor.revision);
-        if revision > current {
-            return Err(Error::Invalid("query view is unavailable".into()));
-        }
+        let revision = checked_view(&transaction, cursor.map(|c| c.revision).or(view))?;
         validate_field_filters(&transaction, query, revision, version, budget)?;
         validate_time_scope(&transaction, query, revision, budget)?;
         let mut after = cursor.map_or(0, |cursor| cursor.after);
         let continuation = Continuation {
-            project: self.id().to_owned(),
+            binding: self.binding(),
+            version,
             query: query.clone(),
             revision,
             after: i64::MAX,
