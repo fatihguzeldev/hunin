@@ -1,6 +1,6 @@
 use crate::process::{
     Counter, Error, ErrorKind, MemoryReading, ProcessInstance, Result, parse_linux_stat,
-    parse_smaps_rollup,
+    parse_smaps_rollup, parse_status_rss,
 };
 use std::{fs, io::Read};
 
@@ -80,29 +80,7 @@ pub(crate) fn resources(pid: u32) -> Result<(Counter, Counter, Vec<MemoryReading
         Ok(text) => parse_smaps_rollup(&text)?,
         Err(error) if matches!(error.kind, ErrorKind::AccessDenied | ErrorKind::ProcessGone) => {
             let status = read(format!("/proc/{pid}/status"), 65_536)?;
-            let line = status
-                .lines()
-                .find(|l| l.starts_with("VmRSS:"))
-                .ok_or_else(|| {
-                    Error::new(
-                        ErrorKind::CollectorFailure,
-                        "both rollup and resident fallback are unavailable",
-                    )
-                })?;
-            let values: Vec<_> = line.split_whitespace().collect();
-            if values.len() != 3 || values[2] != "kB" {
-                return Err(Error::invalid("invalid VmRSS"));
-            }
-            let kb: u64 = values[1]
-                .parse()
-                .map_err(|_| Error::invalid("invalid VmRSS value"))?;
-            vec![MemoryReading {
-                definition: "linux.proc.status.VmRSS".into(),
-                bytes: kb
-                    .checked_mul(1024)
-                    .ok_or_else(|| Error::invalid("VmRSS overflow"))?,
-                approximate: true,
-            }]
+            vec![parse_status_rss(&status)?]
         }
         Err(error) => return Err(error),
     };
