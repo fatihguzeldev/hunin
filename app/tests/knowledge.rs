@@ -178,6 +178,7 @@ fn historical_membership_and_calculations_are_independent_of_later_sources() {
         let answer = select_ad_hoc(&p, &run, "duration", &spec(method), view).unwrap();
         assert_eq!(answer["result"]["value"], expected);
         assert_eq!(answer["result"]["coverage"], "complete");
+        assert_eq!(answer["result"]["included"], 20);
         assert_eq!(answer["inputs"][0]["count"], 20);
         assert_eq!(answer["inputs"][0]["cutoff"], view);
     }

@@ -133,7 +133,7 @@ impl Calculation<'_> {
         let control = self.remaining()?;
         let project = self.store.project().clone();
         self.authorize(&json!({"kind":"source","run":run.id,"id":source,"view":view}))?;
-        let status = project.visit_source(run, source, schema, view, &control, |row, bytes| {
+        let status = project.visit_source(run, source, schema, view, &control, |mut row, bytes| {
             if self.authorization.is_some() {
                 self.authorize(
                     &json!({"kind":"record","run":run.id,"source":source,"id":row.id,"view":view}),
@@ -178,12 +178,11 @@ impl Calculation<'_> {
                 first = reference;
             }
             count += 1;
-            if method == "count" {
-                values.push(Value::Null)
-            } else if let Some(value) = row.payload.get(field).filter(|v| check || v.is_number()) {
-                values.push(value.clone());
-            } else {
-                problem = Some("missing field")
+            if method != "count" {
+                match row.payload.get_mut(field) {
+                    Some(value) if check || value.is_number() => values.push(value.take()),
+                    _ => problem = Some("missing field"),
+                }
             }
             Ok(())
         });
@@ -307,7 +306,11 @@ impl Calculation<'_> {
         if count == 1 {
             input["record"] = first;
         }
-        let included = values.len();
+        let included = if method == "count" {
+            count
+        } else {
+            values.len()
+        };
         if problem.is_some() {
             exact = false;
         }
@@ -319,10 +322,10 @@ impl Calculation<'_> {
                 problem = Some("ambiguous")
             }
         }
-        let value = if problem.is_none() {
-            aggregate(method, values, signed)?
-        } else {
-            Value::Null
+        let value = match (problem, method) {
+            (Some(_), _) => Value::Null,
+            (None, "count") => json!(count),
+            (None, _) => aggregate(method, values, signed)?,
         };
         let coverage = if exact { "complete" } else { "partial" };
         let result = json!({"value":value,"coverage":coverage,"attempted":attempted,"included":included,

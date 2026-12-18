@@ -31,9 +31,6 @@ pub(super) fn divide(a: f64, b: f64) -> Result<Value> {
 }
 
 pub(super) fn aggregate(method: &str, mut values: Vec<Value>, signed: bool) -> Result<Value> {
-    if method == "count" {
-        return Ok(json!(values.len()));
-    }
     if values.is_empty() {
         return Ok(Value::Null);
     }
@@ -46,16 +43,20 @@ pub(super) fn aggregate(method: &str, mut values: Vec<Value>, signed: bool) -> R
     }
     let decimal_input = values.iter().any(Value::is_f64);
     if method == "p95" {
+        let index = (values.len() * 95).div_ceil(100) - 1;
         if decimal_input {
+            // keep input order for numerically equal integers and floats.
             for v in &values {
                 decimal(v)?;
             }
             values.sort_by(|x, y| x.as_f64().unwrap().total_cmp(&y.as_f64().unwrap()));
         } else {
-            values.sort_by_key(integer);
+            if values.iter().any(|v| integer(v).is_none()) {
+                return Err(overflow());
+            }
+            values.select_nth_unstable_by_key(index, integer);
         }
-        let rank = (values.len() * 95).div_ceil(100);
-        return Ok(values[rank - 1].take());
+        return Ok(values[index].take());
     }
     let count = values.len();
     let sum = if decimal_input {
@@ -87,6 +88,22 @@ pub(super) fn aggregate(method: &str, mut values: Vec<Value>, signed: bool) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn p95_uses_nearest_rank_and_keeps_the_selected_number_exact() {
+        let p95 = |values| aggregate("p95", values, true);
+        assert_eq!(p95(vec![]).unwrap(), Value::Null);
+        for (size, expected) in [(19, 19), (20, 19), (21, 20)] {
+            let values = (1..=size).rev().map(|n| json!(n)).collect();
+            assert_eq!(p95(values).unwrap(), expected);
+        }
+        let mut extremes = vec![json!(i64::MIN); 18];
+        extremes.extend([json!(u64::MAX), json!(u64::MAX - 1)]);
+        assert_eq!(p95(extremes).unwrap(), u64::MAX - 1);
+        assert!(p95(vec![json!(u64::MAX), json!(0.5)]).is_err());
+        assert!(p95(vec![Value::Null]).is_err());
+        assert!(p95(vec![json!(1), json!(1.0)]).unwrap().is_f64());
+    }
+
     #[test]
     fn preserve_exact_values_and_refuse_lossy_arithmetic() {
         assert_eq!(
