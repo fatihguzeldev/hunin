@@ -417,3 +417,62 @@ fn write_limits_cover_expansion_and_all_outgoing_references() {
         assert_eq!(p.revision().unwrap(), before + u64::from(n == padding));
     }
 }
+
+#[test]
+fn execution_never_promotes_preflight_identity_or_declared_dependencies() {
+    let (_root, store) = fresh();
+    let project = store.project();
+    let control = Controller::new(project.clone());
+    let mut request = launch(project, &key());
+    let RunIntent::Capture { arguments, .. } = &mut request.intent else {
+        unreachable!()
+    };
+    let declared = json!({
+        "key":"warmup", "basis":"declared", "value":"cold", "source":{"declaration":true}
+    });
+    let preparation = json!({
+        "point":"preparation",
+        "subject":{"kind":"operation","key":"export"},
+        "facts":[
+            declared,
+            {"key":"build", "basis":"observed", "value":{"sha256":"a".repeat(64)},
+             "source":{"method":"file-sha256/1","role":"build"}},
+            {"key":"dependencies","basis":"declared","value":"all","source":{"declaration":true}}
+        ],
+        "missing":[]
+    });
+    *arguments = json!({"preparation":preparation});
+    let Submission::Accepted(first) = control.submit(request.clone()).unwrap() else {
+        panic!()
+    };
+    let run = first.outcome.run;
+    let accepted = project.revision().unwrap();
+    let id = first.outcome.request;
+    let generation = control.dispatch(&id).unwrap().generation;
+    control
+        .complete(&id, generation, true, json!({"ok":true}))
+        .unwrap();
+    let completed = project.revision().unwrap();
+    control.submit(request).unwrap();
+    control
+        .complete(&id, generation, true, json!({"ok":true}))
+        .unwrap();
+    assert_eq!(project.revision().unwrap(), completed);
+    let before = store.snapshots(&run, accepted).unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0]["body"]["facts"], preparation["facts"]);
+    let after = store.snapshots(&run, completed).unwrap();
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0], before[0]);
+    let execution = &after[1]["body"];
+    assert_eq!(execution["run"]["view"], completed);
+    assert_eq!(execution["point"], "execution");
+    assert_eq!(execution["facts"], json!([declared]));
+    assert_eq!(
+        execution["missing"],
+        json!([
+            {"key":"build","reason":"unverified"},
+            {"key":"dependencies","reason":"incomplete"}
+        ])
+    );
+}
