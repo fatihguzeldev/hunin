@@ -1,36 +1,12 @@
-use serde_json::{Value, json};
-use std::{
-    fs,
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-};
+mod stdio;
 
-// Each request opens a fresh MCP host to test recovery without process-local state.
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
 fn call(config: &Path, name: &str, args: Value) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hunin"))
-        .arg("mcp")
-        .arg(config)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    for msg in [
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":args}}),
-    ] {
-        writeln!(input, "{msg}").unwrap();
-    }
-    drop(input);
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let lines = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(lines.lines().count(), 2);
-    let response: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
-    assert_eq!(response["id"], 2);
-    response["result"].clone()
+    let mut cmd = stdio::cli();
+    cmd.arg(config);
+    stdio::call(cmd, name, &args)
 }
 
 #[test]

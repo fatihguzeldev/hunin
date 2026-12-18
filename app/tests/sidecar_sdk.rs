@@ -1,39 +1,17 @@
-//! Use a fresh stdio host for every call, including replay and reads.
+mod stdio;
+
 use hunin_core::project::Project;
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{fs, path::Path};
 
 fn call(config: &Path, name: &str, args: &Value) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hunin"))
-        .arg("mcp")
-        .arg(config)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    for msg in [
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":args}}),
-    ] {
-        writeln!(stdin, "{msg}").unwrap();
-    }
-    drop(stdin);
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{name}");
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let v: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
-    assert_eq!(v["id"], 2, "{name}: {v}");
+    let mut cmd = stdio::cli();
+    cmd.arg(config);
+    let result = stdio::call(cmd, name, args);
     let reply: Value = serde_json::from_str(
-        v["result"]["content"][0]["text"]
+        result["content"][0]["text"]
             .as_str()
-            .unwrap_or_else(|| panic!("{name}: {v}")),
+            .unwrap_or_else(|| panic!("{name}: {result}")),
     )
     .unwrap();
     assert_ne!(reply["status"], "error", "{name}: {reply}");

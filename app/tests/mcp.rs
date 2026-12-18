@@ -1,73 +1,30 @@
+mod stdio;
+
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use stdio::{exchange, init, request};
 use tempfile::TempDir;
 
-fn server(dir: &TempDir, inputs: Vec<Value>) -> Vec<Value> {
+fn server(dir: &TempDir) -> Command {
     let node =
         std::env::var_os("HUNIN_NODE").unwrap_or_else(|| std::env::current_exe().unwrap().into());
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"));
     cmd.arg(dir.path())
         .arg(node)
         .arg(dir.path().join("workload.cjs"));
-    exchange(cmd, inputs)
-}
-
-fn exchange(mut cmd: Command, inputs: Vec<Value>) -> Vec<Value> {
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    for msg in inputs {
-        writeln!(stdin, "{msg}").unwrap();
-    }
-    drop(stdin);
-    let replies = BufReader::new(child.stdout.take().unwrap())
-        .lines()
-        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
-        .collect();
-    assert!(child.wait().unwrap().success());
-    replies
-}
-
-fn request(id: u32, method: &str, params: Value) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
-}
-
-fn init() -> Vec<Value> {
-    vec![
-        request(
-            1,
-            "initialize",
-            json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}),
-        ),
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-    ]
+    cmd
 }
 
 fn call(dir: &TempDir, name: &str, args: Value) -> Value {
-    let mut requests = init();
-    requests.push(request(
-        2,
-        "tools/call",
-        json!({"name":name,"arguments":args}),
-    ));
-    let replies = server(dir, requests);
-    assert_eq!(replies.len(), 2);
-    assert_eq!(replies[1]["id"], 2);
-    replies[1]["result"].clone()
+    stdio::call(server(dir), name, &args)
 }
 
 #[test]
 fn both_sidecar_entry_points_offer_the_same_guidance_without_a_project() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("missing.json");
-    let mut hunin = Command::new(env!("CARGO_BIN_EXE_hunin"));
-    hunin.arg("mcp");
     let mut guidance = None;
-    for mut cmd in [hunin, Command::new(env!("CARGO_BIN_EXE_hunin-mcp"))] {
+    for mut cmd in [stdio::cli(), Command::new(env!("CARGO_BIN_EXE_hunin-mcp"))] {
         cmd.arg(&config);
         let mut requests = vec![request(
             0,
@@ -102,7 +59,7 @@ fn protocol_discovery_and_errors() {
     requests.push(request(2, "tools/list", json!({})));
     requests.push(request(3, "unknown", json!({})));
     requests.push(request(4, "ping", json!({})));
-    let r = server(&dir, requests);
+    let r = exchange(server(&dir), requests);
     assert_eq!(r.len(), 5);
     assert!(r[0]["error"].is_object());
     assert_eq!(r[1]["result"]["capabilities"]["tools"], json!({}));
@@ -209,7 +166,7 @@ fn oversized_tool_error_is_bounded_and_the_connection_survives() {
         json!({"name":"capture","arguments":{"input":"x",("x".repeat(300_000)):true}}),
     ));
     requests.push(request(3, "ping", json!({})));
-    let replies = server(&dir, requests);
+    let replies = exchange(server(&dir), requests);
     assert_eq!(replies[1]["result"]["isError"], true);
     assert!(replies[1]["result"]["structuredContent"].to_string().len() <= 256 * 1024);
     assert_eq!(replies[2]["result"], json!({}));
@@ -374,13 +331,7 @@ fn python(dir: &TempDir, exe: &std::path::Path, name: &str, args: Value) -> Valu
         .arg(dir.path())
         .arg(exe)
         .arg(dir.path().join("workload.py"));
-    let mut messages = init();
-    messages.push(request(
-        2,
-        "tools/call",
-        json!({"name":name,"arguments":args}),
-    ));
-    exchange(cmd, messages)[1]["result"].clone()
+    stdio::call(cmd, name, &args)
 }
 
 #[test]
@@ -579,15 +530,9 @@ fn sampled_capture(flag: &str, env: &str, file: &str, source: &str) {
             .arg(dir.path())
             .arg(std::env::var_os(env).unwrap())
             .arg(&workload);
-        let mut inputs = init();
-        inputs.push(request(
-            2,
-            "tools/call",
-            json!({"name":name,"arguments":args}),
-        ));
-        let reply = &exchange(cmd, inputs)[1];
-        assert_eq!(reply["result"]["isError"], false, "{reply}");
-        reply["result"]["structuredContent"].clone()
+        let reply = stdio::call(cmd, name, &args);
+        assert_eq!(reply["isError"], false, "{reply}");
+        reply["structuredContent"].clone()
     };
     let capture = call(
         "capture",
@@ -684,8 +629,8 @@ fn per_request_negotiation_does_not_establish_ambient_authority() {
     std::fs::write(dir.path().join("workload.cjs"), "").unwrap();
     let meta = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28",
         "io.modelcontextprotocol/clientCapabilities":{}});
-    let r = server(
-        &dir,
+    let r = exchange(
+        server(&dir),
         vec![
             request(1, "server/discover", json!({"_meta":meta})),
             request(2, "tools/list", json!({"_meta":meta})),
