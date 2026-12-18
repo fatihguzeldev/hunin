@@ -1,5 +1,5 @@
 use crate::{
-    Error, Extraction, Limits, Result, array, input, object, record, schema, text, unsigned,
+    Error, Extraction, Limits, Result, input, object, record, schema, take_array, text, unsigned,
 };
 use hunin_core::records::{Clock, FieldType, RecordTime};
 use serde_json::{Value, json};
@@ -10,15 +10,16 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         return Err(Error("expected CRuby trace".into()));
     }
     text(&root, "version", limits)?;
-    let events = array(&root, "events")?;
+    let events = take_array(&mut root, "events")?;
     let mut extracted = Extraction::new(
         limits,
         json!({"format":"ruby.tracepoint","time_meaning":"monotonic callback time; includes observer overhead; not process cpu"}),
     );
     extracted.clocks = clocks();
     extracted.schemas = schemas();
-    for (ordinal, event) in events.iter().enumerate() {
-        let value = object(event)?;
+    for (ordinal, payload) in events.into_iter().enumerate() {
+        let mut event = record(format!("event:{ordinal}"), "ruby.event", subject, payload);
+        let value = object(&event.payload)?;
         let kind = text(value, "event", limits)?;
         if ![
             "call",
@@ -41,12 +42,6 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         unsigned(value, "thread")?;
         unsigned(value, "fiber")?;
         let time = unsigned(value, "timestamp_ns")?;
-        let mut event = record(
-            format!("event:{ordinal}"),
-            "ruby.event",
-            subject,
-            event.clone(),
-        );
         event.time = i64::try_from(time).ok().map(|start| RecordTime {
             clock: "ruby-monotonic".into(),
             start,
@@ -75,7 +70,6 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             "TracePoint discarded {lost} callbacks at its buffer limit"
         ));
     }
-    root.remove("events");
     extracted.push(record(
         "trace".into(),
         "ruby.trace",

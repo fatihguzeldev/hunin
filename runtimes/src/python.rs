@@ -1,5 +1,6 @@
 use crate::{
-    Error, Extraction, Limits, Result, array, input, object, record, schema, text, unsigned,
+    Error, Extraction, Limits, Result, input, into_object, object, record, schema, take_array,
+    text, unsigned,
 };
 use hunin_core::records::{FieldType, Record};
 use serde_json::{Value, json};
@@ -37,9 +38,9 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         return Err(Error("unsupported python profiler runtime".into()));
     }
     text(&root, "version", limits)?;
-    let functions = array(&root, "functions")?;
+    let functions = take_array(&mut root, "functions")?;
     let mut identities = BTreeSet::new();
-    for function in functions {
+    for function in &functions {
         let function = object(function)?;
         if !identities.insert(unsigned(function, "id")?) {
             return Err(Error("duplicate python function identity".into()));
@@ -54,7 +55,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     let mut unresolved_calls = 0u64;
     let mut invalid_times = 0usize;
     for function in functions {
-        let mut payload = object(function)?.clone();
+        let mut payload = into_object(function)?;
         let id = unsigned(&payload, "id")?;
         let name = text(&payload, "name", limits)?.to_string();
         invalid_times += normalize_costs(&mut payload)?;
@@ -78,13 +79,11 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             function.location = Some(format!("{file}:{line}"));
         }
         extracted.push(function)?;
-        for (ordinal, callee) in callees
-            .as_array()
-            .ok_or_else(|| Error("callees must be an array".into()))?
-            .iter()
-            .enumerate()
-        {
-            let mut callee = object(callee)?.clone();
+        let Value::Array(callees) = callees else {
+            return Err(Error("callees must be an array".into()));
+        };
+        for (ordinal, callee) in callees.into_iter().enumerate() {
+            let mut callee = into_object(callee)?;
             invalid_times += normalize_costs(&mut callee)?;
             if let Some(target) = callee.get("callee").and_then(Value::as_u64) {
                 if !identities.contains(&target) {
@@ -115,7 +114,6 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             "{invalid_times} negative cProfile elapsed values retained as reported values; those timing components are unavailable"
         ));
     }
-    root.remove("functions");
     // getstats() has no thread identities. older helpers inferred the population
     // from the thread which enabled the profiler.
     root.insert("thread_coverage".into(), json!("unknown"));

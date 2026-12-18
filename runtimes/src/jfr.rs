@@ -1,5 +1,6 @@
 use crate::{
-    Error, Extraction, Limits, Result, array, input, object, record, schema, text, unsigned,
+    Error, Extraction, Limits, Result, input, into_object, object, record, schema, take_array,
+    text, unsigned,
 };
 use hunin_core::records::{Clock, FieldType, Record, RecordSchema, RecordTime};
 use serde_json::{Value, json};
@@ -11,7 +12,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         return Err(Error("expected HotSpot JFR extraction".into()));
     }
     text(&header, "version", limits)?;
-    let samples = array(&header, "samples")?;
+    let samples = take_array(&mut header, "samples")?;
     let mut result = Extraction::new(
         limits,
         json!({"format":"jfr.execution-samples","meaning":"sampled execution stacks, not invocation counts or per-call cpu duration"}),
@@ -20,8 +21,8 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     result.clocks = clocks();
     let mut mismatched = BTreeSet::new();
     let mut truncated = 0u64;
-    for (index, sample) in samples.iter().enumerate() {
-        let mut payload = object(sample)?.clone();
+    for (index, sample) in samples.into_iter().enumerate() {
+        let mut payload = into_object(sample)?;
         if payload
             .get("truncated")
             .and_then(Value::as_bool)
@@ -50,13 +51,11 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             end: None,
             uncertainty: 0,
         });
-        for (ordinal, frame) in frames
-            .as_array()
-            .ok_or_else(|| Error("JFR frames must be an array".into()))?
-            .iter()
-            .enumerate()
-        {
-            let mut payload = object(frame)?.clone();
+        let Value::Array(frames) = frames else {
+            return Err(Error("JFR frames must be an array".into()));
+        };
+        for (ordinal, frame) in frames.into_iter().enumerate() {
+            let mut payload = into_object(frame)?;
             let class = text(&payload, "class", limits)?.to_string();
             let method = text(&payload, "method", limits)?.to_string();
             text(&payload, "descriptor", limits)?;
@@ -121,7 +120,6 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         result.capture_complete = false;
         result.warnings.push("JFR reported native data-loss events; their count is retained, lost-byte details are outside this selected event decoder".into());
     }
-    header.remove("samples");
     result.push(record(
         "recording".into(),
         "jfr.recording",

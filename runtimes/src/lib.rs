@@ -139,6 +139,20 @@ fn input(bytes: &[u8], limits: Limits) -> Result<Map<String, Value>> {
     }
 }
 
+fn take_array(object: &mut Map<String, Value>, key: &str) -> Result<Vec<Value>> {
+    match object.remove(key) {
+        Some(Value::Array(values)) => Ok(values),
+        _ => Err(Error(format!("{key} must be an array"))),
+    }
+}
+
+fn into_object(value: Value) -> Result<Map<String, Value>> {
+    match value {
+        Value::Object(fields) => Ok(fields),
+        _ => Err(Error("expected an object record".into())),
+    }
+}
+
 fn array<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a Vec<Value>> {
     object
         .get(key)
