@@ -47,8 +47,9 @@ pub(in crate::sidecar) fn guide(args: &Value) -> Result<Value> {
             fields[k] = nested_field(name, action, k);
         }
         schema["properties"][b.key] = json!({"type":"object","additionalProperties":false,"properties":fields,"required":b.required.split_whitespace().collect::<Vec<_>>()});
-        if b.example != json!({}) || t.required.split_whitespace().any(|k| k == b.key) {
-            example[b.key] = b.example;
+        let details = (b.example)(action)?;
+        if details != json!({}) || t.required.split_whitespace().any(|k| k == b.key) {
+            example[b.key] = details;
         }
         if !b.required.is_empty()
             && !schema["required"]
