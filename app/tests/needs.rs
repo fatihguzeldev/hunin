@@ -151,6 +151,46 @@ fn candidate(q: &Value, source: &str) -> Value {
 }
 
 #[test]
+fn only_launch_can_offer_a_runtime_profile_or_release_timer() {
+    for (runtime, source) in [
+        ("node", "v8.sample"),
+        ("bun", "v8.sample"),
+        ("deno", "v8.sample"),
+        ("python", "python.cprofile-function"),
+        ("pypy", "wall.stack"),
+        ("ruby", "wall.stack"),
+        ("php", "xdebug.cost"),
+        ("go", "pprof.sample"),
+        ("dotnet", "eventpipe.stack"),
+        ("java", "jfr.sample"),
+        ("native", "native.sample"),
+    ] {
+        let q = json!({"runtime":runtime,"need":"profile"});
+        assert_eq!(candidate(&q, source)["match"], "eligible", "{runtime}");
+        for target in [
+            json!({"mode":"observe"}),
+            json!({"mode":"attach"}),
+            json!({"pid":42}),
+            json!({"mode":"import"}),
+        ] {
+            for need in ["profile", "elapsed", "snapshot"] {
+                let request = json!({"runtime":runtime,"target":target,"need":need});
+                let answer = plan(&proposal(&request).unwrap(), &[]).unwrap();
+                let options = answer["data"]["observations"]["result"]["candidates"]
+                    .as_array()
+                    .unwrap();
+                if need == "snapshot" && target["mode"] != "import" {
+                    assert_eq!(options.len(), 1, "{request}");
+                    assert_eq!(options[0]["source"], "platform.process_resources");
+                } else {
+                    assert!(options.is_empty(), "{request}: {options:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn all_eight_needs_keep_scope_separate_from_semantic_fit_and_host_readiness() {
     let declared = one_off();
     for need in ["value", "exact_count"] {

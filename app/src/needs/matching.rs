@@ -1,3 +1,4 @@
+mod catalog;
 mod project;
 mod signals;
 
