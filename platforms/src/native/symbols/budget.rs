@@ -86,53 +86,12 @@ fn limit() -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::{Frame, Language, Sample};
+    use crate::native::symbols::tests::profile;
     use serde_json::json;
-
-    fn profile() -> Profile {
-        Profile {
-            schema: "pressure".into(),
-            producer: "synthetic budget control".into(),
-            language: Language::C,
-            images: vec![],
-            samples: vec![
-                Sample {
-                    instruction_pointer: 1,
-                    producer_fields: json!({}),
-                    process_id: 1,
-                    timestamp: 0,
-                    thread_id: 1,
-                    cpu: None,
-                    weight: 1,
-                    weight_unit: "samples".into(),
-                    frames: vec![Frame {
-                        address: 1,
-                        alternate_addresses: vec![],
-                        addresses_truncated: false,
-                        image: None,
-                        function: None,
-                        reported_function: None,
-                        inline_sites: vec![],
-                        source: None,
-                        resolution: "unresolved".into(),
-                    }],
-                };
-                1100
-            ],
-            aggregates: vec![],
-            clock: None,
-            ticks_per_second: 1_000_000_000,
-            period: None,
-            start: None,
-            end: None,
-            issues: vec![],
-            metadata: json!({}),
-        }
-    }
 
     #[test]
     fn repeated_symbols_are_rejected_before_materializing_their_copies() {
-        let profile = profile();
+        let profile = profile(1100);
         let mut budget = SymbolBudget::new(&profile).unwrap();
         let initial = budget.bytes;
         let old = (&None::<String>, &None::<String>);
@@ -153,8 +112,7 @@ mod tests {
 
     #[test]
     fn escaped_symbols_and_metadata_are_counted_without_serialized_buffers() {
-        let mut profile = profile();
-        profile.samples.truncate(2);
+        let mut profile = profile(2);
         let mut budget = SymbolBudget::new(&profile).unwrap();
         let new = Some("quoted\"\nname".to_owned());
         budget
