@@ -1,0 +1,124 @@
+'use strict';
+
+const controlWrite = process.stdout.write.bind(process.stdout);
+const controlToken = process.env.HUNIN_CONTROL_TOKEN;
+const finalizeGate = process.env.HUNIN_FINALIZE_GATE === '1';
+const emitControl = (marker) =>
+  controlWrite(`${marker}${controlToken ? ` ${controlToken}` : ''}\n`);
+
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+const crypto = require('node:crypto');
+const { browserPath } = require('./tools.cjs');
+const { chromium } = require('./chromium.cjs');
+const { firefox } = require('./firefox.cjs');
+const { safari } = require('./safari.cjs');
+
+function writeNew(filename, value) {
+  const fd = fs.openSync(filename, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(value));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function main() {
+  const [kind, browser, driver, workload, area] = process.argv.slice(2).map((value) =>
+    browserPath(value)
+  );
+  for (const filename of [browser, workload, area]) {
+    if (!path.isAbsolute(filename)) throw new Error('browser paths must be absolute');
+  }
+  let preparedDriver;
+  if (process.env.HUNIN_BROWSER_DRIVER) {
+    const filename = fs.realpathSync(process.env.HUNIN_BROWSER_DRIVER);
+    const bytes = fs.readFileSync(filename);
+    if (
+      bytes.length > 1024 * 1024 ||
+      crypto.createHash('sha256').update(bytes).digest('hex') !==
+        process.env.HUNIN_BROWSER_DRIVER_SHA256
+    ) throw new Error('prepared browser driver identity changed');
+    preparedDriver = require(filename);
+    if (typeof preparedDriver.input !== 'function' || typeof preparedDriver.output !== 'function') {
+      throw new Error('prepared browser driver must expose input and output');
+    }
+  }
+  const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const commands = input[Symbol.asyncIterator]();
+  let observation;
+  try {
+    switch (kind) {
+      case 'chromium':
+        observation = await chromium(browser, workload, area);
+        break;
+      case 'firefox':
+        observation = await firefox(browser, driver, workload, area);
+        break;
+      case 'safari':
+        observation = await safari(browser, driver, workload, area);
+        break;
+      default:
+        throw new Error('unsupported browser collector');
+    }
+    writeNew(path.join(area, 'browser-targets.json'), {
+      pid: observation.pid,
+      processes: observation.processes,
+      targets: observation.targets,
+      version: observation.version,
+    });
+    emitControl('HUNIN_READY');
+    const command = await commands.next();
+    let outcome = 'stopped_before_work', output = null, applicationError = null;
+    const workStartNs = process.hrtime.bigint().toString();
+    if (!command.done && command.value === 'HUNIN_GO') {
+      try {
+        const payload = preparedDriver ? await preparedDriver.input() : null;
+        const encoded = JSON.stringify(payload);
+        if (Buffer.byteLength(encoded) > 4 * 1024 * 1024) {
+          throw new Error('prepared browser input exceeds budget');
+        }
+        output = await observation.run(payload);
+        if (Buffer.byteLength(JSON.stringify(output)) > 4 * 1024 * 1024) {
+          throw new Error('prepared browser output exceeds budget');
+        }
+        if (preparedDriver) output = await preparedDriver.output(output);
+        outcome = 'completed';
+      } catch (error) {
+        outcome = 'application_failed';
+        applicationError = String(error.stack || error);
+      }
+    }
+    const workEndNs = process.hrtime.bigint().toString();
+    const profile = await observation.stop();
+    writeNew(path.join(area, 'browser-profile.json'), profile);
+    writeNew(path.join(area, 'browser-report.json'), {
+      outcome,
+      output,
+      applicationError,
+      runtime: observation.version,
+      workStartNs,
+      workEndNs,
+      clock: 'driver hrtime; not implicitly any browser profile clock',
+    });
+    if (finalizeGate) {
+      emitControl('HUNIN_WORK_COMPLETE');
+      const finish = await commands.next();
+      if (!finish.done && !['HUNIN_EXIT', 'HUNIN_STOP'].includes(finish.value)) {
+        throw new Error('invalid browser finalization command');
+      }
+    }
+    if (applicationError) process.exitCode = 1;
+  } finally {
+    input.close();
+    process.stdin.pause();
+    if (observation) await observation.close();
+  }
+}
+
+main().catch((error) => {
+  process.stderr.write(String(error.stack || error) + '\n');
+  process.exitCode = 1;
+});

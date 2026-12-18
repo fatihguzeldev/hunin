@@ -68,6 +68,42 @@ impl BrowserStream {
     }
 }
 
+fn stage_helper(area: &Path) -> std::io::Result<PathBuf> {
+    let directory = area.join("browser");
+    fs::create_dir(&directory)?;
+    for (name, body) in [
+        (
+            "browser.cjs",
+            include_str!("../../helpers/browser/browser.cjs"),
+        ),
+        (
+            "chromium.cjs",
+            include_str!("../../helpers/browser/chromium.cjs"),
+        ),
+        (
+            "firefox.cjs",
+            include_str!("../../helpers/browser/firefox.cjs"),
+        ),
+        ("rpc.cjs", include_str!("../../helpers/browser/rpc.cjs")),
+        (
+            "safari.cjs",
+            include_str!("../../helpers/browser/safari.cjs"),
+        ),
+        ("tools.cjs", include_str!("../../helpers/browser/tools.cjs")),
+        (
+            "webdriver.cjs",
+            include_str!("../../helpers/browser/webdriver.cjs"),
+        ),
+    ] {
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(directory.join(name))?;
+        file.write_all(body.as_bytes())?;
+    }
+    Ok(directory.join("browser.cjs"))
+}
+
 pub fn prepare(
     kind: BrowserKind,
     browser: &Path,
@@ -105,14 +141,7 @@ pub fn prepare(
             "Safari requires macOS and the explicit bundled safaridriver".into(),
         ));
     }
-    let helper = area.join("browser.cjs");
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&helper)
-        .map_err(|e| Error(e.to_string()))?;
-    file.write_all(include_str!("../../helpers/browser.cjs").as_bytes())
-        .map_err(|e| Error(e.to_string()))?;
+    let helper = stage_helper(&area).map_err(|e| Error(e.to_string()))?;
     let kind_name = match kind {
         BrowserKind::Chromium => "chromium",
         BrowserKind::Firefox => "firefox",

@@ -153,23 +153,18 @@ fn wrong_units_unknown_versions_bad_references_and_cycles_fail() {
 fn failed_browser_start_closes_control_input_and_exits_with_diagnostics() {
     use hunin_core::execution::PreparedProcess;
     let area = tempfile::tempdir().unwrap();
-    let helper = area.path().join("browser.cjs");
-    std::fs::write(&helper, include_str!("../helpers/browser.cjs")).unwrap();
-    let mut process = PreparedProcess::spawn(&hunin_core::execution::PreparedLaunch {
-        program: std::env::var_os("HUNIN_NODE").unwrap().into(),
-        args: vec![
-            helper.to_string_lossy().into_owned(),
-            "unknown-browser".into(),
-            "/absent/browser".into(),
-            String::new(),
-            helper.to_string_lossy().into_owned(),
-            area.path().to_string_lossy().into_owned(),
-        ],
-        directory: area.path().to_owned(),
-        environment: Default::default(),
-        stdout_limit: 4096,
-    })
+    let node = std::path::PathBuf::from(std::env::var_os("HUNIN_NODE").unwrap());
+    let mut prepared = browser::prepare(
+        browser::BrowserKind::Chromium,
+        &node,
+        &node,
+        None,
+        &node,
+        area.path(),
+    )
     .unwrap();
+    prepared.launch.args[1] = "unknown-browser".into();
+    let mut process = PreparedProcess::spawn(&prepared.launch).unwrap();
     let start = std::time::Instant::now();
     let error = process
         .await_ready(std::time::Duration::from_secs(3))

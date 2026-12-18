@@ -1,0 +1,200 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { pathToFileURL } = require('node:url');
+const tools = require('./tools.cjs');
+const net = require('node:net');
+const { execFileSync } = require('node:child_process');
+const webdriver = require('./webdriver.cjs');
+
+async function safari(browser, driver, workload, area) {
+  if (process.platform !== 'darwin') throw new Error('Safari collection requires macOS');
+  const config = JSON.parse(fs.readFileSync(process.env.HUNIN_SAFARI_SCRIPTS, 'utf8'));
+  if (!Array.isArray(config) || config.length < 1 || config.length > 16) {
+    throw new Error('Safari needs 1..16 explicitly prepared classic scripts');
+  }
+  for (const script of config) {
+    for (const key of ['original', 'instrumented', 'binding']) {
+      if (!path.isAbsolute(script[key])) throw new Error('Safari source paths must be absolute');
+    }
+    script.metadata = JSON.parse(fs.readFileSync(script.binding, 'utf8'));
+    const hash = (filename) =>
+      crypto.createHash('sha256').update(fs.readFileSync(filename)).digest('hex');
+    if (
+      hash(script.original) !== script.metadata.original_sha256 ||
+      hash(script.instrumented) !== script.metadata.instrumented_sha256
+    ) throw new Error('Safari prepared source binding changed');
+    script.original_url = pathToFileURL(script.original).href;
+    script.instrumented_url = pathToFileURL(script.instrumented).href;
+  }
+  const lease = net.createServer();
+  await new Promise((resolve, reject) => {
+    lease.once('error', reject);
+    lease.listen(0, '127.0.0.1', resolve);
+  });
+  const port = lease.address().port;
+  await new Promise((resolve, reject) => lease.close((error) => error ? reject(error) : resolve()));
+  const child = tools.launch(driver, ['--port', String(port)], area);
+  const base = `http://127.0.0.1:${port}`;
+  let session;
+  try {
+    await tools.until(
+      async () => {
+        try {
+          const status = await webdriver.jsonRequest(base, 'GET', '/status');
+          child.check();
+          // The temporary port lease alone cannot prove which process won the bind.
+          const listening = execFileSync('/usr/sbin/lsof', [
+            '-nP',
+            '-iTCP:' + port,
+            '-sTCP:LISTEN',
+            '-F',
+            'p',
+          ], { timeout: 2000, maxBuffer: 65536 }).toString();
+          const listeners = [
+            ...new Set(
+              listening.split('\n').filter((x) => /^p\d+$/.test(x)).map((x) => x.slice(1)),
+            ),
+          ];
+          if (listeners.length !== 1) return false;
+          const executable = execFileSync('/bin/ps', ['-p', listeners[0], '-o', 'comm='], {
+            timeout: 2000,
+            maxBuffer: 65536,
+          }).toString().trim();
+          // Apple's listener is a launchd XPC service, not the safaridriver client PID.
+          const expected =
+            '/System/Library/PrivateFrameworks/WebDriver.framework/Versions/A/XPCServices/com.apple.WebDriver.HTTPService.xpc/Contents/MacOS/com.apple.WebDriver.HTTPService';
+          return status.ready && fs.realpathSync(executable) === fs.realpathSync(expected);
+        } catch {
+          return false;
+        }
+      },
+      child,
+      'owned Safari driver listener',
+    );
+    session = await webdriver.jsonRequest(base, 'POST', '/session', {
+      capabilities: { alwaysMatch: { browserName: 'safari' } },
+    });
+    const route = `/session/${session.sessionId}`;
+    const execute = (script, args = []) =>
+      webdriver.jsonRequest(base, 'POST', route + '/execute/sync', { script, args });
+    await webdriver.jsonRequest(base, 'POST', route + '/timeouts', {
+      script: 10000,
+      pageLoad: 10000,
+    });
+    const html = fs.readFileSync(workload, 'utf8');
+    if (Buffer.byteLength(html) > 1024 * 1024) {
+      throw new Error('Safari prepared HTML exceeds budget');
+    }
+    // DOMParser is inert. Only the resulting owned HTML is ever navigated, so startup runs once.
+    const rewritten = await execute(
+      `
+      const [html, originalUrl, scripts] = arguments;
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const base = doc.createElement('base'); base.href = originalUrl; doc.head.prepend(base);
+      const found = new Set();
+      for (const element of doc.querySelectorAll('script')) {
+        if (element.type && !['text/javascript','application/javascript'].includes(element.type)) throw new Error('Safari fallback supports classic scripts only');
+        if (element.async || element.defer || !element.hasAttribute('src')) throw new Error('Safari fallback requires ordered external classic scripts');
+        const url = new URL(element.getAttribute('src'), originalUrl).href;
+        const script = scripts.find(s => s.original_url === url);
+        if (!script || found.has(url)) throw new Error('every prepared script needs one distinct binding');
+        found.add(url); element.src = script.instrumented_url;
+      }
+      if (found.size !== scripts.length) throw new Error('unused prepared script binding');
+      return '<!doctype html>\\n' + doc.documentElement.outerHTML;
+    `,
+      [
+        html,
+        pathToFileURL(workload).href,
+        config.map((s) => ({ original_url: s.original_url, instrumented_url: s.instrumented_url })),
+      ],
+    );
+    const preparedHtml = path.join(area, 'safari-workload.html');
+    fs.writeFileSync(preparedHtml, rewritten, { flag: 'wx', mode: 0o600 });
+    await webdriver.jsonRequest(base, 'POST', route + '/url', {
+      url: pathToFileURL(preparedHtml).href,
+    });
+    const bindings = config.map((s) => ({
+      transform_id: s.metadata.transform_id,
+      instrumented_sha256: s.metadata.instrumented_sha256,
+    }));
+    const acknowledged = await execute(
+      'if(typeof globalThis.run!=="function" || !globalThis.__HuninObservation) throw new Error("prepared Safari source missing"); return globalThis.__HuninObservation.start(arguments[0]);',
+      [{ bindings, max_events: 100000 }],
+    );
+    const candidates = execFileSync('/bin/ps', ['-axo', 'pid=,comm='], {
+      timeout: 2000,
+      maxBuffer: 1024 * 1024,
+    }).toString().split('\n').flatMap((line) => {
+      const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+      if (!match) return [];
+      try {
+        return fs.realpathSync(match[2]) === fs.realpathSync(browser) ? [Number(match[1])] : [];
+      } catch {
+        return [];
+      }
+    });
+    if (candidates.length !== 1) {
+      throw new Error('Safari primary process identity is ambiguous or absent');
+    }
+    return {
+      pid: candidates[0],
+      processes: [{ id: candidates[0], type: 'shared Safari application', owned: false }],
+      targets: [{ sessionId: session.sessionId, preparedUrl: pathToFileURL(preparedHtml).href }],
+      version: session.capabilities,
+      async run(payload) {
+        const result = await webdriver.jsonRequest(base, 'POST', route + '/execute/async', {
+          script:
+            'const done=arguments[arguments.length-1]; Promise.resolve().then(()=>globalThis.run(arguments[0])).then(value=>done({ok:true,value}),error=>done({ok:false,error:String(error.stack||error)}));',
+          args: [payload],
+        });
+        if (!result.ok) throw new Error(result.error);
+        return result.value;
+      },
+      async stop() {
+        const profile = await execute('return globalThis.__HuninObservation.stop();');
+        const scripts = config.map((script, index) => {
+          const source = fs.readFileSync(script.instrumented, 'utf8');
+          const hash = crypto.createHash('sha256').update(source).digest('hex');
+          if (hash !== script.metadata.instrumented_sha256) {
+            throw new Error('Safari prepared code changed during collection');
+          }
+          return {
+            scriptId: `prepared-${index}`,
+            url: script.original_url,
+            source,
+            sha256: hash,
+            identity_origin:
+              'owned transformed file hash before and after page load; script transform id acknowledged by installed hooks',
+            binding: script.metadata,
+          };
+        });
+        return {
+          kind: 'safari',
+          version: session.capabilities,
+          profile,
+          scripts,
+          acknowledged,
+          scope:
+            'compiler-inserted function body events in explicitly prepared classic scripts; shared browser resources are not page or call CPU',
+        };
+      },
+      async close() {
+        try {
+          await webdriver.jsonRequest(base, 'DELETE', route);
+        } finally {
+          tools.abortOwnedTool(child);
+        }
+      },
+    };
+  } catch (error) {
+    await webdriver.discardSession(base, session);
+    tools.abortOwnedTool(child);
+    throw error;
+  }
+}
+
+module.exports = { safari };
