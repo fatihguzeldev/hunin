@@ -96,7 +96,7 @@ fn browser_typescript_projection_requires_debugger_bytes_and_survives_source_rem
     let area = tempfile::tempdir().unwrap();
     let mut paths = Vec::new();
     for (name, variable) in [
-        ("raw.json", "HUNIN_BROWSER_RECORDING"),
+        ("raw.json", "HUNIN_BROWSER_MAPPING_RECORDING"),
         ("generated.js", "HUNIN_BROWSER_GENERATED"),
         ("generated.js.map", "HUNIN_BROWSER_MAP"),
     ] {

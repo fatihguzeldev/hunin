@@ -1,2 +1,4 @@
 specs/
 /target/
+
+/tools/__pycache__/

@@ -4,7 +4,9 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -80,12 +82,43 @@ def inventory(build):
                 raise SystemExit(f"child fixture enabled as a test: {binary}::{name}")
 
 
-def main():
+def prepare(suite, root):
+    env = os.environ
+    env.setdefault("HUNIN_PYTHON", sys.executable)
+    env.setdefault("HUNIN_PYTHON3", env["HUNIN_PYTHON"])
+    for tool in ("node", "pypy3", "java", "javac", "ruby", "go", "php", "dotnet",
+                 "bun", "deno", "tsc", "firefox", "geckodriver", "safaridriver"):
+        path = shutil.which(tool)
+        if path:
+            env.setdefault("HUNIN_" + tool.upper(), path)
+    if "HUNIN_PYPY" in env:
+        env["HUNIN_PYPY3"] = env["HUNIN_PYPY"]
+    elif "HUNIN_PYPY3" in env:
+        env["HUNIN_PYPY"] = env["HUNIN_PYPY3"]
+    if "HUNIN_NODE" in env:
+        env.setdefault("HUNIN_BABEL_NODE", env["HUNIN_NODE"])
+    if suite in ("native", "benchmark") and sys.platform == "darwin":
+        env.setdefault("HUNIN_MACOS_SIGN_IDENTITY", "-")
+    if suite in ("runtime", "sdk"):
+        env.setdefault("HUNIN_CLR_DATA_ROOT", str(root))
+    if suite == "benchmark" and "HUNIN_BENCH_RUNTIME" not in env:
+        env["HUNIN_BENCH_RUNTIME"] = "node"
+        env["HUNIN_BENCH_EXECUTABLE"] = env["HUNIN_NODE"]
+    if suite == "browser":
+        chrome = env.get("HUNIN_CHROMIUM") or env.get("HUNIN_CHROME")
+        chrome = chrome or shutil.which("chromium") or shutil.which("google-chrome")
+        if chrome:
+            env.setdefault("HUNIN_CHROME", chrome)
+            env.setdefault("HUNIN_CHROMIUM", chrome)
+
+
+def main(root):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=["list", "default", *SUITES])
     parser.add_argument("--exact", help="full test name within the selected suite")
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parents[1])
+    prepare(args.suite, root)
     build = ["--locked", "--workspace"]
     if args.suite in ("scale", "benchmark"):
         build.append("--release")
@@ -95,7 +128,7 @@ def main():
             print(suite, binary, name)
         return
 
-    run = ["cargo", "nextest", "run", *build, "--no-tests", "fail"]
+    run = ["cargo", "nextest", "run", *build, "--no-tests", "fail", "--no-fail-fast"]
     if args.suite == "default":
         if args.exact:
             parser.error("--exact is for opt-in suites")
@@ -116,6 +149,13 @@ def main():
         parser.error("no matching tests on this host")
     if args.exact and len(selected) != 1:
         parser.error("test name matches more than one binary")
+    if args.suite == "browser":
+        import browser_fixtures
+
+        browser_fixtures.prepare(root, [
+            name for _, binary, name in tests
+            if binary == "hunin-runtimes::browser" and (args.exact is None or name == args.exact)
+        ])
     if args.suite in ("scale", "benchmark", "native", "browser"):
         run.extend(["--test-threads", "1"])
     if args.suite == "benchmark":
@@ -127,6 +167,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        with tempfile.TemporaryDirectory(prefix="hn-", dir="/tmp" if os.name == "posix" else None) as work:
+            main(Path(work))
     except subprocess.CalledProcessError as error:
         raise SystemExit(error.returncode) from None
