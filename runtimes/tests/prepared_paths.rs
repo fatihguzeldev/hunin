@@ -136,3 +136,27 @@ fn interpreted_preparation_requests_factory_owned_nonce_control() {
         }
     }
 }
+
+#[test]
+fn a_request_helper_collision_preserves_existing_files_and_allows_retry() {
+    use hunin_runtimes::{RuntimeKind, prepare};
+    use std::collections::BTreeMap;
+
+    let area = tempfile::tempdir().unwrap();
+    let binary = std::env::current_exe().unwrap();
+    let mut runtime = prepare(RuntimeKind::Node, &binary, &binary, area.path()).unwrap();
+    let environment = BTreeMap::from([("HUNIN_HTTP_REQUESTS".into(), "1".into())]);
+    let requests = area.path().join("requests.cjs");
+    let callsite = area.path().join("callsite.cjs");
+    std::fs::write(&callsite, "existing").unwrap();
+    let before = runtime.launch.environment.clone();
+    assert!(runtime.configure(&environment, &[], &[]).is_err());
+    assert_eq!(runtime.launch.environment, before);
+    assert_eq!(std::fs::read(&callsite).unwrap(), b"existing");
+    assert!(!requests.exists());
+
+    std::fs::remove_file(&callsite).unwrap();
+    runtime.configure(&environment, &[], &[]).unwrap();
+    runtime.configure(&environment, &[], &[]).unwrap();
+    assert!(requests.is_file() && callsite.is_file());
+}

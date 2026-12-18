@@ -33,7 +33,7 @@ pub struct PreparedBrowser {
 fn stage_helper(area: &Path) -> std::io::Result<PathBuf> {
     let directory = area.join("browser");
     fs::create_dir(&directory)?;
-    for (name, body) in [
+    let files = [
         (
             "browser.cjs",
             include_str!("../../helpers/browser/browser.cjs"),
@@ -56,12 +56,10 @@ fn stage_helper(area: &Path) -> std::io::Result<PathBuf> {
             "webdriver.cjs",
             include_str!("../../helpers/browser/webdriver.cjs"),
         ),
-    ] {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(directory.join(name))?;
-        file.write_all(body.as_bytes())?;
+    ];
+    if let Err(error) = crate::artifact::stage_helpers(&directory, &files) {
+        let _ = fs::remove_dir(&directory);
+        return Err(error);
     }
     Ok(directory.join("browser.cjs"))
 }

@@ -345,23 +345,18 @@ impl PreparedRuntime {
                 .get("HUNIN_HTTP_REQUESTS")
                 .is_some_and(|v| v == "1")
         {
-            for (name, source) in [
-                (
-                    "requests.cjs",
-                    include_bytes!("../helpers/requests.cjs").as_slice(),
-                ),
-                (
-                    "callsite.cjs",
-                    include_bytes!("../helpers/callsite.cjs").as_slice(),
-                ),
-            ] {
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(self.report_path.with_file_name(name))
-                    .and_then(|mut file| file.write_all(source))
-                    .map_err(|e| Error(e.to_string()))?;
-            }
+            let area = self
+                .report_path
+                .parent()
+                .ok_or_else(|| Error("missing report directory".into()))?;
+            crate::artifact::stage_helpers(
+                area,
+                &[
+                    ("requests.cjs", include_str!("../helpers/requests.cjs")),
+                    ("callsite.cjs", include_str!("../helpers/callsite.cjs")),
+                ],
+            )
+            .map_err(|e| Error(e.to_string()))?;
         }
         self.launch.environment.extend(environment.clone());
         Ok(())

@@ -1,10 +1,29 @@
 use std::{
     fs::{self, OpenOptions},
-    io::Read,
+    io::{Read, Write},
     path::Path,
 };
 
 use crate::{Error, Result};
+
+/// Install a fixed set of helpers in owned scratch before starting a workload.
+pub(crate) fn stage_helpers(directory: &Path, files: &[(&str, &str)]) -> std::io::Result<()> {
+    let mut created = Vec::with_capacity(files.len());
+    for (name, body) in files {
+        let path = directory.join(name);
+        let result = fs::File::create_new(&path).and_then(|mut file| {
+            created.push(path);
+            file.write_all(body.as_bytes())
+        });
+        if let Err(error) = result {
+            for path in created {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn bounded_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = vec![];
