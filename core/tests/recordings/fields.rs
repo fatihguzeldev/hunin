@@ -144,3 +144,71 @@ fn nullable_fields_are_declared_and_unsupported_predicates_are_explicit() {
     value.payload.as_object_mut().unwrap().remove("file");
     assert!(matches!(source.append(&[value]), Err(Error::Invalid(_))));
 }
+
+#[test]
+fn field_intersection_preserves_dimension_time_and_version_filters() {
+    use hunin_core::query::TimeFilter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::create(dir.path(), "p").unwrap();
+    let (run, original) = prepared_source(&project);
+    let mut definition = original.definition().unwrap();
+    definition.id = "multiple".into();
+    definition.schemas[0].fields.insert(
+        "cached".into(),
+        FieldSchema {
+            kind: FieldType::Boolean,
+            required: true,
+            unit: None,
+            meaning: "cache hit".into(),
+        },
+    );
+    let mut second = definition.schemas[0].clone();
+    second.version = 2;
+    definition.schemas.push(second);
+    let source = project.register_source(&run, definition).unwrap();
+    let make = |id, count, cached| {
+        let mut value = record(id, count);
+        value.payload["cached"] = json!(cached);
+        value
+    };
+    let mut other_version = make("other-version", 7, true);
+    other_version.schema_version = 2;
+    let mut other_time = make("other-time", 7, true);
+    other_time.time.as_mut().unwrap().end = Some(11);
+    let mut other_function = make("other-function", 7, true);
+    other_function.function = None;
+    let rows = [
+        make("match", 7, true),
+        make("miss", 7, false),
+        make("count", 8, true),
+        other_version,
+        other_time,
+        other_function,
+    ];
+    let view = source.append(&rows).unwrap().revision;
+    let mut query = Query::new(run);
+    query.schema = Some("measure".into());
+    query.source = Some(source.id().into());
+    query.function = Some("preparePreview".into());
+    query.time = Some(TimeFilter {
+        clock: "clock-a".into(),
+        start: 12,
+        end: 15,
+    });
+    query.fields = vec![
+        FieldFilter {
+            name: "count".into(),
+            value: json!(7),
+        },
+        FieldFilter {
+            name: "cached".into(),
+            value: json!(true),
+        },
+    ];
+    let page = project
+        .query_at(&query, QueryLimits::default(), view, Some(1), None)
+        .unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].reference.id, "match");
+}

@@ -5,12 +5,13 @@ use std::io::{Read, Seek, SeekFrom};
 
 use crate::{
     project::{self, Error, Project, Reference, Result},
-    records::{Record, RecordSchema, SourceHandle},
+    records::{Record, SourceHandle},
 };
 
 mod annotations;
 mod catalog;
 mod checks;
+mod filters;
 mod reader;
 mod selection;
 pub use annotations::*;
@@ -280,36 +281,7 @@ impl Project {
     ) -> Result<RecordPage> {
         self.check_reference(&query.run)?;
         limits.validate()?;
-        if query.fields.len() > 16 {
-            return Err(Error::Limit("query exceeds 16 field filters".into()));
-        }
-        for field in &query.fields {
-            project::validate_id(&field.name)?;
-            if project::encode_bounded(&field.value)?.len() > 4096 {
-                return Err(Error::Limit("field filter exceeds 4 kib".into()));
-            }
-        }
-        for dimension in [
-            &query.source,
-            &query.schema,
-            &query.subject,
-            &query.function,
-            &query.location,
-            &query.operation,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if dimension.len() > 4096 {
-                return Err(Error::Limit("query dimension exceeds 4 kib".into()));
-            }
-        }
-        if let Some(time) = &query.time {
-            project::validate_id(&time.clock)?;
-            if time.end < time.start {
-                return Err(Error::Invalid("query interval is reversed".into()));
-            }
-        }
+        let filters = filters::compile(query, version, limits)?;
         if let Some(cursor) = cursor {
             if cursor.binding != self.binding() {
                 return Err(Error::ForeignProject);
@@ -327,8 +299,7 @@ impl Project {
         let transaction = connection.transaction()?;
         project::require_run(&transaction, &query.run.id)?;
         let revision = checked_view(&transaction, cursor.map(|c| c.revision).or(view))?;
-        validate_field_filters(&transaction, query, revision, version, budget)?;
-        validate_time_scope(&transaction, query, revision, budget)?;
+        filters::check_scope(&transaction, query, revision, version, budget)?;
         let mut after = cursor.map_or(0, |cursor| cursor.after);
         let continuation = Continuation {
             binding: self.binding(),
@@ -347,58 +318,28 @@ impl Project {
             return Err(Error::Limit("query metadata exceeds page budget".into()));
         }
         let mut more = false;
+        let mut window = transaction.prepare(
+            "SELECT max(seq) FROM (
+                SELECT seq FROM records WHERE run=?1 AND revision<=?2 AND seq>?3
+                ORDER BY seq LIMIT 8192
+             )",
+        )?;
+        let mut selection = transaction.prepare(&filters.sql)?;
+        let mut body = transaction.prepare("SELECT body FROM records WHERE seq=?1")?;
         'windows: loop {
             budget.check()?;
-            let upper:Option<i64>=transaction.query_row("SELECT max(seq) FROM (SELECT seq FROM records WHERE run=?1 AND revision<=?2 AND seq>?3 ORDER BY seq LIMIT 8192)",params![query.run.id,revision,after],|row|row.get(0))?;
+            let upper: Option<i64> =
+                window.query_row(params![query.run.id, revision, after], |row| row.get(0))?;
             let Some(upper) = upper else {
                 break;
             };
-            let mut arguments = vec![
-                SqlValue::Text(query.run.id.clone()),
-                SqlValue::Integer(as_i64(revision)?),
+            let bounds = [
                 SqlValue::Integer(after),
                 SqlValue::Integer(upper),
+                SqlValue::Integer(as_i64(revision)?),
             ];
-            let mut sql="SELECT r.seq,r.source,r.id,r.body_bytes FROM records r WHERE r.run=? AND r.revision<=? AND r.seq>? AND r.seq<=?".to_owned();
-            for (column, value) in [
-                ("source", &query.source),
-                ("schema_name", &query.schema),
-                ("subject", &query.subject),
-                ("function", &query.function),
-                ("location", &query.location),
-                ("operation", &query.operation),
-            ] {
-                if let Some(value) = value {
-                    sql.push_str(&format!(" AND r.{column}=?"));
-                    arguments.push(SqlValue::Text(value.clone()));
-                }
-            }
-            if let Some(version) = version {
-                sql.push_str(" AND r.schema_version=?");
-                arguments.push(SqlValue::Integer(version.into()));
-            }
-            if let Some(time) = &query.time {
-                sql.push_str(" AND r.clock=? AND r.start<=? AND coalesce(r.end,r.start)>=?");
-                arguments.extend([
-                    SqlValue::Text(time.clock.clone()),
-                    SqlValue::Integer(time.end),
-                    SqlValue::Integer(time.start),
-                ]);
-            }
-            for field in &query.fields {
-                sql.push_str(" AND r.seq IN (SELECT record FROM record_fields WHERE name=? AND value=? AND record IN (SELECT seq FROM records WHERE run=? AND seq>? AND seq<=?))");
-                arguments.extend([
-                    SqlValue::Text(field.name.clone()),
-                    SqlValue::Text(project::encode_bounded(&field.value)?),
-                    SqlValue::Text(query.run.id.clone()),
-                    SqlValue::Integer(after),
-                    SqlValue::Integer(upper),
-                ]);
-            }
-            sql.push_str(" ORDER BY r.seq LIMIT ?");
-            arguments.push(SqlValue::Integer((limits.max_rows + 1) as i64));
-            let mut statement = transaction.prepare(&sql)?;
-            let mut rows = statement.query(params_from_iter(arguments))?;
+            let mut rows =
+                selection.query(params_from_iter(bounds.iter().chain(&filters.arguments)))?;
             while let Some(row) = rows.next()? {
                 budget.check()?;
                 if page.records.len() == limits.max_rows {
@@ -440,11 +381,7 @@ impl Project {
                     break 'windows;
                 }
                 if used + minimum + bytes <= limits.max_bytes {
-                    let body: String = transaction.query_row(
-                        "SELECT body FROM records WHERE seq=?1",
-                        [seq],
-                        |row| row.get(0),
-                    )?;
+                    let body: String = body.query_row([seq], |row| row.get(0))?;
                     entry.record = Some(serde_json::from_str(&body)?);
                 }
                 let cost = encoded_size(&entry)? + 1;
@@ -592,82 +529,4 @@ impl Project {
 
 fn encoded_size(value: &impl Serialize) -> Result<usize> {
     Ok(serde_json::to_vec(value)?.len())
-}
-
-fn validate_field_filters(
-    connection: &Connection,
-    query: &Query,
-    revision: u64,
-    version: Option<u32>,
-    budget: &QueryBudget,
-) -> Result<()> {
-    if query.fields.is_empty() {
-        return Ok(());
-    }
-    let mut found = vec![false; query.fields.len()];
-    let mut statement=connection.prepare("SELECT ss.body FROM source_schemas ss JOIN sources s ON s.run=ss.run AND s.id=ss.source WHERE ss.run=?1 AND (?2 IS NULL OR ss.source=?2) AND (?3 IS NULL OR ss.name=?3) AND s.created_revision<=?4 AND (?5 IS NULL OR ss.version=?5)")?;
-    let mut rows = statement.query(params![
-        query.run.id,
-        query.source,
-        query.schema,
-        revision,
-        version
-    ])?;
-    while let Some(row) = rows.next()? {
-        budget.check()?;
-        let schema: RecordSchema = serde_json::from_str(&row.get::<_, String>(0)?)?;
-        for (index, filter) in query.fields.iter().enumerate() {
-            if schema.fields.get(&filter.name).is_some_and(|field| {
-                field.kind.supports_equality() && field.kind.accepts(&filter.value)
-            }) {
-                found[index] = true;
-            }
-        }
-        if found.iter().all(|found| *found) {
-            return Ok(());
-        }
-    }
-    let missing = query
-        .fields
-        .iter()
-        .zip(found)
-        .filter_map(|(field, found)| (!found).then_some(field.name.as_str()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(Error::Invalid(format!(
-        "unsupported scalar field predicate for selected source schemas: {missing}"
-    )))
-}
-
-fn validate_time_scope(
-    connection: &Connection,
-    query: &Query,
-    revision: u64,
-    budget: &QueryBudget,
-) -> Result<()> {
-    let Some(time) = &query.time else {
-        return Ok(());
-    };
-    let mut statement=connection.prepare("SELECT s.definition FROM sources s WHERE s.run=?1 AND s.created_revision<=?2 AND (?3 IS NULL OR s.id=?3) AND (?4 IS NULL OR EXISTS(SELECT 1 FROM source_schemas ss WHERE ss.run=s.run AND ss.source=s.id AND ss.name=?4))")?;
-    let mut rows = statement.query(params![query.run.id, revision, query.source, query.schema])?;
-    let mut found = false;
-    while let Some(row) = rows.next()? {
-        budget.check()?;
-        let definition: crate::records::SourceDefinition =
-            serde_json::from_str(&row.get::<_, String>(0)?)?;
-        if definition.clocks.iter().any(|clock| clock.id == time.clock) {
-            if found {
-                return Err(Error::Invalid(
-                    "time predicate matches multiple source-local clocks; select one source".into(),
-                ));
-            }
-            found = true;
-        }
-    }
-    if !found {
-        return Err(Error::Invalid(
-            "time predicate names no registered clock in the selected source schemas".into(),
-        ));
-    }
-    Ok(())
 }
