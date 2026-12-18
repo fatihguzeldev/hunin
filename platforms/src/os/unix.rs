@@ -1,4 +1,6 @@
-use crate::process::{Discovery, Result, UnavailableTarget, inspect_process};
+use crate::process::{
+    Discovery, Error, ProcessInstance, Result, UnavailableTarget, inspect_process,
+};
 use std::{
     io,
     process::{Child, Command},
@@ -68,4 +70,12 @@ pub(crate) fn discover() -> Result<Discovery> {
         }
     }
     Ok(result)
+}
+
+pub(crate) fn clock_identity(verified: &ProcessInstance) -> Result<String> {
+    let boot = verified
+        .boot_identity
+        .as_deref()
+        .ok_or_else(|| Error::invalid("missing boot identity"))?;
+    Ok(format!("{}:{boot}", super::CLOCK))
 }

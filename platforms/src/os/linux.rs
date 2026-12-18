@@ -17,6 +17,7 @@ fn read(path: impl AsRef<std::path::Path>, limit: u64) -> Result<String> {
     }
     Ok(text)
 }
+
 fn identity_scope() -> Result<(String, String)> {
     let boot = read("/proc/sys/kernel/random/boot_id", 128)?
         .trim()
@@ -26,6 +27,7 @@ fn identity_scope() -> Result<(String, String)> {
         .into_owned();
     Ok((boot, namespace))
 }
+
 pub(crate) fn inspect(pid: u32) -> Result<ProcessInstance> {
     let stat = parse_linux_stat(&read(format!("/proc/{pid}/stat"), 65_536)?)?;
     if stat.pid != pid {
@@ -46,6 +48,7 @@ pub(crate) fn inspect(pid: u32) -> Result<ProcessInstance> {
         name: stat.name,
     })
 }
+
 pub(crate) fn pids() -> Result<Vec<u32>> {
     let mut pids = Vec::new();
     for entry in fs::read_dir("/proc")? {
@@ -67,6 +70,7 @@ pub(crate) fn pids() -> Result<Vec<u32>> {
     pids.sort_unstable();
     Ok(pids)
 }
+
 pub(crate) fn resources(pid: u32) -> Result<(Counter, Counter, Vec<MemoryReading>)> {
     let stat = parse_linux_stat(&read(format!("/proc/{pid}/stat"), 65_536)?)?;
     let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
@@ -95,6 +99,9 @@ pub(crate) fn resources(pid: u32) -> Result<(Counter, Counter, Vec<MemoryReading
         memory,
     ))
 }
+
+pub(super) const CLOCK: &str = "linux.CLOCK_MONOTONIC";
+
 pub(crate) fn monotonic_ns() -> Result<u64> {
     let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, time.as_mut_ptr()) } != 0 {
@@ -107,7 +114,4 @@ pub(crate) fn monotonic_ns() -> Result<u64> {
         .checked_mul(1_000_000_000)
         .and_then(|s| s.checked_add(time.tv_nsec as u64))
         .ok_or_else(|| Error::invalid("monotonic clock overflow"))
-}
-pub(crate) fn clock_identity() -> Result<String> {
-    Ok(format!("linux.CLOCK_MONOTONIC:{}", identity_scope()?.0))
 }

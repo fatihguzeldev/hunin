@@ -35,6 +35,7 @@ fn boot_identity() -> Result<String> {
     let end = buffer.iter().position(|&x| x == 0).unwrap_or(buffer.len());
     String::from_utf8(buffer[..end].to_vec()).map_err(|_| Error::invalid("boot uuid is not utf8"))
 }
+
 fn bsd_info(pid: u32) -> Result<libc::proc_bsdinfo> {
     let mut value: libc::proc_bsdinfo = unsafe { mem::zeroed() };
     let size = mem::size_of::<libc::proc_bsdinfo>();
@@ -64,6 +65,7 @@ fn bsd_info(pid: u32) -> Result<libc::proc_bsdinfo> {
     }
     Ok(value)
 }
+
 fn usage(pid: u32) -> Result<libc::rusage_info_v4> {
     let mut value: libc::rusage_info_v4 = unsafe { mem::zeroed() };
     let n = unsafe {
@@ -78,6 +80,7 @@ fn usage(pid: u32) -> Result<libc::rusage_info_v4> {
     }
     Ok(value)
 }
+
 pub(crate) fn inspect(pid: u32) -> Result<ProcessInstance> {
     let info = bsd_info(pid)?;
     let rusage = usage(pid)?;
@@ -122,6 +125,7 @@ pub(crate) fn inspect(pid: u32) -> Result<ProcessInstance> {
         name,
     })
 }
+
 pub(crate) fn pids() -> Result<Vec<u32>> {
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count <= 0 {
@@ -161,6 +165,7 @@ pub(crate) fn pids() -> Result<Vec<u32>> {
         "process list kept growing during discovery",
     ))
 }
+
 fn timebase() -> Result<mach2::mach_time::mach_timebase_info> {
     let mut info = mach2::mach_time::mach_timebase_info { numer: 0, denom: 0 };
     if unsafe { mach2::mach_time::mach_timebase_info(&mut info) } != 0
@@ -174,6 +179,7 @@ fn timebase() -> Result<mach2::mach_time::mach_timebase_info> {
     }
     Ok(info)
 }
+
 pub(crate) fn resources(pid: u32) -> Result<(Counter, Counter, Vec<MemoryReading>)> {
     let info = usage(pid)?;
     let scale = timebase()?;
@@ -204,6 +210,9 @@ pub(crate) fn resources(pid: u32) -> Result<(Counter, Counter, Vec<MemoryReading
         ],
     ))
 }
+
+pub(super) const CLOCK: &str = "macos.mach_absolute_time";
+
 pub(crate) fn monotonic_ns() -> Result<u64> {
     let scale = timebase()?;
     Counter::new(
@@ -213,7 +222,4 @@ pub(crate) fn monotonic_ns() -> Result<u64> {
         "mach_ticks",
     )?
     .nanoseconds()
-}
-pub(crate) fn clock_identity() -> Result<String> {
-    Ok(format!("macos.mach_absolute_time:{}", boot_identity()?))
 }

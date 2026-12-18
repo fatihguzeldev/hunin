@@ -39,6 +39,21 @@ fn current_process_resources_are_bound_to_a_real_instance() {
             >= first.user_cpu.nanoseconds().unwrap() + first.system_cpu.nanoseconds().unwrap()
     );
     assert!(second.memory.iter().any(|m| m.bytes > 0));
+    assert_eq!(first.acquired.clock, second.acquired.clock);
+    #[cfg(unix)]
+    {
+        let boot = instance.boot_identity.as_deref().unwrap();
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            second.acquired.clock,
+            format!("linux.CLOCK_MONOTONIC:{boot}")
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            second.acquired.clock,
+            format!("macos.mach_absolute_time:{boot}")
+        );
+    }
     assert!(second.acquired.end_ns >= second.acquired.start_ns);
 }
 

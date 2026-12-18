@@ -198,10 +198,11 @@ pub fn read_resources(expected: &ProcessInstance) -> Result<ResourceSnapshot> {
             "monotonic clock moved backwards",
         ));
     }
+    let clock = crate::os::clock_identity(&after)?;
     Ok(ResourceSnapshot {
         instance: after,
         acquired: AcquisitionWindow {
-            clock: crate::os::clock_identity()?,
+            clock,
             start_ns,
             end_ns,
         },

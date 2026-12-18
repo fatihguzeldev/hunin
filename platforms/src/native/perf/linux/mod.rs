@@ -155,7 +155,7 @@ impl PerfCollector {
                 images,
                 samples: Vec::new(),
                 aggregates: Vec::new(),
-                clock: Some(crate::os::clock_identity()?),
+                clock: Some(crate::os::clock_identity(target)?),
                 ticks_per_second: 1_000_000_000,
                 period: Some(1_000_000_000 / frequency as u64),
                 start: Some(enabled_start),

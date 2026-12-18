@@ -230,7 +230,7 @@ pub(crate) fn monotonic_ns() -> Result<u64> {
     }
     Counter::new(value as u64, 1_000_000_000, frequency as u64, "qpc_ticks")?.nanoseconds()
 }
-pub(crate) fn clock_identity() -> Result<String> {
+pub(crate) fn clock_identity(_: &ProcessInstance) -> Result<String> {
     let (creation, _, _) = times(unsafe { GetCurrentProcess() })?;
     Ok(format!(
         "windows.QPC:observer:{}:{creation}",
