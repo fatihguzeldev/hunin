@@ -1,6 +1,6 @@
 use super::plan;
 use hunin_app::BeginCapture;
-use hunin_core::control::{Controller, RequestId};
+use hunin_core::control::Controller;
 use hunin_core::project::Project;
 use hunin_core::query::{Query, QueryLimits};
 use hunin_core::records::SourceDefinition;
@@ -191,6 +191,7 @@ fn a_failed_recording_keeps_valid_resources_and_closes_the_failed_source() {
 #[cfg(unix)]
 fn readiness_failure_records_failed_intent_and_removes_preparation_scratch() {
     use hunin_app::CapturePlan;
+    use hunin_core::control::RequestId;
     use hunin_runtimes::RuntimeKind;
     let directory = tempfile::tempdir().unwrap();
     let project = Project::create(directory.path(), "p").unwrap();
