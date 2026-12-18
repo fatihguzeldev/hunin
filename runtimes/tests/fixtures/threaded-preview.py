@@ -20,5 +20,12 @@ if __name__ == "__main__":
     profiler = cProfile.Profile()
     result = profiler.runcall(run)
     assert result["caller"] != result["worker"]
-    print(json.dumps(sum(entry.callcount for entry in profiler.getstats()
-                         if entry.code is worker_pixels.__code__)))
+    print(
+        json.dumps(
+            sum(
+                entry.callcount
+                for entry in profiler.getstats()
+                if entry.code is worker_pixels.__code__
+            )
+        )
+    )

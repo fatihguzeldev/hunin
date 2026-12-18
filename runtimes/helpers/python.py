@@ -28,12 +28,15 @@ def export(profiler):
     for index, entry in enumerate(entries):
         code = entry.code
         function = {
-            "id": index, "name": code if isinstance(code, str) else code.co_name,
+            "id": index,
+            "name": code if isinstance(code, str) else code.co_name,
             "file": None if isinstance(code, str) else code.co_filename,
             "line": None if isinstance(code, str) else code.co_firstlineno,
-            "builtin": isinstance(code, str), "calls": entry.callcount,
+            "builtin": isinstance(code, str),
+            "calls": entry.callcount,
             "recursive_calls": entry.reccallcount,
-            "total_seconds": entry.totaltime, "self_seconds": entry.inlinetime,
+            "total_seconds": entry.totaltime,
+            "self_seconds": entry.inlinetime,
             "callees": [],
         }
         for call in entry.calls or []:
@@ -41,24 +44,44 @@ def export(profiler):
             resolution = "object_identity"
             if len(targets) != 1 and isinstance(call.code, str):
                 targets = identities.get(code_key(call.code), [])
-                resolution = "unique_builtin_name" if len(targets) == 1 else "missing_aggregate" if not targets else "ambiguous_builtin_name"
+                resolution = (
+                    "unique_builtin_name"
+                    if len(targets) == 1
+                    else "missing_aggregate"
+                    if not targets
+                    else "ambiguous_builtin_name"
+                )
             elif len(targets) != 1:
                 resolution = "missing_code_object" if not targets else "ambiguous_code_object"
             resolution_counts[resolution] = resolution_counts.get(resolution, 0) + 1
-            function["callees"].append({
-                "callee": targets[0] if len(targets) == 1 else None,
-                "callee_resolution": resolution,
-                "callee_code": list(code_key(call.code)),
-                "calls": call.callcount, "recursive_calls": call.reccallcount,
-                "total_seconds": call.totaltime, "self_seconds": call.inlinetime,
-            })
+            function["callees"].append(
+                {
+                    "callee": targets[0] if len(targets) == 1 else None,
+                    "callee_resolution": resolution,
+                    "callee_code": list(code_key(call.code)),
+                    "calls": call.callcount,
+                    "recursive_calls": call.reccallcount,
+                    "total_seconds": call.totaltime,
+                    "self_seconds": call.inlinetime,
+                }
+            )
         functions.append(function)
-    return {"runtime": platform.python_implementation().lower(), "version": platform.python_version(),
-            "vm_version": list(sys.pypy_version_info) if hasattr(sys, "pypy_version_info") else list(sys.version_info),
-            "pid": os.getpid(), "functions": functions,
-            "callee_resolution_counts": resolution_counts,
-            "thread_coverage": "unknown", "timer": "cProfile default timer",
-            "units": {"total_seconds": "profiler elapsed seconds", "self_seconds": "profiler elapsed seconds"}}
+    return {
+        "runtime": platform.python_implementation().lower(),
+        "version": platform.python_version(),
+        "vm_version": list(sys.pypy_version_info)
+        if hasattr(sys, "pypy_version_info")
+        else list(sys.version_info),
+        "pid": os.getpid(),
+        "functions": functions,
+        "callee_resolution_counts": resolution_counts,
+        "thread_coverage": "unknown",
+        "timer": "cProfile default timer",
+        "units": {
+            "total_seconds": "profiler elapsed seconds",
+            "self_seconds": "profiler elapsed seconds",
+        },
+    }
 
 
 def main():
@@ -128,10 +151,23 @@ def main():
         stream.flush()
         os.fsync(stream.fileno())
     with report_path.open("x", encoding="utf-8") as stream:
-        json.dump({"outcome": outcome, "output": output, "application_error": application_error,
-                   "helper_clock": "time.perf_counter_ns", "start_before_ns": start_before_ns,
-                   "start_after_ns": start_after_ns, "stop_ns": stop_ns,
-                   "work_start_ns": work_start_ns, "work_end_ns": work_end_ns}, stream, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        json.dump(
+            {
+                "outcome": outcome,
+                "output": output,
+                "application_error": application_error,
+                "helper_clock": "time.perf_counter_ns",
+                "start_before_ns": start_before_ns,
+                "start_after_ns": start_after_ns,
+                "stop_ns": stop_ns,
+                "work_start_ns": work_start_ns,
+                "work_end_ns": work_end_ns,
+            },
+            stream,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
         stream.flush()
         os.fsync(stream.fileno())
     if finalize_gate:

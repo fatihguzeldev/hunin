@@ -6,6 +6,7 @@ from pathlib import Path
 
 def read_image(data):
     cursor = 0
+
     def token():
         nonlocal cursor
         while cursor < len(data):
@@ -20,14 +21,15 @@ def read_image(data):
         while cursor < len(data) and data[cursor] not in b"\t\r\n #":
             cursor += 1
         return data[start:cursor]
+
     if token() != b"P6":
         raise ValueError("expected P6 RGB image")
     width, height, maximum = int(token()), int(token()), int(token())
     if not (1 <= width <= 4096 and 1 <= height <= 4096 and maximum == 255):
         raise ValueError("invalid RGB8 dimensions")
-    if data[cursor:cursor+2] == b"\r\n":
+    if data[cursor : cursor + 2] == b"\r\n":
         cursor += 2
-    elif data[cursor:cursor+1] in (b"\r", b"\n", b"\t", b" "):
+    elif data[cursor : cursor + 1] in (b"\r", b"\n", b"\t", b" "):
         cursor += 1
     else:
         raise ValueError("missing PPM pixel delimiter")
@@ -44,7 +46,7 @@ def resize(image):
         for x in range(32):
             start = ((y * height // 32) * width + x * width // 32) * 3
             dest = (y * 32 + x) * 3
-            output[dest:dest+3] = source[start:start+3]
+            output[dest : dest + 3] = source[start : start + 3]
     return output
 
 
@@ -62,8 +64,16 @@ def run():
         data = b"P6\n32 32\n255\n" + pixels
         name = path.stem + ".preview.ppm"
         (output / name).write_bytes(data)
-        assets.append({"input": path.name, "output": name, "source_width": image[0], "source_height": image[1],
-                       "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+        assets.append(
+            {
+                "input": path.name,
+                "output": name,
+                "source_width": image[0],
+                "source_height": image[1],
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        )
     if not assets:
         raise ValueError("preview directory has no PPM assets")
     manifest = {"algorithm": "nearest-neighbor-rgb8", "width": 32, "height": 32, "assets": assets}

@@ -1,13 +1,16 @@
 """Wall-clock observations across interpreter threads, including blocked work."""
+
 import json
 import os
 import sys
 import threading
 
 
-if (sys.implementation.name not in ("cpython", "pypy")
-        or sys.implementation.name != os.environ["HUNIN_STACK_RUNTIME"]
-        or not hasattr(sys, "_current_frames")):
+if (
+    sys.implementation.name not in ("cpython", "pypy")
+    or sys.implementation.name != os.environ["HUNIN_STACK_RUNTIME"]
+    or not hasattr(sys, "_current_frames")
+):
     raise RuntimeError("selected Python runtime does not match wall sampler")
 
 
@@ -33,14 +36,19 @@ class Sampler:
         key = tuple(key)
         if key not in self.stacks:
             if len(self.stacks) >= 4096 or any(
-                not name or not path or not line or line < 0
-                or len(name) > 4096 or len(path) > 4096
-                or len(name.encode()) > 4096 or len(path.encode()) > 4096
+                not name
+                or not path
+                or not line
+                or line < 0
+                or len(name) > 4096
+                or len(path) > 4096
+                or len(name.encode()) > 4096
+                or len(path.encode()) > 4096
                 for name, path, line in key
             ):
                 self.lost += 1
                 return
-            frames = [dict(function=n, file=p, line=l) for n, p, l in key]
+            frames = [{"function": name, "file": path, "line": line} for name, path, line in key]
             size = len(json.dumps(frames, ensure_ascii=False).encode()) + 64
             if size > self.remaining:
                 self.lost += 1
@@ -81,6 +89,15 @@ class Sampler:
 
     def export(self):
         with open(self.report, "x", encoding="utf-8") as stream:
-            json.dump(dict(runtime=sys.implementation.name, ticks=self.ticks, lost=self.lost,
-                           truncated=self.truncated, stacks=list(self.stacks.values())),
-                      stream, ensure_ascii=False, separators=(",", ":"))
+            json.dump(
+                dict(
+                    runtime=sys.implementation.name,
+                    ticks=self.ticks,
+                    lost=self.lost,
+                    truncated=self.truncated,
+                    stacks=list(self.stacks.values()),
+                ),
+                stream,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
