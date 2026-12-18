@@ -329,21 +329,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             return Err(Error("unresolved EventPipe caller stack".into()));
         }
     }
-    let mut checked = BTreeSet::new();
-    for &id in stack_map.keys() {
-        let mut chain = BTreeSet::new();
-        let mut next = Some(id);
-        while let Some(id) = next {
-            if checked.contains(&id) {
-                break;
-            }
-            if chain.len() >= 1024 || !chain.insert(id) {
-                return Err(Error("cyclic or excessive EventPipe stack depth".into()));
-            }
-            next = stack_map[&id].1;
-        }
-        checked.extend(chain);
-    }
+    validate_depths(&stack_map)?;
     let mut identities = BTreeSet::new();
     for value in events {
         let event = object(value)?;
@@ -436,6 +422,41 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             .map_err(|error| Error(error.to_string()))?;
     }
     Ok(extraction)
+}
+
+// a previously visited caller contributes its full depth. zero marks an
+// unfinished path, so encountering it again means the stack contains a cycle.
+fn validate_depths(stacks: &BTreeMap<u64, (u64, Option<u64>)>) -> Result<()> {
+    const MAX_DEPTH: usize = 1024;
+    let mut depths = BTreeMap::new();
+    let mut pending = Vec::new();
+    for &head in stacks.keys() {
+        let mut next = Some(head);
+        let mut depth = 0;
+        while let Some(id) = next {
+            if let Some(&known) = depths.get(&id) {
+                if known == 0 {
+                    return Err(Error("cyclic or excessive EventPipe stack depth".into()));
+                }
+                depth = known;
+                break;
+            }
+            if pending.len() == MAX_DEPTH {
+                return Err(Error("cyclic or excessive EventPipe stack depth".into()));
+            }
+            depths.insert(id, 0);
+            pending.push(id);
+            next = stacks[&id].1;
+        }
+        if depth + pending.len() > MAX_DEPTH {
+            return Err(Error("cyclic or excessive EventPipe stack depth".into()));
+        }
+        while let Some(id) = pending.pop() {
+            depth += 1;
+            depths.insert(id, depth);
+        }
+    }
+    Ok(())
 }
 
 fn nullable_text<'a>(

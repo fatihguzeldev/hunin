@@ -13,6 +13,7 @@ using System.Text.Json;
 
 internal static class HuninTrace
 {
+    const int MaxStackDepth = 1024;
     const long MaxTraceBytes = 16 * 1024 * 1024;
     const int MaxRecords = 100000;
     const int MaxJsonBytes = 16 * 1024 * 1024;
@@ -127,8 +128,12 @@ internal static class HuninTrace
         if (frequency <= 0) throw new InvalidOperationException("invalid EventPipe frequency");
         var uncertainty = Math.Max(1UL, (ulong)((1000000000L + (Int128)frequency - 1) / frequency));
         using var symbols = new PortableSymbols(Assembly.GetExecutingAssembly().Location, workload);
-        var frames = new List<object>();var stacks = new List<object>();var events = new List<object>();
-        var seenFrames = new HashSet<int>();var seenStacks = new HashSet<int>();
+        var frames = new List<object>();
+        var stacks = new List<object>();
+        var events = new List<object>();
+        var seenFrames = new HashSet<int>();
+        var stackDepths = new Dictionary<int, int>();
+        var pending = new List<int>();
         int bytes = 0;
         void Add(List<object> target, object value)
         {
@@ -145,10 +150,18 @@ internal static class HuninTrace
             int depth = 0;
             for (var current = stack; current != null; current = current.Caller)
             {
-                if (++depth > 1024) throw new InvalidOperationException("EventPipe stack depth exceeds 1024");
                 var stackId = (int)current.CallStackIndex;
-                if (!seenStacks.Add(stackId)) break;
-                var address = current.CodeAddress;var frameId = (int)address.CodeAddressIndex;
+                if (stackDepths.TryGetValue(stackId, out depth))
+                {
+                    if (depth == 0) throw new InvalidOperationException("cyclic EventPipe stack");
+                    break;
+                }
+                if (pending.Count == MaxStackDepth)
+                    throw new InvalidOperationException("EventPipe stack depth exceeds 1024");
+                stackDepths.Add(stackId, 0);
+                pending.Add(stackId);
+                var address = current.CodeAddress;
+                var frameId = (int)address.CodeAddressIndex;
                 Add(stacks, new { id = stackId, frame = frameId, caller = current.Caller == null ? (int?)null : (int)current.Caller.CallStackIndex });
                 if (seenFrames.Add(frameId))
                 {
@@ -161,6 +174,12 @@ internal static class HuninTrace
                         source_mapping = location.Meaning });
                 }
             }
+            if (pending.Count + depth > MaxStackDepth)
+                throw new InvalidOperationException("EventPipe stack depth exceeds 1024");
+            for (int i = pending.Count - 1; i >= 0; i--)
+                stackDepths[pending[i]] = ++depth;
+            pending.Clear();
+
             var payload = new Dictionary<string, JsonElement>();
             foreach (var name in data.PayloadNames)
             {

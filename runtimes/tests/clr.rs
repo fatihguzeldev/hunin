@@ -402,3 +402,42 @@ fn real_coreclr_rejects_missing_foreign_pdb_and_changed_source_associations() {
     drop(project);
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn eventpipe_depth_includes_shared_callers_in_either_identity_order() {
+    for reversed in [false, true] {
+        for depth in [1024_u64, 1025] {
+            let id = |position| {
+                if reversed {
+                    depth - position - 1
+                } else {
+                    position
+                }
+            };
+            let mut document = profile();
+            document["stacks"] = Value::Array(
+                (0..depth)
+                    .map(|position| {
+                        json!({
+                            "id": id(position),
+                            "frame": 1,
+                            "caller": position.checked_sub(1).map(id)
+                        })
+                    })
+                    .collect(),
+            );
+            document["events"][0]["stack"] = json!(id(depth - 1));
+            let result = clr::extract(
+                &serde_json::to_vec(&document).unwrap(),
+                "clr",
+                Limits::default(),
+            );
+            if depth == 1024 {
+                result.unwrap();
+            } else {
+                let error = result.err().expect("accepted 1025 linked frames");
+                assert!(error.to_string().contains("depth"), "{error}");
+            }
+        }
+    }
+}
