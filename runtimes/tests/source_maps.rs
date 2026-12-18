@@ -93,3 +93,46 @@ fn retained_map_lookup_survives_container_removal_and_database_reopen() {
     assert_eq!(restored.lookup(0, 0), bound.lookup(0, 0));
     assert!(restored.lookup(0, 5).is_none());
 }
+
+fn parse_map(generated: &[u8], map: &[u8], limits: Limits) -> BoundMap {
+    let binding = Binding {
+        generated_sha256: digest(generated),
+        map_sha256: digest(map),
+    };
+    BoundMap::parse(generated, map, &binding, limits).unwrap()
+}
+
+#[test]
+fn retained_maps_detect_lost_trailing_segments_even_when_ordinals_are_contiguous() {
+    let map = br#"{"version":3,"sources":["a.ts"],"names":[],"mappings":"AAAA,K"}"#;
+    let bound = parse_map(b"f()", map, Limits::default());
+    let mut rows = bound.records("script").unwrap().records;
+    let gap = rows.pop().unwrap();
+    assert_eq!(gap.payload["ordinal"], 1);
+    assert!(bound.lookup(0, 5).is_none());
+    assert!(BoundMap::from_records(&rows).is_err());
+}
+
+#[test]
+fn retained_maps_check_source_counts_and_still_read_legacy_headers() {
+    let map = br#"{"version":3,"sources":["a.ts","unused.ts"],"names":[],"mappings":"AAAA"}"#;
+    let bound = parse_map(b"f()", map, Limits::default());
+    let mut rows = bound.records("script").unwrap().records;
+    rows.reverse();
+    let restored = BoundMap::from_records(&rows).unwrap();
+    assert_eq!(restored.lookup(0, 0), bound.lookup(0, 0));
+    rows.retain(|row| row.id != "source:1");
+    assert!(BoundMap::from_records(&rows).is_err());
+    let header = rows.last_mut().unwrap().payload.as_object_mut().unwrap();
+    header.remove("source_count").unwrap();
+    assert!(BoundMap::from_records(&rows).is_err());
+    rows.last_mut()
+        .unwrap()
+        .payload
+        .as_object_mut()
+        .unwrap()
+        .remove("segment_count")
+        .unwrap();
+    let legacy = BoundMap::from_records(&rows).unwrap();
+    assert_eq!(legacy.lookup(0, 0), bound.lookup(0, 0));
+}

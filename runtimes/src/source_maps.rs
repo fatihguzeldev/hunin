@@ -423,7 +423,12 @@ impl BoundMap {
             "header".into(),
             "sourcemap.header",
             subject,
-            json!({"binding":self.binding,"metadata":self.header}),
+            json!({
+                "binding": self.binding,
+                "metadata": self.header,
+                "source_count": self.sources.len(),
+                "segment_count": self.segments.len(),
+            }),
         ))?;
         for source in &self.sources {
             result.push(record(
@@ -480,6 +485,20 @@ impl BoundMap {
                     segments.push((index, segment));
                 }
                 _ => {}
+            }
+        }
+        // older captures have no counts. a contiguous prefix alone cannot prove
+        // that the final unmapped segment survived a partial publication.
+        let header = &header[0].payload;
+        match (header.get("source_count"), header.get("segment_count")) {
+            (None, None) => {}
+            (Some(source_count), Some(segment_count))
+                if source_count.as_u64() == Some(sources.len() as u64)
+                    && segment_count.as_u64() == Some(segments.len() as u64) => {}
+            _ => {
+                return Err(Error(
+                    "source-map record counts do not match the header".into(),
+                ));
             }
         }
         sources.sort_by_key(|s| s.id);
