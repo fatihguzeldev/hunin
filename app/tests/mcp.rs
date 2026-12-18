@@ -61,6 +61,39 @@ fn call(dir: &TempDir, name: &str, args: Value) -> Value {
 }
 
 #[test]
+fn both_sidecar_entry_points_offer_the_same_guidance_without_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("missing.json");
+    let mut hunin = Command::new(env!("CARGO_BIN_EXE_hunin"));
+    hunin.arg("mcp");
+    let mut guidance = None;
+    for mut cmd in [hunin, Command::new(env!("CARGO_BIN_EXE_hunin-mcp"))] {
+        cmd.arg(&config);
+        let mut requests = vec![request(
+            0,
+            "server/discover",
+            json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities":{}}}),
+        )];
+        requests.extend(init());
+        requests.push(request(2, "tools/list", json!({})));
+        let replies = exchange(cmd, requests);
+        assert_eq!(replies.len(), 3);
+        for reply in &replies[..2] {
+            let text = reply["result"]["instructions"].as_str().unwrap();
+            assert!(!text.trim().is_empty());
+            assert_eq!(guidance.get_or_insert(text.to_owned()), text);
+        }
+        assert!(replies[2]["result"].get("instructions").is_none());
+        assert_eq!(
+            replies[2]["result"]["tools"],
+            json!(hunin_app::sidecar::list())
+        );
+    }
+    assert!(dir.path().read_dir().unwrap().next().is_none());
+}
+
+#[test]
 fn protocol_discovery_and_errors() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("workload.cjs"), "").unwrap();
@@ -73,6 +106,7 @@ fn protocol_discovery_and_errors() {
     assert_eq!(r.len(), 5);
     assert!(r[0]["error"].is_object());
     assert_eq!(r[1]["result"]["capabilities"]["tools"], json!({}));
+    assert!(r[1]["result"].get("instructions").is_none());
     assert_eq!(r[2]["result"]["tools"].as_array().unwrap().len(), 5);
     assert_eq!(r[3]["error"]["code"], -32601);
     assert_eq!(r[4]["result"], json!({}));

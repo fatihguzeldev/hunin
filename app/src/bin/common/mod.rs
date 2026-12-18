@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 
 pub trait Tools {
+    const INSTRUCTIONS: Option<&'static str> = None;
+
     fn list(&self) -> Vec<Value>;
     fn call(&self, name: &str, args: Value) -> Value;
 }
@@ -23,7 +25,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-fn respond(server: &impl Tools, phase: &mut Phase, msg: Value) -> Option<Value> {
+fn respond<T: Tools>(server: &T, phase: &mut Phase, msg: Value) -> Option<Value> {
     let id = &msg["id"];
     let Some(method) = msg["method"].as_str().filter(|_| msg["jsonrpc"] == "2.0") else {
         return Some(error(&Value::Null, -32600, "invalid request"));
@@ -104,6 +106,11 @@ fn respond(server: &impl Tools, phase: &mut Phase, msg: Value) -> Option<Value> 
         }
         _ => return Some(error(id, -32601, "method not found")),
     };
+    if matches!(method, "initialize" | "server/discover")
+        && let Some(instructions) = T::INSTRUCTIONS
+    {
+        result["instructions"] = json!(instructions);
+    }
     if modern {
         result["resultType"] = json!("complete");
         result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":{"name":"hunin","version":env!("CARGO_PKG_VERSION")}});
@@ -148,6 +155,13 @@ pub fn serve(server: impl Tools) -> Result<()> {
 }
 
 impl Tools for hunin_app::sidecar::Server {
+    const INSTRUCTIONS: Option<&'static str> = Some(
+        "hunin is your project's performance engineering workspace. \
+         use prior evidence to inform designs, edits and reviews. \
+         choose built-in or custom measurements for unresolved questions. \
+         keep decisions with their evidence so another agent can continue.",
+    );
+
     fn list(&self) -> Vec<Value> {
         hunin_app::sidecar::list()
     }
