@@ -48,7 +48,7 @@ pub fn guide(a: &Value) -> Result<Value> {
             return Err("language required".into());
         }
         return Ok(
-            json!({"languages":sdk::languages().collect::<Vec<_>>(),"topics":["host","quickstart","api","records","build","verify","limits","troubleshoot"],"tools":tools::list().iter().map(|t|&t["name"]).collect::<Vec<_>>()}),
+            json!({"languages":sdk::languages().collect::<Vec<_>>(),"topics":["host","quickstart","api","records","build","verify","limits","troubleshoot"],"tools":tools::names().collect::<Vec<_>>()}),
         );
     }
     let language = text(a, "language")?;

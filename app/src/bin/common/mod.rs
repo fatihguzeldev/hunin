@@ -6,6 +6,9 @@ pub trait Tools {
     const INSTRUCTIONS: Option<&'static str> = None;
 
     fn list(&self) -> Vec<Value>;
+    fn supports(&self, name: &str) -> bool {
+        self.list().iter().any(|tool| tool["name"] == name)
+    }
     fn call(&self, name: &str, args: Value) -> Value;
 }
 
@@ -25,7 +28,11 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-fn respond<T: Tools>(server: &T, phase: &mut Phase, msg: Value) -> Option<Value> {
+fn respond<T: Tools>(server: &T, phase: &mut Phase, mut msg: Value) -> Option<Value> {
+    let arguments = msg
+        .get_mut("params")
+        .and_then(|params| params.get_mut("arguments"))
+        .map(Value::take);
     let id = &msg["id"];
     let Some(method) = msg["method"].as_str().filter(|_| msg["jsonrpc"] == "2.0") else {
         return Some(error(&Value::Null, -32600, "invalid request"));
@@ -95,14 +102,10 @@ fn respond<T: Tools>(server: &T, phase: &mut Phase, msg: Value) -> Option<Value>
             let Some(name) = params["name"].as_str() else {
                 return Some(error(id, -32602, "missing tool name"));
             };
-            if !server.list().iter().any(|t| t["name"] == name) {
+            if !server.supports(name) {
                 return Some(error(id, -32602, "unknown tool"));
             }
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            server.call(name, args)
+            server.call(name, arguments.unwrap_or_else(|| json!({})))
         }
         _ => return Some(error(id, -32601, "method not found")),
     };
@@ -115,7 +118,9 @@ fn respond<T: Tools>(server: &T, phase: &mut Phase, msg: Value) -> Option<Value>
         result["resultType"] = json!("complete");
         result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":{"name":"hunin","version":env!("CARGO_PKG_VERSION")}});
     }
-    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    let mut reply = json!({"jsonrpc":"2.0","id":id});
+    reply["result"] = result;
+    Some(reply)
 }
 
 pub fn serve(server: impl Tools) -> Result<()> {
@@ -164,6 +169,9 @@ impl Tools for hunin_app::sidecar::Server {
 
     fn list(&self) -> Vec<Value> {
         hunin_app::sidecar::list()
+    }
+    fn supports(&self, name: &str) -> bool {
+        hunin_app::sidecar::names().any(|tool| tool == name)
     }
     fn call(&self, name: &str, args: Value) -> Value {
         self.call(name, args)

@@ -34,8 +34,18 @@ fn both_sidecar_entry_points_offer_the_same_guidance_without_a_project() {
         )];
         requests.extend(init());
         requests.push(request(2, "tools/list", json!({})));
+        requests.push(request(3, "tools/call", json!({"name":"not_a_tool"})));
+        requests.push(request(4, "tools/call", json!({"name":"hunin_guide"})));
         let replies = exchange(cmd, requests);
-        assert_eq!(replies.len(), 3);
+        assert_eq!(replies.len(), 5);
+        assert_eq!(replies[3]["error"]["code"], -32602);
+        let directory: Value =
+            serde_json::from_str(replies[4]["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(
+            directory["data"]["tools"],
+            json!(hunin_app::sidecar::names().collect::<Vec<_>>())
+        );
         for reply in &replies[..2] {
             let text = reply["result"]["instructions"].as_str().unwrap();
             assert!(!text.trim().is_empty());

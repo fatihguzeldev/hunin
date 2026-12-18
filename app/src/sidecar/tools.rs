@@ -147,21 +147,46 @@ impl Tool {
             "action"
         }
     }
+    fn field(&self, key: &str) -> Value {
+        if key == self.discriminator() && !self.choices.is_empty() {
+            choice(self.choices)
+        } else {
+            field(key)
+        }
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &'static str> {
+        self.keys.split_whitespace().chain(["project", "numbers"])
+    }
+
     fn schema(&self) -> Value {
         let mut props = json!({});
-        for key in self.keys.split_whitespace().chain(["project", "numbers"]) {
-            props[key] = if key == self.discriminator() && !self.choices.is_empty() {
-                choice(self.choices)
-            } else {
-                field(key)
-            };
+        for key in self.keys() {
+            props[key] = self.field(key);
         }
-        json!({"type":"object","properties":props,"required":self.required.split_whitespace().collect::<Vec<_>>(),"additionalProperties":false})
+        json!({
+            "type": "object",
+            "properties": props,
+            "required": self.required.split_whitespace().collect::<Vec<_>>(),
+            "additionalProperties": false
+        })
     }
 }
+
+pub fn names() -> impl Iterator<Item = &'static str> {
+    TOOLS.iter().map(|tool| tool.name)
+}
+
 pub fn list() -> Vec<Value> {
-    TOOLS.iter().map(|t|json!({"name":t.name,"description":t.purpose,"inputSchema":t.schema(),
-        "annotations":{"readOnlyHint":t.read,"destructiveHint":matches!(t.name,"hunin_maintain"|"hunin_control"|"hunin_configure")}})).collect()
+    TOOLS.iter().map(|tool| json!({
+        "name": tool.name,
+        "description": tool.purpose,
+        "inputSchema": tool.schema(),
+        "annotations": {
+            "readOnlyHint": tool.read,
+            "destructiveHint": matches!(tool.name, "hunin_maintain" | "hunin_control" | "hunin_configure")
+        }
+    })).collect()
 }
 
 pub fn validate(name: &str, args: &Value) -> Result<bool> {
@@ -169,7 +194,6 @@ pub fn validate(name: &str, args: &Value) -> Result<bool> {
         .iter()
         .find(|t| t.name == name)
         .ok_or("unknown tool")?;
-    let schema = tool.schema();
 
     for k in tool.required.split_whitespace() {
         if args.get(k).is_none_or(Value::is_null) {
@@ -177,9 +201,10 @@ pub fn validate(name: &str, args: &Value) -> Result<bool> {
         }
     }
     for (k, v) in args.as_object().ok_or("expected object")? {
-        let spec = schema["properties"]
-            .get(k)
-            .ok_or_else(|| bad(k, format!("unexpected field {k}")))?;
+        if !tool.keys().any(|key| key == k) {
+            return Err(bad(k, format!("unexpected field {k}")));
+        }
+        let spec = tool.field(k);
         let invalid = match spec["type"].as_str() {
             Some("string") => v.as_str().is_none_or(|s| {
                 s.trim().is_empty()

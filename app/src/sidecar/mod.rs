@@ -18,7 +18,7 @@ mod state;
 mod tools;
 use hunin_core::project::Project;
 use serde_json::{Value, json};
-pub use tools::list;
+pub use tools::{list, names};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
