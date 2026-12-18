@@ -116,7 +116,10 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
     for variant in 0..2 {
         for repetition in 0..2 {
             let (base, minimum_targets) = match kind {
-                BrowserKind::Chromium | BrowserKind::Firefox => (10000, 2),
+                BrowserKind::Chromium => (10000, 2),
+                // firefox samples all browser processes. keep both variants
+                // within the normal extraction budget on slower hosts.
+                BrowserKind::Firefox => (2500, 2),
                 #[cfg(target_os = "macos")]
                 BrowserKind::Safari => (100, 1),
             };
@@ -194,15 +197,8 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
             assert!(capture.resource_sources().count() >= minimum_targets);
             project.add_context(&run,Context{id:"caller-operation".into(),subject:"preview-operation".into(),origin:Origin::Contributed,value:json!({"assets":["asset-0.ppm","asset-1.ppm"],"resource_attribution":"none; selected process resources include other activity"}),corrects:None}).unwrap();
             capture.release().unwrap();
-            // firefox exports all processes. allow for durable ingestion of every
-            // stream on hosted disks, outside the measured page operation.
-            let timeout = if kind == BrowserKind::Firefox {
-                240
-            } else {
-                90
-            };
             let report = capture
-                .finish_for(Duration::from_secs(timeout), Some("resizePreview"))
+                .finish_for(Duration::from_secs(90), Some("resizePreview"))
                 .unwrap();
             let summary = &report.request.result.as_ref().unwrap()["evidence_quality"];
             assert_eq!(summary["collector"], "browser");
