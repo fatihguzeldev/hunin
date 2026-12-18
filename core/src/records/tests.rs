@@ -1,6 +1,7 @@
 use super::*;
 use crate::query::{Query, QueryLimits};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 #[test]
 fn sqlite_full_rolls_back_records_indexes_receipt_and_revision() {
