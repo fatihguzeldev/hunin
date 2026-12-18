@@ -246,9 +246,9 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
 
 fn location(frame: &serde_json::Map<String, Value>) -> Option<String> {
     let url = frame.get("url")?.as_str()?;
-    let line = frame.get("lineNumber")?.as_i64()?;
-    let column = frame.get("columnNumber")?.as_i64()?;
-    if url.is_empty() || line < 0 || column < 0 {
+    let line = frame.get("lineNumber")?.as_u64()?;
+    let column = frame.get("columnNumber")?.as_u64()?;
+    if url.is_empty() {
         None
     } else {
         Some(format!("{url}:{}:{}", line + 1, column + 1))

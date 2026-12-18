@@ -44,6 +44,38 @@ fn v8_keeps_samples_edges_positions_and_unknown_source_fields() {
 }
 
 #[test]
+fn v8_projects_one_based_locations_without_signed_overflow() {
+    let profile = json!({
+        "startTime": 0, "endTime": 10,
+        "nodes": [{
+            "id": 1,
+            "callFrame": {
+                "functionName": "f", "scriptId": "1", "url": "f.js",
+                "lineNumber": i64::MAX, "columnNumber": i64::MAX,
+            }
+        }],
+        "samples": [1], "timeDeltas": [1],
+    });
+    let extraction = v8::extract(
+        &serde_json::to_vec(&profile).unwrap(),
+        "p",
+        Limits::default(),
+    )
+    .unwrap();
+    for kind in ["v8.node", "v8.sample"] {
+        let row = extraction
+            .records
+            .iter()
+            .find(|row| row.schema == kind)
+            .unwrap();
+        assert_eq!(
+            row.location.as_deref(),
+            Some("f.js:9223372036854775808:9223372036854775808")
+        );
+    }
+}
+
+#[test]
 fn v8_rejects_missing_sample_nodes_and_cycles_and_mismatched_delta_counts() {
     let base = json!({"startTime":0,"endTime":1000,"nodes":[{"id":1,"callFrame":{"functionName":"f","scriptId":"1","url":"f.js","lineNumber":0,"columnNumber":0}}],"samples":[2],"timeDeltas":[100]});
     assert!(v8::extract(&serde_json::to_vec(&base).unwrap(), "p", Limits::default()).is_err());
