@@ -160,8 +160,27 @@ impl Frame<'_> {
     }
 
     pub fn effects(&self, run: &str, view: u64) -> Result<Vec<Value>> {
-        self.collect("SELECT json_object('ref',json_object('kind','request','id',c.id,'caller',c.caller,'view',?2),'revision',c.revision,'state',json_extract(c.body,'$.state'),'action',json_extract(c.body,'$.action'),'cleanup',json_extract(c.body,'$.result.cleanup'),'measurement',json_extract(c.body,'$.arguments.measurement.definition'),'selectors',json_extract(c.body,'$.arguments.selectors'))
-        FROM knowledge_controls c WHERE json_extract(c.body,'$.run_id')=?1 AND c.revision<=?2 AND c.revision=(SELECT max(revision) FROM knowledge_controls WHERE caller=c.caller AND id=c.id AND revision<=?2) ORDER BY c.revision DESC,c.caller,c.id",params![run,view])
+        self.collect(
+            "SELECT json_object(
+                 'ref',json_object('kind','request','id',c.id,'caller',c.caller,'view',?2),
+                 'revision',c.revision,
+                 'state',json_extract(c.body,'$.state'),
+                 'action',json_extract(c.body,'$.action'),
+                 'cleanup',json_extract(c.body,'$.result.cleanup'),
+                 'cleanup_pending',json(CASE json_type(c.body,'$.result.cleanup_pending')
+                     WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' END),
+                 'measurement',json_extract(c.body,'$.arguments.measurement.definition'),
+                 'selectors',json_extract(c.body,'$.arguments.selectors')
+             )
+             FROM knowledge_controls c
+             WHERE json_extract(c.body,'$.run_id')=?1 AND c.revision<=?2
+               AND c.revision=(
+                   SELECT max(revision) FROM knowledge_controls
+                   WHERE caller=c.caller AND id=c.id AND revision<=?2
+               )
+             ORDER BY c.revision DESC,c.caller,c.id",
+            params![run, view],
+        )
     }
 
     pub fn assessment(&self, r: &Value, q: &Value, view: u64) -> Result<Value> {
@@ -288,12 +307,14 @@ impl Frame<'_> {
                             out["quantities"] = quantities;
                         }
                     }
-                    match effect["state"].as_str() {
-                        Some("failed" | "cancelled") => out["failed"] = json!(true),
-                        Some("accepted" | "dispatched" | "uncertain") => {
-                            out["pending"] = json!(true)
-                        }
-                        _ => {}
+                    let state = effect["state"].as_str();
+                    if matches!(state, Some("failed" | "cancelled")) {
+                        out["failed"] = json!(true);
+                    }
+                    if matches!(state, Some("accepted" | "dispatched" | "uncertain"))
+                        || effect["cleanup_pending"] == true
+                    {
+                        out["pending"] = json!(true);
                     }
                 }
                 out["effects"] = json!(effects);

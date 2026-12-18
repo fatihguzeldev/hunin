@@ -441,7 +441,7 @@ fn failed_without_records_stays_visible_beside_older_measurements() {
             &key,
             launch.generation,
             false,
-            json!({"error":"unavailable"}),
+            json!({"error":"unavailable","cleanup_pending":true}),
         )
         .unwrap();
     let diff = reader
@@ -452,6 +452,7 @@ fn failed_without_records_stays_visible_beside_older_measurements() {
     let both = reader.search(&query()).unwrap();
     assert_eq!(both["items"][0]["kind"], "record");
     assert_eq!(both["items"][1]["failed"], true, "{both}");
+    assert_eq!(both["items"][1]["pending"], true, "{both}");
     let catalog = reader
         .search(&json!({"scope":"investigations","selector":query()["selector"]}))
         .unwrap();
@@ -856,4 +857,47 @@ fn suggestions_keep_spelling_filters_and_scope_without_resolving_them() {
     assert_eq!(reader.search(&q).unwrap()["items"], json!([]));
     q["selector"]["kind"] = json!("artifact");
     assert!(reader.search(&q).is_err());
+}
+
+#[test]
+fn run_details_and_export_keep_the_cleanup_state_at_the_cited_view() {
+    use hunin_core::control::{Action, Controller, RequestId};
+    let (_dir, store, _source) = setup();
+    let project = store.project();
+    let owner = Controller::new(project.clone());
+    let key = RequestId {
+        project: project.id().into(),
+        caller: "test".into(),
+        id: "interrupted".into(),
+    };
+    owner
+        .accept(&key, &project.reference("run"), Action::Launch, json!({}))
+        .unwrap();
+    owner.dispatch(&key).unwrap();
+    let grant = Grant::default();
+    let reader = store.reader([0; 32], &grant);
+    let run = json!({"kind":"run","id":"run"});
+    assert!(reader.open(&run).unwrap()["effects"][0]["cleanup_pending"].is_null());
+
+    owner.interrupted(&key).unwrap();
+    let pending = json!({"kind":"run","id":"run","view":project.revision().unwrap()});
+    let resume = reader.resume(&json!({"investigation":"task"})).unwrap();
+    assert_eq!(resume["effects"]["items"][0]["cleanup_pending"], true);
+    owner
+        .reconcile(&key, json!({"process":"absent"}), true)
+        .unwrap();
+    let settled = json!({"kind":"run","id":"run","view":project.revision().unwrap()});
+    assert_eq!(
+        reader.open(&pending).unwrap()["effects"][0]["cleanup_pending"],
+        true
+    );
+    assert_eq!(
+        reader.open(&run).unwrap()["effects"][0]["cleanup_pending"],
+        false
+    );
+    let exported = reader
+        .export(&project.binding(), &[pending, settled])
+        .unwrap();
+    assert_eq!(exported["items"][0]["effects"][0]["cleanup_pending"], true);
+    assert_eq!(exported["items"][1]["effects"][0]["cleanup_pending"], false);
 }
