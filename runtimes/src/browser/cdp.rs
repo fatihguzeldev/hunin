@@ -1,4 +1,5 @@
-use crate::{Extraction, Result};
+use super::BrowserStream;
+use crate::{Error, Extraction, Limits, Result, v8};
 use hunin_core::records::{FieldSchema, FieldType};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -12,11 +13,7 @@ enum Scope {
 }
 
 // a CDP profiler session observes an isolate, which can include several page contexts.
-pub(super) fn project_contexts(
-    extraction: &mut Extraction,
-    body: &Value,
-    profile: &Value,
-) -> Result<()> {
+fn project_contexts(extraction: &mut Extraction, body: &Value, profile: &Value) -> Result<()> {
     let isolate = profile["isolateId"].as_str();
     let nodes = profile["profile"]["nodes"].as_array().unwrap();
     let mut contexts: BTreeMap<(&str, u64), Vec<&Value>> = BTreeMap::new();
@@ -45,7 +42,14 @@ pub(super) fn project_contexts(
                 let context = contexts[0];
                 scripts.entry((script_id, url)).or_default().insert(
                     format!("isolate-{isolate}:context-{id}"),
-                    json!({"isolate_id":isolate,"execution_context_id":id,"unique_id":context["uniqueId"],"frame_id":context["auxData"]["frameId"],"target_id":script["targetId"],"origin":"captured isolate + script id/url + execution context; not page CPU ownership"}),
+                    json!({
+                        "isolate_id": isolate,
+                        "execution_context_id": id,
+                        "unique_id": context["uniqueId"],
+                        "frame_id": context["auxData"]["frameId"],
+                        "target_id": script["targetId"],
+                        "origin": "captured isolate + script id/url + execution context; not page CPU ownership"
+                    }),
                 );
             }
         }
@@ -132,10 +136,16 @@ pub(super) fn project_contexts(
                     context_bindings[&subject].clone()
                 }
                 Scope::Unbound => {
-                    json!({"status":"unbound","origin":"broad exported profiler scope; no selected-page inference"})
+                    json!({
+                        "status": "unbound",
+                        "origin": "broad exported profiler scope; no selected-page inference"
+                    })
                 }
                 Scope::Mixed => {
-                    json!({"status":"mixed stack contexts","origin":"broad exported profiler scope; individual node records retain captured context bindings"})
+                    json!({
+                        "status": "mixed stack contexts",
+                        "origin": "broad exported profiler scope; individual node records retain captured context bindings"
+                    })
                 }
             };
             record
@@ -150,4 +160,102 @@ pub(super) fn project_contexts(
         "profile headers/edges have broad profiler scope; function nodes use captured isolate/script/context identity; samples project only a single unambiguous stack context"
     );
     Ok(())
+}
+
+pub(super) fn extract(body: &Value, mut remaining_limits: Limits) -> Result<Vec<BrowserStream>> {
+    let profiles = body["profiles"]
+        .as_array()
+        .ok_or_else(|| Error("chromium profiles missing".into()))?;
+    if profiles.is_empty() || profiles.len() > 128 {
+        return Err(Error("chromium needs 1..=128 target profiles".into()));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut streams = Vec::new();
+    for profile in profiles {
+        let target = profile["targetId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .ok_or_else(|| Error("invalid profiler target id".into()))?;
+        if !seen.insert(target) {
+            return Err(Error("duplicate browser target profile".into()));
+        }
+        let mut extracted = v8::extract(
+            &serde_json::to_vec(&profile["profile"]).map_err(|e| Error(e.to_string()))?,
+            &format!("profile-{target}"),
+            remaining_limits,
+        )?;
+        project_contexts(&mut extracted, body, profile)?;
+        let binding = profile
+            .as_object()
+            .ok_or_else(|| Error("invalid target profile binding".into()))?
+            .iter()
+            .filter(|(key, _)| *key != "profile")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let metadata = extracted
+            .metadata
+            .as_object_mut()
+            .ok_or_else(|| Error("invalid v8 source metadata".into()))?;
+        metadata.insert("browser".into(), json!("chromium"));
+        metadata.insert("target_id".into(), json!(target));
+        metadata.insert("session_id".into(), profile["sessionId"].clone());
+        metadata.insert("target_binding".into(), Value::Object(binding));
+        metadata.insert(
+            "clock_scope".into(),
+            json!("this exported target profile; no implicit cross-target alignment"),
+        );
+        metadata.insert("version".into(), body["version"].clone());
+        remaining_limits = super::remaining_after(&extracted)?;
+        streams.push(BrowserStream {
+            key: format!("target-{target}"),
+            process_id: None,
+            extraction: extracted,
+            interpretation: "browser-v8-v2",
+        });
+    }
+    Ok(streams)
+}
+
+pub(super) fn coverage_warnings(body: &Value) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    let Some(targets) = body["targets"].as_array() else {
+        return Ok(vec![
+            "target readiness roster unavailable; worker coverage is unverified".into(),
+        ]);
+    };
+    if targets.len() > 128 {
+        return Err(Error("browser target roster exceeds budget".into()));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for target in targets {
+        let id = target["targetId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .ok_or_else(|| Error("invalid declared target id".into()))?;
+        if !seen.insert(id) {
+            return Err(Error("duplicate declared target identity".into()));
+        }
+        let matching = body["profiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|profile| {
+                profile["targetId"] == id && profile["sessionId"] == target["sessionId"]
+            });
+        if target["ready"] != true || matching.is_none() {
+            warnings.push(format!(
+                "declared {} target {id} did not provide an acknowledged matching profile",
+                target["type"].as_str().unwrap_or("unknown")
+            ));
+        }
+    }
+    for profile in body["profiles"].as_array().into_iter().flatten() {
+        if !profile["targetId"]
+            .as_str()
+            .is_some_and(|id| seen.contains(id))
+        {
+            warnings.push("exported profile has no declared target binding".into());
+        }
+    }
+    Ok(warnings)
 }

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::BrowserStream;
 use crate::{Error, Extraction, Limits, Result, record, schema};
 use hunin_core::records::{Clock, FieldType, RecordTime};
@@ -8,7 +10,6 @@ pub(super) fn window_identity(value: &Value) -> Option<u64> {
         .as_u64()
         .filter(|id| *id != 0 && *id <= 9_007_199_254_740_991)
 }
-use std::collections::BTreeSet;
 
 pub(super) fn extract(
     profile: &Value,
@@ -48,7 +49,14 @@ pub(super) fn extract(
         let process_subject = format!("{subject}/gecko-{key}");
         let mut extraction = Extraction::new(
             remaining_limits,
-            json!({"format":"gecko-36","process_id":pid,"scope":"profile-defined process; pid alone does not bind a live OS instance","units":process["meta"]["sampleUnits"],"raw_meta":process["meta"],"subject_projection":"original thread plus raw innerWindowID association when present; worker window IDs may name their creator; samples require one unambiguous raw window on the stack; no page CPU ownership"}),
+            json!({
+                "format": "gecko-36",
+                "process_id": pid,
+                "scope": "profile-defined process; pid alone does not bind a live OS instance",
+                "units": process["meta"]["sampleUnits"],
+                "raw_meta": process["meta"],
+                "subject_projection": "original thread plus raw innerWindowID association when present; worker window IDs may name their creator; samples require one unambiguous raw window on the stack; no page CPU ownership"
+            }),
         );
         extraction.schemas = vec![
             schema(
@@ -230,7 +238,13 @@ pub(super) fn extract(
                             format!("{owner}:{name}:{index}"),
                             "gecko.table-row",
                             &thread_subject,
-                            json!({"thread":owner,"table":name,"index":index,"values":row,"scope":{"thread":owner,"raw_thread_id":thread["tid"],"window_ids":[],"binding":"thread scope; no window inference"}}),
+                            json!({
+                                "thread": owner,
+                                "table": name,
+                                "index": index,
+                                "values": row,
+                                "scope": {"thread":owner,"raw_thread_id":thread["tid"],"window_ids":[],"binding":"thread scope; no window inference"}
+                            }),
                         );
                         if name == "frameTable" {
                             (result.function, result.location) = positions[index].clone();
@@ -238,7 +252,13 @@ pub(super) fn extract(
                                 raw_windows[index].clone();
                             if let Some(window) = windows[index] {
                                 result.subject = format!("{thread_subject}/window-{window}");
-                                result.payload["scope"] = json!({"thread":owner,"raw_thread_id":thread["tid"],"window_ids":[window],"binding":"raw frame innerWindowID; page metadata retained separately","raw_inner_window_id":raw_windows[index]});
+                                result.payload["scope"] = json!({
+                                    "thread": owner,
+                                    "raw_thread_id": thread["tid"],
+                                    "window_ids": [window],
+                                    "binding": "raw frame innerWindowID; page metadata retained separately",
+                                    "raw_inner_window_id": raw_windows[index]
+                                });
                             } else if !raw_windows[index].is_null() && raw_windows[index] != 0 {
                                 result.payload["scope"]["binding"] = json!(
                                     "unsupported/nonexact raw window id retained without projection"
@@ -294,7 +314,13 @@ pub(super) fn extract(
                                     sample_windows.first().unwrap()
                                 );
                             }
-                            result.payload["scope"] = json!({"thread":owner,"raw_thread_id":thread["tid"],"window_ids":sample_windows,"unsupported_window_id_on_stack":unsupported_window,"binding":if unsupported_window{"thread scope; unsupported/nonexact raw window id"}else if sample_windows.len()==1{"one raw window on full sample stack"}else if sample_windows.is_empty(){"thread scope; no raw window"}else{"thread scope; mixed raw windows"}});
+                            result.payload["scope"] = json!({
+                                "thread": owner,
+                                "raw_thread_id": thread["tid"],
+                                "window_ids": sample_windows,
+                                "unsupported_window_id_on_stack": unsupported_window,
+                                "binding": if unsupported_window{"thread scope; unsupported/nonexact raw window id"}else if sample_windows.len()==1{"one raw window on full sample stack"}else if sample_windows.is_empty(){"thread scope; no raw window"}else{"thread scope; mixed raw windows"}
+                            });
                         }
                         extraction.push(result)?;
                     }
@@ -315,14 +341,7 @@ pub(super) fn extract(
                 }
             }
         }
-        remaining_limits.max_records = remaining_limits
-            .max_records
-            .checked_sub(extraction.records.len())
-            .ok_or_else(|| Error("gecko streams exceed record budget".into()))?;
-        remaining_limits.max_output_bytes = remaining_limits
-            .max_output_bytes
-            .checked_sub(extraction.output_bytes)
-            .ok_or_else(|| Error("gecko streams exceed output budget".into()))?;
+        remaining_limits = super::remaining_after(&extraction)?;
         streams.push(BrowserStream {
             key,
             process_id: pid,
@@ -336,7 +355,7 @@ pub(super) fn extract(
     Ok(streams)
 }
 
-pub(super) fn worker_source_matches(thread: &Value, origin: &str) -> bool {
+fn worker_source_matches(thread: &Value, origin: &str) -> bool {
     if !thread["name"]
         .as_str()
         .is_some_and(|name| name.contains("Worker"))
@@ -437,4 +456,47 @@ fn position(location: &str) -> (Option<String>, Option<String>) {
         Some(function.to_owned()),
         Some(format!("{url}:{line}:{column}")),
     )
+}
+
+pub(super) fn coverage_warnings(body: &Value) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    let Some(realms) = body["scopeBindings"]["realms"]["realms"].as_array() else {
+        return Ok(vec![
+            "realm roster unavailable; global-preset worker coverage is unverified".into(),
+        ]);
+    };
+    let mut pending = vec![(&body["profile"], 0usize)];
+    let mut thread_sources = Vec::new();
+    let mut processes = 0;
+    while let Some((profile, depth)) = pending.pop() {
+        processes += 1;
+        if depth > 16 || processes > 128 {
+            return Err(Error("gecko process graph exceeds budget".into()));
+        }
+        for thread in profile["threads"].as_array().into_iter().flatten() {
+            thread_sources.push(thread);
+        }
+        pending.extend(
+            profile["processes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|child| (child, depth + 1)),
+        );
+    }
+    for realm in realms
+        .iter()
+        .filter(|realm| realm["type"] == "dedicated-worker")
+    {
+        let origin = realm["origin"].as_str().filter(|origin| !origin.is_empty());
+        let observed = origin.is_some_and(|origin| {
+            thread_sources
+                .iter()
+                .any(|thread| worker_source_matches(thread, origin))
+        });
+        if !observed {
+            warnings.push("known worker realm has no matching source identity in the global preset; absent thread and sampling silence cannot be distinguished".into());
+        }
+    }
+    Ok(warnings)
 }
