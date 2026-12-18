@@ -221,7 +221,7 @@ impl Controller {
                 if !evidence.as_object().is_some_and(|m| !m.is_empty()) {
                     return Err(Error::Invalid("reconciliation requires evidence".into()));
                 }
-                let review = super::Review {
+                let review = super::completion::Review {
                     generation: *generation,
                     view: *view,
                     revision,

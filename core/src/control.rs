@@ -1,3 +1,4 @@
+mod completion;
 mod owner;
 mod recovery;
 mod request;
@@ -9,7 +10,7 @@ pub use submission::{Investigation, NewRun, RunIntent, RunRequest, Submission};
 
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::project::{
     Error, Project, Reference, Result, bump_revision, encode_bounded, validate_id,
@@ -73,12 +74,6 @@ struct Admission<'a> {
     key: &'a RequestId,
     revision: u64,
     intent_hash: Option<&'a [u8]>,
-}
-
-struct Review {
-    generation: i64,
-    view: u64,
-    revision: u64,
 }
 
 impl Controller {
@@ -165,7 +160,7 @@ impl Controller {
         self.check(key)?;
         self.project.recover_request_owner(key)?;
         self.project.transaction(|tx| {
-            let request = key.require(tx)?;
+            let mut request = key.require(tx)?;
             if request.state != "accepted" {
                 return Err(Error::Conflict(
                     "only an accepted request can be dispatched".into(),
@@ -183,162 +178,16 @@ impl Controller {
             )?;
             self.project.claim_control(tx, key)?;
             bump_revision(tx)?;
-            key.require(tx)
+            request.state = "dispatched".into();
+            Ok(request)
         })
-    }
-
-    pub fn complete(
-        &self,
-        key: &RequestId,
-        generation: i64,
-        succeeded: bool,
-        result: Value,
-    ) -> Result<RequestOutcome> {
-        self.check(key)?;
-        self.project.recover_request_owner(key)?;
-        let encoded = encode_bounded(&result)?;
-        self.project.transaction(|tx| {
-            let request = key.require(tx)?;
-            if request.generation != generation {
-                return Err(Error::Conflict("completion generation mismatch".into()));
-            }
-            if request.state == "succeeded" || request.state == "failed" {
-                let expected = if succeeded { "succeeded" } else { "failed" };
-                if request.state == expected && request.result.as_ref() == Some(&result) {
-                    return Ok(request);
-                }
-                return Err(Error::Conflict("terminal completion changed".into()));
-            }
-            if !matches!(request.state.as_str(), "dispatched" | "uncertain") {
-                return Err(Error::Conflict("request has no dispatched effect".into()));
-            }
-            self.check_execution_owner(tx, key)?;
-            let stale = request.state == "uncertain"
-                || generation != scope::generation(tx, &request.run.id)?;
-            let state = if stale {
-                "uncertain"
-            } else if succeeded {
-                "succeeded"
-            } else {
-                "failed"
-            };
-            let body = if stale {
-                let mut late = request.result.clone().unwrap_or_else(|| json!({}));
-                late["late_completion"] = result.clone();
-                late["cleanup_pending"] = json!(true);
-                encode_bounded(&late)?
-            } else {
-                encoded.clone()
-            };
-            tx.execute(
-                "UPDATE control_requests SET state=?3,result=?4 WHERE caller=?1 AND id=?2",
-                params![key.caller, key.id, state, body],
-            )?;
-            if !stale {
-                scope::finish_terminal(
-                    tx,
-                    &request.run.id,
-                    generation,
-                    &request.action,
-                    if succeeded { "completed" } else { "failed" },
-                )?;
-            }
-            owner::release_control_owner(tx, key)?;
-            let revision = bump_revision(tx)?;
-            if !stale {
-                crate::knowledge::execution(tx, &self.project, &request, &result, revision)?;
-            }
-            key.require(tx)
-        })
-    }
-
-    pub fn interrupted(&self, key: &RequestId) -> Result<RequestOutcome> {
-        self.check(key)?;
-        self.project.recover_request_owner(key)?;
-        self.project.transaction(|tx| {
-            let request = key.require(tx)?;
-            if request.state == "dispatched" {
-                self.check_execution_owner(tx, key)?;
-                tx.execute("UPDATE control_requests SET state='uncertain',result=?3 WHERE caller=?1 AND id=?2",params![key.caller,key.id,encode_bounded(&json!({"reason":"effect result lost across interruption","cleanup_pending":true}))?])?;
-                bump_revision(tx)?;
-            }
-            key.require(tx)
-        })
-    }
-
-    pub fn reconcile(
-        &self,
-        key: &RequestId,
-        evidence: Value,
-        cleanup_complete: bool,
-    ) -> Result<RequestOutcome> {
-        self.check(key)?;
-        self.project.recover_request_owner(key)?;
-        self.project.transaction(|tx| {
-            bump_revision(tx)?;
-            self.reconcile_in(tx, key, evidence, cleanup_complete, None)?;
-            key.require(tx)
-        })
-    }
-    fn reconcile_in(
-        &self,
-        tx: &Transaction<'_>,
-        key: &RequestId,
-        evidence: Value,
-        cleanup_complete: bool,
-        review: Option<Review>,
-    ) -> Result<()> {
-        let request = key.require(tx)?;
-        if request.state != "uncertain" {
-            return Err(Error::Conflict(
-                "only uncertain effects can be reconciled".into(),
-            ));
-        }
-        if let Some(review) = review {
-            let current = scope::generation(tx, &request.run.id)?;
-            let last: u64 = tx.query_row(
-                "SELECT max(revision) FROM knowledge_controls WHERE caller=?1 AND id=?2",
-                params![key.caller, key.id],
-                |row| row.get(0),
-            )?;
-            if current != review.generation || review.view < last || review.view >= review.revision
-            {
-                return Err(Error::Conflict("stale reconciliation".into()));
-            }
-        }
-        self.check_execution_owner(tx, key)?;
-        let mut result = request.result.unwrap_or_else(|| json!({}));
-        // A worker can attest cleanup with its own late report. Keep one
-        // copy of that payload within the structured result budget.
-        if result["interrupted"] != true && result.get("late_completion") == Some(&evidence) {
-            result.as_object_mut().unwrap().remove("late_completion");
-        }
-        result["reconciliation"] = evidence;
-        result["cleanup_pending"] = json!(!cleanup_complete);
-        if cleanup_complete && result.get("temporary_area").is_some() {
-            result["temporary_area"] = Value::Null;
-        }
-        let body = encode_bounded(&result)?;
-        tx.execute(
-            "UPDATE control_requests SET state=?3,result=?4 WHERE caller=?1 AND id=?2",
-            params![
-                key.caller,
-                key.id,
-                if cleanup_complete {
-                    "reconciled"
-                } else {
-                    "uncertain"
-                },
-                body
-            ],
-        )?;
-        owner::release_control_owner(tx, key)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn setup(root: &std::path::Path, project: &str) -> (Project, Controller, Reference, RequestId) {
         let p = Project::create(root, project).unwrap();
