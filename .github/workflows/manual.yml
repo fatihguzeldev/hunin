@@ -1,0 +1,96 @@
+name: manual tests
+run-name: ${{ inputs.suite }} on ${{ inputs.platform }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: test suite
+        type: choice
+        options: [runtime, sdk, browser, native, scale, benchmark, safari]
+        required: true
+      platform:
+        description: runner (safari always uses macos)
+        type: choice
+        options: [all, ubuntu-24.04, macos-15, windows-2025]
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.suite == 'safari' && '["macos-15"]' || inputs.platform == 'all' && '["ubuntu-24.04","macos-15","windows-2025"]' || format('["{0}"]', inputs.platform)) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      NEXTEST_TEST_THREADS: "2"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      SUITE: ${{ inputs.suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.x"
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-nextest@0.9.154
+
+      - if: inputs.suite == 'runtime' || inputs.suite == 'sdk'
+        uses: ./.github/actions/runtimes
+      - if: inputs.suite == 'browser'
+        id: chrome
+        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
+      - if: inputs.suite == 'browser'
+        id: firefox
+        uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1.7.2
+      - if: inputs.suite == 'browser'
+        uses: browser-actions/setup-geckodriver@78df1e66d20b8af6da82099a570868d171e5ad18
+        with:
+          geckodriver-version: "0.37.1"
+      - if: inputs.suite == 'browser'
+        shell: bash
+        env:
+          CHROME: ${{ steps.chrome.outputs.chrome-path }}
+          FIREFOX: ${{ steps.firefox.outputs.firefox-path }}
+        run: |
+          echo "HUNIN_CHROMIUM=$CHROME" >> "$GITHUB_ENV"
+          echo "HUNIN_FIREFOX=$FIREFOX" >> "$GITHUB_ENV"
+      - if: inputs.suite == 'safari'
+        run: |
+          sudo safaridriver --enable
+          echo "HUNIN_SAFARI=/Applications/Safari.app/Contents/MacOS/Safari" >> "$GITHUB_ENV"
+      - if: inputs.suite == 'runtime' || inputs.suite == 'browser' || inputs.suite == 'safari'
+        run: python .github/scripts/javascript.py
+
+      - if: runner.os == 'Windows' && (inputs.suite == 'native' || inputs.suite == 'benchmark')
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - if: runner.os == 'macOS' && (inputs.suite == 'native' || inputs.suite == 'benchmark')
+        run: rustup component add llvm-tools-preview
+      - if: runner.os == 'Linux' && (inputs.suite == 'native' || inputs.suite == 'benchmark')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm
+          if [ "$(cat /proc/sys/kernel/perf_event_paranoid)" -gt 2 ]; then
+            sudo sysctl -w kernel.perf_event_paranoid=2
+          fi
+
+      - name: run selected tests
+        shell: bash
+        run: python tools/test.py "$SUITE"
+      - if: always() && inputs.suite == 'benchmark'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-${{ matrix.os }}
+          path: ${{ runner.temp }}/hunin-bench-*
+          if-no-files-found: error
+          retention-days: 7
