@@ -1,44 +1,38 @@
 ---
 name: hunin-performance
-description: Investigate performance regressions, plan or interpret benchmarks, explain profiles, and optimize across runtimes and hardware. Use for slow startup, stalls, missed deadlines, scaling, CPU, memory, I/O or cost per result. Also use during implementation and review when a change plausibly multiplies work, serializes a critical path, or extends resource lifetimes. Works with ordinary project tools and optionally Hunin MCP.
+description: use hunin for performance engineering, from design and regression review to profiling, instrumentation, benchmarks and optimization. interpret evidence or resume prior investigations. apply during implementation when a change multiplies work, delays a caller or extends resource lifetimes.
 ---
 
-# performance engineering
+# performance engineering with hunin
 
-start with the decision the user needs to make. keep review, diagnosis and permission to change code separate.
+use hunin as the project's performance workspace. start with the decision the user needs, the correct result and the constraint that matters. follow only the links that resolve a live question. keep the same evidence references as the question changes.
 
-## when nobody asked about speed
+## where to start
 
-trace one affected operation through the change. check what runs more often, what now waits, and what stays alive longer. look for a multiplier or a lost bound. moving a full document scan from open to every edit changes the cost of a typing session. moving it into an error path may leave ordinary edits untouched.
+- **a submission may have gone through** — [recover the original request](references/history.md#recover-an-interrupted-operation) before any action that could repeat it.
+- **an ordinary edit or review** — trace what runs more often, blocks progress or stays alive longer. if prior observations could change the edit or test, look up the affected operation in hunin. when callers settle the question, finish the [implementation](references/decisions.md#implementation) or [review](references/decisions.md#review) without starting a performance investigation.
+- **a prior result or decision** — open a citation directly or [find related work](references/history.md). check corrections and scope. a partial search can miss evidence. a historical question can end with a read.
+- **a design choice or regression** — use project evidence to [bound a design](references/decisions.md#design), [isolate a cause](references/decisions.md#investigation) or [test a change](references/decisions.md#optimization).
+- **a benchmark or instrumentation request** — go straight to [workload modeling](references/workloads.md), [measurement design](references/measurement.md) or [SDK probes and custom schemas](references/instrumentation.md). verify the measurement itself.
+- **a profile or comparison** — check [what was observed](references/evidence.md) and any [observer effect](references/observer.md). compare retained trials in hunin after checking [equivalence and uncertainty](references/comparisons.md).
 
-check reachability, existing reuse, input limits and frequency before raising a concern. quantify the extra work from the diff if possible. if there is no concrete risk, continue the original task. skip speculative warnings and profiling. if there is a material risk, give the triggering conditions and the smallest check that would settle it. label a source prediction as such.
+## resolve the missing fact
 
-## choose the next observation
+use hunin's connected MCP tools and live guidance for available methods, arguments, SDK examples and effects. start from a suitable retained observation or known method. when the choice is unclear, ask hunin which sources can establish the required fact on this target. check joint coverage before linking observations. combine built-in and project-specific evidence where needed.
 
-1. define one useful result, its start and completion, the population and the constraint that matters. recover a representative input and the behavior to preserve. keep startup, steady work and drain distinguishable.
-2. reproduce the symptom on the normal path when possible. identify the scale of the gap. for a proposed optimization, bound what it could save. removing 4 ms of serial work from a 100 ms job cannot by itself save 20 ms if everything else stays fixed.
-3. name two plausible explanations and one observation on which they disagree. use existing evidence first. if the data cannot distinguish them, collect the cheapest missing event, count or controlled replay within scope. check the unit, clock, phase, covered workers and missing data before interpreting a measurement.
-
-read the guide that resolves the current uncertainty. follow another when the evidence changes the question.
-
-| question | guide |
+| what changed? | follow the distinction |
 | --- | --- |
-| are we doing equivalent work under realistic conditions? | [inputs, state and scaling](references/workloads.md) |
-| what kept this result from arriving sooner? | [latency and dependencies](references/latency.md) |
-| why did we miss a particular delivery window? | [deadlines and pacing](references/deadlines.md) |
-| why does adding resources stop helping? | [throughput and queues](references/throughput.md) |
-| more operations or higher cost per operation? | [CPU and profiles](references/cpu.md) |
-| what grows, survives, peaks or consumes bandwidth? | [memory and ownership](references/memory.md) |
-| where did data wait, move or get copied? | [I/O and completion](references/io.md) |
-| is a change real, causal and large enough to keep? | [experiments and uncertainty](references/comparisons.md) |
-| can a configured Hunin capture answer this question? | [optional MCP tools](references/hunin.md) |
+| more time for the same result | [more work](references/work.md), [costlier CPU execution](references/cpu.md) or [a delayed dependency](references/latency.md) |
+| only the first encounter is slow | [startup and warmup](references/startup.md) or [reuse and invalidation](references/caching.md) |
+| unfinished work or memory grows | [backpressure](references/queues.md) or [retention and collection](references/memory.md) |
+| adding workers stops helping | [capacity](references/throughput.md), [contention](references/concurrency.md) or [data movement](references/io.md) |
+| irregular delivery | [missed deadlines](references/deadlines.md), [device work](references/gpu.md) or [remote attempts](references/distributed.md) |
+| higher resource bill | [energy and cost per correct result](references/cost.md) |
 
-use the project's own tests, counters, traces and profilers as needed. if the domain is unfamiliar, follow one unit from producer to consumer and measure at the boundary where progress diverges. for a resource budget, account for the whole cost over that interval per correct result, including retries and idle capacity.
+for an unfamiliar system, follow one result from producer to consumer. find the first point where progress diverges. choose an observation that would change the decision.
 
-## test the explanation and decide
+## act within scope
 
-change one suspected cause reversibly. predict what should move in both the mechanism and the outcome, and where the effect should disappear. if the count falls but completion stays late, revisit what gates delivery. a bypass that skips required work only estimates potential.
+before running work or writing data, verify the project, target, permissions and effects. keep hunin data and staged helpers outside the checkout. submit approved work directly when fully specified. preserve its request identity for recovery. if access or coverage is missing, use the available evidence and say what remains unknown.
 
-when a fix is in scope, verify behavior independently and repeat the original workload without diagnostic overhead. check for costs shifted to another phase, input class or resource. keep raw comparisons and enough detail to reproduce them.
-
-report the decision, strongest evidence, and what remains uncertain. stop when further precision would not change the decision. if blocked, identify the observation that would change it. never claim a measured gain from inspection alone.
+[validate the outcome](references/decisions.md#validation) against the original goal. report the decision, strongest evidence and limits. when authorized, [preserve consequential reasoning](references/history.md#leave-a-usable-decision) and [protect against recurrence](references/decisions.md#maintenance). stop when more precision would leave the decision unchanged.
