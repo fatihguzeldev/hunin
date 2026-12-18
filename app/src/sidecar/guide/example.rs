@@ -77,7 +77,7 @@ func run(h *Hunin) any {
 "#
         }
         "rust" => {
-            r#"mod hunin;
+            r#"pub mod hunin;
 use hunin::{array, object};
 
 fn main() -> std::io::Result<()> {

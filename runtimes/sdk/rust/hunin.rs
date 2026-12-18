@@ -17,7 +17,6 @@ enum Metric {
     Time(u128),
     Number(f64),
 }
-#[allow(dead_code)]
 pub enum Value {
     Null,
     Bool(bool),
@@ -60,7 +59,6 @@ impl From<f64> for Value {
     }
 }
 
-#[allow(dead_code)]
 pub fn object<'a>(items: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
     Value::Object(
         items
@@ -69,7 +67,6 @@ pub fn object<'a>(items: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
             .collect(),
     )
 }
-#[allow(dead_code)]
 pub fn array(items: impl IntoIterator<Item = Value>) -> Value {
     Value::Array(items.into_iter().collect())
 }
@@ -148,7 +145,6 @@ struct Status {
     key: String,
 }
 
-#[allow(dead_code)]
 impl Hunin {
     fn fail(&mut self) -> bool {
         self.invalid = true;
@@ -232,7 +228,6 @@ pub struct Hunin {
     dropped: u64,
 }
 
-#[allow(dead_code)]
 impl Hunin {
     fn add(&mut self, kind: &'static str, name: &'static str, unit: &'static str, value: Metric) {
         if self.events.len() == 1024 {

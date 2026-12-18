@@ -48,7 +48,7 @@ fn rust() {
         "",
         Runtime::Executable,
         "probe.rs",
-        r#"mod hunin;
+        r#"pub mod hunin;
 fn main() -> std::io::Result<()> {
     hunin::run(|h|{
         let mode=std::env::var("SDK_CASE").unwrap();
@@ -79,7 +79,7 @@ fn main() -> std::io::Result<()> {
         h.complete("many") && h.complete("empty")
     })
 }"#,
-        &["rustc", "--edition=2024", "probe.rs"],
+        &["rustc", "--edition=2024", "-Dwarnings", "probe.rs"],
         PROBE,
     );
 }

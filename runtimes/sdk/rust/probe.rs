@@ -1,4 +1,4 @@
-mod hunin;
+pub mod hunin;
 
 fn main() -> std::io::Result<()> {
     hunin::run(|h| {
