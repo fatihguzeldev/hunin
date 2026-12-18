@@ -1,4 +1,5 @@
 use super::{CoverageSnapshot, Language};
+use crate::native::recording::RecordBuffer;
 use crate::process::{Error, ErrorKind, Result};
 use hunin_core::records::Record;
 use serde_json::{Value, json};
@@ -131,8 +132,7 @@ pub fn parse_export(
         version: &format_version,
         phase,
         binary_sha256,
-        size: 0,
-        records: Vec::new(),
+        records: RecordBuffer::default(),
     };
     let extra = fields_without(&root, &["type", "version", "data"])?;
     export.push(
@@ -162,8 +162,8 @@ pub fn parse_export(
             fields_without(data, &["functions", "files"])?,
         )?;
     }
-    if !export
-        .records
+    let records = export.records.finish();
+    if !records
         .iter()
         .any(|r| r.schema == "native.llvm_coverage.function")
     {
@@ -183,7 +183,7 @@ pub fn parse_export(
             "toolchain": producer,
             "extra_top_level": extra
         }),
-        records: export.records,
+        records,
     })
 }
 
@@ -191,8 +191,7 @@ struct Export<'a> {
     version: &'a str,
     phase: &'a str,
     binary_sha256: &'a str,
-    size: usize,
-    records: Vec<Record>,
+    records: RecordBuffer,
 }
 
 impl Export<'_> {
@@ -218,22 +217,7 @@ impl Export<'_> {
             operation: None,
             payload,
         };
-        let bytes = serde_json::to_vec(&record).map_err(|e| Error::invalid(e.to_string()))?;
-        if bytes.len() > hunin_core::project::MAX_VALUE_BYTES {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                "coverage record exceeds durable value limit",
-            ));
-        }
-        self.size += bytes.len();
-        if self.size > 64 * 1024 * 1024 || self.records.len() >= 1_000_000 {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                "coverage extraction exceeds record budget",
-            ));
-        }
-        self.records.push(record);
-        Ok(())
+        self.records.push(record)
     }
 
     fn function(&mut self, parent: String, function: &Value) -> Result<()> {

@@ -244,3 +244,26 @@ fn real_perf_sample_limit_stops_collection_and_keeps_other_evidence() {
     assert!(project.record(&resources.record_ref("known"), None).is_ok());
     assert!(code.status().unwrap().closed);
 }
+
+#[test]
+fn one_oversized_native_record_fails_even_when_the_profile_fits_the_total_budget() {
+    let profile = hunin_platforms::native::Profile {
+        schema: "sample".into(),
+        producer: "fixture".into(),
+        language: Language::C,
+        images: vec![],
+        samples: vec![],
+        aggregates: vec![],
+        clock: None,
+        ticks_per_second: 0,
+        period: None,
+        start: None,
+        end: None,
+        issues: vec![],
+        metadata: json!({"note": "a".repeat(hunin_core::records::MAX_RECORD_BYTES)}),
+    };
+    assert!(matches!(
+        profile.records("target"),
+        Err(error) if error.kind == ErrorKind::LimitExceeded
+    ));
+}

@@ -6,6 +6,36 @@ use hunin_core::{
 };
 use std::collections::BTreeMap;
 
+#[derive(Default)]
+pub(super) struct RecordBuffer {
+    bytes: usize,
+    records: Vec<Record>,
+}
+
+impl RecordBuffer {
+    pub(super) fn push(&mut self, record: Record) -> Result<()> {
+        let bytes = record.encoded_len().map_err(|error| match error {
+            hunin_core::project::Error::Limit(reason) => {
+                Error::new(ErrorKind::LimitExceeded, reason)
+            }
+            other => Error::invalid(other.to_string()),
+        })?;
+        if self.bytes + bytes > 64 * 1024 * 1024 || self.records.len() >= 1_000_000 {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                "native extraction exceeds record or byte budget",
+            ));
+        }
+        self.bytes += bytes;
+        self.records.push(record);
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Vec<Record> {
+        self.records
+    }
+}
+
 fn schema(name: &str, fields: &[(&str, FieldType, &str)]) -> RecordSchema {
     RecordSchema {
         name: name.into(),
@@ -184,32 +214,14 @@ impl Profile {
                 "native record count exceeds import budget",
             ));
         }
-        let mut result = Vec::new();
-        let mut bytes = 0usize;
-        let mut push = |record: Record| -> Result<()> {
-            bytes = bytes
-                .checked_add(
-                    serde_json::to_vec(&record)
-                        .map_err(|e| Error::invalid(e.to_string()))?
-                        .len(),
-                )
-                .ok_or_else(|| Error::invalid("native extraction size overflow"))?;
-            if bytes > 64 * 1024 * 1024 {
-                return Err(Error::new(
-                    ErrorKind::LimitExceeded,
-                    "native structured extraction exceeds 64 mib",
-                ));
-            }
-            result.push(record);
-            Ok(())
-        };
+        let mut result = RecordBuffer::default();
         if let Some(events) = self
             .metadata
             .get("lifetime_events")
             .and_then(|v| v.as_array())
         {
             for (i, event) in events.iter().enumerate() {
-                push(record(
+                result.push(record(
                     format!("event-{i}"),
                     "native.event",
                     subject,
@@ -223,7 +235,7 @@ impl Profile {
         if let Some(object) = metadata.as_object_mut() {
             object.remove("lifetime_events");
         }
-        push(record(
+        result.push(record(
             "capture".into(),
             "native.capture",
             subject,
@@ -232,7 +244,7 @@ impl Profile {
             serde_json::json!({"producer":self.producer,"format":self.schema,"declared_build_language":self.language,"clock":self.clock,"ticks_per_second":self.clock.as_ref().map(|_|self.ticks_per_second),"period":self.period,"start":self.start,"end":self.end,"issues":self.issues,"metadata":metadata}),
         ))?;
         for (i, image) in self.images.iter().enumerate() {
-            push(record(
+            result.push(record(
                 format!("image-{i}"),
                 "native.image",
                 subject,
@@ -262,7 +274,7 @@ impl Profile {
                 .transpose()
                 .map_err(|_| Error::invalid("sample clock exceeds signed record range"))?;
             let id = format!("sample-{i}");
-            push(record(
+            result.push(record(
                 id.clone(),
                 "native.sample",
                 subject,
@@ -271,7 +283,7 @@ impl Profile {
                 serde_json::json!({"process_id":sample.process_id,"thread_id":sample.thread_id,"timestamp":sample.timestamp,"cpu":sample.cpu,"weight":sample.weight,"weight_unit":sample.weight_unit,"frame_count":sample.frames.len(),"instruction_pointer":sample.instruction_pointer,"producer_fields":sample.producer_fields}),
             ))?;
             for (position, frame) in sample.frames.iter().enumerate() {
-                push(record(
+                result.push(record(
                     format!("frame-{i}-{position}"),
                     "native.frame",
                     subject,
@@ -280,7 +292,7 @@ impl Profile {
                     serde_json::json!({"sample":id,"position":position,"frame":frame}),
                 ))?;
                 for (inline, site) in frame.inline_sites.iter().enumerate() {
-                    push(inline_record(
+                    result.push(inline_record(
                         format!("frame-{i}-{position}-inline-{inline}"),
                         &format!("frame-{i}-{position}"),
                         inline,
@@ -293,7 +305,7 @@ impl Profile {
             }
         }
         for node in &self.aggregates {
-            push(record(
+            result.push(record(
                 format!("aggregate-{}", node.id),
                 "native.aggregate",
                 subject,
@@ -302,7 +314,7 @@ impl Profile {
                 serde_json::json!({"node":node.id,"parent":node.parent,"thread_id":node.thread_id,"count":node.count,"frame":node.frame}),
             ))?;
             for (inline, site) in node.frame.inline_sites.iter().enumerate() {
-                push(inline_record(
+                result.push(inline_record(
                     format!("aggregate-{}-inline-{inline}", node.id),
                     &format!("aggregate-{}", node.id),
                     inline,
@@ -313,7 +325,7 @@ impl Profile {
                 ))?;
             }
         }
-        Ok(result)
+        Ok(result.finish())
     }
 }
 fn record(
