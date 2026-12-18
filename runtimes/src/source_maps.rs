@@ -83,7 +83,7 @@ impl BoundMap {
                     digest(content.as_bytes()) == self.binding.generated_sha256
                 })
             }) {
-                matching.push((script, wrapper));
+                matching.push((script, wrapper.binding.map_sha256));
             }
         }
         if matching.len() != 1 {
@@ -91,19 +91,24 @@ impl BoundMap {
                 "Bun wrapper does not bind one matching loaded source".into(),
             ));
         }
-        let (script, wrapper) = &matching[0];
+        let (script, runtime_map_sha256) = &matching[0];
         let id = script["scriptId"]
             .as_str()
             .ok_or_else(|| Error("missing Bun runtime script id".into()))?;
+        let interpretation = "bun-1.4.4-original-source-definition";
         let mut projected =
-            self.project_v8(id, &self.binding.generated_sha256, records, subject)?;
-        projected.metadata = json!({"coordinate_interpretation":"bun-1.4.4-original-source-definition","runtime_script_sha256":script["sha256"],"runtime_map_sha256":wrapper.binding.map_sha256,"loaded_source_sha256":self.binding.generated_sha256,"map_sha256":self.binding.map_sha256});
-        for row in &mut projected.records {
-            row.payload["runtime_script_sha256"] = script["sha256"].clone();
-            row.payload["runtime_map_sha256"] = json!(wrapper.binding.map_sha256);
-            row.payload["coordinate_interpretation"] =
-                json!("bun-1.4.4-original-source-definition");
-        }
+            self.project_frames(id, records, Some(subject), self.limits, |row| {
+                row.payload["runtime_script_sha256"] = script["sha256"].clone();
+                row.payload["runtime_map_sha256"] = json!(runtime_map_sha256);
+                row.payload["coordinate_interpretation"] = json!(interpretation);
+            })?;
+        projected.metadata = json!({
+            "coordinate_interpretation": interpretation,
+            "runtime_script_sha256": script["sha256"],
+            "runtime_map_sha256": runtime_map_sha256,
+            "loaded_source_sha256": self.binding.generated_sha256,
+            "map_sha256": self.binding.map_sha256
+        });
         Ok(projected)
     }
     /// preserves the generated records and returns separate source-mapping evidence.
@@ -120,9 +125,24 @@ impl BoundMap {
                 "executed script does not match source-map build".into(),
             ));
         }
+        self.project_frames(script_id, records, Some(subject), self.limits, |_| {})
+    }
+
+    fn project_frames(
+        &self,
+        script_id: &str,
+        records: &[Record],
+        subject: Option<&str>,
+        limits: Limits,
+        decorate: impl Fn(&mut Record),
+    ) -> Result<Extraction> {
         let mut result = Extraction::new(
-            self.limits,
-            json!({"interpretation":"source-map-v3","generated_sha256":executed_sha256,"map_sha256":self.binding.map_sha256}),
+            limits,
+            json!({
+                "interpretation": "source-map-v3",
+                "generated_sha256": self.binding.generated_sha256,
+                "map_sha256": self.binding.map_sha256,
+            }),
         );
         result.schemas = vec![schema(
             "sourcemap.location",
@@ -189,18 +209,25 @@ impl BoundMap {
             else {
                 continue;
             };
-            let position = self.lookup(line, column);
-            let Some(original) = position else {
+            let Some(original) = self.lookup(line, column) else {
                 continue;
             };
             let mut row = record(
                 format!("original:{}", node.id),
                 "sourcemap.location",
-                subject,
+                subject.unwrap_or(&node.subject),
                 json!({
-                    "generated_record":node.id,"script_id":script_id,"generated_sha256":executed_sha256,"map_sha256":self.binding.map_sha256,
-                    "generated_line":line,"generated_column":column,"generated_url":frame["url"],
-                    "source":original.source,"line":original.line,"column":original.column,"name":original.name
+                    "generated_record": node.id,
+                    "script_id": script_id,
+                    "generated_sha256": self.binding.generated_sha256,
+                    "map_sha256": self.binding.map_sha256,
+                    "generated_line": line,
+                    "generated_column": column,
+                    "generated_url": frame["url"],
+                    "source": original.source,
+                    "line": original.line,
+                    "column": original.column,
+                    "name": original.name
                 }),
             );
             row.function = original.name.or_else(|| node.function.clone());
@@ -210,6 +237,7 @@ impl BoundMap {
                 u64::from(original.line) + 1,
                 u64::from(original.column) + 1
             ));
+            decorate(&mut row);
             result.push(row)?;
         }
         Ok(result)

@@ -136,3 +136,50 @@ fn retained_maps_check_source_counts_and_still_read_legacy_headers() {
     let legacy = BoundMap::from_records(&rows).unwrap();
     assert_eq!(legacy.lookup(0, 0), bound.lookup(0, 0));
 }
+
+#[test]
+fn bun_projection_charges_wrapper_identity_before_accepting_a_location() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use hunin_runtimes::v8;
+    use serde_json::json;
+
+    let generated = b"f()";
+    let map = br#"{"version":3,"sources":["a.ts"],"names":[],"mappings":"AAAA"}"#;
+    let wrapper = br#"{"version":3,"sources":["a.js"],"sourcesContent":["f()"],"names":[],"mappings":"AAAA"}"#;
+    let source = format!(
+        "//# sourceMappingURL=data:application/json;base64,{}",
+        STANDARD.encode(wrapper)
+    );
+    let report = json!({
+        "runtime": {"bun": "1.4.4"},
+        "scripts": [{"source": source, "sha256": digest(source.as_bytes()), "scriptId": "7"}]
+    });
+    let profile = json!({
+        "startTime": 1, "endTime": 2,
+        "nodes": [{"id": 1, "callFrame": {
+            "functionName": "f", "scriptId": "7", "url": "a.js",
+            "lineNumber": 0, "columnNumber": 0
+        }}]
+    });
+    let records = v8::extract(
+        &serde_json::to_vec(&profile).unwrap(),
+        "p",
+        Limits::default(),
+    )
+    .unwrap()
+    .records;
+    let project = |max_output_bytes| {
+        let limits = Limits {
+            max_output_bytes,
+            ..Limits::default()
+        };
+        parse_map(generated, map, limits).project_bun(&report, &records, "p")
+    };
+    let result = project(usize::MAX).unwrap();
+    assert_eq!(result.records.len(), 1);
+    let row = &result.records[0];
+    assert_eq!(row.payload["runtime_map_sha256"], digest(wrapper));
+    let required = serde_json::to_vec(row).unwrap().len();
+    project(required).unwrap();
+    assert!(project(required - 1).is_err());
+}
