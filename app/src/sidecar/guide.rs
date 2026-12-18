@@ -128,7 +128,7 @@ pub fn guide(a: &Value) -> Result<Value> {
         ),
         "csharp" => (
             "dotnet",
-            "dotnet build Probe.csproj",
+            "dotnet build Probe.csproj -p:Platform=AnyCPU",
             "bin/Debug/net10.0/Probe.dll",
             "Hunin.Run takes a function returning JSON-serializable output. h.Measure(name,value,unit=\"1\"), h.Counter(name,delta=1), h.Mark(name), h.Span(name,Action), h.Record(name,Dictionary<string,object>), h.Complete(name). use arrays or List<T> with .NET 10.",
         ),

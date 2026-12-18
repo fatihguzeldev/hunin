@@ -122,6 +122,8 @@ fn build(executable: &Path, area: &Path, environment: &BTreeMap<String, String>)
             "HuninTrace.csproj",
             "--configuration",
             "Release",
+            // an msvc developer shell otherwise adds its platform to the output path.
+            "-p:Platform=AnyCPU",
             "--no-incremental",
             "--disable-build-servers",
             "-p:RestoreLockedMode=true",
