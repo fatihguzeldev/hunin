@@ -169,7 +169,7 @@ pub fn resolve_pdb(image: &Image, pdb: &Path, frames: &mut [Frame]) -> Result<()
 }
 
 pub fn resolve_pdb_profile(profile: &mut Profile, binary: &Path, pdb: &Path) -> Result<()> {
-    use crate::native::symbol_budget::{SymbolBudget, encoded_size};
+    use crate::native::symbols::budget::{SymbolBudget, encoded_size};
     let mut budget = SymbolBudget::new(profile)?;
     let (identity, _) = symbols::pe_pdb_identity(binary)?;
     let indices: Vec<_> = profile

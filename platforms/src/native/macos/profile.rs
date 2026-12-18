@@ -3,7 +3,7 @@ use crate::native::{Image, Profile};
 use crate::{
     native::{
         InlineSite,
-        symbol_budget::{SymbolBudget, encoded_size},
+        symbols::budget::{SymbolBudget, encoded_size},
     },
     process::{Error, ErrorKind, Result},
 };

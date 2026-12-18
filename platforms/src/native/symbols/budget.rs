@@ -1,11 +1,11 @@
-use super::Profile;
+use crate::native::Profile;
 use crate::process::{Error, ErrorKind, Result};
 use serde::Serialize;
 use std::io::Write;
 
 const MAX_PROFILE_BYTES: usize = 64 * 1024 * 1024;
 
-pub(super) fn encoded_size(value: &impl Serialize) -> Result<usize> {
+pub(in crate::native) fn encoded_size(value: &impl Serialize) -> Result<usize> {
     struct Counter {
         bytes: usize,
         exceeded: bool,
@@ -41,7 +41,7 @@ pub(super) fn encoded_size(value: &impl Serialize) -> Result<usize> {
     Ok(counter.bytes)
 }
 
-pub(super) struct SymbolBudget {
+pub(in crate::native) struct SymbolBudget {
     bytes: usize,
 }
 
