@@ -1,9 +1,9 @@
 mod code;
 mod events;
+mod process;
 #[path = "../support/toolchain.rs"]
 mod toolchain;
 
-use code::Code;
 use events::{expected, ingest_events, instrumentation};
 use hunin_core::{
     control::{Action, Controller, RequestId},
@@ -17,8 +17,8 @@ use hunin_platforms::{
         control::{OwnedScope, spawn_prepared},
         coverage::sha256,
     },
-    read_resources,
 };
+use process::MeasuredProcess;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -129,50 +129,10 @@ fn explicit_thread_and_process_handoffs_survive_reopen_without_attributing_unlin
         unsafe { libc::getpgid(child_pid as i32) },
         parent.pid as i32
     );
-    let mut sources = Vec::new();
-    let mut first = Vec::new();
-    let mut targets = Vec::new();
-    for (name, instance) in [("parent", &parent), ("child", &child)] {
-        let target = project
-            .register_target(&run, name, serde_json::to_value(instance).unwrap(), true)
-            .unwrap();
-        let snapshot = read_resources(instance).unwrap();
-        let source = project
-            .register_source(
-                &run,
-                hunin_platforms::recording::resource_definition(
-                    &format!("{name}-resources"),
-                    target.clone(),
-                    &snapshot,
-                ),
-            )
-            .unwrap();
-        source
-            .append(&[snapshot.to_record("0", name).unwrap()])
-            .unwrap();
-        source
-            .ready(json!({"before_go":true,"instance":instance}))
-            .unwrap();
-        sources.push(source);
-        first.push(snapshot);
-        targets.push(target);
-    }
-    let mut parent_code = Code::start(
-        &project,
-        &run,
-        targets[0].clone(),
-        &parent,
-        &binary,
-        area.path(),
-    );
-    let mut child_code = Code::start(
-        &project,
-        &run,
-        targets[1].clone(),
-        &child,
-        &binary,
-        area.path(),
-    );
+    let parent_capture = MeasuredProcess::start(&project, &run, "parent", &parent);
+    let child_capture = MeasuredProcess::start(&project, &run, "child", &child);
+    let mut parent_code = parent_capture.start_code(&project, &run, &binary, area.path());
+    let mut child_code = child_capture.start_code(&project, &run, &binary, area.path());
     let events = project
         .register_source(&run, instrumentation(parent.pid, child.pid))
         .unwrap();
@@ -214,17 +174,8 @@ fn explicit_thread_and_process_handoffs_survive_reopen_without_attributing_unlin
             );
             durable_live = true;
         }
-        for (index, instance) in [&parent, &child].into_iter().enumerate() {
-            let reading = read_resources(instance).unwrap();
-            sources[index]
-                .append(&[reading
-                    .to_record(
-                        &sample.to_string(),
-                        if index == 0 { "parent" } else { "child" },
-                    )
-                    .unwrap()])
-                .unwrap();
-        }
+        parent_capture.sample(sample);
+        child_capture.sample(sample);
         sample += 1;
         parent_code.poll();
         child_code.poll();
@@ -379,25 +330,8 @@ fn explicit_thread_and_process_handoffs_survive_reopen_without_attributing_unlin
             .relationships
             .is_empty()
     );
-    for (index, instance) in [&parent, &child].into_iter().enumerate() {
-        let last = read_resources(instance).unwrap();
-        assert!(
-            last.user_cpu.nanoseconds().unwrap() + last.system_cpu.nanoseconds().unwrap()
-                > first[index].user_cpu.nanoseconds().unwrap()
-                    + first[index].system_cpu.nanoseconds().unwrap()
-        );
-        sources[index]
-            .append(&[last
-                .to_record("final", if index == 0 { "parent" } else { "child" })
-                .unwrap()])
-            .unwrap();
-        sources[index]
-            .close(json!({
-                "complete": true,
-                "scope": "one process all threads; no exclusive attribution to linked operation"
-            }))
-            .unwrap();
-    }
+    parent_capture.finish();
+    child_capture.finish();
     events.close(json!({"complete":true})).unwrap();
     let retained = vec![
         (events.record_ref("batch"), seen["batch"].clone()),
@@ -432,7 +366,6 @@ fn explicit_thread_and_process_handoffs_survive_reopen_without_attributing_unlin
     drop(parent_source);
     drop(child_source);
     drop(events);
-    drop(sources);
     drop(controller);
     drop(project);
     let reopened = Project::open(root.path(), "handoff").unwrap();
