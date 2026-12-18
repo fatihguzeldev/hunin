@@ -5,8 +5,6 @@ pub mod control;
 pub mod coverage;
 pub mod direct;
 pub mod etw;
-#[cfg(target_os = "macos")]
-mod mach;
 pub mod macos;
 pub mod perf;
 mod recording;
@@ -14,7 +12,7 @@ mod symbol_budget;
 pub mod symbols;
 #[cfg(windows)]
 pub mod windows;
-pub mod xctrace;
+pub use macos::xctrace;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

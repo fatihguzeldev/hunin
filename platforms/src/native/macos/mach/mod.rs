@@ -7,7 +7,7 @@ use mach2::{
     port::MACH_PORT_RIGHT_RECEIVE,
     traps::mach_task_self,
 };
-pub(super) use sample::Program;
+pub(in crate::native) use sample::Program;
 use sha2::{Digest, Sha256};
 use std::{
     ffi::CString,
@@ -90,14 +90,14 @@ fn cached(cache: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(super) struct Launch(u32);
-pub(super) struct Task {
+pub(in crate::native) struct Launch(u32);
+pub(in crate::native) struct Task {
     port: u32,
     base: u64,
     uuid: [u8; 16],
 }
 impl Launch {
-    pub(super) fn prepare(command: &mut Command) -> Result<Self> {
+    pub(in crate::native) fn prepare(command: &mut Command) -> Result<Self> {
         for key in ["DYLD_INSERT_LIBRARIES", "DYLD_HUNIN_LAUNCH"] {
             if std::env::var_os(key).is_some()
                 || command.get_envs().any(|(k, v)| k == key && v.is_some())
@@ -126,7 +126,7 @@ impl Launch {
             .env("DYLD_HUNIN_LAUNCH", service);
         Ok(Self(port))
     }
-    pub(super) fn accept(self, pid: u32, budget: std::time::Duration) -> Result<Task> {
+    pub(in crate::native) fn accept(self, pid: u32, budget: std::time::Duration) -> Result<Task> {
         let mut task = Task {
             port: 0,
             base: 0,

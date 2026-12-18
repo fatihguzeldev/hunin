@@ -1,6 +1,7 @@
 //! The index owns all bytes used by addr2line. A running build can replace
 //! either artifact without invalidating pointers into a previous lookup.
-use super::{Image, SourceLocation, uuid_regex};
+use super::uuid_regex;
+use crate::native::{Image, SourceLocation};
 use crate::{
     native::InlineSite,
     process::{Error, ErrorKind, Result},

@@ -78,7 +78,7 @@ impl Drop for Workers {
     }
 }
 
-pub(crate) struct Program {
+pub(in crate::native) struct Program {
     uuid: [u8; 16],
     size: u64,
     sections: ExplicitModuleSectionInfo<Vec<u8>>,
@@ -89,7 +89,7 @@ fn unsupported(e: impl std::fmt::Display) -> Error {
 }
 
 impl Program {
-    pub(crate) fn read(path: &Path) -> Result<Self> {
+    pub(in crate::native) fn read(path: &Path) -> Result<Self> {
         let mut bytes = vec![];
         use std::os::unix::fs::OpenOptionsExt;
         // This validation runs before the timed launch. Opening a FIFO must
@@ -182,7 +182,7 @@ impl Program {
             sections,
         })
     }
-    pub(crate) fn arm(
+    pub(in crate::native) fn arm(
         self,
         task: Task,
         path: &Path,
@@ -270,7 +270,7 @@ impl Program {
     }
 }
 
-pub(crate) struct Recorder {
+pub(in crate::native) struct Recorder {
     task: Task,
     profile: Profile,
     unwinder: UnwinderNative<Vec<u8>>,
@@ -292,10 +292,10 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    pub(crate) fn missed_intervals(&mut self, count: u64) {
+    pub(in crate::native) fn missed_intervals(&mut self, count: u64) {
         self.missed += count;
     }
-    pub(crate) fn scan(&mut self) {
+    pub(in crate::native) fn scan(&mut self) {
         if self.frames >= 60000 || self.profile.samples.len() >= 16000 {
             return;
         }
@@ -413,7 +413,7 @@ impl Recorder {
             frames,
         });
     }
-    pub(crate) fn stop(mut self) -> Profile {
+    pub(in crate::native) fn stop(mut self) -> Profile {
         self.profile.end = Some(self.start.elapsed().as_nanos() as u64);
         if self.frames >= 60000 || self.profile.samples.len() >= 16000 {
             self.profile

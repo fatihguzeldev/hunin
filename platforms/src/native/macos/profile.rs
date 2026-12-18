@@ -1,4 +1,5 @@
-use super::{Image, Profile, index::index_for, resolve_atos};
+use super::{index::index_for, resolve_atos};
+use crate::native::{Image, Profile};
 use crate::{
     native::{
         InlineSite,

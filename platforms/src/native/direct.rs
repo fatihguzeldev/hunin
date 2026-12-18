@@ -75,8 +75,9 @@ pub fn run_controlled(
     #[cfg(not(windows))]
     let _ = pdb;
     #[cfg(target_os = "macos")]
-    let setup = super::mach::Program::read(&executable)
-        .and_then(|program| super::mach::Launch::prepare(command).map(|launch| (program, launch)));
+    let setup = super::macos::mach::Program::read(&executable).and_then(|program| {
+        super::macos::mach::Launch::prepare(command).map(|launch| (program, launch))
+    });
     #[cfg(target_os = "macos")]
     let prepared = setup.is_ok();
     let start = Instant::now();
