@@ -5,6 +5,7 @@ mod validate;
 
 use super::{Result, text};
 pub(super) use guide::guide;
+pub(super) use schema::MAX_WAIT_MS;
 use serde_json::{Value, json};
 pub(super) use validate::validate;
 

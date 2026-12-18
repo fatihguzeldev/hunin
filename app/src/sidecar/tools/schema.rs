@@ -2,7 +2,7 @@ use super::{MEASURE_KINDS, Tool};
 use serde_json::{Value, json};
 
 pub(super) const MAX_CONTROLS: usize = 64;
-pub(super) const MAX_WAIT_MS: u64 = 2000;
+pub(in crate::sidecar) const MAX_WAIT_MS: u64 = 2000;
 
 fn choice(s: &str) -> Value {
     json!({"type":"string","enum":s.split_whitespace().collect::<Vec<_>>()})
