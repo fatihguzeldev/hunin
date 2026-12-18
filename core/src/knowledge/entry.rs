@@ -334,14 +334,21 @@ fn advance(db: &Connection, item: &Value, revision: u64) -> Result<()> {
     Ok(())
 }
 
+/// Only a snapshot collected by control may cite a run created in the same transaction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Publication {
+    Participant,
+    Host,
+    ControlSnapshot,
+}
+
 pub(super) fn insert(
     db: &Connection,
     binding: &ProjectBinding,
     item: &mut Value,
     revision: u64,
     local: &[Value],
-    trusted: bool,
-    observed: bool,
+    publication: Publication,
 ) -> Result<()> {
     fields(
         item,
@@ -383,12 +390,14 @@ pub(super) fn insert(
         binding,
         revision,
         local,
-        observed,
+        observed: publication == Publication::ControlSnapshot,
         edges: vec![],
     };
     let kind = string(item, "kind")?.to_owned();
     let origin = match kind.as_str() {
-        "snapshot" | "artifact" | "selection" | "capability" if trusted => {
+        "snapshot" | "artifact" | "selection" | "capability"
+            if publication != Publication::Participant =>
+        {
             if !list(item, "links")?.is_empty() || !list(item, "replaces")?.is_empty() {
                 return Err(invalid("immutable entry"));
             }
@@ -404,7 +413,7 @@ pub(super) fn insert(
             }
             if kind == "selection" {
                 "derived"
-            } else if observed {
+            } else if publication == Publication::ControlSnapshot {
                 "observed"
             } else {
                 "contributed"

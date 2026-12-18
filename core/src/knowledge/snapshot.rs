@@ -124,5 +124,12 @@ fn insert(
         "withdrawn": false
     });
     item["body"] = body;
-    entry::insert(db, &project.binding(), &mut item, revision, &[], true, true)
+    entry::insert(
+        db,
+        &project.binding(),
+        &mut item,
+        revision,
+        &[],
+        entry::Publication::ControlSnapshot,
+    )
 }

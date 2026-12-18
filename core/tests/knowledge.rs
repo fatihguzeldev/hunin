@@ -464,6 +464,11 @@ fn execution_never_promotes_preflight_identity_or_declared_dependencies() {
     let after = store.snapshots(&run, completed).unwrap();
     assert_eq!(after.len(), 2);
     assert_eq!(after[0], before[0]);
+    assert!(
+        after
+            .iter()
+            .all(|snapshot| snapshot["origin"] == "observed")
+    );
     let execution = &after[1]["body"];
     assert_eq!(execution["run"]["view"], completed);
     assert_eq!(execution["point"], "execution");
@@ -475,4 +480,28 @@ fn execution_never_promotes_preflight_identity_or_declared_dependencies() {
             {"key":"dependencies","reason":"incomplete"}
         ])
     );
+}
+
+#[test]
+fn publishing_a_target_snapshot_keeps_its_contributed_origin() {
+    let (_root, store) = fresh();
+    let project = store.project();
+    let id = key();
+    let batch = json!({"entries":[{
+        "version":1, "kind":"snapshot",
+        "body":{
+            "point":"target",
+            "subject":{"kind":"operation","key":"export"},
+            "facts":[], "missing":[]
+        }
+    }]});
+    assert!(matches!(
+        store.write(&project.binding(), &id, batch.clone()),
+        Err(Error::Invalid(_))
+    ));
+    assert!(store.receipt(&id).unwrap().is_none());
+    let receipt = store.publish(&project.binding(), &id, batch).unwrap();
+    let target = store.resolve(&reference(&receipt, 0)).unwrap();
+    assert_eq!(target["origin"], "contributed");
+    assert_eq!(target["body"]["point"], "target");
 }

@@ -1,3 +1,4 @@
+use super::entry::Publication;
 use super::*;
 use crate::project::{ProjectBinding, bump_revision, encode_bounded};
 use rusqlite::Transaction;
@@ -104,13 +105,13 @@ impl Store {
     pub fn write(&self, binding: &ProjectBinding, id: &str, mut batch: Value) -> Result<Value> {
         defaults(&mut batch)?;
         let intent = json!({"action":"contribute","batch":batch});
-        self.commit(binding, id, &intent, batch, false)
+        self.commit(binding, id, &intent, batch, Publication::Participant)
     }
     /// Host API for already validated, immutable app results.
     pub fn publish(&self, binding: &ProjectBinding, id: &str, mut batch: Value) -> Result<Value> {
         defaults(&mut batch)?;
         let intent = json!({"action":"publish","batch":batch});
-        self.commit(binding, id, &intent, batch, true)
+        self.commit(binding, id, &intent, batch, Publication::Host)
     }
     /// Check the frozen intent before accessing mutable material.
     pub fn prepare_write(
@@ -154,7 +155,7 @@ impl Store {
         mut batch: Value,
     ) -> Result<Value> {
         defaults(&mut batch)?;
-        self.commit(binding, id, intent, batch, true)
+        self.commit(binding, id, intent, batch, Publication::Host)
     }
     fn commit(
         &self,
@@ -162,23 +163,32 @@ impl Store {
         id: &str,
         intent: &Value,
         batch: Value,
-        trusted: bool,
+        publication: Publication,
     ) -> Result<Value> {
         key(id)?;
         self.project.check_binding(binding)?;
         let hash = digest(intent)?;
         encode_bounded(&batch)?;
         self.authorized()?;
-        let receipt=self.project.transaction(|tx| {
-            if let Some(receipt)=prior(tx,id,&hash)?{
-                self.authorize_receipt(tx,&receipt)?;
-                return Ok(receipt)
+        let receipt = self.project.transaction(|tx| {
+            if let Some(receipt) = prior(tx, id, &hash)? {
+                self.authorize_receipt(tx, &receipt)?;
+                return Ok(receipt);
             }
-            self.authorize_write(tx,&batch)?;
-            let revision=bump_revision(tx)?;
-            let (home,entries)=append(tx,binding,batch,revision,trusted)?;
-            let receipt=json!({"project":binding,"revision":revision,"request_id":id,"investigation":home,"entries":entries});
-            tx.execute("INSERT INTO knowledge_receipts(id,revision,body,digest) VALUES(?,?,?,?)",params![id,revision,encode_bounded(&receipt)?,hash])?;
+            self.authorize_write(tx, &batch)?;
+            let revision = bump_revision(tx)?;
+            let (home, entries) = append(tx, binding, batch, revision, publication)?;
+            let receipt = json!({
+                "project": binding,
+                "revision": revision,
+                "request_id": id,
+                "investigation": home,
+                "entries": entries
+            });
+            tx.execute(
+                "INSERT INTO knowledge_receipts(id,revision,body,digest) VALUES(?,?,?,?)",
+                params![id, revision, encode_bounded(&receipt)?, hash],
+            )?;
             self.authorized()?;
             Ok(receipt)
         })?;
@@ -192,7 +202,7 @@ fn append(
     binding: &ProjectBinding,
     mut batch: Value,
     revision: u64,
-    trusted: bool,
+    publication: Publication,
 ) -> Result<(Option<String>, Vec<Value>)> {
     entry::fields(&batch, &["entries", "new_investigation"])?;
     let home = if let Some(new) = batch.get("new_investigation") {
@@ -219,7 +229,7 @@ fn append(
             item["investigation"] = json!(home.as_ref().ok_or_else(|| invalid("new home"))?);
             used = true;
         }
-        entry::insert(tx, binding, item, revision, &refs, trusted, false).map_err(|e| match e {
+        entry::insert(tx, binding, item, revision, &refs, publication).map_err(|e| match e {
             Error::Invalid(msg) => Error::Invalid(format!("slot {slot}: {msg}")),
             other => other,
         })?;
