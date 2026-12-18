@@ -19,36 +19,7 @@ impl Project {
         let mut db = self.reader(&budget)?;
         let tx = db.transaction()?;
         checked_view(&tx, Some(view))?;
-        let (definition, cutoff, outcome, ready, gap_count) = tx
-            .query_row(
-                "SELECT definition, CASE WHEN cutoff<=?3 THEN cutoff END,
-                    CASE WHEN cutoff<=?3 THEN outcome END,
-                    EXISTS(SELECT 1 FROM source_events WHERE run=?1 AND source=?2
-                        AND kind='ready' AND revision<=?3),
-                    (SELECT count(*) FROM source_events WHERE run=?1 AND source=?2
-                        AND kind='gap' AND revision<=?3)
-                 FROM sources WHERE run=?1 AND id=?2 AND created_revision<=?3",
-                params![run.id, source, view],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<u64>>(1)?,
-                        r.get::<_, Option<String>>(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                    ))
-                },
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("source {source} at view {view}")))?;
-        let status = SourceStatus {
-            definition: serde_json::from_str(&definition)?,
-            ready,
-            gap_count,
-            cutoff,
-            closed: cutoff.is_some(),
-            outcome: outcome.as_deref().map(serde_json::from_str).transpose()?,
-        };
+        let status = SourceStatus::read(&tx, &run.id, source, Some(view))?;
         let mut statement = tx.prepare(
             "SELECT body FROM records WHERE run=?1 AND source=?2
              AND schema_name=?3 AND revision<=?4 ORDER BY seq",

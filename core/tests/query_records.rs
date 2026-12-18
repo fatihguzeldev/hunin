@@ -133,6 +133,7 @@ fn source_scan_pins_membership_readiness_loss_and_closure() {
     let p = Project::create(data.path(), "p").unwrap();
     let i = p.create_investigation("i", "scan", json!({})).unwrap();
     let r = p.create_run(&i, "r", json!({})).unwrap();
+    let before_creation = p.revision().unwrap();
     let s = p
         .register_source(
             &r,
@@ -171,9 +172,12 @@ fn source_scan_pins_membership_readiness_loss_and_closure() {
         payload: json!({}),
     };
     let first = s.append(&[record("b")]).unwrap().revision;
-    s.ready(json!({})).unwrap();
+    let first_status = s.status().unwrap();
+    let ready = s.ready(json!({})).unwrap();
+    let ready_status = s.status().unwrap();
     s.append(&[record("a")]).unwrap();
-    s.report_gap("loss", json!({})).unwrap();
+    let gap = s.report_gap("loss", json!({})).unwrap();
+    let gap_status = s.status().unwrap();
     let end = s.close(json!({"complete":false})).unwrap();
     let scan = |at, expected: &[&str]| {
         let mut ids = vec![];
@@ -194,7 +198,24 @@ fn source_scan_pins_membership_readiness_loss_and_closure() {
         assert_eq!(ids, expected);
         status
     };
+    assert!(matches!(
+        p.visit_source(
+            &r,
+            "source",
+            "event",
+            before_creation,
+            &Default::default(),
+            |_, _| unreachable!()
+        ),
+        Err(hunin_core::project::Error::NotFound(_))
+    ));
     let early = scan(first, &["b"]);
+    assert_eq!(early, first_status);
+    assert_eq!(scan(ready, &["b"]), ready_status);
+    assert!(ready_status.ready && !ready_status.closed);
+    assert_eq!(scan(gap, &["b", "a"]), gap_status);
+    assert_eq!(gap_status.gap_count, 1);
+    assert!(!gap_status.closed && gap_status.outcome.is_none());
     assert!(!early.ready && !early.closed && early.outcome.is_none());
     assert_eq!(early.gap_count, 0);
     assert_eq!(scan(end, &["b", "a"]), s.status().unwrap());

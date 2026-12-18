@@ -9,6 +9,7 @@ use crate::project::{Error, Project, Reference, Result, TargetRef};
 
 mod coverage;
 mod custom;
+mod lifecycle;
 mod registration;
 pub use custom::{CustomSchema, CustomSchemas};
 
@@ -162,40 +163,6 @@ impl SourceHandle {
         })
     }
 
-    pub fn status(&self) -> Result<SourceStatus> {
-        self.project.recover_source_owner(&self.run, &self.id)?;
-        self.project.with_connection(|connection| {
-            let (definition,closed,cutoff,outcome,ready,gap_count): (String,bool,Option<u64>,Option<String>,bool,u64) = connection.query_row("SELECT definition,closed,cutoff,outcome,EXISTS(SELECT 1 FROM source_events WHERE run=?1 AND source=?2 AND kind='ready'),(SELECT count(*) FROM source_events WHERE run=?1 AND source=?2 AND kind='gap') FROM sources WHERE run=?1 AND id=?2",params![self.run,self.id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).optional()?.ok_or_else(||Error::NotFound(format!("source {}",self.id)))?;
-            Ok(SourceStatus { definition:serde_json::from_str(&definition)?,ready,closed,cutoff,outcome:outcome.map(|body|serde_json::from_str(&body)).transpose()?,gap_count })
-        })
-    }
-
-    pub fn ready(&self, metadata: Value) -> Result<u64> {
-        self.event("ready", "ready", metadata)
-    }
-
-    pub fn report_gap(&self, id: &str, gap: Value) -> Result<u64> {
-        crate::project::validate_id(id)?;
-        self.event("gap", id, gap)
-    }
-
-    fn event(&self, kind: &str, id: &str, value: Value) -> Result<u64> {
-        self.project.recover_source_owner(&self.run, &self.id)?;
-        let body = crate::project::encode_bounded(&value)?;
-        self.project.transaction(|transaction| {
-            let closed: bool=transaction.query_row("SELECT closed FROM sources WHERE run=?1 AND id=?2",params![self.run,self.id],|row|row.get(0))?;
-            if closed { return Err(Error::Closed); }
-            let existing: Option<(String,u64)>=transaction.query_row("SELECT body,revision FROM source_events WHERE run=?1 AND source=?2 AND kind=?3 AND id=?4",params![self.run,self.id,kind,id],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
-            if let Some((old,revision))=existing {
-                return if old==body { Ok(revision) } else { Err(Error::Conflict(format!("source event {id}"))) };
-            }
-            crate::project::ensure_run_active(transaction,&self.run)?;
-            let revision=crate::project::bump_revision(transaction)?;
-            transaction.execute("INSERT INTO source_events(run,source,kind,id,body,revision) VALUES (?1,?2,?3,?4,?5,?6)",params![self.run,self.id,kind,id,body,revision])?;
-            Ok(revision)
-        })
-    }
-
     pub fn append(&self, records: &[Record]) -> Result<IngestOutcome> {
         self.publish(None, records)
     }
@@ -286,37 +253,6 @@ impl SourceHandle {
                 transaction.execute("INSERT INTO delivery_batches(run,source,id,digest,record_count,revision) VALUES (?1,?2,?3,?4,?5,?6)",params![self.run,self.id,delivery,digest,records.len(),outcome.revision])?;
             }
             Ok(outcome)
-        })
-    }
-
-    pub fn close(&self, outcome: Value) -> Result<u64> {
-        self.project.recover_source_owner(&self.run, &self.id)?;
-        let body = crate::project::encode_bounded(&outcome)?;
-        self.project.transaction(|transaction| {
-            let (closed, previous, cutoff): (bool, Option<String>, Option<u64>) = transaction
-                .query_row(
-                    "SELECT closed,outcome,cutoff FROM sources WHERE run=?1 AND id=?2",
-                    params![self.run, self.id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )?;
-            if closed {
-                return if previous.as_deref() == Some(&body) {
-                    cutoff.ok_or_else(|| Error::Invalid("closed source lacks cutoff".into()))
-                } else {
-                    Err(Error::Conflict(
-                        "source already closed with another outcome".into(),
-                    ))
-                };
-            }
-            if outcome.get("schemas").is_some() {
-                coverage::validate_close(transaction, &self.run, &self.id, &outcome)?;
-            }
-            let revision = crate::project::bump_revision(transaction)?;
-            transaction.execute(
-                "UPDATE sources SET closed=1,outcome=?3,cutoff=?4 WHERE run=?1 AND id=?2",
-                params![self.run, self.id, body, revision],
-            )?;
-            Ok(revision)
         })
     }
 }
