@@ -25,7 +25,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.suite == 'safari' && '["macos-26"]' || inputs.platform == 'all' && '["ubuntu-24.04","macos-26","windows-2025"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.suite == 'scale' && matrix.os == 'windows-2025' && 120 || 60 }}
     env:
       CARGO_INCREMENTAL: "0"
       NEXTEST_TEST_THREADS: "2"
