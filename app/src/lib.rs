@@ -599,27 +599,32 @@ impl Capture {
     ) -> Result<CaptureReport, Error> {
         let result = self.finish_inner(timeout, function);
         if let Err(error) = &result {
-            self.backend.disarm();
-            let sources = self.owned_sources();
-            let _ = abort_capture(
-                &self.controller,
-                &self.request,
-                self.generation,
-                (!self.cleanup_confirmed).then_some(&mut self.process),
-                &sources,
-                (&mut self.area, &mut self.retained_area),
-                CaptureFailure {
-                    reason: &error.to_string(),
-                    input: self
-                        .backend
-                        .profile_path()
-                        .filter(|_| !self.import_complete),
-                },
-            );
-            self.finalized = true;
+            self.abort(&error.to_string());
         }
         result
     }
+
+    fn abort(&mut self, reason: &str) {
+        self.backend.disarm();
+        let sources = self.owned_sources();
+        let _ = abort_capture(
+            &self.controller,
+            &self.request,
+            self.generation,
+            (!self.cleanup_confirmed).then_some(&mut self.process),
+            &sources,
+            (&mut self.area, &mut self.retained_area),
+            CaptureFailure {
+                reason,
+                input: self
+                    .backend
+                    .profile_path()
+                    .filter(|_| !self.import_complete),
+            },
+        );
+        self.finalized = true;
+    }
+
     pub fn cancel(&mut self, request: RequestId) -> Result<RequestOutcome, Error> {
         let accepted = self.controller.accept(
             &request,
@@ -979,23 +984,7 @@ fn publish(
 impl Drop for Capture {
     fn drop(&mut self) {
         if !self.finalized {
-            self.backend.disarm();
-            let sources = self.owned_sources();
-            let _ = abort_capture(
-                &self.controller,
-                &self.request,
-                self.generation,
-                (!self.cleanup_confirmed).then_some(&mut self.process),
-                &sources,
-                (&mut self.area, &mut self.retained_area),
-                CaptureFailure {
-                    reason: "capture ended without finalization",
-                    input: self
-                        .backend
-                        .profile_path()
-                        .filter(|_| !self.import_complete),
-                },
-            );
+            self.abort("capture ended without finalization");
         }
     }
 }
