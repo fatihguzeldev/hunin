@@ -1,4 +1,3 @@
-#![cfg(windows)]
 use hunin_core::execution::ExecutionChild;
 use hunin_platforms::{
     native::{
@@ -242,7 +241,7 @@ fn etw_permission_denial_is_reported_without_releasing_work() {
             .args([
                 "--ignored",
                 "--exact",
-                "etw_privilege_disabled_child",
+                "windows::etw_privilege_disabled_child",
                 "--nocapture",
             ])
             .env("HUNIN_ETW_PRIVILEGE_CHILD", "1"),
@@ -328,7 +327,7 @@ fn suspended_main_stays_bound_after_exit() {
     let exe = std::env::current_exe().unwrap();
     let mut command = Command::new(&exe);
     command
-        .args(["--ignored", "--exact", "etw_busy_child"])
+        .args(["--ignored", "--exact", "windows::etw_busy_child"])
         .env("HUNIN_ETW_BUSY_CHILD", "1")
         .stdout(Stdio::null());
     let outcome = hunin_platforms::native::direct::run(

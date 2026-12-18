@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 mod support;
 use hunin_core::{
     control::{Action, Controller, RequestId},

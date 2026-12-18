@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use hunin_platforms::{
     inspect_process,
     native::control::{BorrowedProcess, OwnedProcess, OwnedScope},

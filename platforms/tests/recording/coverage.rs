@@ -4,7 +4,7 @@ use hunin_core::{
 };
 use hunin_platforms::native::{Language, coverage::parse_export};
 use serde_json::{Value, json};
-const FIXTURE: &str = include_str!("fixtures/llvm_coverage.json");
+const FIXTURE: &str = include_str!("../fixtures/llvm_coverage.json");
 #[test]
 fn coverage_retains_function_regions_file_segments_and_queries_after_reopen() {
     let snapshot = parse_export(

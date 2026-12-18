@@ -1,4 +1,3 @@
-#![cfg(target_os = "linux")]
 use hunin_platforms::{
     native::{
         Language,

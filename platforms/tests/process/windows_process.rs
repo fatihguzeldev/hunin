@@ -1,5 +1,3 @@
-#![cfg(windows)]
-
 use hunin_platforms::{inspect_process, process::ErrorKind};
 use std::{
     io::{Read, Write},
@@ -16,7 +14,7 @@ fn an_exited_process_is_gone_even_while_its_handle_is_retained() {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "an_exited_process_is_gone_even_while_its_handle_is_retained",
+                "windows_process::an_exited_process_is_gone_even_while_its_handle_is_retained",
             ])
             .env("HUNIN_RETAINED_PROCESS_CHILD", "1")
             .stdin(Stdio::piped())

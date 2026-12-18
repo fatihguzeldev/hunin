@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 use hunin_platforms::native::{Language, direct};
 use std::{fs, os::unix::process::ExitStatusExt, path::Path, process::Command, time::Duration};
 

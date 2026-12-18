@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 use hunin_platforms::{
     native::{
         Frame, Image, Language, Profile, Sample,

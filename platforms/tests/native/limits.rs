@@ -1,13 +1,11 @@
 #[cfg(unix)]
-use hunin_platforms::native::control::{OwnedScope, spawn_prepared};
-#[cfg(unix)]
-use std::collections::BTreeMap;
-#[allow(dead_code)]
-mod support;
+use super::support;
 use hunin_core::{
     project::Project,
     query::{Query, QueryLimits},
 };
+#[cfg(unix)]
+use hunin_platforms::native::control::{OwnedScope, spawn_prepared};
 use hunin_platforms::{
     inspect_process,
     native::{Language, coverage::parse_export},
@@ -15,6 +13,8 @@ use hunin_platforms::{
     read_resources,
 };
 use serde_json::json;
+#[cfg(unix)]
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 #[test]
