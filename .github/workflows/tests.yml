@@ -6,11 +6,31 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.changes.outputs.os }}
+      helpers: ${{ steps.changes.outputs.helpers }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/scripts
+      - id: changes
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: python3 .github/scripts/checks.py >> "$GITHUB_OUTPUT"
+
   check:
+    needs: plan
+    if: needs.plan.outputs.os != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2025]
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -35,6 +55,8 @@ jobs:
       - run: python tools/test.py default
 
   helpers:
+    needs: plan
+    if: needs.plan.outputs.helpers == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

@@ -17,7 +17,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 the default suite uses cargo-nextest, cargo doctests and node. `python3 tools/test.py list` shows the host's opt-in tests by suite. run a suite with its name, or select one case with `python3 tools/test.py sdk --exact compiled::rust`. child entries are private to their parent tests. a missing selection or an unassigned ignored test fails the command.
 
-github actions runs the default checks on push. use the manual tests workflow to provision a runner for a selected suite and platform. locally, the runner looks for installed tools on `PATH` and accepts explicit `HUNIN_*` paths. the browser suite captures missing recordings with headless chromium. safari runs separately on macos. the benchmark suite runs serially in release mode and prints a new report directory for each run.
+on push, [check selection](../.github/scripts/checks.py) runs the default checks on all platforms unless every changed path has a narrower rule. keep those rules aligned with rust's `cfg` gates. use the manual tests workflow to provision a runner for a selected suite and platform.
+
+locally, the runner looks for installed tools on `PATH` and accepts explicit `HUNIN_*` paths. the browser suite captures missing recordings with headless chromium. safari runs separately on macos. the benchmark suite runs serially in release mode and prints a new report directory for each run.
 
 for runtime helpers, run the checks for the languages you changed. `gofmt -l` should print no paths.
 
