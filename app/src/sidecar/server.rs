@@ -210,7 +210,7 @@ impl Server {
                     workspace::stage(&p, a, &s)
                 }
                 "hunin_configure" => binding::configure(c, &store, &s, a),
-                "hunin_save" => evidence::save(&store, a),
+                "hunin_save" => contribution::save(&store, a),
                 _ => Err("unknown tool".into()),
             }
         })();

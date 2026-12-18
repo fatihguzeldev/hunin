@@ -1,7 +1,7 @@
 use super::Execution;
 use crate::{
     needs, read,
-    sidecar::{Result, binding, complete, evidence, host::Producer, only, text, workspace},
+    sidecar::{Result, binding, complete, contribution, host::Producer, only, text, workspace},
 };
 use hunin_core::project::Project;
 use serde_json::{Value, json};
@@ -95,8 +95,7 @@ impl Execution<'_> {
         let b = project.binding();
         if let Some(from) = p.get("from_run") {
             only(&p, "from_run key")?;
-            let data = evidence::registry(self.store, &b, false)
-                .preview(&evidence::derive(text(&p, "key")?, from)?)?;
+            let data = contribution::preview(self.store, &b, text(&p, "key")?, from)?;
             return Ok(if data["invalid"].is_null() {
                 complete(data)
             } else {

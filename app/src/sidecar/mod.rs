@@ -1,6 +1,7 @@
 //! mcp argument and result boundary. hosts supply project access and effect policy.
 mod admin;
 mod binding;
+mod contribution;
 mod control;
 mod evidence;
 mod execution;
