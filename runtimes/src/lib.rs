@@ -111,12 +111,12 @@ impl Extraction {
                 _ => {}
             }
         }
-        let bytes = serde_json::to_vec(&record)
-            .map_err(|e| Error(e.to_string()))?
-            .len();
-        if bytes > 1024 * 1024 {
-            return Err(Error("extracted record exceeds core's 1 MiB limit".into()));
-        }
+        let bytes = record.encoded_len().map_err(|error| match error {
+            hunin_core::project::Error::Limit(_) => {
+                Error("extracted record exceeds core's 1 MiB or nesting limit".into())
+            }
+            other => Error(other.to_string()),
+        })?;
         self.output_bytes = self
             .output_bytes
             .checked_add(bytes)
