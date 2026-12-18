@@ -5,21 +5,14 @@
 #include <string.h>
 #include <sys/wait.h>
 
-mach_port_t hunin_listen(char *name) {
-    mach_port_t server = inbox();
-    if (!server)
-        return 0;
-    int kr = mach_port_insert_right(mach_task_self(), server, server, MACH_MSG_TYPE_MAKE_SEND);
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    if (!kr)
-        kr = bootstrap_register(bootstrap_port, name, server);
-#pragma clang diagnostic pop
-    mach_port_deallocate(mach_task_self(), server);
-    if (!kr)
-        return server;
-    mach_port_mod_refs(mach_task_self(), server, MACH_PORT_RIGHT_RECEIVE, -1);
-    return 0;
+mach_port_t hunin_listen(const char *name) {
+    name_t service = {0};
+    if (strlcpy(service, name, sizeof(service)) >= sizeof(service))
+        return MACH_PORT_NULL;
+    mach_port_t server = MACH_PORT_NULL;
+    if (bootstrap_check_in(bootstrap_port, service, &server) != KERN_SUCCESS)
+        return MACH_PORT_NULL;
+    return server;
 }
 
 // a successful receive may consume only a fraction of its requested wait.
