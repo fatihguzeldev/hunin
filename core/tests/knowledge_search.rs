@@ -901,3 +901,33 @@ fn run_details_and_export_keep_the_cleanup_state_at_the_cited_view() {
     assert_eq!(exported["items"][0]["effects"][0]["cleanup_pending"], true);
     assert_eq!(exported["items"][1]["effects"][0]["cleanup_pending"], false);
 }
+
+#[test]
+fn record_open_and_export_share_the_exact_inline_byte_boundary() {
+    let (_dir, store, source) = setup();
+    let mut rows = [record(1, 1), record(2, 2)];
+    for (offset, row) in rows.iter_mut().enumerate() {
+        row.payload["padding"] = json!("");
+        let length = 32 * 1024 + offset - serde_json::to_vec(row).unwrap().len();
+        row.payload["padding"] = json!("x".repeat(length));
+    }
+    let view = source.append(&rows).unwrap().revision;
+    let grant = Grant::default();
+    let reader = store.reader([0; 32], &grant);
+    let binding = store.project().binding();
+    let citation =
+        |id: &str| json!({"kind":"record","run":"run","source":"source","id":id,"view":view});
+    let inline = citation(&rows[0].id);
+    let deferred = citation(&rows[1].id);
+    assert_eq!(reader.open(&inline).unwrap()["original"], json!(rows[0]));
+    assert_eq!(
+        reader.export(&binding, &[inline]).unwrap()["items"][0]["original"],
+        json!(rows[0])
+    );
+    let opened = reader.open(&deferred).unwrap();
+    assert_eq!(opened["original"]["value_ref"]["bytes"], 32769);
+    assert!(matches!(
+        reader.export(&binding, &[deferred]),
+        Err(hunin_core::project::Error::Limit(_))
+    ));
+}

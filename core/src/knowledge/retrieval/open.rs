@@ -5,12 +5,13 @@ use crate::{
     project::{Error, ProjectBinding, Result},
     query::ValueRef,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde_json::{Value, json};
 
 const INLINE_BYTES: usize = 32 * 1024;
-const HEADER: &str = "
+const RECORD_AT_VIEW: &str = "
     SELECT seq,body_bytes,revision,subject,function,operation,location,schema_name,schema_version,
+           CASE WHEN body_bytes<=?5 THEN body END AS inline_body,
            CASE WHEN body_bytes>?5 AND json_type(body,'$.payload.file')='text'
              AND length(CAST(json_extract(body,'$.payload.file') AS BLOB))<=512
              THEN json_extract(body,'$.payload.file') END AS file,
@@ -32,45 +33,46 @@ impl Frame<'_> {
         let run = r["run"].as_str().ok_or_else(invalid)?;
         let source = r["source"].as_str().ok_or_else(invalid)?;
         let view = r["view"].as_u64().ok_or_else(invalid)?;
-        let (header, revision, bytes) = self
-            .db
-            .prepare_cached(HEADER)?
-            .query_row(params![run, source, id, view, INLINE_BYTES], |row| {
-                let bytes = row.get("body_bytes")?;
-                let revision = row.get("revision")?;
-                let value = ValueRef::record(
-                    &self.binding,
-                    run,
-                    source,
-                    id,
-                    bytes,
-                    revision,
-                    row.get("seq")?,
-                );
-                let header = json!({
-                    "value_ref": value,
-                    "subject": row.get::<_, String>("subject")?,
-                    "function": row.get::<_, Option<String>>("function")?,
-                    "operation": row.get::<_, Option<String>>("operation")?,
-                    "location": row.get::<_, Option<String>>("location")?,
-                    "schema": row.get::<_, String>("schema_name")?,
-                    "schema_version": row.get::<_, u32>("schema_version")?,
-                    "payload": {
-                        "file": row.get::<_, Option<String>>("file")?,
-                        "name": row.get::<_, Option<String>>("name")?
-                    }
-                });
-                Ok((header, revision, bytes))
-            })
-            .optional()?
-            .ok_or_else(super::super::unavailable)?;
-        self.charge(size(&header))?;
-        if bytes > INLINE_BYTES {
-            self.authorize(r)?;
-            Ok((header, revision))
-        } else {
-            Ok((self.resolve(r)?, revision))
+        if view > self.view {
+            return Err(invalid());
         }
+        self.authorize(r)?;
+        let mut statement = self.db.prepare_cached(RECORD_AT_VIEW)?;
+        let mut rows = statement.query(params![run, source, id, view, INLINE_BYTES])?;
+        let row = rows.next()?.ok_or_else(super::super::unavailable)?;
+        let revision = row.get("revision")?;
+        let bytes = row.get("body_bytes")?;
+        if bytes <= INLINE_BYTES {
+            let raw: String = row.get("inline_body")?;
+            self.charge(raw.len())?;
+            let body = serde_json::from_str(&raw)?;
+            self.authorize(&body)?;
+            return Ok((body, revision));
+        }
+        let value = ValueRef::record(
+            &self.binding,
+            run,
+            source,
+            id,
+            bytes,
+            revision,
+            row.get("seq")?,
+        );
+        let header = json!({
+            "value_ref": value,
+            "subject": row.get::<_, String>("subject")?,
+            "function": row.get::<_, Option<String>>("function")?,
+            "operation": row.get::<_, Option<String>>("operation")?,
+            "location": row.get::<_, Option<String>>("location")?,
+            "schema": row.get::<_, String>("schema_name")?,
+            "schema_version": row.get::<_, u32>("schema_version")?,
+            "payload": {
+                "file": row.get::<_, Option<String>>("file")?,
+                "name": row.get::<_, Option<String>>("name")?
+            }
+        });
+        self.charge(size(&header))?;
+        Ok((header, revision))
     }
 }
 
