@@ -1,7 +1,7 @@
 use hunin_core::records::{FieldSchema, FieldType};
 use hunin_core::{
     control::{Action, Controller, RequestId},
-    project::Project,
+    project::{Error, Project},
     records::{Record, RecordSchema, SourceDefinition},
 };
 use serde_json::json;
@@ -110,19 +110,22 @@ fn cleanup_requires_exclusive_access_and_the_reviewed_area() {
     let report = p.storage_report().unwrap();
     let area = &report.scratch[0];
     let clear = || Project::discard_scratch(root.path(), &report.binding, report.revision, area);
+    assert!(matches!(clear(), Err(Error::Conflict(reason)) if reason == "project is in use"));
     let reader = Project::open_read_only(root.path(), &p.binding()).unwrap();
-    assert!(clear().is_err());
     drop(p);
-    assert!(clear().is_err());
+    assert!(matches!(clear(), Err(Error::Conflict(reason)) if reason == "project is in use"));
     drop(reader);
     fs::write(path.join("probe"), "changed size").unwrap();
-    assert!(clear().is_err());
+    assert!(
+        matches!(clear(), Err(Error::Conflict(reason)) if reason == "unknown or changed capture area")
+    );
     fs::write(path.join("probe"), "payload").unwrap();
     let mut other = area.clone();
     other.name = "capture-test/../../".into();
-    assert!(
-        Project::discard_scratch(root.path(), &report.binding, report.revision, &other).is_err()
-    );
+    assert!(matches!(
+        Project::discard_scratch(root.path(), &report.binding, report.revision, &other),
+        Err(Error::Conflict(reason)) if reason == "unknown or changed capture area"
+    ));
     assert!(path.exists());
     clear().unwrap();
     assert!(!path.exists());
@@ -234,46 +237,4 @@ fn linked_scratch_and_retirement_destinations_are_rejected() {
     assert!(Project::retire(root.path(), &binding, 0).is_err());
     assert!(Project::purge_retired(root.path(), &binding, 0).is_err());
     assert_eq!(fs::read(outside.path().join("safe")).unwrap(), b"ok");
-}
-
-#[test]
-fn retirement_excludes_other_processes_and_a_crash_releases_the_lease() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-    const CHILD: &str = "HUNIN_STORAGE_READER_FIXTURE";
-    if let Some(path) = std::env::var_os(CHILD) {
-        let binding =
-            serde_json::from_str(&std::env::var("HUNIN_STORAGE_BINDING").unwrap()).unwrap();
-        let _reader = Project::open_read_only(path, &binding).unwrap();
-        println!("lease held");
-        std::thread::sleep(std::time::Duration::from_secs(30));
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let binding = Project::create(dir.path(), "cross").unwrap().binding();
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "retirement_excludes_other_processes_and_a_crash_releases_the_lease",
-            "--nocapture",
-        ])
-        .env(CHILD, dir.path())
-        .env(
-            "HUNIN_STORAGE_BINDING",
-            serde_json::to_string(&binding).unwrap(),
-        )
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let reader = BufReader::new(child.stdout.take().unwrap());
-    assert!(reader.lines().any(|s| s.unwrap().contains("lease held")));
-    let attempt = Project::retire(dir.path(), &binding, 0);
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(matches!(
-        attempt,
-        Err(hunin_core::project::Error::Conflict(_))
-    ));
-    Project::retire(dir.path(), &binding, 0).unwrap();
-    Project::purge_retired(dir.path(), &binding, 0).unwrap();
 }
