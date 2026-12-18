@@ -62,7 +62,23 @@ fn gate_release_sample_finish_and_cancel_stay_with_the_worker() {
         state.reserve("hunin_measure", &a).unwrap();
         let client = Project::open(dir.path(), "test").unwrap();
         let workload = dir.path().join("work.py");
-        std::fs::write(&workload,"from pathlib import Path\nimport time\ndef run(h):\n    Path(__file__).with_suffix('.start').write_text('ran')\n    time.sleep(0.4)\n    return 1\n").unwrap();
+        std::fs::write(
+            &workload,
+            r#"from pathlib import Path
+import time
+
+def run(h):
+    path = Path(__file__)
+    path.with_suffix('.start').write_text('ran')
+    deadline = time.monotonic() + 15
+    while not path.with_suffix('.finish').exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError('finish signal missing')
+        time.sleep(0.01)
+    return 1
+"#,
+        )
+        .unwrap();
         let executable = crate::sidecar::python::executable().canonicalize().unwrap();
         let plan = ProbePlan {
             workload: workload.clone(),
@@ -127,6 +143,7 @@ fn gate_release_sample_finish_and_cancel_stay_with_the_worker() {
                 send(&client, &mut state, &job, "finish")["phase"],
                 "finishing"
             );
+            std::fs::write(workload.with_extension("finish"), "done").unwrap();
             assert_eq!(worker.join().unwrap().state, "succeeded");
             assert!(workload.with_extension("start").exists());
         }
