@@ -68,6 +68,12 @@ impl Client {
         assert_ne!(result["status"], "error", "{name} {a} returned {result}");
         result
     }
+    fn example(&mut self, tool: &str) -> Value {
+        let guide = self.ok("hunin_guide", json!({"tool":tool}));
+        let example = &guide["data"]["example"];
+        assert_eq!(example["name"], tool);
+        example["arguments"].clone()
+    }
     fn save(&mut self, mut a: Value) -> Value {
         a["request_id"] = json!(id());
         let reply = self.ok("hunin_save", a.clone());
@@ -116,6 +122,14 @@ fn reopen_contributions_and_reject_stale_reviews_without_relabeling_history() {
         assert_eq!(r["receipt"]["index"]["complete"], true);
         assert_eq!(r["receipt"], c.ok("hunin_maintain", request)["receipt"]);
     }
+    let mut search = c.example("hunin_find");
+    search["selector"]["key"] = json!("clear");
+    let history = c.ok("hunin_find", search);
+    assert_eq!(history["data"]["items"][0]["ref"]["id"], q["id"]);
+    let proposal = c.example("hunin_plan");
+    let preview = c.ok("hunin_plan", proposal);
+    assert_eq!(preview["data"]["joint"]["eligible"], false);
+    assert!(preview.get("receipt").is_none());
     let fuzzy = json!({"selector":{"kind":"schema","key":"cache_retentoin"},"scope":"capabilities","match":"fuzzy"});
     let keys = c.ok("hunin_find", fuzzy);
     let exact = &keys["data"]["items"][0]["next"]["arguments"];
@@ -267,7 +281,9 @@ fn four_frozen_selections_compare_without_executing_or_changing_the_project() {
     let before = p.revision().unwrap();
     let assessment = c.ok("hunin_open",json!({"action":"assess","ref":entries[0],"use":"cost","target":{"point":"target","subject":{"kind":"test","key":"fixture"},"facts":[],"missing":[]}}));
     assert!(assessment["data"]["assessment"].is_object(), "{assessment}");
-    let compare = json!({"quantity":"duration","baseline":entries[..2],"changed":entries[2..]});
+    let mut compare = c.example("hunin_compare");
+    compare["baseline"] = json!(entries[..2]);
+    compare["changed"] = json!(entries[2..]);
     let answer = c.ok("hunin_compare", compare.clone());
     let result = &answer["data"]["result"];
     for (k, n) in [

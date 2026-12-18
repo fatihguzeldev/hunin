@@ -436,9 +436,36 @@ pub fn guide(args: &Value) -> Result<Value> {
         out["example"] = json!({"name":name,"arguments":example});
         out["action"] = json!(action);
         out["output"] = json!(b.output);
+    } else if let Some((arguments, output)) = read_example(name) {
+        out["example"] = json!({"name":name,"arguments":arguments});
+        out["output"] = json!(output);
     }
     out["inputSchema"] = schema;
     Ok(out)
+}
+
+// These reads have no action branch. Keep examples out of the static catalog.
+fn read_example(name: &str) -> Option<(Value, &'static str)> {
+    match name {
+        "hunin_find" => Some((
+            json!({"selector":{"kind":"test","key":"preview_then_save"}}),
+            "open a matching ref directly. a partial search can miss recent entries. browse catalog history or follow a known citation.",
+        )),
+        "hunin_plan" => Some((
+            json!({"runtime":"node","observations":[
+                {"key":"cost","need":"profile","requirements":{"basis":"cpu_samples","group_by":"function"}},
+                {"key":"calls","need":"exact_count","quantity":"encodes","population":"encoder entries","boundary":"preview through save"}
+            ]}),
+            "check joint eligibility before collecting observations together. review missing inputs, binding and effects before using next. check actual coverage after measurement.",
+        )),
+        "hunin_compare" => Some((
+            json!({"quantity":"duration",
+                "baseline":[{"kind":"entry","id":"A","view":"7"}],
+                "changed":[{"kind":"entry","id":"B","view":"8"}]}),
+            "use saved selection refs for the same quantity or run refs pinned to a common view. inspect checks and missing controls before attributing a difference.",
+        )),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
