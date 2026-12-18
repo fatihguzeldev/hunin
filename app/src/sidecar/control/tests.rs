@@ -63,18 +63,7 @@ fn gate_release_sample_finish_and_cancel_stay_with_the_worker() {
         let client = Project::open(dir.path(), "test").unwrap();
         let workload = dir.path().join("work.py");
         std::fs::write(&workload,"from pathlib import Path\nimport time\ndef run(h):\n    Path(__file__).with_suffix('.start').write_text('ran')\n    time.sleep(0.4)\n    return 1\n").unwrap();
-        let executable = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|dir| {
-                dir.join(if cfg!(windows) {
-                    "python.exe"
-                } else {
-                    "python3"
-                })
-            })
-            .find(|path| path.is_file())
-            .unwrap()
-            .canonicalize()
-            .unwrap();
+        let executable = crate::sidecar::python::executable().canonicalize().unwrap();
         let plan = ProbePlan {
             workload: workload.clone(),
             executable,

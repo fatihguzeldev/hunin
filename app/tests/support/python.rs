@@ -11,6 +11,7 @@ pub fn executable() -> PathBuf {
     };
     env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .flat_map(|dir| names.map(|name| dir.join(name)))
-        .find(|path| path.is_file())
+        // windows app execution aliases can look like files but cannot be pinned.
+        .find(|path| path.is_file() && path.canonicalize().is_ok())
         .expect("set HUNIN_PYTHON or install python on PATH")
 }

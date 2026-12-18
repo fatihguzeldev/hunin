@@ -10,6 +10,9 @@ mod host;
 mod import;
 mod jobs;
 mod numbers;
+#[cfg(test)]
+#[path = "../../tests/support/python.rs"]
+mod python;
 mod reply;
 mod server;
 mod state;

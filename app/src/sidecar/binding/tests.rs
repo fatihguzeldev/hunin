@@ -29,18 +29,7 @@ fn configured_capture_and_import_run_with_the_pinned_driver() {
         artifacts: true,
     };
     let mut state = State::writer(tmp.path(), Some(&binding)).unwrap();
-    let executable = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|dir| {
-            dir.join(if cfg!(windows) {
-                "python.exe"
-            } else {
-                "python3"
-            })
-        })
-        .find(|path| path.is_file())
-        .unwrap()
-        .canonicalize()
-        .unwrap();
+    let executable = crate::sidecar::python::executable().canonicalize().unwrap();
     let workload = tmp.path().join("test.py");
     std::fs::write(&workload, "def run(): return 1\n").unwrap();
     let example = guide::guide(&json!({"topic":"host"})).unwrap();
