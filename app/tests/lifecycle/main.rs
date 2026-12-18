@@ -71,10 +71,11 @@ fn plan(project: &Project, workload: &Path) -> CapturePlan {
 }
 
 #[test]
+#[ignore = "child process for interrupted capture tests"]
 fn interrupted_capture_worker() {
-    let Some(root) = std::env::var_os("HUNIN_CAPTURE_CRASH_ROOT").map(PathBuf::from) else {
-        return;
-    };
+    let root = PathBuf::from(
+        std::env::var_os("HUNIN_CAPTURE_CRASH_ROOT").expect("missing parent fixture"),
+    );
     let project = Project::open(&root, "p").unwrap();
     let BeginCapture::Started(_capture) =
         hunin_app::begin(project.clone(), plan(&project, &root.join("work.py"))).unwrap()
@@ -117,7 +118,12 @@ fn an_interrupted_owner_closes_only_its_sources_and_preserves_committed_records(
         .unwrap();
     independent.ready(json!({})).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "interrupted_capture_worker", "--nocapture"])
+        .args([
+            "--ignored",
+            "--exact",
+            "interrupted_capture_worker",
+            "--nocapture",
+        ])
         .env("HUNIN_CAPTURE_CRASH_ROOT", root.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

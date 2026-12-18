@@ -52,9 +52,7 @@ fn fixture(role: &str) -> Command {
 #[test]
 #[ignore = "invoked as a finite owned child by the Windows lifetime tests"]
 fn windows_lifetime_fixture() {
-    let Ok(role) = std::env::var("HUNIN_LIFETIME_ROLE") else {
-        return;
-    };
+    let role = std::env::var("HUNIN_LIFETIME_ROLE").expect("missing fixture role");
     if role == "child" {
         std::thread::sleep(Duration::from_secs(30));
         return;

@@ -63,20 +63,20 @@ fn counts(root: &Path, runs: usize, requests: usize, dispatches: usize, starts: 
 }
 
 #[test]
+#[ignore = "child process for dispatch accounting tests"]
 fn workload() {
-    if let Some(path) = env::var_os("HUNIN_START_LOG") {
-        let mut log = fs::OpenOptions::new().append(true).open(path).unwrap();
-        log.write_all(&[1]).unwrap();
-        log.sync_all().unwrap();
-        if let Some(root) = env::var_os("HUNIN_WAIT_FOR_STOP") {
-            pause(Path::new(&root));
-        }
+    let path = env::var_os("HUNIN_START_LOG").expect("missing start log");
+    let mut log = fs::OpenOptions::new().append(true).open(path).unwrap();
+    log.write_all(&[1]).unwrap();
+    log.sync_all().unwrap();
+    if let Some(root) = env::var_os("HUNIN_WAIT_FOR_STOP") {
+        pause(Path::new(&root));
     }
 }
 
 fn start(root: &Path) {
     let output = Command::new(executable(root))
-        .args(["--exact", "runs::workload"])
+        .args(["--ignored", "--exact", "runs::workload"])
         .env("HUNIN_START_LOG", root.join("starts"))
         .output()
         .unwrap();
@@ -347,10 +347,9 @@ fn kill_at<T>(
 }
 
 #[test]
+#[ignore = "child process for capture interruption tests"]
 fn capture_worker() {
-    let Some(path) = env::var_os("HUNIN_RUN_ROOT") else {
-        return;
-    };
+    let path = env::var_os("HUNIN_RUN_ROOT").expect("missing parent fixture");
     let root = Path::new(&path);
     let point = env::var("HUNIN_RUN_POINT").unwrap();
     let mut request = capture(root);
@@ -391,7 +390,12 @@ fn missing_reply_and_removed_executable_do_not_prevent_recovery() {
 
 fn kill_worker_at(root: &Path, id: &str, point: &str, marker: &Path) {
     let worker = Command::new(env::current_exe().unwrap())
-        .args(["--exact", "runs::capture_worker", "--nocapture"])
+        .args([
+            "--ignored",
+            "--exact",
+            "runs::capture_worker",
+            "--nocapture",
+        ])
         .env("HUNIN_RUN_ROOT", root)
         .env("HUNIN_RUN_KEY", id)
         .env("HUNIN_RUN_POINT", point)
@@ -448,7 +452,7 @@ fn a_lost_cancellation_reply_does_not_issue_a_second_stop() {
     ));
     request.request_id = Some(Project::new_id().unwrap());
     let child = Command::new(executable(root))
-        .args(["--exact", "runs::workload", "--nocapture"])
+        .args(["--ignored", "--exact", "runs::workload", "--nocapture"])
         .env("HUNIN_START_LOG", root.join("starts"))
         .env("HUNIN_WAIT_FOR_STOP", root)
         .stdout(Stdio::null())

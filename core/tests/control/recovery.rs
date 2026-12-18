@@ -25,10 +25,9 @@ fn prepare(
 }
 
 #[test]
+#[ignore = "child process for crash recovery tests"]
 fn crash_worker() {
-    let Some(root) = std::env::var_os("HUNIN_CRASH_TEST_ROOT") else {
-        return;
-    };
+    let root = std::env::var_os("HUNIN_CRASH_TEST_ROOT").expect("missing parent fixture");
     let point = std::env::var("HUNIN_CRASH_TEST_POINT").unwrap();
     let (p, c, r, key) = prepare(std::path::Path::new(&root));
     if point == "before_intent" {
@@ -75,7 +74,12 @@ fn interruption_at_every_effect_barrier_never_redispatches_an_accepted_request()
     ] {
         let root = tempfile::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "recovery::crash_worker", "--nocapture"])
+            .args([
+                "--ignored",
+                "--exact",
+                "recovery::crash_worker",
+                "--nocapture",
+            ])
             .env("HUNIN_CRASH_TEST_ROOT", root.path())
             .env("HUNIN_CRASH_TEST_POINT", point)
             .stdout(std::process::Stdio::null())

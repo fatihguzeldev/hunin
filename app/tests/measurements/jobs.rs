@@ -16,9 +16,7 @@ fn wait_for<T>(mut ready: impl FnMut() -> Option<T>) -> T {
 #[ignore = "owned native child launched by native_job"]
 fn native_workload() {
     use std::io::Write;
-    if !Path::new("native-job-fixture").exists() {
-        return;
-    }
+    assert!(Path::new("native-job-fixture").is_file());
     let mut log = fs::OpenOptions::new()
         .append(true)
         .create(true)

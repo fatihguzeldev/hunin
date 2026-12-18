@@ -267,9 +267,10 @@ fn etw_permission_denial_is_reported_without_releasing_work() {
 #[test]
 #[ignore = "invoked only by the finite owned permission control"]
 fn etw_privilege_disabled_child() {
-    if std::env::var("HUNIN_ETW_PRIVILEGE_CHILD").as_deref() != Ok("1") {
-        return;
-    }
+    assert_eq!(
+        std::env::var("HUNIN_ETW_PRIVILEGE_CHILD").as_deref(),
+        Ok("1")
+    );
     use windows_sys::Win32::{
         Foundation::CloseHandle,
         Security::{AdjustTokenPrivileges, TOKEN_ADJUST_PRIVILEGES, TOKEN_QUERY},
@@ -380,9 +381,7 @@ fn suspended_main_stays_bound_after_exit() {
 #[test]
 #[ignore = "invoked by suspended_main_stays_bound_after_exit"]
 fn etw_busy_child() {
-    if std::env::var("HUNIN_ETW_BUSY_CHILD").as_deref() != Ok("1") {
-        return;
-    }
+    assert_eq!(std::env::var("HUNIN_ETW_BUSY_CHILD").as_deref(), Ok("1"));
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_millis(250) {
         let mut value = 1u64;

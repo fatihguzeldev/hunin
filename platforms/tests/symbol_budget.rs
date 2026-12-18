@@ -46,10 +46,11 @@ fn repeated_elf_symbols_fail_atomically_before_profile_expansion() {
             ))
             .unwrap(),
         );
-    tools::require_success(
+    let result = tools::require_success(
         tools::run(&mut command, area.path(), Duration::from_secs(10), 8192).unwrap(),
     )
     .unwrap();
+    assert!(result.stdout.contains("symbol limit verified"));
 }
 
 #[test]
@@ -110,4 +111,5 @@ fn symbol_budget_fixture() {
     assert_eq!(error.kind, ErrorKind::LimitExceeded);
     assert_eq!(serde_json::to_vec(&profile).unwrap(), before);
     assert!(profile.records("retained-raw").is_ok());
+    println!("symbol limit verified");
 }

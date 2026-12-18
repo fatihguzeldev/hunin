@@ -74,7 +74,12 @@ pub fn resume(store: &Store, a: &Reference, b: &Reference) {
     drain(store);
     // the next process gets only the selected project, without any run or entry identifiers.
     let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "journey::recover_export", "--nocapture"])
+        .args([
+            "--ignored",
+            "--exact",
+            "journey::recover_export",
+            "--nocapture",
+        ])
         .env(
             "HUNIN_EXPORT_ROOT",
             p.directory().parent().unwrap().parent().unwrap(),
@@ -83,7 +88,8 @@ pub fn resume(store: &Store, a: &Reference, b: &Reference) {
         .output()
         .unwrap();
     assert!(
-        child.status.success(),
+        child.status.success()
+            && String::from_utf8_lossy(&child.stdout).contains("export verified"),
         "{} {}",
         String::from_utf8_lossy(&child.stdout),
         String::from_utf8_lossy(&child.stderr)
@@ -137,10 +143,9 @@ pub fn resume(store: &Store, a: &Reference, b: &Reference) {
 }
 
 #[test]
+#[ignore = "child process for export recovery tests"]
 fn recover_export() {
-    let Some(root) = std::env::var_os("HUNIN_EXPORT_ROOT") else {
-        return;
-    };
+    let root = std::env::var_os("HUNIN_EXPORT_ROOT").expect("missing parent fixture");
     let binding: ProjectBinding =
         serde_json::from_str(&std::env::var("HUNIN_EXPORT_SELECTION").unwrap()).unwrap();
     let p = Project::open_read_only(root, &binding).unwrap();
@@ -191,4 +196,5 @@ fn recover_export() {
             "{body}"
         );
     }
+    println!("export verified");
 }

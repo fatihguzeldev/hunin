@@ -51,7 +51,7 @@ fn start(project: &Project, id: &str, instance: &ProcessInstance) -> Box<Observa
 fn fixture(role: &str) -> Command {
     let mut command = Command::new(env::current_exe().unwrap());
     command
-        .args(["--exact", "fixture_process", "--nocapture"])
+        .args(["--ignored", "--exact", "fixture_process", "--nocapture"])
         .env("HUNIN_BORROWED_FIXTURE", role)
         .stdin(Stdio::piped())
         .stdout(Stdio::null());
@@ -59,6 +59,7 @@ fn fixture(role: &str) -> Command {
 }
 
 #[test]
+#[ignore = "child process for borrowed process tests"]
 fn fixture_process() {
     match env::var("HUNIN_BORROWED_FIXTURE").as_deref() {
         Ok("target") => {
@@ -72,7 +73,7 @@ fn fixture_process() {
             let _owner = start(&project, &env::var("HUNIN_KEY").unwrap(), &instance);
             std::process::exit(23);
         }
-        _ => (),
+        _ => panic!("missing or unknown fixture role"),
     }
 }
 

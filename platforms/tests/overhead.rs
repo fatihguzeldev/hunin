@@ -119,17 +119,17 @@ fn metric_ns(value: &Value) -> u64 {
 }
 
 #[test]
+#[ignore = "child process for native benchmark tests"]
 fn observer_worker() {
     #[cfg(target_os = "linux")]
     if let Ok(limit) = std::env::var("HUNIN_NATIVE_BENCH_MEMORY_LIMIT") {
         let memory = usage();
         assert!(memory["peak_rss_bytes"].as_u64().unwrap() < limit.parse::<u64>().unwrap());
         assert!(memory["raw_getrusage_peak_rss_bytes"].is_u64());
+        println!("memory peak verified");
         return;
     }
-    let Ok(configuration) = std::env::var("HUNIN_NATIVE_BENCH_WORKER") else {
-        return;
-    };
+    let configuration = std::env::var("HUNIN_NATIVE_BENCH_WORKER").expect("missing parent fixture");
     let configuration: Value = serde_json::from_str(&configuration).unwrap();
     let directory = PathBuf::from(configuration["directory"].as_str().unwrap());
     let binary = PathBuf::from(configuration["binary"].as_str().unwrap());
@@ -405,10 +405,10 @@ fn observer_worker() {
 fn observer_memory_peak_excludes_the_controllers_pre_exec_heap() {
     let held = vec![1u8; 64 * 1024 * 1024];
     let directory = tempfile::tempdir().unwrap();
-    tools::require_success(
+    let result = tools::require_success(
         tools::run(
             Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "observer_worker", "--nocapture"])
+                .args(["--ignored", "--exact", "observer_worker", "--nocapture"])
                 .env("HUNIN_NATIVE_BENCH_MEMORY_LIMIT", held.len().to_string()),
             directory.path(),
             Duration::from_secs(10),
@@ -417,6 +417,7 @@ fn observer_memory_peak_excludes_the_controllers_pre_exec_heap() {
         .unwrap(),
     )
     .unwrap();
+    assert!(result.stdout.contains("memory peak verified"));
     assert_eq!(std::hint::black_box(&held)[held.len() - 1], 1);
 }
 
@@ -463,7 +464,7 @@ fn native_observation_overhead_preserves_fixed_outputs() {
                 let result = tools::require_success(
                     tools::run(
                         Command::new(std::env::current_exe().unwrap())
-                            .args(["--exact", "observer_worker", "--nocapture"])
+                            .args(["--ignored", "--exact", "observer_worker", "--nocapture"])
                             .env(
                                 "HUNIN_NATIVE_BENCH_WORKER",
                                 serde_json::to_string(&configuration).unwrap(),
