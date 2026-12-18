@@ -7,9 +7,28 @@ const { chromiumEndpoint, launchOptions, watchWorkers } = require(
   '../helpers/browser/chromium.cjs',
 );
 const { firefox } = require('../helpers/browser/firefox.cjs');
+const { isWebDriverService } = require('../helpers/browser/safari.cjs');
 const { Rpc } = require('../helpers/browser/rpc.cjs');
 const tools = require('../helpers/browser/tools.cjs');
 const webdriver = require('../helpers/browser/webdriver.cjs');
+
+test('safari accepts only the two system webdriver listeners', (t) => {
+  const service =
+    'WebDriver.framework/Versions/A/XPCServices/com.apple.WebDriver.HTTPService.xpc/Contents/MacOS/com.apple.WebDriver.HTTPService';
+  const original = `/System/Library/PrivateFrameworks/${service}`;
+  const staged =
+    `/System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/${service}`;
+  let updated = false;
+  t.mock.method(fs, 'realpathSync', (file) => {
+    if (updated && file === original) throw Object.assign(new Error(), { code: 'ENOENT' });
+    return file.replace('/System/Cryptexes/', '/System/Volumes/Preboot/Cryptexes/');
+  });
+  assert.equal(isWebDriverService(original), true);
+  updated = true;
+  assert.equal(isWebDriverService(staged), true);
+  assert.equal(isWebDriverService(`/tmp/${service}`), false);
+  assert.equal(isWebDriverService(staged + '.copy'), false);
+});
 
 test('only a complete browser endpoint finishes chromium startup', (t) => {
   let contents;

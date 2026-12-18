@@ -9,6 +9,26 @@ const net = require('node:net');
 const { execFileSync } = require('node:child_process');
 const webdriver = require('./webdriver.cjs');
 
+// apple ships the listener in the os or in a separately updated safari cryptex.
+function isWebDriverService(executable) {
+  const listener = fs.realpathSync(executable);
+  const service =
+    'WebDriver.framework/Versions/A/XPCServices/com.apple.WebDriver.HTTPService.xpc/Contents/MacOS/com.apple.WebDriver.HTTPService';
+  for (
+    const root of [
+      '/System/Library/PrivateFrameworks',
+      '/System/Cryptexes/App/System/Library/StagedFrameworks/Safari',
+    ]
+  ) {
+    try {
+      if (listener === fs.realpathSync(`${root}/${service}`)) return true;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  return false;
+}
+
 async function safari(browser, driver, workload, area) {
   if (process.platform !== 'darwin') throw new Error('Safari collection requires macOS');
   const config = JSON.parse(fs.readFileSync(process.env.HUNIN_SAFARI_SCRIPTS, 'utf8'));
@@ -64,9 +84,7 @@ async function safari(browser, driver, workload, area) {
             maxBuffer: 65536,
           }).toString().trim();
           // apple's listener is a launchd xpc service, not the safaridriver client pid.
-          const expected =
-            '/System/Library/PrivateFrameworks/WebDriver.framework/Versions/A/XPCServices/com.apple.WebDriver.HTTPService.xpc/Contents/MacOS/com.apple.WebDriver.HTTPService';
-          return status.ready && fs.realpathSync(executable) === fs.realpathSync(expected);
+          return status.ready && isWebDriverService(executable);
         } catch {
           return false;
         }
@@ -197,4 +215,4 @@ async function safari(browser, driver, workload, area) {
   }
 }
 
-module.exports = { safari };
+module.exports = { isWebDriverService, safari };
