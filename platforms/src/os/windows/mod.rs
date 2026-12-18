@@ -1,3 +1,6 @@
+mod job;
+pub(crate) use job::{WindowsJob, prepare_group, wait_child};
+
 use crate::process::{
     Counter, Discovery, Error, ErrorKind, MemoryReading, ProcessInstance, Result, UnavailableTarget,
 };

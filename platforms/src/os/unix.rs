@@ -1,0 +1,57 @@
+use crate::process::Result;
+use std::{
+    io,
+    process::{Child, Command},
+};
+
+pub(crate) fn prepare_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+// Keep the unreaped leader's pid reserved until its group has been stopped.
+pub(crate) fn leader_exited(child: &Child) -> io::Result<bool> {
+    let mut information: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id() as libc::id_t,
+            &mut information,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+
+    Ok(unsafe { information.si_pid() } != 0)
+}
+
+pub(crate) fn signal(child: &Child, group: bool, signal: i32) -> io::Result<()> {
+    let pid = child.id() as i32;
+    let target = if group { -pid } else { pid };
+    if unsafe { libc::kill(target, signal) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn stop_group(leader: &Child) -> Result<()> {
+    let Err(error) = signal(leader, true, libc::SIGKILL) else {
+        return Ok(());
+    };
+    let leader = leader.id();
+    // Darwin reports EPERM for a group whose sole remaining member is its unreaped leader.
+    if error.raw_os_error() == Some(libc::EPERM) {
+        for pid in crate::os::pids()? {
+            if pid != leader && unsafe { libc::getpgid(pid as i32) } == leader as i32 {
+                return Err(error.into());
+            }
+        }
+        return Ok(());
+    }
+    Err(error.into())
+}

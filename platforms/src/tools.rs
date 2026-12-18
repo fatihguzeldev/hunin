@@ -1,3 +1,4 @@
+use crate::os;
 use crate::process::{Error, ErrorKind, Result};
 use std::{
     fs::{self, File, OpenOptions},
@@ -21,28 +22,16 @@ struct ChildGuard {
     child: std::process::Child,
     exited: bool,
     #[cfg(windows)]
-    job: crate::native::control::WindowsJob,
+    job: os::WindowsJob,
 }
 impl ChildGuard {
     fn poll(&mut self) -> std::io::Result<Option<ExitStatus>> {
         #[cfg(unix)]
         {
-            let mut information: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            if unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    self.child.id() as libc::id_t,
-                    &mut information,
-                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                )
-            } != 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            if unsafe { information.si_pid() } == 0 {
+            if !os::leader_exited(&self.child)? {
                 return Ok(None);
             }
-            crate::native::control::stop_group(self.child.id()).map_err(std::io::Error::other)?;
+            os::stop_group(&self.child).map_err(std::io::Error::other)?;
         }
         let status = self.child.try_wait()?;
         #[cfg(windows)]
@@ -59,9 +48,7 @@ impl Drop for ChildGuard {
             #[cfg(windows)]
             let _ = self.job.terminate();
             #[cfg(unix)]
-            unsafe {
-                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
-            }
+            let _ = os::signal(&self.child, true, libc::SIGKILL);
             let _ = self.child.kill();
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(2) {
@@ -117,16 +104,7 @@ pub fn run(
             .env("TMPDIR", directory)
             .env("TEMP", directory)
             .env("TMP", directory);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
-        }
+        os::prepare_group(command);
         #[allow(unused_mut)]
         let mut child = command.spawn().map_err(|error| {
             Error::new(
@@ -139,7 +117,7 @@ pub fn run(
             )
         })?;
         #[cfg(windows)]
-        let job = match crate::native::control::WindowsJob::assign_and_resume(&child) {
+        let job = match os::WindowsJob::assign_and_resume(&child) {
             Ok(job) => job,
             Err(error) => {
                 let _ = child.kill();
