@@ -4,7 +4,7 @@ use rusqlite::{Connection, OpenFlags, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{APPLICATION_ID, DATABASE_VERSION, Error, Project, Result, validate_project_id};
+use super::{Error, Project, Result, schema, validate_project_id};
 
 /// An opaque selection saved before a submission. The host checks access on each
 /// call independently of the binding, including after a reconnect.
@@ -73,10 +73,7 @@ impl Project {
         let _lease = super::maintenance::lease(&projects, id, true)?;
         let directory = projects.join(id);
         let db = inspect(&directory, id)?;
-        if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? != DATABASE_VERSION
-        {
-            return Err(Error::Invalid("project requires migration".into()));
-        }
+        schema::require_current(&db)?;
         let store: String =
             db.query_row("SELECT store_id FROM project_info", [], |row| row.get(0))?;
         ProjectBinding::new(&fs::canonicalize(directory)?, id, &store)
@@ -95,10 +92,7 @@ impl Project {
         let mut connection = inspect(&directory, id)?;
         let directory = fs::canonicalize(directory)?;
         let tx = connection.transaction()?;
-        if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? != DATABASE_VERSION
-        {
-            return Err(Error::Invalid("project requires migration".into()));
-        }
+        schema::require_current(&tx)?;
         let selected = bind(&tx, &directory, id, Some(binding))?;
         tx.commit()?;
         Ok(Self {
@@ -225,16 +219,7 @@ pub(super) fn inspect(directory: &Path, id: &str) -> Result<Connection> {
         return Err(Error::ForeignProject);
     }
     let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let app: i64 = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
-    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if app != APPLICATION_ID || !(1..=DATABASE_VERSION).contains(&version) {
-        return Err(Error::ForeignProject);
-    }
-    let stored: String =
-        connection.query_row("SELECT project_id FROM project_info", [], |row| row.get(0))?;
-    if stored != id {
-        return Err(Error::ForeignProject);
-    }
+    schema::verify(&connection, id)?;
     Ok(connection)
 }
 

@@ -1,7 +1,6 @@
 mod owner;
-pub(crate) use owner::verify_stopped;
 mod submission;
-pub(crate) use owner::{OwnerSession, SCHEMA as OWNER_SCHEMA};
+pub(crate) use owner::{OwnerSession, migrate_owners, verify_stopped};
 pub(crate) use submission::CALLER;
 pub use submission::{Investigation, NewRun, RunIntent, RunRequest, Submission};
 

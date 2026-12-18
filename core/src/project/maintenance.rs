@@ -67,7 +67,7 @@ impl Offline {
         let mut db = discovery::inspect(dir, binding.project_id())?;
         let tx = db.transaction()?;
         if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?
-            != super::DATABASE_VERSION
+            != super::schema::DATABASE_VERSION
         {
             return Err(Error::Invalid("migrate before maintenance".into()));
         }
