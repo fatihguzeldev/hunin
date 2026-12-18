@@ -1,4 +1,4 @@
-use super::plan;
+use super::{plan, scratch_area, wait_for_report};
 use hunin_app::BeginCapture;
 use hunin_core::control::{Controller, RequestId};
 use hunin_core::project::Project;
@@ -67,27 +67,8 @@ fn uncertain_cancel_retries_cleanup_without_terminating_a_detached_pipe_holder()
         panic!("fresh capture")
     };
     capture.release().unwrap();
-    let capture_area = fs::read_dir(project.directory().join("tmp"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let report_path = capture_area.join("runtime-report.json");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let report: serde_json::Value = loop {
-        match fs::read(&report_path) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(report) => break report,
-                Err(error) if error.is_eof() => {}
-                Err(error) => panic!("invalid application report: {error}"),
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => panic!("cannot read application report: {error}"),
-        }
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    let capture_area = scratch_area(&project);
+    let report = wait_for_report(&capture_area);
     let detached = report["output"]["detached_pid"].as_u64().unwrap() as u32;
     let cancel = RequestId {
         project: "p".into(),
@@ -132,12 +113,7 @@ fn imported_capture_keeps_scratch_while_a_detached_descriptor_holder_is_unconfir
     else {
         panic!("fresh capture")
     };
-    let area = fs::read_dir(project.directory().join("tmp"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let area = scratch_area(&project);
     capture.release().unwrap();
     let report = capture.finish(Duration::from_secs(10)).unwrap();
     assert!(report.application_success);

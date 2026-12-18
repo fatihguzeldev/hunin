@@ -14,6 +14,36 @@ use hunin_runtimes::RuntimeKind;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn scratch_area(project: &Project) -> PathBuf {
+    let mut entries = fs::read_dir(project.directory().join("tmp")).unwrap();
+    let area = entries
+        .next()
+        .expect("missing capture area")
+        .unwrap()
+        .path();
+    assert!(entries.next().is_none(), "ambiguous capture area");
+    area
+}
+
+fn wait_for_report(area: &Path) -> serde_json::Value {
+    let report_path = area.join("runtime-report.json");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match fs::read(&report_path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(report) => return report,
+                Err(error) if error.is_eof() => {}
+                Err(error) => panic!("invalid application report: {error}"),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot read application report: {error}"),
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
 
 fn plan(project: &Project, workload: &Path) -> CapturePlan {
     let investigation = project

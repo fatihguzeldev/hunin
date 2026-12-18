@@ -1,4 +1,4 @@
-use super::plan;
+use super::{plan, scratch_area, wait_for_report};
 use hunin_app::BeginCapture;
 use hunin_core::control::{Controller, RequestId};
 use hunin_core::project::Project;
@@ -64,18 +64,9 @@ fn failed_finalization_delete_retains_a_durable_cleanup_locator() {
     else {
         panic!("fresh capture")
     };
-    let area = fs::read_dir(project.directory().join("tmp"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let area = scratch_area(&project);
     capture.release().unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !area.join("runtime-report.json").exists() {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for_report(&area);
     let blocker = DeleteBlocker::new(&area);
     let result = capture.finish(Duration::from_secs(5));
     drop(blocker);
@@ -125,12 +116,7 @@ fn failed_cancellation_delete_keeps_its_locator_across_cleanup_retries() {
         panic!("fresh capture")
     };
     capture.release().unwrap();
-    let area = fs::read_dir(project.directory().join("tmp"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let area = scratch_area(&project);
     let blocker = DeleteBlocker::new(&area);
     let cancel = RequestId {
         project: "p".into(),

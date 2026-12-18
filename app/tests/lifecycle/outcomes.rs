@@ -1,4 +1,4 @@
-use super::plan;
+use super::{plan, scratch_area, wait_for_report};
 use hunin_app::BeginCapture;
 use hunin_core::control::Controller;
 use hunin_core::project::Project;
@@ -134,18 +134,8 @@ fn a_failed_recording_keeps_valid_resources_and_closes_the_failed_source() {
         panic!("fresh capture")
     };
     capture.release().unwrap();
-    let capture_area = fs::read_dir(project.directory().join("tmp"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let report = capture_area.join("runtime-report.json");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !report.exists() {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let capture_area = scratch_area(&project);
+    wait_for_report(&capture_area);
     fs::write(capture_area.join("runtime-profile.json"), "{truncated").unwrap();
     assert!(capture.finish(Duration::from_secs(10)).is_err());
     assert_eq!(
