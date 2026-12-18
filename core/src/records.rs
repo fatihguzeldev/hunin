@@ -49,6 +49,14 @@ pub struct Record {
     pub payload: Value,
 }
 
+impl Record {
+    /// count the complete record as compact json under the project byte and
+    /// nesting limits. source and schema validation still happen on append.
+    pub fn encoded_len(&self) -> Result<usize> {
+        crate::project::write_bounded(self, std::io::sink())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SourceDefinition {
     pub id: String,

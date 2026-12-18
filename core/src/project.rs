@@ -13,7 +13,7 @@ pub(crate) use catalog::{
 pub use discovery::{ProjectBinding, ProjectPage};
 pub use storage::{ScratchArea, SourceUsage, StorageReport, UnresolvedEffect};
 pub use value::MAX_VALUE_BYTES;
-pub(crate) use value::encode_bounded;
+pub(crate) use value::{encode_bounded, write_bounded};
 
 use std::{
     path::{Path, PathBuf},

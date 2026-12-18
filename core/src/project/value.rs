@@ -16,16 +16,23 @@ pub(crate) fn encode_bounded(value: &impl Serialize) -> Result<String> {
 }
 
 fn bounded_json(value: &impl Serialize) -> Result<Vec<u8>> {
-    struct Buffer {
-        bytes: Vec<u8>,
+    let mut bytes = Vec::new();
+    write_bounded(value, &mut bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) fn write_bounded(value: &impl Serialize, output: impl std::io::Write) -> Result<usize> {
+    struct Buffer<W> {
+        output: W,
+        written: usize,
         exceeded: bool,
         depth: usize,
         in_string: bool,
         escape: bool,
     }
-    impl std::io::Write for Buffer {
+    impl<W: std::io::Write> std::io::Write for Buffer<W> {
         fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
-            if input.len() > MAX_VALUE_BYTES.saturating_sub(self.bytes.len()) {
+            if input.len() > MAX_VALUE_BYTES.saturating_sub(self.written) {
                 self.exceeded = true;
                 return Err(std::io::Error::other("structured value exceeds limit"));
             }
@@ -55,15 +62,17 @@ fn bounded_json(value: &impl Serialize) -> Result<Vec<u8>> {
                     }
                 }
             }
-            self.bytes.extend_from_slice(input);
+            self.output.write_all(input)?;
+            self.written += input.len();
             Ok(input.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+            self.output.flush()
         }
     }
     let mut buffer = Buffer {
-        bytes: Vec::new(),
+        output,
+        written: 0,
         exceeded: false,
         depth: 0,
         in_string: false,
@@ -78,7 +87,7 @@ fn bounded_json(value: &impl Serialize) -> Result<Vec<u8>> {
             Err(error.into())
         };
     }
-    Ok(buffer.bytes)
+    Ok(buffer.written)
 }
 
 #[cfg(test)]
@@ -110,6 +119,14 @@ mod tests {
     fn byte_and_nesting_limits_count_encoded_structure_only() {
         let limit = "a".repeat(MAX_VALUE_BYTES - 2);
         assert_eq!(encode_bounded(&limit).unwrap().len(), MAX_VALUE_BYTES);
+        assert_eq!(
+            write_bounded(&limit, std::io::sink()).unwrap(),
+            MAX_VALUE_BYTES
+        );
+        assert!(matches!(
+            write_bounded(&format!("{limit}a"), std::io::sink()),
+            Err(Error::Limit(_))
+        ));
         assert!(matches!(
             encode_bounded(&format!("{limit}a")),
             Err(Error::Limit(_))
@@ -123,6 +140,15 @@ mod tests {
             serde_json::from_str::<Value>(&encode_bounded(&nested).unwrap()).unwrap(),
             nested
         );
-        assert!(matches!(encode_bounded(&[nested]), Err(Error::Limit(_))));
+        assert_eq!(
+            write_bounded(&nested, std::io::sink()).unwrap(),
+            encode_bounded(&nested).unwrap().len()
+        );
+        let too_deep = [nested];
+        assert!(matches!(encode_bounded(&too_deep), Err(Error::Limit(_))));
+        assert!(matches!(
+            write_bounded(&too_deep, std::io::sink()),
+            Err(Error::Limit(_))
+        ));
     }
 }
