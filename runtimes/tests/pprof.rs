@@ -141,3 +141,31 @@ fn go_native_lost_sample_markers_make_the_capture_incomplete_without_dropping_we
             .any(|r| r.schema == "pprof.sample" && r.payload["values"][0] == 30_000_000)
     );
 }
+
+#[test]
+fn mixed_repeated_fields_preserve_sample_order_and_recursive_costs() {
+    let mut bytes = profile(1);
+    let sample = [
+        number(1, 1),
+        data(1, &var(1)),
+        data(2, &var(2_000_000)),
+        number(2, 1),
+    ]
+    .concat();
+    bytes.extend(data(2, &sample));
+    let result = pprof::extract(&zip(&bytes), "go", Limits::default()).unwrap();
+    let row = result.records.last().unwrap();
+    assert_eq!(row.id, "sample:1");
+    assert_eq!(row.payload["location_ids"], serde_json::json!([1, 1]));
+    assert_eq!(row.payload["values"], serde_json::json!([2_000_000, 1]));
+    let costs = pprof::costs(&result.records, "cpu", "nanoseconds").unwrap();
+    assert_eq!(costs.functions[0].self_value, 32_000_000);
+    assert_eq!(costs.functions[0].inclusive_value, 32_000_000);
+
+    bytes.extend(data(2, &[0x08, 0x80]));
+    let error = pprof::extract(&zip(&bytes), "go", Limits::default()).unwrap_err();
+    assert!(
+        error.to_string().contains("truncated protobuf varint"),
+        "{error}"
+    );
+}
