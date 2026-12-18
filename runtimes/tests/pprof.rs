@@ -169,3 +169,22 @@ fn mixed_repeated_fields_preserve_sample_order_and_recursive_costs() {
         "{error}"
     );
 }
+
+#[test]
+fn input_ceiling_accepts_the_exact_member_and_the_largest_budget() {
+    let raw = profile(1);
+    let zipped = zip(&raw);
+    let ceiling = zipped.len().max(raw.len());
+    for max_input_bytes in [ceiling, usize::MAX] {
+        let limits = Limits {
+            max_input_bytes,
+            ..Limits::default()
+        };
+        pprof::extract(&zipped, "go", limits).unwrap();
+    }
+    let limits = Limits {
+        max_input_bytes: ceiling - 1,
+        ..Limits::default()
+    };
+    assert!(pprof::extract(&zipped, "go", limits).is_err());
+}

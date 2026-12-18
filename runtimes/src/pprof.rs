@@ -22,20 +22,23 @@ fn string<'a>(strings: &[&'a str], index: u64) -> Result<&'a str> {
         .copied()
         .ok_or_else(|| Error("pprof string index out of range".into()))
 }
+
 fn value_type(fields: &Message, strings: &[&str]) -> Result<Value> {
-    Ok(
-        json!({"type":string(strings,number(fields,1)?)?,"unit":string(strings,number(fields,2)?)?,"extensions":extensions(fields,&[1,2])}),
-    )
+    Ok(json!({
+        "type": string(strings, number(fields, 1)?)?,
+        "unit": string(strings, number(fields, 2)?)?,
+        "extensions": extensions(fields, &[1, 2])
+    }))
 }
 
-pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
+fn decompress(bytes: &[u8], limits: Limits) -> Result<Vec<u8>> {
     if bytes.len() > limits.max_input_bytes {
         return Err(Error("compressed pprof byte budget exceeded".into()));
     }
     let mut raw = vec![];
     let mut decoder = GzDecoder::new(bytes);
     (&mut decoder)
-        .take(limits.max_input_bytes as u64 + 1)
+        .take((limits.max_input_bytes as u64).saturating_add(1))
         .read_to_end(&mut raw)
         .map_err(|e| Error(e.to_string()))?;
     if raw.len() > limits.max_input_bytes {
@@ -44,14 +47,10 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     if !decoder.into_inner().is_empty() {
         return Err(Error("trailing bytes after pprof gzip member".into()));
     }
-    let root = message(&raw)?;
-    let dictionary_records = [2, 3, 4, 5]
-        .into_iter()
-        .map(|tag| root.get(&tag).map_or(0, Vec::len))
-        .sum::<usize>();
-    if dictionary_records >= limits.max_records {
-        return Err(Error("pprof record budget exceeded".into()));
-    }
+    Ok(raw)
+}
+
+fn string_table<'a>(root: &Message<'a>, limits: Limits) -> Result<Vec<&'a str>> {
     let mut strings = vec![];
     for wire in root.get(&6).into_iter().flatten() {
         match wire {
@@ -67,26 +66,77 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     if strings.first().copied() != Some("") {
         return Err(Error("pprof string_table[0] must be empty".into()));
     }
-    let sample_types = children(&root, 1)
-        .map(|v| value_type(&v?, &strings))
+    Ok(strings)
+}
+
+fn publish_header(
+    root: &Message,
+    strings: &[&str],
+    subject: &str,
+    out: &mut Extraction,
+) -> Result<usize> {
+    let sample_types = children(root, 1)
+        .map(|v| value_type(&v?, strings))
         .collect::<Result<Vec<_>>>()?;
     if sample_types.is_empty() {
         return Err(Error("pprof has no value types".into()));
     }
     let mut period = None;
-    for field in children(&root, 11) {
+    for field in children(root, 11) {
         period = Some(field?);
     }
     let period_type = period
         .as_ref()
-        .map(|v| value_type(v, &strings))
+        .map(|v| value_type(v, strings))
         .transpose()?;
+    let comments = packed(root, 13)?
+        .into_iter()
+        .map(|index| string(strings, index))
+        .collect::<Result<Vec<_>>>()?;
+    out.push(record(
+        "profile".into(),
+        "pprof.profile",
+        subject,
+        json!({
+            "string_table": strings,
+            "sample_types": sample_types,
+            "period_type": period_type,
+            "period": number(root, 12)? as i64,
+            "time_nanos": number(root, 9)? as i64,
+            "duration_nanos": number(root, 10)? as i64,
+            "drop_frames": string(strings, number(root, 7)?)?,
+            "keep_frames": string(strings, number(root, 8)?)?,
+            "comments": comments,
+            "default_sample_type": string(strings, number(root, 14)?)?,
+            "doc_url": string(strings, number(root, 15)?)?,
+            "extensions": extensions(root, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+        }),
+    ))?;
+    Ok(sample_types.len())
+}
+
+pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
+    let raw = decompress(bytes, limits)?;
+    let root = message(&raw)?;
+    let dictionary_records = [2, 3, 4, 5]
+        .into_iter()
+        .map(|tag| root.get(&tag).map_or(0, Vec::len))
+        .sum::<usize>();
+    if dictionary_records >= limits.max_records {
+        return Err(Error("pprof record budget exceeded".into()));
+    }
+    let strings = string_table(&root, limits)?;
     let mut out = Extraction::new(
         limits,
-        json!({"format":"pprof-protobuf-v1","units":"declared per value; no implicit CPU/wall conversion","time":"profile epoch/time and duration are aggregate metadata; samples have no individual timestamps","extensions":"unknown numbered fields retained with wire type and exact payload bytes"}),
+        json!({
+            "format": "pprof-protobuf-v1",
+            "units": "declared per value; no implicit CPU/wall conversion",
+            "time": "profile epoch/time and duration are aggregate metadata; samples have no individual timestamps",
+            "extensions": "unknown numbered fields retained with wire type and exact payload bytes"
+        }),
     );
     out.schemas = schemas();
-    out.push(record("profile".into(),"pprof.profile",subject,json!({"string_table":strings,"sample_types":sample_types,"period_type":period_type,"period":number(&root,12)? as i64,"time_nanos":number(&root,9)? as i64,"duration_nanos":number(&root,10)? as i64,"drop_frames":string(&strings,number(&root,7)?)?,"keep_frames":string(&strings,number(&root,8)?)?,"comments":packed(&root,13)?.into_iter().map(|n|string(&strings,n)).collect::<Result<Vec<_>>>()?,"default_sample_type":string(&strings,number(&root,14)?)?,"doc_url":string(&strings,number(&root,15)?)?,"extensions":extensions(&root,&[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15])})))?;
+    let columns = publish_header(&root, &strings, subject, &mut out)?;
     let mut mappings = BTreeSet::new();
     let mut loss_locations = BTreeSet::new();
     let mut loss_samples = 0usize;
@@ -103,7 +153,24 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         if end < start {
             return Err(Error("reversed pprof mapping".into()));
         }
-        out.push(record(format!("mapping:{id}"),"pprof.mapping",subject,json!({"id":id,"memory_start":start,"memory_limit":end,"file_offset":number(&m,4)?,"filename":string(&strings,number(&m,5)?)?,"build_id":string(&strings,number(&m,6)?)?,"has_functions":number(&m,7)?!=0,"has_filenames":number(&m,8)?!=0,"has_line_numbers":number(&m,9)?!=0,"has_inline_frames":number(&m,10)?!=0,"extensions":extensions(&m,&[1,2,3,4,5,6,7,8,9,10])})))?;
+        out.push(record(
+            format!("mapping:{id}"),
+            "pprof.mapping",
+            subject,
+            json!({
+                "id": id,
+                "memory_start": start,
+                "memory_limit": end,
+                "file_offset": number(&m, 4)?,
+                "filename": string(&strings, number(&m, 5)?)?,
+                "build_id": string(&strings, number(&m, 6)?)?,
+                "has_functions": number(&m, 7)?!=0,
+                "has_filenames": number(&m, 8)?!=0,
+                "has_line_numbers": number(&m, 9)?!=0,
+                "has_inline_frames": number(&m, 10)?!=0,
+                "extensions": extensions(&m, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+            }),
+        ))?;
     }
     for f in children(&root, 5) {
         let f = f?;
@@ -118,7 +185,14 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             format!("function:{id}"),
             "pprof.function",
             subject,
-            json!({"id":id,"name":name,"system_name":string(&strings,number(&f,3)?)?,"filename":file,"start_line":number(&f,5)? as i64,"extensions":extensions(&f,&[1,2,3,4,5])}),
+            json!({
+                "id": id,
+                "name": name,
+                "system_name": string(&strings, number(&f, 3)?)?,
+                "filename": file,
+                "start_line": number(&f, 5)? as i64,
+                "extensions": extensions(&f, &[1, 2, 3, 4, 5])
+            }),
         );
         row.function = (!name.is_empty()).then(|| name.into());
         out.push(row)?;
@@ -159,14 +233,26 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                         .then(|| format!("{file}:{line_number}:{column}")),
                 ));
             }
-            lines.push(json!({"function_id":function_id,"line":line_number,"column":column,"extensions":extensions(&line,&[1,2,3])}));
+            lines.push(json!({
+                "function_id": function_id,
+                "line": line_number,
+                "column": column,
+                "extensions": extensions(&line, &[1, 2, 3])
+            }));
         }
         locations.insert(id, projection.clone());
         let mut row = record(
             format!("location:{id}"),
             "pprof.location",
             subject,
-            json!({"id":id,"mapping_id":mapping,"address":number(&l,3)?,"lines":lines,"is_folded":number(&l,5)?!=0,"extensions":extensions(&l,&[1,2,3,4,5])}),
+            json!({
+                "id": id,
+                "mapping_id": mapping,
+                "address": number(&l, 3)?,
+                "lines": lines,
+                "is_folded": number(&l, 5)?!=0,
+                "extensions": extensions(&l, &[1, 2, 3, 4, 5])
+            }),
         );
         if let Some((name, location)) = projection {
             row.function = Some(name.into());
@@ -185,7 +271,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             .into_iter()
             .map(|n| n as i64)
             .collect::<Vec<_>>();
-        if values.len() != sample_types.len() || ids.iter().any(|id| !locations.contains_key(id)) {
+        if values.len() != columns || ids.iter().any(|id| !locations.contains_key(id)) {
             return Err(Error(
                 "pprof sample value cardinality or location reference invalid".into(),
             ));
@@ -198,7 +284,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                     "string": string(&strings, number(&label, 2)?)?,
                     "number": number(&label, 3)? as i64,
                     "number_unit": string(&strings, number(&label, 4)?)?,
-                    "extensions": extensions(&label, &[1,2,3,4])
+                    "extensions": extensions(&label, &[1, 2, 3, 4])
                 }))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -206,7 +292,12 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             format!("sample:{index}"),
             "pprof.sample",
             subject,
-            json!({"location_ids":ids,"values":values,"labels":labels,"extensions":extensions(&sample,&[1,2,3])}),
+            json!({
+                "location_ids": ids,
+                "values": values,
+                "labels": labels,
+                "extensions": extensions(&sample, &[1, 2, 3])
+            }),
         );
         if let Some(Some((name, location))) = ids.first().and_then(|id| locations.get(id)) {
             row.function = Some((*name).into());
