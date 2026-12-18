@@ -391,7 +391,9 @@ impl Project {
     ) -> Result<CatalogPage<T>> {
         limits.validate()?;
         if let Some(cursor) = cursor {
-            self.check_binding(&cursor.binding)?;
+            if cursor.binding != self.binding() {
+                return Err(Error::ForeignProject);
+            }
             if cursor.scope != scope || cursor.after < 0 {
                 return Err(Error::Conflict(
                     "catalog continuation belongs to another scope".into(),
