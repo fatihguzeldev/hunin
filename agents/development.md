@@ -10,10 +10,14 @@ run workspace checks from the repository root when the change warrants them:
 
 ```sh
 cargo build --workspace --locked
-cargo test --workspace --locked
+python3 tools/test.py default
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
+
+the default suite uses cargo-nextest, cargo doctests and node. `python3 tools/test.py list` shows the host's opt-in tests by suite. run a suite with its name, or select one case with `python3 tools/test.py sdk --exact compiled::rust`. child entries are private to their parent tests. a missing selection or an unassigned ignored test fails the command.
+
+provide the tools and recordings requested by the selected tests. safari runs separately. the browser suite uses `HUNIN_BROWSER_SCOPE_RECORDING` for a complete capture and `HUNIN_BROWSER_TERMINATED_WORKER_RECORDING` for an exited worker. the benchmark suite runs serially in release mode and prints a new report directory for each run.
 
 for runtime helpers, run the checks for the languages you changed. `gofmt -l` should print no paths.
 
