@@ -6,12 +6,14 @@ pub use clock::clocks;
 pub use launch::prepare;
 pub use schema::schemas;
 
-use crate::{Error, Extraction, Limits, Result, array, input, object, record, text, unsigned};
+use crate::{
+    Error, Extraction, Limits, Result, array, input, object, record, take_array, text, unsigned,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
-    let document = input(bytes, limits)?;
+    let mut document = input(bytes, limits)?;
     if text(&document, "format", limits)? != "hunin-eventpipe-v1"
         || text(&document, "traceevent", limits)? != "4.0.0"
         || text(&document, "runtime", limits)? != "10.0.15"
@@ -27,41 +29,37 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     );
     extraction.schemas = schemas();
     extraction.clocks = clocks();
-    let frames = array(&document, "frames")?;
-    let stacks = array(&document, "stacks")?;
-    let events = array(&document, "events")?;
+    let frames = take_array(&mut document, "frames")?;
+    let stacks = take_array(&mut document, "stacks")?;
+    let events = take_array(&mut document, "events")?;
     let mut frame_map = BTreeMap::new();
     let mut stack_map = BTreeMap::new();
     for value in frames {
-        let frame = object(value)?;
+        let frame = object(&value)?;
         let id = unsigned(frame, "id")?;
-        if frame_map.insert(id, value).is_some() {
+        if frame_map.insert(id, extraction.records.len()).is_some() {
             return Err(Error("duplicate EventPipe code address identity".into()));
         }
-        let mut observed = record(
-            format!("frame:{id}"),
-            "eventpipe.frame",
-            subject,
-            value.clone(),
-        );
-        observed.function = nullable_text(frame, "function", limits)?.map(str::to_owned);
+        let function = nullable_text(frame, "function", limits)?.map(str::to_owned);
         let file = nullable_text(frame, "source_file", limits)?;
         let line = nullable_unsigned(frame, "source_line")?;
-        if file.is_some() != line.is_some() {
-            return Err(Error(
-                "EventPipe source file/line association is incomplete".into(),
-            ));
-        }
-        if let (Some(file), Some(line)) = (file, line) {
-            if line == 0 {
-                return Err(Error("EventPipe source line is zero".into()));
+        let location = match (file, line) {
+            (None, None) => None,
+            (Some(_), Some(0)) => return Err(Error("EventPipe source line is zero".into())),
+            (Some(file), Some(line)) => Some(format!("{file}:{line}")),
+            _ => {
+                return Err(Error(
+                    "EventPipe source file/line association is incomplete".into(),
+                ));
             }
-            observed.location = Some(format!("{file}:{line}"));
-        }
+        };
+        let mut observed = record(format!("frame:{id}"), "eventpipe.frame", subject, value);
+        observed.function = function;
+        observed.location = location;
         extraction.push(observed)?;
     }
     for value in stacks {
-        let stack = object(value)?;
+        let stack = object(&value)?;
         let id = unsigned(stack, "id")?;
         let frame = unsigned(stack, "frame")?;
         let caller = nullable_unsigned(stack, "caller")?;
@@ -72,43 +70,28 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             format!("stack:{id}"),
             "eventpipe.stack",
             subject,
-            value.clone(),
+            value,
         ))?;
-    }
-    for (_, caller) in stack_map.values() {
-        if caller.is_some_and(|caller| !stack_map.contains_key(&caller)) {
-            return Err(Error("unresolved EventPipe caller stack".into()));
-        }
     }
     validate_depths(&stack_map)?;
     let mut identities = BTreeSet::new();
     for value in events {
-        let event = object(value)?;
+        let event = object(&value)?;
         let id = unsigned(event, "id")?;
         if !identities.insert(id) {
             return Err(Error("duplicate EventPipe event identity".into()));
         }
         let time = clock.time(event)?;
         let stack = nullable_unsigned(event, "stack")?;
-        if stack.is_some_and(|stack| !stack_map.contains_key(&stack)) {
-            return Err(Error("unresolved EventPipe event stack".into()));
-        }
-        let mut observed = record(
-            format!("event:{id}"),
-            "eventpipe.event",
-            subject,
-            value.clone(),
-        );
+        let mut observed = record(format!("event:{id}"), "eventpipe.event", subject, value);
         observed.time = Some(time);
         if let Some(stack) = stack {
-            let frame = object(frame_map[&stack_map[&stack].0])?;
-            observed.function = nullable_text(frame, "function", limits)?.map(str::to_owned);
-            if let (Some(file), Some(line)) = (
-                nullable_text(frame, "source_file", limits)?,
-                nullable_unsigned(frame, "source_line")?,
-            ) {
-                observed.location = Some(format!("{file}:{line}"));
-            }
+            let (frame_id, _) = stack_map
+                .get(&stack)
+                .ok_or_else(|| Error("unresolved EventPipe event stack".into()))?;
+            let frame = &extraction.records[frame_map[frame_id]];
+            observed.function.clone_from(&frame.function);
+            observed.location.clone_from(&frame.location);
         }
         extraction.push(observed)?;
     }
@@ -126,15 +109,11 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             .ok_or_else(|| Error("invalid EventPipe warning".into()))?;
         extraction.warnings.push(warning.into());
     }
-    let mut header = document;
-    header.remove("frames");
-    header.remove("stacks");
-    header.remove("events");
     extraction.push(record(
         "profile".into(),
         "eventpipe.profile",
         subject,
-        Value::Object(header),
+        Value::Object(document),
     ))?;
     for observed in &extraction.records {
         let schema = extraction
@@ -171,7 +150,10 @@ fn validate_depths(stacks: &BTreeMap<u64, (u64, Option<u64>)>) -> Result<()> {
             }
             depths.insert(id, 0);
             pending.push(id);
-            next = stacks[&id].1;
+            next = stacks
+                .get(&id)
+                .ok_or_else(|| Error("unresolved EventPipe caller stack".into()))?
+                .1;
         }
         if depth + pending.len() > MAX_DEPTH {
             return Err(Error("cyclic or excessive EventPipe stack depth".into()));
@@ -195,6 +177,7 @@ fn nullable_text<'a>(
         _ => Err(Error(format!("invalid nullable EventPipe string {key}"))),
     }
 }
+
 fn nullable_unsigned(object: &serde_json::Map<String, Value>, key: &str) -> Result<Option<u64>> {
     match object.get(key) {
         Some(Value::Null) => Ok(None),
