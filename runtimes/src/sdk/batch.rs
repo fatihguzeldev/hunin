@@ -1,6 +1,6 @@
 //! Bound and validate the same batch in standalone reports and profiled output.
 use super::Delivery;
-use crate::{Error, Extraction, Limits, Result, prepared::bounded_file, record};
+use crate::{Error, Extraction, Limits, Result, artifact::bounded_file, record};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;

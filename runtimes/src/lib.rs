@@ -1,5 +1,6 @@
 //! source-specific runtime observation and extraction.
 
+mod artifact;
 pub mod browser;
 pub mod clr;
 pub mod jfr;

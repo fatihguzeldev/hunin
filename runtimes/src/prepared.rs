@@ -1,3 +1,4 @@
+use crate::artifact::bounded_file;
 use crate::{
     Error, Extraction, Limits, Result, clr, jfr, php, pprof, python, record, ruby, schema, v8,
 };
@@ -11,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -824,42 +825,6 @@ fn javac(compiler: &Path, sources: &[&Path], area: &Path) -> Result<()> {
     hunin_platforms::tools::require_success(output)
         .map_err(|e| Error(format!("javac preparation failed: {e}")))?;
     Ok(())
-}
-
-pub(crate) fn bounded_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let mut bytes = vec![];
-    if !fs::symlink_metadata(path)
-        .map_err(|e| Error(e.to_string()))?
-        .file_type()
-        .is_file()
-    {
-        return Err(Error(
-            "runtime output must be a regular file, not a symlink".into(),
-        ));
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-    }
-    let file = options.open(path).map_err(|e| Error(e.to_string()))?;
-    if !file.metadata().map_err(|e| Error(e.to_string()))?.is_file() {
-        return Err(Error("runtime output is not a regular file".into()));
-    }
-    file.take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| Error(e.to_string()))?;
-    if bytes.len() > limit {
-        return Err(Error("runtime output byte budget exceeded".into()));
-    }
-    Ok(bytes)
 }
 
 fn compile_go(

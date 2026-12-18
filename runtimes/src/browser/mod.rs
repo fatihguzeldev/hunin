@@ -1,3 +1,4 @@
+use crate::artifact::bounded_file;
 mod cdp;
 mod gecko;
 pub mod maps;
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -368,7 +369,7 @@ impl PreparedBrowser {
             return Err(Error("browser driver path must be absolute".into()));
         }
         let path = fs::canonicalize(path).map_err(|e| Error(e.to_string()))?;
-        let bytes = read_owned(&path, 1024 * 1024)?;
+        let bytes = bounded_file(&path, 1024 * 1024)?;
         self.launch.environment.insert(
             "HUNIN_BROWSER_DRIVER".into(),
             path.to_string_lossy().into_owned(),
@@ -380,7 +381,7 @@ impl PreparedBrowser {
         Ok(())
     }
     pub fn targets(&self) -> Result<BrowserTargets> {
-        serde_json::from_slice(&read_owned(&self.targets_path, 1024 * 1024)?)
+        serde_json::from_slice(&bounded_file(&self.targets_path, 1024 * 1024)?)
             .map_err(|e| Error(e.to_string()))
     }
     pub fn definition(&self, id: &str, target: &TargetRef) -> SourceDefinition {
@@ -400,9 +401,9 @@ impl PreparedBrowser {
         }
     }
     pub fn extract(&self, subject: &str, limits: Limits) -> Result<BrowserExtraction> {
-        let bytes = read_owned(&self.profile_path, limits.max_input_bytes)?;
+        let bytes = bounded_file(&self.profile_path, limits.max_input_bytes)?;
         let body: Value = serde_json::from_slice(&bytes).map_err(|e| Error(e.to_string()))?;
-        let report_bytes = read_owned(&self.report_path, limits.max_input_bytes)?;
+        let report_bytes = bounded_file(&self.report_path, limits.max_input_bytes)?;
         let mut report: Value =
             serde_json::from_slice(&report_bytes).map_err(|e| Error(e.to_string()))?;
         if !self.sdk_output {
@@ -759,30 +760,4 @@ pub fn extract(
         collection,
         streams,
     })
-}
-
-fn read_owned(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let metadata = fs::symlink_metadata(path).map_err(|e| Error(e.to_string()))?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(Error("browser input must be an owned regular file".into()));
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path).map_err(|e| Error(e.to_string()))?;
-    if !file.metadata().map_err(|e| Error(e.to_string()))?.is_file() {
-        return Err(Error("browser input changed type".into()));
-    }
-    let mut bytes = Vec::new();
-    file.take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| Error(e.to_string()))?;
-    if bytes.len() > limit {
-        return Err(Error("browser input exceeds byte budget".into()));
-    }
-    Ok(bytes)
 }

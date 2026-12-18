@@ -1,6 +1,6 @@
 //! One case-sensitive Xdebug function or method during the SDK entry point.
 use super::{Observation, Probe, Runtime};
-use crate::{Error, Extraction, Result, php::php_path, prepared::bounded_file, record};
+use crate::{Error, Extraction, Result, artifact::bounded_file, php::php_path, record};
 use hunin_core::records::{FieldType, RecordSchema};
 use serde::Deserialize;
 use serde_json::json;

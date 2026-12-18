@@ -53,7 +53,7 @@ pub fn instrument(
     }
     let helper = area.join("safari-instrument.mjs");
     if helper.exists() {
-        if crate::prepared::bounded_file(&helper, 64 * 1024)?
+        if crate::artifact::bounded_file(&helper, 64 * 1024)?
             != include_bytes!("../../helpers/safari-instrument.mjs")
         {
             return Err(Error(
@@ -76,12 +76,12 @@ pub fn instrument(
         hunin_platforms::tools::run(&mut command, &area, Duration::from_secs(30), 64 * 1024)
             .map_err(|e| Error(e.to_string()))?;
     hunin_platforms::tools::require_success(result).map_err(|e| Error(e.to_string()))?;
-    let bytes = crate::prepared::bounded_file(binding, 4 * 1024 * 1024)?;
+    let bytes = crate::artifact::bounded_file(binding, 4 * 1024 * 1024)?;
     if bytes.len() > 4 * 1024 * 1024 {
         return Err(Error("Safari binding byte budget exceeded".into()));
     }
     let metadata: Value = serde_json::from_slice(&bytes).map_err(|e| Error(e.to_string()))?;
-    let instrumented = crate::prepared::bounded_file(output, 16 * 1024 * 1024)?;
+    let instrumented = crate::artifact::bounded_file(output, 16 * 1024 * 1024)?;
     if metadata["instrumented_sha256"] != crate::source_maps::digest(&instrumented) {
         return Err(Error(
             "instrumented Safari bytes do not match compiler binding".into(),
