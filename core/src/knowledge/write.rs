@@ -100,22 +100,34 @@ impl Store {
         if !(1..=64).contains(&limit) {
             return Err(invalid("receipt limit"));
         }
-        self.read(|db|{
-            let mut s=db.prepare("SELECT body FROM knowledge_receipts r WHERE revision<?1
-             AND (?2 IS NULL OR json_extract(body,'$.investigation')=?2 OR EXISTS(SELECT 1 FROM knowledge_entries WHERE revision=r.revision AND home=?2))
-             AND (?3 IS NULL OR revision=(SELECT revision FROM knowledge_entries WHERE id=?3)) ORDER BY revision DESC LIMIT ?4")?;
-            let mut rows=s.query(params![before.unwrap_or(i64::MAX as u64),home,entry,limit])?;
-            let mut out=vec![];
-            let mut bytes=2;
-            while let Some(r)=rows.next()?{
-                let raw:String=r.get(0)?;
-                bytes+=raw.len()+1;
-                if bytes>65536{break}
-                let item=serde_json::from_str(&raw)?;self.authorize_receipt(db,&item)?;out.push(item);
+        // An absent cursor includes every revision, even the last writable one.
+        let through = before.map_or(i64::MAX as u64, |revision| revision.saturating_sub(1));
+        self.read(|db| {
+            let mut statement = db.prepare(
+                "SELECT body FROM knowledge_receipts r WHERE revision<=?1
+                 AND (?2 IS NULL OR json_extract(body,'$.investigation')=?2 OR EXISTS(
+                     SELECT 1 FROM knowledge_entries WHERE revision=r.revision AND home=?2
+                 ))
+                 AND (?3 IS NULL OR revision=(SELECT revision FROM knowledge_entries WHERE id=?3))
+                 ORDER BY revision DESC LIMIT ?4",
+            )?;
+            let mut rows = statement.query(params![through, home, entry, limit])?;
+            let mut receipts = Vec::new();
+            let mut bytes = 2;
+            while let Some(row) = rows.next()? {
+                let raw: String = row.get(0)?;
+                bytes += raw.len() + usize::from(!receipts.is_empty());
+                if bytes > 64 * 1024 {
+                    break;
+                }
+                let item = serde_json::from_str(&raw)?;
+                self.authorize_receipt(db, &item)?;
+                receipts.push(item);
             }
-            Ok(out)
+            Ok(receipts)
         })
     }
+
     /// Submit participant statements. Only app-owned paths can publish derived entries.
     pub fn write(&self, binding: &ProjectBinding, id: &str, mut batch: Value) -> Result<Value> {
         defaults(&mut batch)?;

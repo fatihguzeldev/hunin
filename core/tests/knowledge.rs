@@ -505,3 +505,36 @@ fn publishing_a_target_snapshot_keeps_its_contributed_origin() {
     assert_eq!(target["origin"], "contributed");
     assert_eq!(target["body"]["point"], "target");
 }
+
+#[test]
+fn receipt_paging_includes_the_last_writable_revision_exactly_once() {
+    let (_root, store) = fresh();
+    let project = store.project();
+    let binding = project.binding();
+    let first = store.write(&binding, &key(), inquiry()).unwrap();
+    let db = rusqlite::Connection::open(project.directory().join("project.sqlite")).unwrap();
+    db.execute("UPDATE project_info SET revision=?1", [i64::MAX - 1])
+        .unwrap();
+    drop(db);
+    let id = key();
+    let last = store.write(&binding, &id, inquiry()).unwrap();
+    assert_eq!(last["revision"], i64::MAX);
+    assert_eq!(store.write(&binding, &id, inquiry()).unwrap(), last);
+    assert!(matches!(
+        store.write(&binding, &key(), inquiry()),
+        Err(Error::Limit(_))
+    ));
+
+    let page = store.receipts(None, None, None, 1).unwrap();
+    assert_eq!(page, [last]);
+    let next = store
+        .receipts(None, None, page[0]["revision"].as_u64(), 1)
+        .unwrap();
+    assert_eq!(next, [first]);
+    assert!(
+        store
+            .receipts(None, None, next[0]["revision"].as_u64(), 1)
+            .unwrap()
+            .is_empty()
+    );
+}
