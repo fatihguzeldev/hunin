@@ -8,13 +8,58 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+const WORKLOAD: &str = r#"import os
+import time
+from pathlib import Path
+
+
+def run():
+    reader, writer = os.pipe()
+    child = os.fork()
+    if child == 0:
+        os.close(reader)
+        os.setsid()
+        os.write(writer, b"1")
+        os.close(writer)
+        deadline = time.monotonic() + 15
+        while not Path("release-holder").exists():
+            if time.monotonic() >= deadline:
+                os._exit(1)
+            time.sleep(0.005)
+        Path("descriptor-holder-done").write_text("done")
+        os._exit(0)
+
+    os.close(writer)
+    ready = os.read(reader, 1)
+    os.close(reader)
+    if ready != b"1":
+        raise RuntimeError("child did not detach")
+    return {"detached_pid": child}
+"#;
+
+fn release_holder(area: &Path, detached: u32) {
+    fs::write(area.join("release-holder"), "").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while hunin_platforms::inspect_process(detached).is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "detached holder {detached} still present"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        fs::read_to_string(area.join("descriptor-holder-done")).unwrap(),
+        "done"
+    );
+}
+
 #[test]
 #[ignore = "requires selected HUNIN_PYTHON and POSIX fork/setsid"]
 fn uncertain_cancel_retries_cleanup_without_terminating_a_detached_pipe_holder() {
     let directory = tempfile::tempdir().unwrap();
     let project = Project::create(directory.path(), "p").unwrap();
     let workload = directory.path().join("work.py");
-    fs::write(&workload,"import os, time\ndef run():\n    child = os.fork()\n    if child == 0:\n        os.setsid()\n        time.sleep(1.5)\n        os._exit(0)\n    return {'detached_pid': child}\n").unwrap();
+    fs::write(&workload, WORKLOAD).unwrap();
     let plan = plan(&project, &workload);
     let request = plan.request.clone();
     let BeginCapture::Started(mut capture) = hunin_app::begin(project.clone(), plan).unwrap()
@@ -63,7 +108,7 @@ fn uncertain_cancel_retries_cleanup_without_terminating_a_detached_pipe_holder()
             .state,
         "uncertain"
     );
-    std::thread::sleep(Duration::from_millis(1600));
+    release_holder(&capture_area, detached);
     let resolved = capture.cancel(cancel).unwrap();
     assert_eq!(resolved.state, "reconciled");
     assert_eq!(resolved.result.unwrap()["cleanup_pending"], false);
@@ -79,7 +124,7 @@ fn imported_capture_keeps_scratch_while_a_detached_descriptor_holder_is_unconfir
     let directory = tempfile::tempdir().unwrap();
     let project = Project::create(directory.path(), "p").unwrap();
     let workload = directory.path().join("work.py");
-    fs::write(&workload,"import os, time\ndef run():\n    child = os.fork()\n    if child == 0:\n        os.setsid()\n        time.sleep(2)\n        with open('descriptor-holder-done', 'w') as marker: marker.write('done')\n        os._exit(0)\n    return {'detached_pid': child}\n").unwrap();
+    fs::write(&workload, WORKLOAD).unwrap();
     let plan = plan(&project, &workload);
     let request = plan.request.clone();
     let run = plan.run.clone();
@@ -129,19 +174,14 @@ fn imported_capture_keeps_scratch_while_a_detached_descriptor_holder_is_unconfir
             .records
             .is_empty()
     );
-    let marker = area.join("descriptor-holder-done");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !marker.exists() {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    while hunin_platforms::inspect_process(detached).is_ok() {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(fs::read_to_string(&marker).unwrap(), "done");
+    release_holder(&area, detached);
     // the last-use marker and process disappearance are caller-owned reconciliation evidence.
     fs::remove_dir_all(&area).unwrap();
     let controller = Controller::new(project);
-    assert_eq!(controller.reconcile(&request,json!({"application_owned_scratch_use_finished":true,"temporary_area_removed":area}),true).unwrap().state,"reconciled");
+    let facts = json!({
+        "application_owned_scratch_use_finished": true,
+        "temporary_area_removed": area
+    });
+    let result = controller.reconcile(&request, facts, true).unwrap();
+    assert_eq!(result.state, "reconciled");
 }
