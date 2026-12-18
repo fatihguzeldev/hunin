@@ -186,7 +186,7 @@ fn workspace(state: &State, producer: &Value) -> Result<(Value, PathBuf)> {
         .ok_or("workspace not found")?;
     let root = location(&item)?;
     let language = text(&item, "language")?;
-    if guide::digest(language)? != item["bundle"] {
+    if sdk::bundle_digest(language)? != item["bundle"] {
         return Err("stale SDK bundle".into());
     }
     for (name, data) in sdk::bundle(language)? {
@@ -261,7 +261,7 @@ pub(super) fn verified_snapshot(state: &State, workload: &Path) -> Result<Value>
     let item = state.get("snapshot", key)?.ok_or("missing SDK snapshot")?;
     let root = location(&item)?;
     if tree(&root, None)? != item["digest"]
-        || guide::digest(text(&item, "language")?)? != item["bundle"]
+        || sdk::bundle_digest(text(&item, "language")?)? != item["bundle"]
     {
         return Err("conflict: stale SDK snapshot".into());
     }
@@ -288,7 +288,7 @@ mod tests {
         let mut state = State::writer(tmp.path(), Some(&project.binding())).unwrap();
         let mut args = json!({"request_id":"stage","action":"stage_sdk","details":{"language":"python","runtime":"python","bundle":"stale"}});
         assert!(stage(&project, &args, &state).is_err());
-        args["details"]["bundle"] = json!(guide::digest("python").unwrap());
+        args["details"]["bundle"] = json!(sdk::bundle_digest("python").unwrap());
         assert!(state.reserve("hunin_configure", &args).unwrap().is_none());
         let reply = stage(&project, &args, &state).unwrap();
         state.record("stage", &reply).unwrap();

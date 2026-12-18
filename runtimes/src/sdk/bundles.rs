@@ -1,6 +1,7 @@
 //! editable SDK bundles shared by the CLI, MCP guide and staging workspace.
 use super::write;
 use crate::{Error, Result};
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
 type File = (&'static str, &'static str);
@@ -123,6 +124,19 @@ pub fn bundle(language: &str) -> Result<&'static [File]> {
         .find(|(name, _)| *name == language)
         .map(|(_, files)| *files)
         .ok_or_else(|| Error("unsupported SDK language".into()))
+}
+
+pub fn bundle_digest(language: &str) -> Result<String> {
+    let mut files = bundle(language)?.to_vec();
+    files.sort_by_key(|(name, _)| *name);
+    let mut sha = Sha256::new();
+    for (name, contents) in files {
+        for s in [name, contents] {
+            sha.update((s.len() as u64).to_be_bytes());
+            sha.update(s.as_bytes());
+        }
+    }
+    Ok(format!("{:x}", sha.finalize()))
 }
 
 /// The editable entry and the code to replace within it. The browser embeds

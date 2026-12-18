@@ -2,22 +2,9 @@
 use super::{Result, text, tools};
 use hunin_runtimes::sdk;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 mod example;
 pub(super) const LIFETIME: &str = "private host scratch until explicit release_sdk. review the digest again after edits. approved snapshots live separately until unbind.";
-pub fn digest(language: &str) -> Result<String> {
-    let mut files = sdk::bundle(language)?.to_vec();
-    files.sort_by_key(|(name, _)| *name);
-    let mut sha = Sha256::new();
-    for (name, contents) in files {
-        for s in [name, contents] {
-            sha.update((s.len() as u64).to_be_bytes());
-            sha.update(s.as_bytes());
-        }
-    }
-    Ok(format!("{:x}", sha.finalize()))
-}
 
 pub fn guide(a: &Value) -> Result<Value> {
     if a.get("tool").is_some() {
@@ -184,7 +171,7 @@ pub fn guide(a: &Value) -> Result<Value> {
     } else {
         (build, binding_entry)
     };
-    let bundle = digest(lang)?;
+    let bundle = sdk::bundle_digest(lang)?;
     let mut details = json!({"language":lang,"bundle":bundle});
     let mut missing = vec!["project", "request_id"];
     if let Some(r) = runtime {
@@ -322,7 +309,7 @@ mod tests {
             for topic in ["api", "build", "records", "verify", "troubleshoot"] {
                 let r = guide(&json!({"language":lang,"topic":topic})).unwrap();
                 assert!(r.to_string().len() <= 65536);
-                assert_eq!(r["bundle"], digest(lang).unwrap());
+                assert_eq!(r["bundle"], sdk::bundle_digest(lang).unwrap());
                 if topic == "records" {
                     CustomSchemas::parse(&r["records"]["schemas"]).unwrap();
                     assert!(r["example"].as_str().unwrap().contains("cache_retention"));

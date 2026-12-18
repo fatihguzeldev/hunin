@@ -382,7 +382,7 @@ pub(super) fn branch(tool: &str, action: &str) -> Result<Action> {
             "stage_sdk" => (
                 "language bundle",
                 "runtime browser",
-                json!({"language":"javascript","runtime":"node","bundle":super::super::guide::digest("javascript")?}),
+                json!({"language":"javascript","runtime":"node","bundle":hunin_runtimes::sdk::bundle_digest("javascript")?}),
                 "editable workspace and helper identity",
             ),
             "release_sdk" => (

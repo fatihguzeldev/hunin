@@ -28,7 +28,7 @@ pub enum Runtime {
 }
 
 mod bundles;
-pub use bundles::{bundle, example, languages, scaffold};
+pub use bundles::{bundle, bundle_digest, example, languages, scaffold};
 mod delivery;
 pub use delivery::Delivery;
 pub mod exact;
