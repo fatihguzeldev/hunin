@@ -5,12 +5,12 @@ use super::{
 };
 use crate::{Error, inputs::file_digest};
 use hunin_core::{
-    control::{Controller, RequestId, RequestOutcome},
+    control::{Controller, RequestOutcome},
     execution::PreparedProcess,
     project::Project,
-    records::SourceHandle,
+    records::{SourceDefinition, SourceHandle},
 };
-use hunin_platforms::read_resources;
+use hunin_platforms::{ProcessInstance, read_resources};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -20,10 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Preparation {
-    controller: Controller,
-    request: RequestId,
-    generation: i64,
+struct Preparation<'a> {
+    controller: &'a Controller,
+    dispatch: &'a RequestOutcome,
     process: Option<PreparedProcess>,
     area: Option<tempfile::TempDir>,
     retained_area: Option<PathBuf>,
@@ -32,13 +31,13 @@ struct Preparation {
     published: bool,
 }
 
-impl Drop for Preparation {
+impl Drop for Preparation<'_> {
     fn drop(&mut self) {
         if !self.published {
             let _ = abort_capture(
-                &self.controller,
-                &self.request,
-                self.generation,
+                self.controller,
+                &self.dispatch.request,
+                self.dispatch.generation,
                 self.process.as_mut(),
                 &self.sources,
                 (&mut self.area, &mut self.retained_area),
@@ -60,12 +59,10 @@ pub(crate) fn prepare_capture(
     prepare: impl FnOnce(&Path) -> Result<Backend, Error>,
 ) -> Result<Capture, Error> {
     let request = &dispatched.request;
-    let run = &dispatched.run;
     let generation = dispatched.generation;
     let mut preparation = Preparation {
-        controller: controller.clone(),
-        request: request.clone(),
-        generation,
+        controller,
+        dispatch: dispatched,
         process: None,
         area: None,
         retained_area: None,
@@ -102,26 +99,7 @@ pub(crate) fn prepare_capture(
             )?,
         );
         let process = preparation.process.as_mut().expect("launched process");
-        let ready_by = Instant::now() + Duration::from_secs(10);
-        loop {
-            check_cancelled(&stop)?;
-            let remaining = ready_by.saturating_duration_since(Instant::now());
-            let wait = if stop.is_some() {
-                remaining.min(Duration::from_millis(50))
-            } else {
-                remaining
-            };
-            match process.await_ready(wait) {
-                Err(hunin_core::execution::ExecutionError::Deadline(_)) if wait < remaining => {
-                    continue;
-                }
-                result => {
-                    result?;
-                    break;
-                }
-            }
-        }
-        check_cancelled(&stop)?;
+        await_readiness(process, &stop)?;
         let (instances, mut warnings, population) = backend.instances(process.id())?;
         let prefix = format!(
             "{:x}",
@@ -129,45 +107,13 @@ pub(crate) fn prepare_capture(
                 &json!({"caller":request.caller,"id":request.id})
             )?)
         );
-        let mut resources = Vec::new();
-        for (index, instance) in instances.into_iter().enumerate() {
-            let first = match read_resources(&instance) {
-                Ok(first) => first,
-                Err(error) if index != 0 => {
-                    warnings.push(format!(
-                        "pre-work resource process {}: {error}",
-                        instance.pid
-                    ));
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
-            };
-            let target_id = if index == 0 {
-                format!("target-{prefix}")
-            } else {
-                format!("target-{prefix}-{}", instance.pid)
-            };
-            let target = project.register_target(
-                run,
-                &target_id,
-                serde_json::to_value(&instance)?,
-                backend.owns_resources(),
-            )?;
-            let source_id = if index == 0 {
-                format!("resources-{prefix}")
-            } else {
-                format!("resources-{prefix}-{}", instance.pid)
-            };
-            let source = project.register_capture_source(
-                run,
-                hunin_platforms::recording::resource_definition(&source_id, target.clone(), &first),
-                request,
-            )?;
-            preparation.sources.push(source.clone());
-            source.append(&[first.to_record("0", &target.id)?])?;
-            source.ready(json!({"first_acquisition":first.acquired,"scope":"one process instance, all threads, excluding children"}))?;
-            resources.push(ProcessResources::new(target, instance, source, first));
-        }
+        let resources = preparation.register_resources(
+            &project,
+            instances,
+            backend.owns_resources(),
+            &prefix,
+            &mut warnings,
+        )?;
         let target = resources
             .first()
             .ok_or(Error::Invalid("capture has no readable primary target"))?
@@ -179,20 +125,28 @@ pub(crate) fn prepare_capture(
             .metadata
             .as_object_mut()
             .ok_or(Error::Invalid("source metadata must be an object"))?;
-        metadata.insert("preparation_artifacts".into(),json!({"sha256":hashes,"meaning":"input snapshots before preparation and target launch"}));
+        metadata.insert(
+            "preparation_artifacts".into(),
+            json!({
+                "sha256": hashes,
+                "meaning": "input snapshots before preparation and target launch"
+            }),
+        );
         metadata.insert("resource_population".into(), population);
         if !custom_schemas.is_empty() {
             definition = definition.with_custom_schemas(custom_schemas.clone())?;
         }
-        let code = project.register_capture_source(run, definition, request)?;
-        preparation.sources.push(code.clone());
+        let code = preparation.register(&project, definition)?;
         publish(
             &code,
             &initial_records,
             "initial",
             Instant::now() + Duration::from_secs(30),
         )?;
-        code.ready(json!({"basis":"collector armed before work release","scope":"declared source population; child stream schemas can become available at stop"}))?;
+        code.ready(json!({
+            "basis": "collector armed before work release",
+            "scope": "declared source population; child stream schemas can become available at stop"
+        }))?;
         preparation.published = true;
         Ok(Capture {
             stop,
@@ -221,4 +175,97 @@ pub(crate) fn prepare_capture(
         preparation.reason = error.to_string();
     }
     result
+}
+
+impl Preparation<'_> {
+    // Enroll the source in rollback before any record or readiness write can fail.
+    fn register(
+        &mut self,
+        project: &Project,
+        definition: SourceDefinition,
+    ) -> Result<SourceHandle, Error> {
+        let source = project.register_capture_source(
+            &self.dispatch.run,
+            definition,
+            &self.dispatch.request,
+        )?;
+        self.sources.push(source.clone());
+        Ok(source)
+    }
+
+    fn register_resources(
+        &mut self,
+        project: &Project,
+        instances: Vec<ProcessInstance>,
+        owned: bool,
+        prefix: &str,
+        warnings: &mut Vec<String>,
+    ) -> Result<Vec<ProcessResources>, Error> {
+        let mut resources = Vec::new();
+        for (index, instance) in instances.into_iter().enumerate() {
+            let first = match read_resources(&instance) {
+                Ok(first) => first,
+                Err(error) if index != 0 => {
+                    warnings.push(format!(
+                        "pre-work resource process {}: {error}",
+                        instance.pid
+                    ));
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let identifier = |role: &str| {
+                if index == 0 {
+                    format!("{role}-{prefix}")
+                } else {
+                    format!("{role}-{prefix}-{}", instance.pid)
+                }
+            };
+            let target = project.register_target(
+                &self.dispatch.run,
+                &identifier("target"),
+                serde_json::to_value(&instance)?,
+                owned,
+            )?;
+            let definition = hunin_platforms::recording::resource_definition(
+                &identifier("resources"),
+                target.clone(),
+                &first,
+            );
+            let source = self.register(project, definition)?;
+            source.append(&[first.to_record("0", &target.id)?])?;
+            source.ready(json!({
+                "first_acquisition": first.acquired,
+                "scope": "one process instance, all threads, excluding children"
+            }))?;
+            resources.push(ProcessResources::new(target, instance, source, first));
+        }
+        Ok(resources)
+    }
+}
+
+fn await_readiness(
+    process: &mut PreparedProcess,
+    stop: &Option<Arc<AtomicBool>>,
+) -> Result<(), Error> {
+    let ready_by = Instant::now() + Duration::from_secs(10);
+    loop {
+        check_cancelled(stop)?;
+        let remaining = ready_by.saturating_duration_since(Instant::now());
+        let wait = if stop.is_some() {
+            remaining.min(Duration::from_millis(50))
+        } else {
+            remaining
+        };
+        match process.await_ready(wait) {
+            Err(hunin_core::execution::ExecutionError::Deadline(_)) if wait < remaining => {
+                continue;
+            }
+            result => {
+                result?;
+                break;
+            }
+        }
+    }
+    check_cancelled(stop)
 }
