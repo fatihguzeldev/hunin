@@ -1,4 +1,5 @@
 mod owner;
+mod recovery;
 mod submission;
 pub(crate) use owner::{OwnerSession, migrate_owners, verify_stopped};
 pub(crate) use submission::CALLER;
@@ -200,11 +201,7 @@ impl Controller {
              VALUES (?1,?2,?3,?4,?5,?6,'accepted',?7,?8)",
             params![key.caller,key.id,run.id,action.name(),arguments,generation,revision,intent_hash],
         )?;
-        let slot = self.project.owner_slot(tx)?;
-        tx.execute(
-            "INSERT INTO control_owners(caller,id,slot) VALUES (?1,?2,?3)",
-            params![key.caller, key.id, slot],
-        )?;
+        self.project.claim_control(tx, key)?;
         Ok(AcceptedRequest {
             outcome: load(tx, key)?.ok_or_else(|| Error::NotFound("accepted request".into()))?,
             newly_accepted: true,
@@ -238,23 +235,6 @@ impl Controller {
         })
     }
 
-    fn check_execution_owner(&self, tx: &Transaction<'_>, key: &RequestId) -> Result<()> {
-        let owner: Option<i64> = tx
-            .query_row(
-                "SELECT o.slot FROM control_requests r JOIN control_owners o USING(caller,id)
-                 WHERE r.caller=?1 AND r.id=?2 AND r.intent_hash IS NOT NULL",
-                params![key.caller, key.id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if owner.is_some() && self.project.active_owner_slot() != owner {
-            return Err(Error::Conflict(
-                "request belongs to a different execution owner".into(),
-            ));
-        }
-        Ok(())
-    }
-
     // This compare-and-set must commit before issuing the external effect, even on a retry.
     pub fn dispatch(&self, key: &RequestId) -> Result<RequestOutcome> {
         self.check(key)?;
@@ -263,7 +243,9 @@ impl Controller {
             let request =
                 load(tx, key)?.ok_or_else(|| Error::NotFound("control request".into()))?;
             if request.state != "accepted" {
-                return Err(Error::Conflict("only an accepted request can be dispatched".into()));
+                return Err(Error::Conflict(
+                    "only an accepted request can be dispatched".into(),
+                ));
             }
             let generation: i64 = tx.query_row(
                 "SELECT generation FROM control_scopes WHERE run_id=?1",
@@ -280,8 +262,7 @@ impl Controller {
                 "UPDATE control_requests SET state='dispatched' WHERE caller=?1 AND id=?2",
                 params![key.caller, key.id],
             )?;
-            let slot = self.project.owner_slot(tx)?;
-            tx.execute("INSERT INTO control_owners(caller,id,slot) VALUES (?1,?2,?3) ON CONFLICT(caller,id) DO UPDATE SET slot=excluded.slot",params![key.caller,key.id,slot])?;
+            self.project.claim_control(tx, key)?;
             bump_revision(tx)?;
             load(tx, key)?.ok_or_else(|| Error::NotFound("dispatched request".into()))
         })
@@ -350,7 +331,7 @@ impl Controller {
                     params![request.run.id, terminal],
                 )?;
             }
-            release_control_owner(tx, key)?;
+            owner::release_control_owner(tx, key)?;
             let revision = bump_revision(tx)?;
             if !stale {
                 crate::knowledge::execution(tx, &self.project, &request, &result, revision)?;
@@ -425,7 +406,7 @@ impl Controller {
                 body
             ],
         )?;
-        release_control_owner(tx, key)?;
+        owner::release_control_owner(tx, key)?;
 
         load(tx, key)?.ok_or_else(|| Error::NotFound("reconciled request".into()))
     }
@@ -449,23 +430,6 @@ impl Controller {
             Ok(json!({"generation":generation,"terminal":terminal,"has_interrupted_capture":interrupted}))
         })
     }
-}
-
-fn release_control_owner(tx: &rusqlite::Transaction<'_>, key: &RequestId) -> Result<()> {
-    // A late reply or partial cleanup cannot transfer a live managed owner's authority.
-    tx.execute(
-        "DELETE FROM control_owners WHERE caller=?1 AND id=?2
-         AND NOT EXISTS (
-             SELECT 1 FROM control_requests WHERE caller=?1 AND id=?2
-             AND intent_hash IS NOT NULL AND state='uncertain'
-         )
-         AND NOT EXISTS (
-             SELECT 1 FROM owned_sources o JOIN sources s ON (s.run,s.id)=(o.run,o.source)
-             WHERE o.caller=?1 AND o.request=?2 AND s.closed=0
-         )",
-        params![key.caller, key.id],
-    )?;
-    Ok(())
 }
 
 fn load(connection: &Connection, key: &RequestId) -> Result<Option<RequestOutcome>> {
