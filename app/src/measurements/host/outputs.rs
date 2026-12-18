@@ -1,12 +1,14 @@
-use super::{Result, ensure};
+use super::{Grant, Plan, Result, ensure};
 use crate::{
     Error, measurements,
     probe::{Collector, ProbePlan},
 };
-use hunin_core::records::{FieldType, RecordSchema};
+use hunin_core::records::{CustomSchemas, FieldType, RecordSchema, SourceDefinition};
+use hunin_runtimes::{RuntimeKind, sdk::Runtime};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 
-pub(super) fn contract(def: &Value, schemas: &[RecordSchema]) -> Result<Vec<RecordSchema>> {
+fn contract(def: &Value, schemas: &[RecordSchema]) -> Result<Vec<RecordSchema>> {
     let mut selected = vec![];
     let quantities = def["quantities"].as_object().unwrap().values();
     let checks = def["checks"]
@@ -91,4 +93,123 @@ pub fn validate_probe_outputs(
     }
     contract(&outputs, &plan.schemas(collector, true))?;
     Ok(())
+}
+
+fn schemas(plan: &Plan, driver: &Value) -> Result<Vec<RecordSchema>> {
+    let kind = &driver["kind"];
+    match plan {
+        Plan::Probe(plan) => {
+            ensure(
+                kind == "probe" || (kind == "capture" && plan.browser.is_some()),
+                "probe driver",
+            )?;
+            let mode = plan.select(
+                if kind == "capture" {
+                    None
+                } else {
+                    Some(serde_json::from_value(driver["collector"].clone())?)
+                },
+                driver["function"].as_str(),
+            )?;
+            ensure(
+                plan.runtime != Runtime::Executable || plan.executable == plan.workload,
+                "compiled workload",
+            )?;
+            Ok(plan.schemas(mode, kind == "probe"))
+        }
+        Plan::Capture {
+            runtime,
+            xdebug_extension,
+            ..
+        } => {
+            ensure(
+                kind == "capture" && (*runtime == RuntimeKind::PHP) == xdebug_extension.is_some(),
+                "capture driver",
+            )?;
+            Ok(runtime.schemas(false, false))
+        }
+        Plan::Native(plan) => {
+            ensure(
+                kind == "native"
+                    && plan.timeout_ms > 0
+                    && plan.directory.is_absolute()
+                    && Instant::now()
+                        .checked_add(Duration::from_millis(plan.timeout_ms))
+                        .is_some(),
+                "native driver",
+            )?;
+            Ok(hunin_platforms::native::Profile::schemas())
+        }
+        Plan::Import(decoder) => {
+            ensure(
+                kind == "import" && driver["sha256"] == decoder.sha256,
+                "decoder identity",
+            )?;
+            Ok(decoder.schemas.clone())
+        }
+    }
+}
+
+impl Grant {
+    pub(super) fn outputs(&self, def: &Value) -> Result<(Vec<RecordSchema>, CustomSchemas)> {
+        let mut available = schemas(&self.plan, &def["driver"])?;
+        let custom = measurements::custom_schemas(def)?;
+        if !custom.is_empty() {
+            ensure(measurements::name(&self.source_role, 256), "source role")?;
+            match &self.plan {
+                Plan::Probe(plan) if def["driver"]["kind"] == "probe" => {
+                    plan.validate_schemas(
+                        serde_json::from_value(def["driver"]["collector"].clone())?,
+                        &def["schemas"],
+                    )?;
+                }
+                Plan::Import(_) => {
+                    for (name, contract) in custom.iter() {
+                        ensure(
+                            available.iter().filter(|s| &s.name == name).count() == 1
+                                && available.contains(&contract.projection(name)),
+                            "decoder projection",
+                        )?;
+                    }
+                    available.retain(|s| custom.get(&s.name).is_none());
+                    SourceDefinition {
+                        id: "import".into(),
+                        target: None,
+                        schemas: available.clone(),
+                        clocks: vec![],
+                        interpretation: "measurement.import".into(),
+                        metadata: json!({}),
+                    }
+                    .with_custom_schemas(custom.clone())?;
+                }
+                _ => return Err(Error::Invalid("unsupported custom recorder")),
+            }
+        }
+        let mut schemas = contract(def, &available)?;
+        schemas.extend(custom.iter().map(|(name, c)| c.projection(name)));
+        Ok((schemas, custom))
+    }
+
+    pub(super) fn source_roles(&self, def: &Value, custom: &CustomSchemas) -> Result<Value> {
+        let role = match self.plan {
+            Plan::Probe(_) | Plan::Capture { .. } => "collection",
+            Plan::Native(_) | Plan::Import(_) => "source",
+        };
+        let mut roles = json!({});
+        if !custom.is_empty() {
+            roles[&self.source_role] = json!(role);
+        }
+        for q in def["quantities"]
+            .as_object()
+            .unwrap()
+            .values()
+            .chain(def["checks"].as_array().unwrap())
+        {
+            if let Some(source) = q["source"].as_str() {
+                ensure(source == self.source_role, "unbound source role")?;
+                roles[source] = json!(role);
+            }
+        }
+        Ok(roles)
+    }
 }
