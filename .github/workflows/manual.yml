@@ -79,6 +79,19 @@ jobs:
       - if: inputs.suite == 'safari'
         run: |
           sudo /usr/bin/safaridriver --enable
+          # verify the hosted gui can start safari before timing any capture.
+          /usr/bin/safaridriver --port 4444 &
+          driver=$!
+          trap 'kill "$driver" 2>/dev/null || true' EXIT
+          base=http://127.0.0.1:4444
+          curl -fsS --max-time 10 --retry 5 --retry-connrefused "$base/status" | jq -e .value.ready
+          pid=$(/usr/sbin/lsof -nP -iTCP:4444 -sTCP:LISTEN -t | sort -u)
+          service=$(/bin/ps -p "$pid" -o comm=)
+          node -e 'if (!require("./runtimes/helpers/browser/safari.cjs").isWebDriverService(process.argv[1])) throw Error(process.argv[1])' "$service"
+          response=$(curl -sS --max-time 60 -H 'Content-Type: application/json' \
+            -d '{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}' "$base/session")
+          session=$(jq -er .value.sessionId <<<"$response") || { echo "$response"; exit 1; }
+          curl -fsS --max-time 15 -X DELETE "$base/session/$session"
           echo "HUNIN_SAFARI=/Applications/Safari.app/Contents/MacOS/Safari" >> "$GITHUB_ENV"
       - if: inputs.suite == 'runtime' || inputs.suite == 'browser' || inputs.suite == 'safari'
         run: python .github/scripts/javascript.py
