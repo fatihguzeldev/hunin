@@ -22,7 +22,12 @@ impl Report {
         if cfg!(debug_assertions) {
             panic!("run benchmarks with --release");
         }
-        let path = env::var_os("HUNIN_BENCH_OUTPUT").expect("set HUNIN_BENCH_OUTPUT to a new file");
+        let path = env::var_os("HUNIN_BENCH_OUTPUT")
+            .expect("set HUNIN_BENCH_OUTPUT to an output directory or a new file");
+        let mut path = std::path::PathBuf::from(path);
+        if path.is_dir() {
+            path.push(format!("{case}.jsonl"));
+        }
         let mut report = Self(File::create_new(path).unwrap());
         report.write(json!({
             "case":case,"os":env::consts::OS,"arch":env::consts::ARCH,

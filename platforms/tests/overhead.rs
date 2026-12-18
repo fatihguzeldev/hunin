@@ -493,9 +493,6 @@ fn native_observation_overhead_preserves_fixed_outputs() {
         "windows execution requires a separately pinned host receipt".into()
     };
     let result = json!({"host":host,"architecture":std::env::consts::ARCH,"trials":trials,"builds":builds,"method":{"warmups":"one complete repetition per language/mode excluded from descriptive summaries","repetitions":5,"ordering":"forward/reverse alternating mode order","fixed_input":"three deterministic P6 assets, nearest-neighbor32x32,10000 repeats per asset","cpu":"target endpoints measured in every mode; periodic collector reads timed separately","memory":if cfg!(target_os="linux"){ "fresh observer /proc/self/status VmHWM current-address-space peak; raw getrusage peak retained separately and may include pre-exec high water" }else{"fresh observer subprocess ru_maxrss/PeakWorkingSet; no cross-trial inherited high water mark"},"claim_ceiling":"descriptive individual trials; no universal overhead percentage, speedup or hard heap/RSS cap"}});
-    std::fs::write(
-        destination.join("results.json"),
-        serde_json::to_vec_pretty(&result).unwrap(),
-    )
-    .unwrap();
+    let file = std::fs::File::create_new(destination.join("results.json")).unwrap();
+    serde_json::to_writer_pretty(file, &result).unwrap();
 }
