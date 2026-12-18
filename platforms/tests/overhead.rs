@@ -210,7 +210,7 @@ fn observer_worker() {
     let mut resource_read_ns = 0;
     let mut resource_ingest_ns = 0;
     let mut resource_reads = 0;
-    #[allow(unused_mut)]
+    #[cfg(target_os = "linux")]
     let mut code_drain_ns = 0;
     let code_arm_start = Instant::now();
     let mut code: Option<SourceHandle> = None;
@@ -309,8 +309,8 @@ fn observer_worker() {
     let extract_start = Instant::now();
     let mut code_records = Vec::new();
     let mut recording_bytes = None;
-    #[allow(unused_mut)]
-    let mut ring_bytes: Option<u64> = None;
+    #[cfg(not(target_os = "linux"))]
+    let (code_drain_ns, ring_bytes) = (0_u64, None::<u64>);
     #[cfg(target_os = "macos")]
     if let Some(capture) = coverage {
         recording_bytes = Some(std::fs::metadata(&raw).unwrap().len());
@@ -320,8 +320,9 @@ fn observer_worker() {
             .records("target");
     }
     #[cfg(target_os = "linux")]
+    let ring_bytes = profiler.as_ref().map(|p| p.recording_buffer_bytes());
+    #[cfg(target_os = "linux")]
     if let Some(profiler) = profiler {
-        ring_bytes = Some(profiler.recording_buffer_bytes());
         let mut profile = profiler.stop().unwrap();
         hunin_platforms::native::symbols::resolve_elf_profile(&mut profile, &binary, area.path())
             .unwrap();

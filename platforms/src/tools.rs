@@ -105,8 +105,7 @@ pub fn run(
             .env("TEMP", directory)
             .env("TMP", directory);
         os::prepare_group(command);
-        #[allow(unused_mut)]
-        let mut child = command.spawn().map_err(|error| {
+        let child = command.spawn().map_err(|error| {
             Error::new(
                 if error.kind() == std::io::ErrorKind::NotFound {
                     ErrorKind::MissingTool
@@ -120,6 +119,7 @@ pub fn run(
         let job = match os::WindowsJob::assign_and_resume(&child) {
             Ok(job) => job,
             Err(error) => {
+                let mut child = child;
                 let _ = child.kill();
                 return Err(error);
             }
