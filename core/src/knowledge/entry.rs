@@ -19,32 +19,6 @@ fn text(v: &Value, k: &str) -> Result<()> {
     }
     Ok(())
 }
-fn condition(v: &Value) -> Result<()> {
-    let s = v.as_str().ok_or_else(|| invalid("condition"))?;
-    if !matches!(
-        s,
-        "build"
-            | "mapping"
-            | "driver"
-            | "dependencies"
-            | "input"
-            | "config"
-            | "runtime"
-            | "collector"
-            | "caller"
-            | "clock"
-            | "host"
-            | "warmup"
-            | "oracle"
-            | "consumer"
-    ) && !s
-        .strip_prefix("project.")
-        .is_some_and(|suffix| !suffix.trim().is_empty())
-    {
-        return Err(invalid("condition"));
-    }
-    validate_id(s)
-}
 fn statement(item: &Value) -> Result<()> {
     let b = &item["body"];
     let kind = string(item, "kind")?;
@@ -56,8 +30,9 @@ fn statement(item: &Value) -> Result<()> {
     if matches!(kind, "decision" | "claim") {
         let mut seen = BTreeSet::new();
         for k in list(b, "requires")? {
-            condition(k)?;
-            if !seen.insert(k.as_str()) {
+            let key = k.as_str().ok_or_else(|| invalid("condition"))?;
+            validate_condition_key(key)?;
+            if !seen.insert(key) {
                 return Err(invalid("duplicate condition"));
             }
         }

@@ -1,4 +1,6 @@
 //! Project-scoped evidence and contributions.
+mod conditions;
+pub use conditions::validate_condition_key;
 mod grant;
 pub use grant::{Permission, WriteAccess};
 mod input;

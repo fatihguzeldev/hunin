@@ -23,25 +23,7 @@ fn digest(s: &str) -> bool {
 }
 
 pub fn condition_key(key: &str) -> bool {
-    matches!(
-        key,
-        "build"
-            | "mapping"
-            | "driver"
-            | "dependencies"
-            | "input"
-            | "config"
-            | "runtime"
-            | "collector"
-            | "caller"
-            | "clock"
-            | "host"
-            | "warmup"
-            | "oracle"
-            | "consumer"
-    ) || key
-        .strip_prefix("project.")
-        .is_some_and(|s| name(s, 256 - 8))
+    hunin_core::knowledge::validate_condition_key(key).is_ok()
 }
 
 pub fn condition_value(v: &Value) -> bool {
