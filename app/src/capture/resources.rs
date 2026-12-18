@@ -59,7 +59,14 @@ impl ProcessResources {
                 ) {
                     self.live = false;
                 }
-                self.source.report_gap(&format!("read-{}",self.attempts),json!({"error":error,"attempt":self.attempts,"meaning":"unavailable acquisition, not measured zero"}))?;
+                self.source.report_gap(
+                    &format!("read-{}", self.attempts),
+                    json!({
+                        "error": error,
+                        "attempt": self.attempts,
+                        "meaning": "unavailable acquisition, not measured zero"
+                    }),
+                )?;
                 Ok(Some(format!(
                     "resource process {}: {error}",
                     self.instance.pid
@@ -81,7 +88,13 @@ impl ProcessResources {
     }
     pub fn close(&self) -> Result<(), Error> {
         if !self.source.status()?.closed {
-            self.source.close(json!({"complete":self.complete,"coverage":"initial readiness through last successful held-process acquisition; application startup/final exit excluded","series_count":self.snapshots,"instance":self.instance,"scope":"process all threads excluding children"}))?;
+            self.source.close(json!({
+                "complete": self.complete,
+                "coverage": "initial readiness through last successful held-process acquisition; application startup/final exit excluded",
+                "series_count": self.snapshots,
+                "instance": self.instance,
+                "scope": "process all threads excluding children"
+            }))?;
         }
         Ok(())
     }

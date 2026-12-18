@@ -64,7 +64,17 @@ fn begin_runtime(
             "capture requires absolute executable and workload paths",
         ));
     }
-    let mut intent = json!({"runtime":format!("{:?}",plan.runtime),"executable":plan.executable,"workload":plan.workload,"conditions":plan.conditions,"environment":plan.environment,"read_paths":plan.read_paths,"write_paths":plan.write_paths,"xdebug_extension":plan.xdebug_extension,"ownership":"new process group or job and its launched descendants"});
+    let mut intent = json!({
+        "runtime": format!("{:?}", plan.runtime),
+        "executable": plan.executable,
+        "workload": plan.workload,
+        "conditions": plan.conditions,
+        "environment": plan.environment,
+        "read_paths": plan.read_paths,
+        "write_paths": plan.write_paths,
+        "xdebug_extension": plan.xdebug_extension,
+        "ownership": "new process group or job and its launched descendants"
+    });
     if let Some((directory, arguments)) = python_script {
         intent["python_script"] = json!({"working_directory":directory,"arguments":arguments});
     }
@@ -94,7 +104,22 @@ pub fn begin_browser(project: Project, plan: BrowserCapturePlan) -> Result<Begin
             "browser capture needs absolute executable and workload paths",
         ));
     }
-    let intent = json!({"browser_kind":format!("{:?}",plan.kind),"browser":plan.browser,"node":plan.node,"driver":plan.driver,"driver_script":plan.driver_script,"workload":plan.workload,"conditions":plan.conditions,"environment":plan.environment,"read_paths":plan.read_paths,"write_paths":plan.write_paths,"safari_scripts":plan.safari_scripts,"babel_root":plan.babel_root,"babel_node":plan.babel_node,"ownership":"owned observer process group or job; shared Safari application remains borrowed; resource scope does not imply page cpu ownership"});
+    let intent = json!({
+        "browser_kind": format!("{:?}", plan.kind),
+        "browser": plan.browser,
+        "node": plan.node,
+        "driver": plan.driver,
+        "driver_script": plan.driver_script,
+        "workload": plan.workload,
+        "conditions": plan.conditions,
+        "environment": plan.environment,
+        "read_paths": plan.read_paths,
+        "write_paths": plan.write_paths,
+        "safari_scripts": plan.safari_scripts,
+        "babel_root": plan.babel_root,
+        "babel_node": plan.babel_node,
+        "ownership": "owned observer process group or job; shared Safari application remains borrowed; resource scope does not imply page cpu ownership"
+    });
     let mut artifacts = vec![
         ("browser", plan.browser.clone()),
         ("node", plan.node.clone()),

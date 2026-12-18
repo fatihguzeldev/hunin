@@ -219,7 +219,13 @@ impl Backend {
             return Ok((
                 vec![inspect_process(helper)?],
                 vec![],
-                json!({"scope":if matches!(self,Self::Native(_)){"one prepared native process"}else{"one prepared runtime process"}}),
+                json!({
+                    "scope": if matches!(self, Self::Native(_)) {
+                        "one prepared native process"
+                    } else {
+                        "one prepared runtime process"
+                    }
+                }),
             ));
         };
         let targets = browser.targets()?;
@@ -283,7 +289,11 @@ impl Backend {
                 )),
             }
         }
-        let metadata = json!({"reported_targets":targets,"resource_scope":"explicit pre-work process instances from browser protocol and OS descendants; not page-owned cpu","unavailable":warnings});
+        let metadata = json!({
+            "reported_targets": targets,
+            "resource_scope": "explicit pre-work process instances from browser protocol and OS descendants; not page-owned cpu",
+            "unavailable": warnings
+        });
         Ok((instances, warnings, metadata))
     }
 }

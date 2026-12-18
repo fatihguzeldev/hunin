@@ -58,10 +58,17 @@ pub fn begin_native(project: Project, plan: NativeCapturePlan) -> Result<BeginCa
     let collector = json!({"method":"perf_event_open","frequency_hz":99});
     #[cfg(windows)]
     let collector = json!({"method":"ETW sampled profile","pdb":plan.pdb});
-    let intent = json!({"native":plan.language,"collector":collector,"executable":plan.launch.program,
-        "arguments":plan.launch.args,"working_directory":plan.launch.directory,"environment":plan.launch.environment,
-        "stdout_limit":plan.launch.stdout_limit,"conditions":plan.conditions,
-        "ownership":"new process group or job and its launched descendants"});
+    let intent = json!({
+        "native": plan.language,
+        "collector": collector,
+        "executable": plan.launch.program,
+        "arguments": plan.launch.args,
+        "working_directory": plan.launch.directory,
+        "environment": plan.launch.environment,
+        "stdout_limit": plan.launch.stdout_limit,
+        "conditions": plan.conditions,
+        "ownership": "new process group or job and its launched descendants"
+    });
     let artifacts = vec![("executable", plan.launch.program.clone())];
     #[cfg(windows)]
     let artifacts = {
@@ -305,6 +312,11 @@ pub(crate) fn exit_record(subject: &str, execution: &ExecutionOutcome) -> Record
         function: None,
         location: None,
         operation: None,
-        payload: json!({"outcome":if execution.success {"completed"} else {"application_failed"},"exit_code":execution.exit_code,"stdout_truncated":execution.stdout_truncated,"stderr_truncated":execution.stderr_truncated}),
+        payload: json!({
+            "outcome": if execution.success { "completed" } else { "application_failed" },
+            "exit_code": execution.exit_code,
+            "stdout_truncated": execution.stdout_truncated,
+            "stderr_truncated": execution.stderr_truncated
+        }),
     }
 }

@@ -67,7 +67,14 @@ pub(super) fn abort_capture(
         })
         .flatten();
     let mut failures = Vec::new();
-    let source_outcome = json!({"complete":false,"reason":reason,"cleanup_pending":pending,"durability_boundary":"previously committed structured records; no claim for unimported producer output","temporary_area":retained_for_retry,"source_inputs_retained_for_retry":retain_inputs});
+    let source_outcome = json!({
+        "complete": false,
+        "reason": reason,
+        "cleanup_pending": pending,
+        "durability_boundary": "previously committed structured records; no claim for unimported producer output",
+        "temporary_area": retained_for_retry,
+        "source_inputs_retained_for_retry": retain_inputs
+    });
     for source in sources {
         if source.status().is_ok_and(|status| status.closed) {
             continue;
@@ -84,7 +91,15 @@ pub(super) fn abort_capture(
     if pending {
         controller.interrupted(request)?;
     }
-    let result = json!({"error":reason,"application_outcome":"unknown","collection_complete":false,"cleanup_pending":pending,"temporary_area":retained_area,"source_inputs_retained_for_retry":retain_inputs,"cleanup_errors":failures});
+    let result = json!({
+        "error": reason,
+        "application_outcome": "unknown",
+        "collection_complete": false,
+        "cleanup_pending": pending,
+        "temporary_area": retained_area,
+        "source_inputs_retained_for_retry": retain_inputs,
+        "cleanup_errors": failures
+    });
     let outcome = controller.complete(request, generation, false, result.clone())?;
     if outcome.state == "uncertain" && !pending {
         return Ok(controller.reconcile(request, result, true)?);
@@ -148,7 +163,14 @@ impl Capture {
                 .as_ref()
                 .map(|area| area.path().to_owned())
                 .or_else(|| self.retained_area.clone());
-            let outcome = json!({"complete":false,"reason":"caller cancelled capture","durability_boundary":"previously committed structured records only","cleanup_pending":pending,"temporary_area":area_path,"source_inputs_retained_for_retry":retain_inputs});
+            let outcome = json!({
+                "complete": false,
+                "reason": "caller cancelled capture",
+                "durability_boundary": "previously committed structured records only",
+                "cleanup_pending": pending,
+                "temporary_area": area_path,
+                "source_inputs_retained_for_retry": retain_inputs
+            });
             for source in self.owned_sources() {
                 if !source.status()?.closed {
                     source.close(outcome.clone())?;
@@ -166,7 +188,14 @@ impl Capture {
             if pending {
                 self.controller.interrupted(&request)?;
             }
-            let result = json!({"cancelled":true,"cleanup_pending":pending,"temporary_area":self.retained_area,"source_inputs_retained_for_retry":retain_inputs,"cleanup_errors":cleanup_errors,"process_error":cleanup.err().map(|error|error.to_string())});
+            let result = json!({
+                "cancelled": true,
+                "cleanup_pending": pending,
+                "temporary_area": self.retained_area,
+                "source_inputs_retained_for_retry": retain_inputs,
+                "cleanup_errors": cleanup_errors,
+                "process_error": cleanup.err().map(|error|error.to_string())
+            });
             let mut outcome = self.controller.complete(
                 &request,
                 dispatched.generation,
@@ -177,7 +206,15 @@ impl Capture {
                 outcome = self.controller.reconcile(&request, result, true)?;
             }
             if self.controller.lookup(&self.request)?.state == "uncertain" {
-                self.controller.reconcile(&self.request,json!({"cancel_request":request,"target":self.target,"temporary_area":self.retained_area}),!pending)?;
+                self.controller.reconcile(
+                    &self.request,
+                    json!({
+                        "cancel_request": request,
+                        "target": self.target,
+                        "temporary_area": self.retained_area
+                    }),
+                    !pending,
+                )?;
             }
             self.finalized = true;
             Ok(outcome)
