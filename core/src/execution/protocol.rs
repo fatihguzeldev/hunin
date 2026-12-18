@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::sync::mpsc::SyncSender;
 use std::time::Instant;
 
-use super::{ExecutionError, retain_output};
+use super::{ExecutionError, output::retain_output};
 
 pub struct ControlProtocol {
     token: Option<String>,

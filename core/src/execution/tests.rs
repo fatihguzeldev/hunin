@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 fn fixture(script: &str, limit: usize) -> PreparedProcess {
     PreparedProcess::spawn(&PreparedLaunch {

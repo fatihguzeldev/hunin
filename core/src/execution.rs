@@ -1,27 +1,15 @@
-use std::collections::BTreeMap;
-use std::io::{self, Read, Write};
-use std::path::PathBuf;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::io::{self, Write};
+use std::process::{ChildStdin, ExitStatus};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+mod child;
+mod output;
 mod protocol;
+
+pub use child::{ExecutionChild, PreparedLaunch};
+use output::Pipe;
 pub use protocol::ControlProtocol;
-
-#[derive(Clone, Debug)]
-pub struct PreparedLaunch {
-    pub program: PathBuf,
-    pub args: Vec<String>,
-    pub directory: PathBuf,
-    pub environment: BTreeMap<String, String>,
-    pub stdout_limit: usize,
-}
-
-fn retain_output(bytes: &mut Vec<u8>, truncated: &mut bool, input: &[u8], limit: usize) {
-    let remaining = limit.saturating_sub(bytes.len());
-    bytes.extend_from_slice(&input[..input.len().min(remaining)]);
-    *truncated |= input.len() > remaining;
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionPhase {
@@ -78,52 +66,13 @@ impl From<io::Error> for ExecutionError {
     }
 }
 
-pub trait ExecutionChild: Send {
-    fn id(&self) -> u32;
-    fn take_stdin(&mut self) -> Option<ChildStdin>;
-    fn take_stdout(&mut self) -> Option<ChildStdout>;
-    fn take_stderr(&mut self) -> Option<ChildStderr>;
-    fn poll(&mut self) -> io::Result<Option<ExitStatus>>;
-    fn terminate(&mut self) -> io::Result<()>;
-    fn reap(&mut self) -> io::Result<ExitStatus>;
-}
-
-struct DirectChild(Child);
-
-impl ExecutionChild for DirectChild {
-    fn id(&self) -> u32 {
-        self.0.id()
-    }
-    fn take_stdin(&mut self) -> Option<ChildStdin> {
-        self.0.stdin.take()
-    }
-    fn take_stdout(&mut self) -> Option<ChildStdout> {
-        self.0.stdout.take()
-    }
-    fn take_stderr(&mut self) -> Option<ChildStderr> {
-        self.0.stderr.take()
-    }
-    fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.0.try_wait()
-    }
-    fn terminate(&mut self) -> io::Result<()> {
-        self.0.kill()
-    }
-    fn reap(&mut self) -> io::Result<ExitStatus> {
-        self.0.wait()
-    }
-}
-
 pub struct PreparedProcess {
     child: Option<Box<dyn ExecutionChild>>,
     input: Option<ChildStdin>,
     ready: Receiver<Result<(), String>>,
-    output: Receiver<(Vec<u8>, bool)>,
-    errors: Receiver<(Vec<u8>, bool)>,
-    captured_errors: Option<(Vec<u8>, bool)>,
+    output: Pipe,
+    errors: Pipe,
     terminal_outcome: Option<ExecutionOutcome>,
-    output_done: bool,
-    errors_done: bool,
     completion: Receiver<Result<Instant, String>>,
     completed_at: Option<Instant>,
     phase: ExecutionPhase,
@@ -132,111 +81,6 @@ pub struct PreparedProcess {
 }
 
 impl PreparedProcess {
-    // Ownership is this direct child only; descendants are never selected by pid matching.
-    pub fn spawn(spec: &PreparedLaunch) -> Result<Self, ExecutionError> {
-        if !spec.program.is_absolute()
-            || !spec.directory.is_absolute()
-            || spec.stdout_limit > 16 * 1024 * 1024
-        {
-            return Err(ExecutionError::Invalid(
-                "launch requires absolute paths and a stdout bound at most 16 mib",
-            ));
-        }
-        let started = Instant::now();
-        let mut environment = spec.environment.clone();
-        let protocol = ControlProtocol::prepare(&mut environment)?;
-        let child = Command::new(&spec.program)
-            .args(&spec.args)
-            .current_dir(&spec.directory)
-            .env_remove("HUNIN_CONTROL_PROTOCOL")
-            .env_remove("HUNIN_CONTROL_TOKEN")
-            .envs(&environment)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let mut process = Self::from_child_with_protocol(
-            Box::new(DirectChild(child)),
-            spec.stdout_limit,
-            protocol,
-        )?;
-        process.started = started;
-        Ok(process)
-    }
-
-    /// Adopts a child using the legacy first-line readiness and plain completion protocol.
-    pub fn from_child(
-        child: Box<dyn ExecutionChild>,
-        limit: usize,
-    ) -> Result<Self, ExecutionError> {
-        Self::from_child_with_protocol(child, limit, ControlProtocol::legacy())
-    }
-
-    /// The protocol must be prepared before starting the child with its resulting environment.
-    pub fn from_child_with_protocol(
-        mut child: Box<dyn ExecutionChild>,
-        limit: usize,
-        protocol: ControlProtocol,
-    ) -> Result<Self, ExecutionError> {
-        let input = child.take_stdin();
-        let stdout = child.take_stdout();
-        if limit > 16 * 1024 * 1024 || input.is_none() || stdout.is_none() {
-            let _ = child.terminate();
-            std::thread::spawn(move || {
-                let _ = child.reap();
-            });
-            return Err(ExecutionError::Invalid(
-                "prepared child needs bounded stdin/stdout pipes",
-            ));
-        }
-        let stdout = stdout.expect("checked stdout");
-        let (errors_tx, errors) = mpsc::sync_channel(1);
-        if let Some(mut stderr) = child.take_stderr() {
-            std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let mut buffer = [0; 8192];
-                let mut truncated = false;
-                loop {
-                    match stderr.read(&mut buffer) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            retain_output(&mut bytes, &mut truncated, &buffer[..n], limit);
-                        }
-                        Err(_) => {
-                            truncated = true;
-                            break;
-                        }
-                    }
-                }
-                let _ = errors_tx.send((bytes, truncated));
-            });
-        } else {
-            let _ = errors_tx.send((Vec::new(), false));
-        }
-        let (ready_tx, ready) = mpsc::sync_channel(1);
-        let (output_tx, output) = mpsc::sync_channel(1);
-        let (completion_tx, completion) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            protocol::read_stdout(stdout, limit, protocol, ready_tx, completion_tx, output_tx);
-        });
-        Ok(Self {
-            child: Some(child),
-            input,
-            ready,
-            output,
-            errors,
-            captured_errors: None,
-            terminal_outcome: None,
-            output_done: false,
-            errors_done: false,
-            completion,
-            completed_at: None,
-            phase: ExecutionPhase::AwaitingReadiness,
-            started: Instant::now(),
-            released: None,
-        })
-    }
-
     pub fn id(&self) -> u32 {
         self.child.as_ref().expect("owned child").id()
     }
@@ -256,12 +100,7 @@ impl PreparedProcess {
                 Ok(())
             }
             Ok(Err(e)) => {
-                self.captured_errors = self.errors.recv_timeout(Duration::from_millis(100)).ok();
-                let diagnostic = self
-                    .captured_errors
-                    .as_ref()
-                    .map(|(bytes, _)| String::from_utf8_lossy(bytes).into_owned())
-                    .unwrap_or_default();
+                let diagnostic = self.errors.diagnostic();
                 Err(ExecutionError::Readiness(format!("{e}; {diagnostic}")))
             }
             Err(_) => Err(ExecutionError::Deadline(
@@ -365,18 +204,9 @@ impl PreparedProcess {
             }
         });
         // A descendant may retain stdout; never wait indefinitely for that borrowed descriptor.
-        let output = self.output.recv_timeout(Duration::from_millis(100));
-        let output_pending = matches!(output, Err(mpsc::RecvTimeoutError::Timeout));
-        self.output_done = !output_pending;
-        let (stdout, stdout_truncated) = output.unwrap_or((Vec::new(), true));
-        let errors = self
-            .captured_errors
-            .take()
-            .map(Ok)
-            .unwrap_or_else(|| self.errors.recv_timeout(Duration::from_millis(100)));
-        let errors_pending = matches!(errors, Err(mpsc::RecvTimeoutError::Timeout));
-        self.errors_done = !errors_pending;
-        let (stderr, stderr_truncated) = errors.unwrap_or((Vec::new(), true));
+        let timeout = Duration::from_millis(100);
+        let (stdout, stdout_truncated) = self.output.take(timeout).unwrap_or((Vec::new(), true));
+        let (stderr, stderr_truncated) = self.errors.take(timeout).unwrap_or((Vec::new(), true));
         self.phase = if cancelled {
             ExecutionPhase::Cancelled
         } else {
@@ -393,7 +223,7 @@ impl PreparedProcess {
             stdout_truncated,
             stderr,
             stderr_truncated,
-            cleanup_pending: status.is_none() || output_pending || errors_pending,
+            cleanup_pending: status.is_none() || self.output.pending() || self.errors.pending(),
         };
         self.terminal_outcome = Some(outcome.clone());
         outcome
@@ -457,33 +287,18 @@ impl PreparedProcess {
                 self.child.as_mut().expect("owned child").terminate()?;
                 terminated = true;
             }
-            if !self.output_done {
-                match self.output.try_recv() {
-                    Ok((bytes, truncated)) => {
-                        outcome.stdout = bytes;
-                        outcome.stdout_truncated = truncated;
-                        self.output_done = true;
-                    }
-                    Err(mpsc::TryRecvError::Disconnected) => self.output_done = true,
-                    Err(mpsc::TryRecvError::Empty) => {}
-                }
+            if let Some(capture) = self.output.take(Duration::ZERO) {
+                (outcome.stdout, outcome.stdout_truncated) = capture;
             }
-            if !self.errors_done {
-                match self.errors.try_recv() {
-                    Ok((bytes, truncated)) => {
-                        outcome.stderr = bytes;
-                        outcome.stderr_truncated = truncated;
-                        self.errors_done = true;
-                    }
-                    Err(mpsc::TryRecvError::Disconnected) => self.errors_done = true,
-                    Err(mpsc::TryRecvError::Empty) => {}
-                }
+            if let Some(capture) = self.errors.take(Duration::ZERO) {
+                (outcome.stderr, outcome.stderr_truncated) = capture;
             }
             if let Some(status) = status {
                 outcome.exit_code = status.code();
                 outcome.success = status.success();
             }
-            outcome.cleanup_pending = status.is_none() || !self.output_done || !self.errors_done;
+            outcome.cleanup_pending =
+                status.is_none() || self.output.pending() || self.errors.pending();
             if !outcome.cleanup_pending {
                 return Ok(true);
             }
@@ -493,19 +308,6 @@ impl PreparedProcess {
             std::thread::sleep(
                 Duration::from_millis(2).min(until.saturating_duration_since(Instant::now())),
             );
-        }
-    }
-}
-
-impl Drop for PreparedProcess {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take()
-            && child.poll().ok().flatten().is_none()
-        {
-            let _ = child.terminate();
-            std::thread::spawn(move || {
-                let _ = child.reap();
-            });
         }
     }
 }
