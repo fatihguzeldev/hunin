@@ -196,3 +196,39 @@ fn partial_frame_deadline_does_not_depend_on_borrowed_target_exit() {
     client.write_all(b"{").unwrap();
     server.join().unwrap();
 }
+
+#[test]
+fn source_connection_slots_outlive_the_listener_and_return_on_session_drop() {
+    let root = tempfile::tempdir().unwrap();
+    let a = source(root.path(), "a");
+    let b = source(root.path(), "b");
+    let open = |listener: &ProducerListener, source: &SourceHandle| {
+        let mut client = TcpStream::connect(listener.address().unwrap()).unwrap();
+        let message = serde_json::to_vec(&hello(source, listener.credential())).unwrap();
+        client
+            .write_all(&(message.len() as u32).to_be_bytes())
+            .unwrap();
+        client.write_all(&message).unwrap();
+        let session = listener.accept(DEADLINE).unwrap();
+        assert_eq!(ack(&mut client).kind, "session");
+        (client, session)
+    };
+
+    let original = ProducerListener::bind(a.clone()).unwrap();
+    let mut held: Vec<_> = (0..8).map(|_| open(&original, &a)).collect();
+    drop(original);
+    let reopened = ProducerListener::bind(a.clone()).unwrap();
+    let rejected = TcpStream::connect(reopened.address().unwrap()).unwrap();
+    assert!(matches!(
+        reopened.accept(DEADLINE),
+        Err(hunin_core::channel::ChannelError::Invalid(
+            "source connection limit reached"
+        ))
+    ));
+    drop(rejected);
+
+    let independent = ProducerListener::bind(b.clone()).unwrap();
+    let _other = open(&independent, &b);
+    drop(held.pop().unwrap());
+    let _replacement = open(&reopened, &a);
+}
