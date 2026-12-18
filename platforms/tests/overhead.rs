@@ -25,6 +25,14 @@ use std::{
     process::Command,
     time::{Duration, Instant},
 };
+// at 99 hz a 30 ms workload can miss every instruction with a source line.
+// keep the work identical across all modes on the same host.
+const PREVIEW_REPETITIONS: u32 = if cfg!(target_os = "linux") {
+    100_000
+} else {
+    10_000
+};
+
 fn ns(duration: Duration) -> u64 {
     duration.as_nanos().try_into().unwrap()
 }
@@ -173,7 +181,10 @@ fn observer_worker() {
         directory: area.path().into(),
         stdout_limit: 65536,
         environment: BTreeMap::from([
-            ("PREVIEW_REPETITIONS".into(), "10000".into()),
+            (
+                "PREVIEW_REPETITIONS".into(),
+                PREVIEW_REPETITIONS.to_string(),
+            ),
             ("LLVM_PROFILE_FILE".into(), raw.display().to_string()),
             ("HUNIN_WORK_METRICS".into(), metrics.display().to_string()),
         ]),
@@ -492,7 +503,7 @@ fn native_observation_overhead_preserves_fixed_outputs() {
     } else {
         "windows execution requires a separately pinned host receipt".into()
     };
-    let result = json!({"host":host,"architecture":std::env::consts::ARCH,"trials":trials,"builds":builds,"method":{"warmups":"one complete repetition per language/mode excluded from descriptive summaries","repetitions":5,"ordering":"forward/reverse alternating mode order","fixed_input":"three deterministic P6 assets, nearest-neighbor32x32,10000 repeats per asset","cpu":"target endpoints measured in every mode; periodic collector reads timed separately","memory":if cfg!(target_os="linux"){ "fresh observer /proc/self/status VmHWM current-address-space peak; raw getrusage peak retained separately and may include pre-exec high water" }else{"fresh observer subprocess ru_maxrss/PeakWorkingSet; no cross-trial inherited high water mark"},"claim_ceiling":"descriptive individual trials; no universal overhead percentage, speedup or hard heap/RSS cap"}});
+    let result = json!({"host":host,"architecture":std::env::consts::ARCH,"trials":trials,"builds":builds,"method":{"warmups":"one complete repetition per language/mode excluded from descriptive summaries","repetitions":5,"ordering":"forward/reverse alternating mode order","fixed_input":format!("three deterministic P6 assets, nearest-neighbor32x32,{PREVIEW_REPETITIONS} repeats per asset"),"cpu":"target endpoints measured in every mode; periodic collector reads timed separately","memory":if cfg!(target_os="linux"){ "fresh observer /proc/self/status VmHWM current-address-space peak; raw getrusage peak retained separately and may include pre-exec high water" }else{"fresh observer subprocess ru_maxrss/PeakWorkingSet; no cross-trial inherited high water mark"},"claim_ceiling":"descriptive individual trials; no universal overhead percentage, speedup or hard heap/RSS cap"}});
     let file = std::fs::File::create_new(destination.join("results.json")).unwrap();
     serde_json::to_writer_pretty(file, &result).unwrap();
 }
