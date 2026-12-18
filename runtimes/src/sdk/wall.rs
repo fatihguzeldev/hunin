@@ -1,5 +1,5 @@
 //! Periodic wall-time snapshots. A blocked thread can occur in every round.
-use super::{Observation, Probe, Runtime, as_string, write};
+use super::{Observation, Probe, Runtime, bundles, launch::as_string};
 use crate::{Error, Extraction, Result, prepared::bounded_file, record};
 use hunin_core::records::{FieldType, RecordSchema};
 use serde::Deserialize;
@@ -23,17 +23,12 @@ fn implementation(runtime: Runtime) -> Result<&'static str> {
 pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path) -> Result<Probe> {
     let implementation = implementation(runtime)?;
     let mut probe = super::prepare(runtime, executable, workload, area)?;
-    if runtime == Runtime::Ruby {
-        write(
-            &area.join("sample.rb"),
-            include_str!("../../sdk/ruby/sample.rb"),
-        )?;
+    let sampler = if runtime == Runtime::Ruby {
+        ("sample.rb", include_str!("../../sdk/ruby/sample.rb"))
     } else {
-        write(
-            &area.join("sample.py"),
-            include_str!("../../sdk/python/sample.py"),
-        )?;
-    }
+        ("sample.py", include_str!("../../sdk/python/sample.py"))
+    };
+    bundles::install(area, sampler)?;
     probe.observation = Observation::Wall;
     probe.launch.environment.extend([
         ("HUNIN_STACK_SAMPLING".into(), "1".into()),

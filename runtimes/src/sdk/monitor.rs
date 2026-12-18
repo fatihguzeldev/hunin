@@ -39,7 +39,7 @@ pub fn prepare(
     validate(function)?;
     if !xdebug.is_absolute()
         || !xdebug.is_file()
-        || super::as_string(xdebug)?.contains(['\n', '\r', '"'])
+        || super::launch::as_string(xdebug)?.contains(['\n', '\r', '"'])
     {
         return Err(Error(
             "expected an absolute Xdebug extension file path without quotes or line breaks".into(),

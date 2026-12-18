@@ -1,50 +1,54 @@
 //! editable SDK bundles shared by the CLI, MCP guide and staging workspace.
-use super::write;
 use crate::{Error, Result};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 type File = (&'static str, &'static str);
+
+pub(super) const JAVASCRIPT: File = ("hunin.mjs", include_str!("../../sdk/javascript/hunin.mjs"));
+pub(super) const PYTHON: File = ("hunin.py", include_str!("../../sdk/python/hunin.py"));
+pub(super) const RUBY: File = ("hunin.rb", include_str!("../../sdk/ruby/hunin.rb"));
+pub(super) const PHP: File = ("hunin.php", include_str!("../../sdk/php/hunin.php"));
+const C_HEADER: File = ("hunin.h", include_str!("../../sdk/c/hunin.h"));
+const JS_TYPES: File = (
+    "hunin.d.mts",
+    include_str!("../../sdk/javascript/hunin.d.mts"),
+);
 
 const BUNDLES: &[(&str, &[File])] = &[
     (
         "javascript",
         &[
-            ("hunin.mjs", include_str!("../../sdk/javascript/hunin.mjs")),
+            JAVASCRIPT,
             ("probe.mjs", include_str!("../../sdk/javascript/probe.mjs")),
         ],
     ),
     (
         "typescript",
         &[
-            ("hunin.mjs", include_str!("../../sdk/javascript/hunin.mjs")),
-            (
-                "hunin.d.mts",
-                include_str!("../../sdk/javascript/hunin.d.mts"),
-            ),
+            JAVASCRIPT,
+            JS_TYPES,
             ("probe.mts", include_str!("../../sdk/javascript/probe.mts")),
         ],
     ),
     (
         "python",
         &[
-            ("hunin.py", include_str!("../../sdk/python/hunin.py")),
+            PYTHON,
             ("probe.py", include_str!("../../sdk/python/probe.py")),
         ],
     ),
     (
         "php",
-        &[
-            ("hunin.php", include_str!("../../sdk/php/hunin.php")),
-            ("probe.php", include_str!("../../sdk/php/probe.php")),
-        ],
+        &[PHP, ("probe.php", include_str!("../../sdk/php/probe.php"))],
     ),
     (
         "ruby",
-        &[
-            ("hunin.rb", include_str!("../../sdk/ruby/hunin.rb")),
-            ("probe.rb", include_str!("../../sdk/ruby/probe.rb")),
-        ],
+        &[RUBY, ("probe.rb", include_str!("../../sdk/ruby/probe.rb"))],
     ),
     (
         "go",
@@ -62,17 +66,11 @@ const BUNDLES: &[(&str, &[File])] = &[
     ),
     (
         "c",
-        &[
-            ("hunin.h", include_str!("../../sdk/c/hunin.h")),
-            ("probe.c", include_str!("../../sdk/c/probe.c")),
-        ],
+        &[C_HEADER, ("probe.c", include_str!("../../sdk/c/probe.c"))],
     ),
     (
         "cpp",
-        &[
-            ("hunin.h", include_str!("../../sdk/c/hunin.h")),
-            ("probe.cpp", include_str!("../../sdk/c/probe.c")),
-        ],
+        &[C_HEADER, ("probe.cpp", include_str!("../../sdk/c/probe.c"))],
     ),
     (
         "java",
@@ -105,11 +103,8 @@ const BUNDLES: &[(&str, &[File])] = &[
                     "</script>\n"
                 ),
             ),
-            ("hunin.mjs", include_str!("../../sdk/javascript/hunin.mjs")),
-            (
-                "hunin.d.mts",
-                include_str!("../../sdk/javascript/hunin.d.mts"),
-            ),
+            JAVASCRIPT,
+            JS_TYPES,
         ],
     ),
 ];
@@ -156,11 +151,19 @@ pub fn example(language: &str) -> Result<File> {
     Ok((name, source))
 }
 
+pub(super) fn install(directory: &Path, (name, contents): File) -> Result<PathBuf> {
+    let path = directory.join(name);
+    fs::File::create_new(&path)
+        .and_then(|mut f| f.write_all(contents.as_bytes()))
+        .map_err(|e| Error(e.to_string()))?;
+    Ok(path)
+}
+
 pub fn scaffold(language: &str, directory: &Path) -> Result<()> {
     let files = bundle(language)?;
     fs::create_dir(directory).map_err(|e| Error(e.to_string()))?;
-    for (name, contents) in files {
-        write(&directory.join(name), contents)?;
+    for &file in files {
+        install(directory, file)?;
     }
     Ok(())
 }
