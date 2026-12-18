@@ -143,6 +143,33 @@ pub(super) fn release_control_owner(tx: &Transaction<'_>, key: &RequestId) -> Re
 }
 
 impl super::Controller {
+    pub(super) fn require_attachment(
+        &self,
+        tx: &Transaction<'_>,
+        run: &str,
+        attachment: &RequestId,
+    ) -> Result<()> {
+        self.check(attachment)?;
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM control_requests r JOIN control_owners o USING(caller,id)
+             WHERE r.run_id=?1 AND r.caller=?2 AND r.id=?3 AND o.slot=?4
+             AND r.action='attach' AND r.state='dispatched' AND r.intent_hash IS NOT NULL)",
+            params![
+                run,
+                attachment.caller,
+                attachment.id,
+                self.project.active_owner_slot()
+            ],
+            |row| row.get(0),
+        )?;
+        if !active {
+            return Err(Error::Conflict(
+                "expected a live attachment owned by this session".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_execution_owner(
         &self,
         tx: &Transaction<'_>,

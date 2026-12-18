@@ -142,22 +142,16 @@ impl Controller {
                 let created = self.allocate_run(tx, run, revision)?;
 
                 tx.execute(
-                        "INSERT INTO control_requests(caller,id,run_id,action,arguments,generation,state,created_revision,intent_hash)
-                         VALUES (?1,?2,?3,'create_run','{}',1,'succeeded',?4,?5)",
-                        params![key.caller,key.id,created.id,revision,digest],
-                    )?;
+                    "INSERT INTO control_requests(
+                        caller,id,run_id,action,arguments,generation,state,created_revision,intent_hash
+                     ) VALUES (?1,?2,?3,'create_run','{}',1,'succeeded',?4,?5)",
+                    params![key.caller, key.id, created.id, revision, digest],
+                )?;
                 key.accepted(tx)
             }
             RunIntent::Capture { run, arguments } => {
                 let created = self.allocate_run(tx, run, revision)?;
-                crate::knowledge::preparation(tx, &self.project, &created, arguments, revision)?;
-                self.accept_effect(
-                    tx,
-                    admission,
-                    &created,
-                    Action::Launch,
-                    &encode_bounded(arguments)?,
-                )
+                self.accept_launch(tx, admission, &created, arguments)
             }
             RunIntent::Attach { run, arguments } => {
                 let created = self.allocate_run(tx, run, revision)?;
@@ -175,19 +169,7 @@ impl Controller {
                 cancel,
             } => {
                 self.project.check_reference(run)?;
-                self.check(attachment)?;
-                let active: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM control_requests r JOIN control_owners o USING(caller,id)
-                     WHERE r.run_id=?1 AND r.caller=?2 AND r.id=?3 AND o.slot=?4
-                     AND r.action='attach' AND r.state='dispatched' AND r.intent_hash IS NOT NULL)",
-                    params![run.id, attachment.caller, attachment.id, self.project.active_owner_slot()],
-                    |row| row.get(0),
-                )?;
-                if !active {
-                    return Err(Error::Conflict(
-                        "expected a live attachment owned by this session".into(),
-                    ));
-                }
+                self.require_attachment(tx, &run.id, attachment)?;
                 let action = if *cancel {
                     Action::Cancel
                 } else {
@@ -197,14 +179,7 @@ impl Controller {
             }
             RunIntent::Launch { run, arguments } => {
                 self.project.check_reference(run)?;
-                crate::knowledge::preparation(tx, &self.project, run, arguments, revision)?;
-                self.accept_effect(
-                    tx,
-                    admission,
-                    run,
-                    Action::Launch,
-                    &encode_bounded(arguments)?,
-                )
+                self.accept_launch(tx, admission, run, arguments)
             }
             RunIntent::Reconcile {
                 request,
@@ -244,32 +219,59 @@ impl Controller {
             }
             RunIntent::Cancel { run, launch } => {
                 self.project.check_reference(run)?;
-                self.check(launch)?;
-                let target = launch.require(tx)?;
-                if target.run != *run || target.action != "launch" {
-                    return Err(Error::Conflict("expected a launch for this run".into()));
-                }
-                if !matches!(target.state.as_str(), "accepted" | "dispatched") {
-                    return Err(Error::Conflict(
-                        "launch no longer active, inspect its recorded outcome".into(),
-                    ));
-                }
-                self.check_execution_owner(tx, launch)?;
-                // Terminal control fences the whole run. Never cancel a sibling
-                // launch or a concurrent attachment by naming only one launch.
-                let ambiguous: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1
-                         AND (action='launch' OR state IN ('accepted','dispatched'))
-                         AND (caller,id) != (?2,?3))",
-                    params![run.id, launch.caller, launch.id],
-                    |row| row.get(0),
-                )?;
-                if ambiguous {
-                    return Err(Error::Conflict("ambiguous cancellation scope".into()));
-                }
+                self.require_cancel_target(tx, run, launch)?;
                 self.accept_effect(tx, admission, run, Action::Cancel, &encode_bounded(launch)?)
             }
         }
+    }
+
+    fn accept_launch(
+        &self,
+        tx: &Transaction<'_>,
+        admission: Admission<'_>,
+        run: &Reference,
+        arguments: &Value,
+    ) -> Result<AcceptedRequest> {
+        crate::knowledge::preparation(tx, &self.project, run, arguments, admission.revision)?;
+        self.accept_effect(
+            tx,
+            admission,
+            run,
+            Action::Launch,
+            &encode_bounded(arguments)?,
+        )
+    }
+
+    fn require_cancel_target(
+        &self,
+        tx: &Transaction<'_>,
+        run: &Reference,
+        launch: &RequestId,
+    ) -> Result<()> {
+        self.check(launch)?;
+        let target = launch.require(tx)?;
+        if target.run != *run || target.action != "launch" {
+            return Err(Error::Conflict("expected a launch for this run".into()));
+        }
+        if !matches!(target.state.as_str(), "accepted" | "dispatched") {
+            return Err(Error::Conflict(
+                "launch no longer active, inspect its recorded outcome".into(),
+            ));
+        }
+        self.check_execution_owner(tx, launch)?;
+        // Terminal control fences the whole run. Never cancel a sibling
+        // launch or a concurrent attachment by naming only one launch.
+        let ambiguous: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1
+                 AND (action='launch' OR state IN ('accepted','dispatched'))
+                 AND (caller,id) != (?2,?3))",
+            params![run.id, launch.caller, launch.id],
+            |row| row.get(0),
+        )?;
+        if ambiguous {
+            return Err(Error::Conflict("ambiguous cancellation scope".into()));
+        }
+        Ok(())
     }
 
     fn allocate_run(&self, tx: &Transaction<'_>, run: &NewRun, revision: u64) -> Result<Reference> {
