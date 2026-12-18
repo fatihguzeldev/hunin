@@ -647,7 +647,7 @@ impl PreparedProcess {
     }
 
     pub fn confirm_cleanup(&mut self, deadline: Duration) -> Result<bool, ExecutionError> {
-        let Some(mut outcome) = self.terminal_outcome.clone() else {
+        let Some(outcome) = self.terminal_outcome.as_mut() else {
             return Err(ExecutionError::Invalid(
                 "cleanup confirmation requires a terminal control outcome",
             ));
@@ -692,7 +692,6 @@ impl PreparedProcess {
                 outcome.success = status.success();
             }
             outcome.cleanup_pending = status.is_none() || !self.output_done || !self.errors_done;
-            self.terminal_outcome = Some(outcome.clone());
             if !outcome.cleanup_pending {
                 return Ok(true);
             }
@@ -832,7 +831,10 @@ mod tests {
 
     #[test]
     fn late_descriptor_cleanup_is_bounded_and_can_be_confirmed_without_redispatch() {
-        let mut p = fixture("printf 'HUNIN_READY\\n'; read gate; sleep 0.6 & exit 0", 64);
+        let mut p = fixture(
+            "printf 'HUNIN_READY\\n'; read gate; (sleep 0.6; printf late; printf warning >&2) & exit 0",
+            64,
+        );
         assert!(p.confirm_cleanup(Duration::ZERO).is_err());
         p.await_ready(Duration::from_secs(2)).unwrap();
         p.release().unwrap();
@@ -848,11 +850,12 @@ mod tests {
                 .cleanup_pending
         );
         assert!(p.confirm_cleanup(Duration::from_secs(2)).unwrap());
-        assert!(
-            !p.cancel(Duration::ZERO, Duration::ZERO)
-                .unwrap()
-                .cleanup_pending
-        );
+        let finished = p.cancel(Duration::ZERO, Duration::ZERO).unwrap();
+        assert!(!finished.cleanup_pending);
+        assert_eq!(finished.stdout, b"late");
+        assert_eq!(finished.stderr, b"warning");
+        assert!(!finished.stdout_truncated && !finished.stderr_truncated);
+        assert!(p.confirm_cleanup(Duration::ZERO).unwrap());
     }
 
     #[test]
