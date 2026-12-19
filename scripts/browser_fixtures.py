@@ -38,7 +38,10 @@ def capture(area, page, driver=None, **extra):
         check=True,
     )
     report = json.loads((area / "browser-report.json").read_bytes())
-    if b"HUNIN_READY browser-fixture" not in result.stdout.splitlines() or report["outcome"] != "completed":
+    if (
+        b"HUNIN_READY browser-fixture" not in result.stdout.splitlines()
+        or report["outcome"] != "completed"
+    ):
         raise RuntimeError(f"browser fixture did not complete: {page.name}")
     return str(area / "browser-profile.json")
 
