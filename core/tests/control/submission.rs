@@ -152,6 +152,13 @@ fn one_capture_per_run_and_only_targeted_cancellation() {
         c.submit_known(&Project::new_id().unwrap(), launch),
         Err(Error::Conflict(_))
     ));
+    let settled = c
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Finalize { run: run.clone() },
+        )
+        .unwrap();
+    assert_eq!(settled.outcome.run, run);
     let finalize = RunIntent::Finalize { run: other.clone() };
     let id = Project::new_id().unwrap();
     let effect = c.submit_known(&id, finalize.clone()).unwrap();
@@ -166,6 +173,43 @@ fn one_capture_per_run_and_only_targeted_cancellation() {
     )
     .unwrap();
     assert!(p.register_target(&other, "late", json!({}), true).is_err());
+}
+
+#[test]
+fn finalization_waits_for_a_dispatched_or_uncertain_capture_to_settle() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "p").unwrap();
+    let controller = Controller::new(p.clone());
+    let Submission::Accepted(accepted) = controller.submit(request(&p)).unwrap() else {
+        panic!()
+    };
+    let key = accepted.outcome.request;
+    let finalize = RunIntent::Finalize {
+        run: accepted.outcome.run,
+    };
+    let id = Project::new_id().unwrap();
+    controller.dispatch(&key).unwrap();
+    assert!(matches!(
+        controller.submit_known(&id, finalize.clone()),
+        Err(Error::Conflict(_))
+    ));
+    drop(controller);
+    drop(p);
+    let recovered = Controller::new(Project::open(dir.path(), "p").unwrap());
+    assert_eq!(recovered.lookup(&key).unwrap().state, "uncertain");
+    assert!(matches!(
+        recovered.submit_known(&id, finalize.clone()),
+        Err(Error::Conflict(_))
+    ));
+    recovered
+        .reconcile(&key, json!({"stopped":true}), true)
+        .unwrap();
+    assert!(
+        recovered
+            .submit_known(&id, finalize)
+            .unwrap()
+            .newly_accepted
+    );
 }
 
 #[test]

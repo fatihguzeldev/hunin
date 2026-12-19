@@ -18,12 +18,16 @@ pub(super) fn admit(tx: &Transaction<'_>, run: &str, action: Action) -> Result<i
         "INSERT INTO control_scopes(run_id,generation,terminal) VALUES (?1,1,NULL) ON CONFLICT DO NOTHING",
         [run],
     )?;
-    // a capture owns its run. only its targeted cancel or detach may fence it.
+    // a capture is unique for the lifetime of the run. only targeted cancel
+    // or detach may fence it while an effect or cleanup is outstanding.
     if matches!(action, Action::Launch | Action::Attach | Action::Finalize)
         && tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1
-             AND action IN ('launch','attach'))",
-            [run],
+            "SELECT EXISTS(SELECT 1 FROM control_requests r
+             LEFT JOIN control_owners o USING(caller,id)
+             WHERE r.run_id=?1 AND r.action IN ('launch','attach')
+             AND (NOT ?2 OR o.slot IS NOT NULL
+                  OR r.state IN ('accepted','dispatched','uncertain')))",
+            params![run, action == Action::Finalize],
             |row| row.get::<_, bool>(0),
         )?
     {
