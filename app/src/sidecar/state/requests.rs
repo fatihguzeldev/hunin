@@ -117,12 +117,7 @@ impl State {
             "receipt":{"request_id":id,"coordination":group}
         });
         let count = self.db.execute(
-            "UPDATE requests SET answer=?1
-             WHERE scope=?2 AND id=?3 AND group_id=?4
-               AND json_extract(answer,'$.phase')='unstarted'
-               AND NOT EXISTS (
-                   SELECT 1 FROM objects WHERE scope=?2 AND kind='stop' AND id=?4
-               )",
+            include_str!("start_request.sql"),
             params![body.to_string(), self.scope, id, group],
         )?;
         Ok(count == 1)
@@ -132,11 +127,7 @@ impl State {
     // once accepted, cancellation wins even if the scan is already finishing.
     pub fn cancel_profile(&self, id: &str, run: &str) -> Result<()> {
         if self.db.execute(
-            "UPDATE requests SET answer=json_set(answer,'$.cancel_requested',json('true'))
-             WHERE scope=? AND id=? AND kind='measure'
-             AND json_extract(answer,'$.receipt.kind')='profile'
-             AND json_extract(answer,'$.receipt.run')=?
-             AND json_extract(answer,'$.status') IN ('accepted','pending')",
+            include_str!("cancel_profile.sql"),
             params![self.scope, id, run],
         )? != 1
         {
