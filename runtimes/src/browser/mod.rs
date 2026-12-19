@@ -75,24 +75,53 @@ impl PreparedBrowser {
         }
     }
     pub fn extract(&self, subject: &str, limits: Limits) -> Result<BrowserExtraction> {
-        let bytes = bounded_file(&self.profile_path, limits.max_input_bytes)?;
+        let bytes = bounded_file(
+            &self.profile_path,
+            limits.max_input_bytes.min(16 * 1024 * 1024),
+        )?;
         let body: Value = serde_json::from_slice(&bytes).map_err(|e| Error(e.to_string()))?;
-        let report_bytes = bounded_file(&self.report_path, limits.max_input_bytes)?;
+        let report_bytes = bounded_file(
+            &self.report_path,
+            limits.max_input_bytes.min(16 * 1024 * 1024),
+        )?;
         let mut report: Value =
             serde_json::from_slice(&report_bytes).map_err(|e| Error(e.to_string()))?;
-        if !self.sdk_output {
-            return extract(&body, subject, limits, Some(report));
-        }
-        let (kind, mut collection) = collect(&body, subject, limits, None)?;
-        collection.schemas.push(crate::sdk::event_schema());
-        crate::sdk::project_output(&report_bytes, subject, &mut report, &mut collection)?;
-        collection.push(record(
-            "prepared-report".into(),
-            "prepared.report",
-            subject,
-            report,
-        ))?;
-        extract_streams(kind, &body, subject, collection)
+        let area = self
+            .profile_path
+            .parent()
+            .ok_or_else(|| Error("missing browser area".into()))?;
+        let tables = if body["kind"] == "firefox" && body.get("profileFile").is_some() {
+            if self.kind != BrowserKind::Firefox
+                || body["profileFile"] != "gecko.json"
+                || body.get("profile").is_some()
+            {
+                return Err(Error("invalid gecko export binding".into()));
+            }
+            let file = crate::artifact::open_regular(&area.join("gecko.json"))?;
+            if file.metadata().map_err(|e| Error(e.to_string()))?.len()
+                > limits.max_input_bytes as u64
+            {
+                return Err(Error("gecko input byte budget exceeded".into()));
+            }
+            Some(gecko::Tables::read(file, area)?)
+        } else {
+            None
+        };
+        let (kind, collection) = if self.sdk_output {
+            let (kind, mut collection) = collect(&body, subject, limits, None, tables.as_ref())?;
+            collection.schemas.push(crate::sdk::event_schema());
+            crate::sdk::project_output(&report_bytes, subject, &mut report, &mut collection)?;
+            collection.push(record(
+                "prepared-report".into(),
+                "prepared.report",
+                subject,
+                report,
+            ))?;
+            (kind, collection)
+        } else {
+            collect(&body, subject, limits, Some(report), tables.as_ref())?
+        };
+        extract_streams(kind, &body, subject, collection, tables.as_ref())
     }
 }
 
@@ -102,8 +131,8 @@ pub fn extract(
     limits: Limits,
     report: Option<Value>,
 ) -> Result<BrowserExtraction> {
-    let (kind, collection) = collect(body, subject, limits, report)?;
-    extract_streams(kind, body, subject, collection)
+    let (kind, collection) = collect(body, subject, limits, report, None)?;
+    extract_streams(kind, body, subject, collection, None)
 }
 
 fn extract_streams(
@@ -111,11 +140,17 @@ fn extract_streams(
     body: &Value,
     subject: &str,
     collection: Extraction,
+    tables: Option<&gecko::Tables<'_>>,
 ) -> Result<BrowserExtraction> {
     let remaining_limits = remaining_after(&collection)?;
     let streams = match kind {
         "chromium" => cdp::extract(body, remaining_limits)?,
-        "firefox" => gecko::extract(&body["profile"], subject, remaining_limits)?,
+        "firefox" => gecko::extract(
+            tables.map_or(&body["profile"], |t| &t.profile),
+            subject,
+            remaining_limits,
+            tables,
+        )?,
         "safari" => vec![BrowserStream {
             key: "instrumented-calls".into(),
             process_id: None,
@@ -138,7 +173,7 @@ fn remaining_after(part: &Extraction) -> Result<Limits> {
     let mut remaining = part.limits;
     remaining.max_records = remaining
         .max_records
-        .checked_sub(part.records.len())
+        .checked_sub(part.record_count())
         .ok_or_else(|| Error("browser streams exceed record budget".into()))?;
     remaining.max_output_bytes = remaining
         .max_output_bytes

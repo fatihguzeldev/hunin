@@ -123,10 +123,14 @@ async function firefox(browser, driver, workload, area) {
           !saved || !fs.realpathSync(saved).startsWith(fs.realpathSync(area) + path.sep) ||
           !fs.lstatSync(saved).isFile()
         ) throw new Error('firefox export is absent or outside project area');
-        if (fs.statSync(saved).size > 16 * 1024 * 1024) {
-          throw new Error('firefox recording exceeds input budget');
+        // keep the original export alive after webdriver removes its profile directory.
+        const retained = path.join(area, 'gecko.json');
+        try {
+          fs.linkSync(saved, retained);
+        } catch (error) {
+          if (error.code === 'EEXIST') throw error;
+          fs.copyFileSync(saved, retained, fs.constants.COPYFILE_EXCL);
         }
-        const profile = JSON.parse(fs.readFileSync(saved, 'utf8'));
         const scripts = [];
         let scriptBytes = 0;
         const listed = await rpc.call('moz:debugging.listScripts', { context });
@@ -167,9 +171,8 @@ async function firefox(browser, driver, workload, area) {
         return {
           kind: 'firefox',
           version: caps,
-          profile,
+          profileFile: 'gecko.json',
           scripts,
-          inputPath: saved,
           targets: [{ context }],
           scopeBindings,
           scope:

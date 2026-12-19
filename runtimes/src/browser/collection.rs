@@ -206,6 +206,7 @@ pub(super) fn collect<'a>(
     subject: &str,
     limits: Limits,
     report: Option<Value>,
+    tables: Option<&gecko::Tables<'_>>,
 ) -> Result<(&'a str, Extraction)> {
     let kind = body["kind"]
         .as_str()
@@ -214,7 +215,7 @@ pub(super) fn collect<'a>(
     collection.schemas = collection_schemas();
     collection.warnings = match kind {
         "chromium" => cdp::coverage_warnings(body)?,
-        "firefox" => gecko::coverage_warnings(body)?,
+        "firefox" => gecko::coverage_warnings(body, tables)?,
         _ => Vec::new(),
     };
     collection.capture_complete = collection.warnings.is_empty();

@@ -1,4 +1,7 @@
-use std::collections::BTreeSet;
+mod index;
+use index::Rows;
+pub(super) use index::Tables;
+use std::collections::{BTreeSet, HashMap};
 
 use super::BrowserStream;
 use crate::{Error, Extraction, Limits, Result, record, schema};
@@ -15,6 +18,7 @@ pub(super) fn extract(
     profile: &Value,
     subject: &str,
     limits: Limits,
+    tables: Option<&Tables<'_>>,
 ) -> Result<Vec<BrowserStream>> {
     let mut pending = vec![(profile, 0usize)];
     let mut streams = Vec::new();
@@ -58,6 +62,9 @@ pub(super) fn extract(
                 "subject_projection": "original thread plus raw innerWindowID association when present; worker window IDs may name their creator; samples require one unambiguous raw window on the stack; no page CPU ownership"
             }),
         );
+        if let Some(index) = tables {
+            extraction.enable_spill(index.area)?;
+        }
         extraction.schemas = vec![
             schema(
                 "gecko.metadata",
@@ -141,13 +148,12 @@ pub(super) fn extract(
             }
             let owner = format!("thread-{thread_index}");
             let thread_subject = format!("{process_subject}/{owner}");
-            let strings = thread["stringTable"]
-                .as_array()
-                .ok_or_else(|| Error("gecko string table missing".into()))?;
+            let strings = Rows::new(&thread["stringTable"], tables)?;
             if strings.len() > limits.max_records {
                 return Err(Error("gecko string table exceeds budget".into()));
             }
-            for (index, value) in strings.iter().enumerate() {
+            for index in 0..strings.len() {
+                let value = strings.get(index)?;
                 let text = value
                     .as_str()
                     .ok_or_else(|| Error("gecko string table entry must be a string".into()))?;
@@ -161,8 +167,8 @@ pub(super) fn extract(
                     json!({"thread":owner,"index":index,"text":text}),
                 ))?;
             }
-            let frame = table(thread, "frameTable")?;
-            let stacks = table(thread, "stackTable")?;
+            let frame = Rows::new(&thread["frameTable"]["data"], tables)?;
+            let stacks = Rows::new(&thread["stackTable"]["data"], tables)?;
             let location_column = column(&thread["frameTable"]["schema"], "location")?;
             let frame_column = column(&thread["stackTable"]["schema"], "frame")?;
             let prefix_column = column(&thread["stackTable"]["schema"], "prefix")?;
@@ -171,28 +177,49 @@ pub(super) fn extract(
                 .map(usize::try_from)
                 .transpose()
                 .map_err(|_| Error("gecko window column overflow".into()))?;
-            let mut windows = Vec::new();
-            let mut raw_windows = Vec::new();
-            let mut positions = Vec::new();
-            for row in frame {
-                let location_index = index_at(row, location_column, strings.len(), false)?
+            let mut frame_cache = HashMap::new();
+            let mut frame_bytes = 0;
+            let mut lookup_frame = |index| -> Result<_> {
+                if let Some(item) = frame_cache.get(&index) {
+                    return Ok(Clone::clone(item));
+                }
+                let row = frame.get(index)?;
+                let location_index = index_at(&row, location_column, strings.len(), false)?
                     .ok_or_else(|| Error("missing frame location".into()))?;
-                positions.push(position(strings[location_index].as_str().unwrap()));
-                let window = window_column
-                    .and_then(|index| row.get(index))
-                    .unwrap_or(&Value::Null);
-                raw_windows.push(window.clone());
-                windows.push(window_identity(window));
-            }
-            let mut frame_indices = Vec::new();
-            let mut prefixes = Vec::new();
-            for row in stacks {
-                frame_indices.push(
-                    index_at(row, frame_column, frame.len(), false)?
-                        .ok_or_else(|| Error("missing stack frame".into()))?,
-                );
-                prefixes.push(index_at(row, prefix_column, stacks.len(), true)?);
-            }
+                let location = strings.get(location_index)?;
+                let text = location
+                    .as_str()
+                    .ok_or_else(|| Error("missing gecko string".into()))?;
+                let raw = window_column
+                    .and_then(|i| row.get(i))
+                    .cloned()
+                    .unwrap_or_default();
+                let item = (position(text), raw);
+                if frame_cache.len() >= 8192 || frame_bytes >= 4 * 1024 * 1024 {
+                    frame_cache.clear();
+                    frame_bytes = 0;
+                }
+                if !item.1.is_array() && !item.1.is_object() {
+                    frame_bytes += text.len() + item.1.as_str().map_or(0, str::len);
+                    frame_cache.insert(index, item.clone());
+                }
+                Ok(item)
+            };
+            let mut stack_cache = HashMap::new();
+            let mut lookup_stack = |index| -> Result<_> {
+                if let Some(item) = stack_cache.get(&index) {
+                    return Ok(*item);
+                }
+                let row = stacks.get(index)?;
+                let frame = index_at(&row, frame_column, frame.len(), false)?
+                    .ok_or_else(|| Error("missing stack frame".into()))?;
+                let prefix = index_at(&row, prefix_column, stacks.len(), true)?;
+                if stack_cache.len() >= 32768 {
+                    stack_cache.clear();
+                }
+                stack_cache.insert(index, (frame, prefix));
+                Ok((frame, prefix))
+            };
             for start in 0..stacks.len() {
                 let mut at = Some(start);
                 let mut walked = 0;
@@ -201,7 +228,7 @@ pub(super) fn extract(
                     if walked > 1024 {
                         return Err(Error("gecko stack cycle or excessive depth".into()));
                     }
-                    at = prefixes[index];
+                    at = lookup_stack(index)?.1;
                 }
             }
             for (name, value) in thread
@@ -212,7 +239,7 @@ pub(super) fn extract(
                     continue;
                 }
                 if value.get("schema").is_some() && value.get("data").is_some() {
-                    let rows = table(thread, name)?;
+                    let rows = Rows::new(&value["data"], tables)?;
                     let columns = value["schema"]
                         .as_object()
                         .ok_or_else(|| Error("gecko table schema must be an object".into()))?;
@@ -230,7 +257,9 @@ pub(super) fn extract(
                         &thread_subject,
                         json!({"thread":owner,"table":name,"schema":columns}),
                     ))?;
-                    for (index, row) in rows.iter().enumerate() {
+                    for index in 0..rows.len() {
+                        let row = rows.get(index)?;
+                        let row = row.as_ref();
                         if row.as_array().is_none_or(|row| row.len() > 257) {
                             return Err(Error("invalid gecko table row".into()));
                         }
@@ -247,19 +276,19 @@ pub(super) fn extract(
                             }),
                         );
                         if name == "frameTable" {
-                            (result.function, result.location) = positions[index].clone();
-                            result.payload["scope"]["raw_inner_window_id"] =
-                                raw_windows[index].clone();
-                            if let Some(window) = windows[index] {
+                            let (position, raw) = lookup_frame(index)?;
+                            (result.function, result.location) = position;
+                            result.payload["scope"]["raw_inner_window_id"] = raw.clone();
+                            if let Some(window) = window_identity(&raw) {
                                 result.subject = format!("{thread_subject}/window-{window}");
                                 result.payload["scope"] = json!({
                                     "thread": owner,
                                     "raw_thread_id": thread["tid"],
                                     "window_ids": [window],
                                     "binding": "raw frame innerWindowID; page metadata retained separately",
-                                    "raw_inner_window_id": raw_windows[index]
+                                    "raw_inner_window_id": raw
                                 });
-                            } else if !raw_windows[index].is_null() && raw_windows[index] != 0 {
+                            } else if !raw.is_null() && raw != 0 {
                                 result.payload["scope"]["binding"] = json!(
                                     "unsupported/nonexact raw window id retained without projection"
                                 );
@@ -289,20 +318,18 @@ pub(super) fn extract(
                             let mut unsupported_window = false;
                             if let Some(mut at) = index_at(row, stack, stacks.len(), true)? {
                                 for _ in 0..1024 {
-                                    let frame = frame_indices[at];
-                                    if let Some(window) = windows[frame] {
+                                    let (frame, prefix) = lookup_stack(at)?;
+                                    let (position, raw) = lookup_frame(frame)?;
+                                    if let Some(window) = window_identity(&raw) {
                                         sample_windows.insert(window);
-                                    } else if !raw_windows[frame].is_null()
-                                        && raw_windows[frame] != 0
-                                    {
+                                    } else if !raw.is_null() && raw != 0 {
                                         unsupported_window = true;
                                     }
-                                    let position = &positions[frame];
                                     if result.function.is_none() && position.0.is_some() {
                                         result.function = position.0.clone();
                                         result.location = position.1.clone();
                                     }
-                                    match prefixes[at] {
+                                    match prefix {
                                         Some(next) => at = next,
                                         None => break,
                                     }
@@ -341,6 +368,7 @@ pub(super) fn extract(
                 }
             }
         }
+        extraction.flush_spill()?;
         remaining_limits = super::remaining_after(&extraction)?;
         streams.push(BrowserStream {
             key,
@@ -355,34 +383,35 @@ pub(super) fn extract(
     Ok(streams)
 }
 
-fn worker_source_matches(thread: &Value, origin: &str) -> bool {
+fn worker_source_matches(
+    thread: &Value,
+    origin: &str,
+    tables: Option<&Tables<'_>>,
+) -> Result<bool> {
     if !thread["name"]
         .as_str()
         .is_some_and(|name| name.contains("Worker"))
     {
-        return false;
+        return Ok(false);
     }
-    let Some(location) = thread["frameTable"]["schema"]["location"]
-        .as_u64()
-        .and_then(|column| usize::try_from(column).ok())
-    else {
-        return false;
-    };
-    thread["frameTable"]["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| row.get(location)?.as_u64())
-        .filter_map(|index| {
-            thread["stringTable"]
-                .get(usize::try_from(index).ok()?)?
-                .as_str()
-        })
-        .any(|text| {
-            position(text)
-                .1
-                .is_some_and(|location| location.starts_with(&format!("{origin}:")))
-        })
+    let location = column(&thread["frameTable"]["schema"], "location")?;
+    let rows = Rows::new(&thread["frameTable"]["data"], tables)?;
+    let strings = Rows::new(&thread["stringTable"], tables)?;
+    let prefix = format!("{origin}:");
+    for i in 0..rows.len() {
+        let Some(index) = index_at(rows.get(i)?.as_ref(), location, strings.len(), false)? else {
+            continue;
+        };
+        if strings
+            .get(index)?
+            .as_str()
+            .and_then(|s| position(s).1)
+            .is_some_and(|s| s.starts_with(&prefix))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn store_metadata(
@@ -410,11 +439,6 @@ fn store_metadata(
         ))?;
     }
     Ok(())
-}
-fn table<'a>(owner: &'a Value, name: &str) -> Result<&'a Vec<Value>> {
-    owner[name]["data"]
-        .as_array()
-        .ok_or_else(|| Error(format!("gecko {name} data missing")))
 }
 fn column(schema: &Value, name: &str) -> Result<usize> {
     let value = schema[name]
@@ -458,14 +482,14 @@ fn position(location: &str) -> (Option<String>, Option<String>) {
     )
 }
 
-pub(super) fn coverage_warnings(body: &Value) -> Result<Vec<String>> {
+pub(super) fn coverage_warnings(body: &Value, tables: Option<&Tables<'_>>) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     let Some(realms) = body["scopeBindings"]["realms"]["realms"].as_array() else {
         return Ok(vec![
             "realm roster unavailable; global-preset worker coverage is unverified".into(),
         ]);
     };
-    let mut pending = vec![(&body["profile"], 0usize)];
+    let mut pending = vec![(tables.map_or(&body["profile"], |t| &t.profile), 0usize)];
     let mut thread_sources = Vec::new();
     let mut processes = 0;
     while let Some((profile, depth)) = pending.pop() {
@@ -489,11 +513,15 @@ pub(super) fn coverage_warnings(body: &Value) -> Result<Vec<String>> {
         .filter(|realm| realm["type"] == "dedicated-worker")
     {
         let origin = realm["origin"].as_str().filter(|origin| !origin.is_empty());
-        let observed = origin.is_some_and(|origin| {
-            thread_sources
-                .iter()
-                .any(|thread| worker_source_matches(thread, origin))
-        });
+        let mut observed = false;
+        if let Some(origin) = origin {
+            for thread in &thread_sources {
+                if worker_source_matches(thread, origin, tables)? {
+                    observed = true;
+                    break;
+                }
+            }
+        }
         if !observed {
             warnings.push("known worker realm has no matching source identity in the global preset; absent thread and sampling silence cannot be distinguished".into());
         }
