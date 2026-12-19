@@ -425,7 +425,9 @@ fn lost_launch_reply_requires_a_matching_dispatch_before_showing_the_result() {
     std::fs::write(&config, json!({"data_root":root}).to_string()).unwrap();
     let mut state = State::writer(root, Some(&project.binding())).unwrap();
     let id = Project::new_id().unwrap();
-    let a = json!({"project":project.binding(),"request_id":id,"intent":{"kind":"producer"}});
+    let a = json!({"project":project.binding(),"request_id":id,
+        "intent":{"kind":"producer","producer":"fixture","digest":"f".repeat(64),"input":"baseline"}
+    });
     state.reserve("measure", &a).unwrap();
     let controller = Controller::new(project.clone());
     let key = controller
