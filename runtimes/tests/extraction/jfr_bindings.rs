@@ -85,12 +85,10 @@ fn jfr_missing_debug_and_mismatched_class_controls_keep_methods_without_false_so
 #[ignore = "requires selected full-JDK HUNIN_JAVA"]
 fn jfr_compiler_manifest_hashes_the_compiled_snapshot_when_the_live_source_changes() {
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
-    let java = PathBuf::from(std::env::var("HUNIN_JAVA").unwrap());
+    let wrapper =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/control/jdk/bin/java");
     let root = tempfile::tempdir().unwrap();
-    let tools = root.path().join("tools");
     let area = root.path().join("capture");
-    fs::create_dir(&tools).unwrap();
     fs::create_dir(&area).unwrap();
     let source = root.path().join("Mutable.java");
     let replacement = root.path().join("changed.java");
@@ -98,19 +96,6 @@ fn jfr_compiler_manifest_hashes_the_compiled_snapshot_when_the_live_source_chang
     let changed = b"public class Mutable {public static Object run(){return 2;}}\n";
     fs::write(&source, original).unwrap();
     fs::write(&replacement, changed).unwrap();
-    let quote =
-        |path: &std::path::Path| format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"));
-    let wrapper = tools.join("java");
-    fs::write(
-        &wrapper,
-        format!("#!/bin/sh\nexec {} \"$@\"\n", quote(&java)),
-    )
-    .unwrap();
-    let javac = tools.join("javac");
-    fs::write(&javac,format!("#!/bin/sh\n{} \"$@\"\nresult=$?\nif [ \"$result\" -eq 0 ]; then cp {} {}; fi\nexit \"$result\"\n",quote(&java.with_file_name("javac")),quote(&replacement),quote(&source))).unwrap();
-    for path in [&wrapper, &javac] {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    }
     let prepared = prepare_with_cache(
         RuntimeKind::HotSpot,
         &wrapper,

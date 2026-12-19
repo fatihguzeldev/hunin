@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+"${HUNIN_JAVA%/*}/javac" "$@"
+cp ../changed.java ../Mutable.java

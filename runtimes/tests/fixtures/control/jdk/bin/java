@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec "$HUNIN_JAVA" "$@"
