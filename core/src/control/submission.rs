@@ -82,6 +82,13 @@ pub enum Submission {
     Accepted(AcceptedRequest),
 }
 
+impl RunIntent {
+    /// stable proof for a host that may lose the reply after submission.
+    pub fn digest(&self) -> Result<[u8; 32]> {
+        Ok(Sha256::digest(encode_bounded(&("run-intent-v1", self))?).into())
+    }
+}
+
 impl Controller {
     /// submit a retained identity against this controller's selected project.
     pub fn submit_known(&self, id: &str, intent: RunIntent) -> Result<AcceptedRequest> {
@@ -131,7 +138,7 @@ impl Controller {
     /// a retry must not depend on re-resolving defaults or re-opening workload files.
     pub fn submit(&self, mut request: RunRequest) -> Result<Submission> {
         self.project.check_binding(&request.project)?;
-        let digest = Sha256::digest(encode_bounded(&("run-intent-v1", &request.intent))?);
+        let digest = request.intent.digest()?;
         let Some(id) = &request.request_id else {
             request.request_id = Some(Project::new_id()?);
             return Ok(Submission::Prepared(request));

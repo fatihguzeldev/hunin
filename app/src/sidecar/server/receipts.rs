@@ -21,6 +21,19 @@ impl Server {
         {
             return Ok(json!({"status":"committed","receipt":receipt}));
         }
+        if prior["status"] == "uncertain"
+            && prior["receipt"]["kind"] == "control"
+            && let Some(proof) = s.get("submission", id)?
+            && let Ok(digest) = serde_json::from_value(proof)
+            && let Ok(project) = self.reader(b)
+            && let Ok(Some(outcome)) =
+                hunin_core::control::Controller::new(project).matching_submission(id, &digest)
+            && matches!(outcome.action.as_str(), "create_run" | "reconcile")
+        {
+            let mut reply = control::response(&outcome);
+            reply["receipt"]["action"] = json!(outcome.action);
+            return Ok(reply);
+        }
         Ok(prior)
     }
 }
@@ -91,6 +104,42 @@ mod tests {
         assert_eq!(open().request("open", other_lookup)["status"], "uncertain");
         assert_eq!(open().request("save", reserved)["status"], "uncertain");
         assert_eq!(project.revision().unwrap(), revision + 2);
+    }
+
+    #[test]
+    fn a_create_run_receipt_requires_the_exact_project_submission() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let config = root.join("host.json");
+        std::fs::write(&config, json!({"data_root":root}).to_string()).unwrap();
+        let open = || Server::new(Some(config.clone()), Default::default()).unwrap();
+        let project = Project::create(root, "fixture").unwrap();
+        let binding = project.binding();
+        let state = State::writer(root, Some(&binding)).unwrap();
+        let db = Connection::open(root.join("sidecar.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_ack BEFORE UPDATE OF answer ON requests
+            BEGIN SELECT RAISE(ABORT, 'host acknowledgement unavailable'); END;",
+        )
+        .unwrap();
+        let key = Project::new_id().unwrap();
+        let args = json!({"project":binding,"request_id":key,"action":"create_run","details":{"label":"test"}});
+        let lookup = json!({"project":binding,"lookup":{"request_id":key}});
+        let reply = open().request("control", args.clone());
+        let revision = project.revision().unwrap();
+        assert_eq!(reply["status"], "terminal", "{reply}");
+        assert_eq!(reply["phase"], "succeeded");
+        assert_eq!(reply["limits"]["host_receipt"], "unconfirmed");
+        assert_eq!(
+            open().request("open", lookup.clone())["receipt"],
+            reply["receipt"]
+        );
+        assert_eq!(open().request("control", args)["receipt"], reply["receipt"]);
+        state
+            .put("submission", &key, &json!([0u8; 32].as_slice()))
+            .unwrap();
+        assert_eq!(open().request("open", lookup)["status"], "uncertain");
+        assert_eq!(project.revision().unwrap(), revision);
     }
 
     #[test]

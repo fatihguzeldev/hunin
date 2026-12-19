@@ -325,12 +325,6 @@ impl Server {
         })();
         let mut r = match result {
             Ok(v) if name == "measure" => return Ok(v),
-            Ok(v)
-                if name == "control"
-                    && matches!(v["status"].as_str(), Some("pending" | "uncertain")) =>
-            {
-                return Ok(v);
-            }
             Ok(v) => v,
             Err(e) => error(e),
         };

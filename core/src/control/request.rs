@@ -69,6 +69,19 @@ impl RequestId {
 }
 
 impl Controller {
+    /// verify intent and outcome from the same row without changing ownership.
+    pub fn matching_submission(
+        &self,
+        id: &str,
+        digest: &[u8; 32],
+    ) -> Result<Option<RequestOutcome>> {
+        let key = self.request_key(id)?;
+        self.project.with_connection(|db| {
+            self.project.check_store(db)?;
+            key.read(db, Some(digest))
+        })
+    }
+
     pub fn lookup(&self, key: &RequestId) -> Result<RequestOutcome> {
         self.check(key)?;
         self.project.recover_request_owner(key)?;

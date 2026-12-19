@@ -7,9 +7,7 @@ use crate::{
     probe::{ProbeInput, ProbePlan},
 };
 use hunin_core::{
-    control::{
-        Controller, Investigation, NewRun, RequestOutcome, RunIntent, RunRequest, Submission,
-    },
+    control::{Controller, Investigation, NewRun, RequestOutcome, RunIntent},
     knowledge::Store,
     project::Project,
 };
@@ -24,7 +22,7 @@ pub(super) use live::{is_live, live, recover_live};
 
 const POLL: Duration = Duration::from_millis(15);
 
-fn response(outcome: &RequestOutcome) -> Value {
+pub(super) fn response(outcome: &RequestOutcome) -> Value {
     let status = match outcome.state.as_str() {
         "accepted" | "dispatched" => "pending",
         "uncertain" => "uncertain",
@@ -35,18 +33,12 @@ fn response(outcome: &RequestOutcome) -> Value {
 
 fn submitted(
     controller: &Controller,
-    project: &Project,
+    state: &State,
     key: &str,
     intent: RunIntent,
 ) -> Result<Value> {
-    let Submission::Accepted(accepted) = controller.submit(RunRequest {
-        project: project.binding(),
-        request_id: Some(key.into()),
-        intent,
-    })?
-    else {
-        unreachable!()
-    };
+    state.put("submission", key, &json!(intent.digest()?))?;
+    let accepted = controller.submit_known(key, intent)?;
     Ok(response(&accepted.outcome))
 }
 
@@ -85,7 +77,7 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
         only(&d, "label conditions investigation")?;
         return submitted(
             &controller,
-            project,
+            state,
             key,
             RunIntent::Create {
                 run: new_run(project, &d)?,
@@ -103,7 +95,7 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
         only(&d, "generation view evidence cleanup_complete")?;
         let answer = submitted(
             &controller,
-            project,
+            state,
             key,
             RunIntent::Reconcile {
                 request: job.request,
@@ -113,8 +105,10 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
                 cleanup_complete: d["cleanup_complete"].as_bool().ok_or("cleanup_complete")?,
             },
         )?;
-        if state.receipt(launch)?.is_some() {
-            state.record(launch, &response(&controller.lookup_request(launch)?))?;
+        if let Ok(updated) = controller.recorded_request(launch)
+            && state.receipt(launch).is_ok_and(|r| r.is_some())
+        {
+            state.acknowledge(launch, response(&updated));
         }
         return Ok(answer);
     }
@@ -122,19 +116,18 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
     if action == "recover" {
         let mut answer = response(&job);
         if answer["status"] != "pending"
-            && state.receipt(launch)?.is_some_and(|r| {
-                matches!(
-                    r["status"].as_str(),
-                    Some("pending" | "accepted" | "uncertain")
-                )
-            })
+            && let Some(prior) = state.receipt(launch)?
+            && (matches!(
+                prior["status"].as_str(),
+                Some("pending" | "accepted" | "uncertain")
+            ) || (prior["status"] == "error"
+                && state.get("phase", launch)?.is_some_and(|p| p["run"] == run)))
         {
-            state.record(launch, &answer)?;
+            state.acknowledge(launch, answer.clone());
         }
         answer["view"] = json!(project.revision()?);
         answer["receipt"] = json!({"request_id":key,"run":run,"launch":launch,"action":action});
         answer["data"] = json!({"request":response(&job),"scope":controller.run_state(&job.run)?});
-        state.record(key, &answer)?;
         return Ok(answer);
     }
     Err("unexpected control".into())

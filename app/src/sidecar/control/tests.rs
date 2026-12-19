@@ -189,19 +189,15 @@ fn losing_the_owner_requires_recovery_and_pinned_reconciliation() {
     let id = Project::new_id().unwrap();
     state.reserve("measure", &json!({"request_id":id})).unwrap();
     let controller = Controller::new(owner.clone());
-    let Submission::Accepted(a) = controller
-        .submit(RunRequest {
-            project: owner.binding(),
-            request_id: Some(id.clone()),
-            intent: RunIntent::Capture {
+    let a = controller
+        .submit_known(
+            &id,
+            RunIntent::Capture {
                 run: new_run(&owner, &json!({})).unwrap(),
                 arguments: json!({}),
             },
-        })
-        .unwrap()
-    else {
-        unreachable!()
-    };
+        )
+        .unwrap();
     let launch = controller.dispatch(&a.outcome.request).unwrap();
     phase(&owner, &state, &launch, "ready", &["release", "cancel"]).unwrap();
     let job = state.receipt(&id).unwrap().unwrap();
