@@ -8,6 +8,15 @@ use hunin_core::{
 use serde_json::{Value, json};
 use std::path::Path;
 
+pub(super) fn edit(project: &Project, a: &Value) -> Result<Value> {
+    let d = &a["details"];
+    only(d, "revision metadata")?;
+    let expected = d["revision"].as_u64().ok_or("expected reviewed revision")?;
+    let metadata = d.get("metadata").ok_or("missing metadata")?;
+    let revision = project.set_metadata_at(expected, metadata.clone())?;
+    Ok(json!({"status":"committed","receipt":{"revision":revision}}))
+}
+
 pub(super) fn admin(
     root: &Path,
     b: &ProjectBinding,
@@ -21,12 +30,6 @@ pub(super) fn admin(
     let view = || d["revision"].as_u64().ok_or("expected reviewed revision");
     let mut receipt = json!({"action":action,"request_id":key});
     let revision = match action {
-        "edit_project" => {
-            only(d, "revision metadata")?;
-            let expected = view()?;
-            let metadata = d.get("metadata").ok_or("missing metadata")?;
-            Project::open_bound(root, b)?.set_metadata_at(expected, metadata.clone())?
-        }
         "advance_index" | "rebuild_index" => {
             only(d, "")?;
             let store = Store::new(Project::open_bound(root, b)?);

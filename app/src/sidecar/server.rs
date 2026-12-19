@@ -1,11 +1,16 @@
 use super::{execution::Execution, host::Config, *};
-use hunin_core::{knowledge::Store, project::ProjectBinding};
-use std::path::PathBuf;
+use hunin_core::{
+    knowledge::{Indexer, Store},
+    project::ProjectBinding,
+};
+use std::{path::PathBuf, sync::Mutex};
 
 pub struct Server {
     pub(super) path: Option<PathBuf>,
     pub(super) worker: PathBuf,
     pub(super) config: Config,
+    // keep one worker across requests, without keeping an idle project lease.
+    indexer: Mutex<Option<Indexer>>,
 }
 
 impl Server {
@@ -15,6 +20,7 @@ impl Server {
             path,
             config,
             worker,
+            indexer: Mutex::default(),
         })
     }
 
@@ -33,6 +39,23 @@ impl Server {
             return Err("project not available".into());
         }
         Ok(Project::open_read_only(&self.config.data_root, binding)?)
+    }
+
+    pub(super) fn writer(&self, binding: &ProjectBinding) -> Result<Store> {
+        let project = Project::open_bound(&self.config.data_root, binding)?;
+        let mut slot = self
+            .indexer
+            .lock()
+            .map_err(|_| "index worker unavailable")?;
+        if let Some(indexer) = slot.as_ref()
+            && indexer.binding() == binding
+        {
+            return Ok(indexer.attach(project)?);
+        }
+        let indexer = Indexer::new(&project)?;
+        let store = indexer.attach(project)?;
+        *slot = Some(indexer);
+        Ok(store)
     }
 
     pub fn request(&self, operation: &str, mut a: Value) -> Value {
@@ -121,9 +144,10 @@ impl Server {
                 v
             }
             "publish" => {
-                let p = Project::open_bound(root, &b)?;
+                let store = self.writer(&b)?;
+                let p = store.project();
                 let r =
-                    crate::publication::publish(&p, a, c.publisher.as_deref().unwrap_or("local"))?;
+                    crate::publication::publish(p, a, c.publisher.as_deref().unwrap_or("local"))?;
                 json!({"status":"committed","receipt":r,"view":p.revision()?})
             }
             _ => self.write(c, &b, name, a)?,
@@ -230,10 +254,22 @@ impl Server {
             return Ok(prior);
         }
         let result = (|| -> Result<Value> {
-            if name == "maintain" || action == "edit_project" {
+            if name == "maintain" {
+                // finish pending writes before explicit maintenance or an exclusive lease.
+                let mut slot = self
+                    .indexer
+                    .lock()
+                    .map_err(|_| "index worker unavailable")?;
+                if slot.as_ref().is_some_and(|i| i.binding() == b) {
+                    slot.take();
+                }
                 return admin::admin(root, b, a, &mut s);
             }
-            if name == "measure" && a["intent"]["kind"] == "profile" {
+            if name == "measure" {
+                // check write access before admission. the detached owner indexes its commits.
+                if a["intent"]["kind"] != "profile" {
+                    Project::open_bound(root, b)?;
+                }
                 return jobs::submit(self, &s, a);
             }
             if name == "control"
@@ -254,16 +290,16 @@ impl Server {
                     json!({"status":"committed","receipt":{"run":a["run"],"launch":launch},"phase":"cancel_requested"}),
                 );
             }
-            let p = Project::open_bound(root, b)?;
-            let store = Store::new(p.clone());
+            let store = self.writer(b)?;
+            let p = store.project();
             match name {
-                "measure" => jobs::submit(self, &s, a),
+                "configure" if action == "edit_project" => admin::edit(p, a),
                 "control" if matches!(action, "stop_admission" | "continue") => {
                     jobs::control(self, &s, a)
                 }
-                "control" => control::control(&p, a, &s),
+                "control" => control::control(p, a, &s),
                 "configure" if matches!(action, "stage_sdk" | "release_sdk") => {
-                    workspace::stage(&p, a, &s)
+                    workspace::stage(p, a, &s)
                 }
                 "configure" => binding::configure(c, &store, &s, a),
                 "save" => contribution::save(&store, a),

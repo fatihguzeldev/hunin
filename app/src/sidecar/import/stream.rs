@@ -143,7 +143,8 @@ impl Server {
         let publisher = self.config.publisher.as_deref().unwrap_or("local");
         let frozen = json!({"request_id":key,"schemas":schemas,"signature":signature,"investigation":investigation,"producer":publisher});
         let root = &self.config.data_root;
-        let project = Project::open_bound(root, binding)?;
+        let writer = self.writer(binding)?;
+        let project = writer.project();
         let mut state = State::writer(root, Some(binding))?;
         if let Some(prior) = state.reserve("import_file", &frozen)?
             && prior["status"] == "committed"
@@ -176,7 +177,7 @@ impl Server {
         let send = |action: &str, details: Value| -> Result<Value> {
             let mut request = json!({"run":run.id,"source":"import","action":action});
             request["details"] = details;
-            Ok(publish(&project, &request, publisher)?)
+            Ok(publish(project, &request, publisher)?)
         };
         send(
             "source",
