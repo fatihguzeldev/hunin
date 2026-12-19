@@ -523,7 +523,6 @@ version = "0.1.0"
 dependencies = [
  "hunin-app",
  "hunin-core",
- "hunin-platforms",
  "hunin-runtimes",
  "serde",
  "serde_json",

@@ -1,6 +1,9 @@
 use std::{env, path::PathBuf, process::ExitCode};
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    // detached workers must not keep the invoking client's pipes open.
+    #[cfg(windows)]
+    hunin_platforms::process::isolate_stdio()?;
     let mut args = env::args_os().skip(1);
     if args.next().is_some_and(|arg| arg == "__hunin_owner") {
         let config = args.next().map(PathBuf::from);

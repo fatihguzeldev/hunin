@@ -59,6 +59,10 @@ fn detached_observation_can_be_sampled_and_closed_from_another_session() {
         if current["phase"] == "observing" {
             break current["receipt"]["run"].clone();
         }
+        assert_ne!(
+            current["status"], "terminal",
+            "observation ended before control was possible: {current}"
+        );
         assert!(started.elapsed() < Duration::from_secs(10), "{current}");
         std::thread::sleep(Duration::from_millis(50));
     };

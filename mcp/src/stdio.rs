@@ -124,8 +124,6 @@ fn respond<T: Tools>(server: &T, phase: &mut Phase, mut msg: Value) -> Option<Va
 }
 
 pub fn serve(server: impl Tools) -> Result<()> {
-    #[cfg(windows)]
-    hunin_platforms::process::isolate_stdio()?;
     let mut phase = Phase::New;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();

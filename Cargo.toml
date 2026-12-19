@@ -16,11 +16,11 @@ edition.workspace = true
 hunin-app = { path = "app" }
 hunin-cli = { path = "cli" }
 hunin-mcp = { path = "mcp" }
+hunin-platforms = { path = "platforms" }
 
 [dev-dependencies]
 hunin-core = { path = "core" }
 hunin-runtimes = { path = "runtimes" }
-hunin-platforms = { path = "platforms" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
