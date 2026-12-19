@@ -210,6 +210,15 @@ pub(crate) fn active_method(store: &Store, view: u64, method: &Value) -> Result<
         .map(|_| json!({"ref":method,"definition":definition})))
 }
 
+pub(crate) fn checks(store: &Store, run: &Reference, view: u64) -> Result<Value> {
+    let project = store.project();
+    let mut data = json!({"checks":project.output_checks(run, view)?});
+    if store.launch(run, view)?.is_some() {
+        data["outputs"] = Calculation::new(project).outputs(run, view)?;
+    }
+    Ok(data)
+}
+
 fn inspect(store: &Store, reader: &Reader, q: &Value, pos: &Value) -> Result<Value> {
     let p = store.project();
     let action = q["action"].as_str().unwrap_or("detail");
@@ -342,13 +351,7 @@ fn inspect(store: &Store, reader: &Reader, q: &Value, pos: &Value) -> Result<Val
                 reader.resume(&args)?
             }
         }
-        "checks" if kind == "run" => {
-            let mut data = json!({"checks":p.output_checks(&run,view)?});
-            if store.launch(&run, view)?.is_some() {
-                data["outputs"] = Calculation::new(p).outputs(&run, view)?;
-            }
-            data
-        }
+        "checks" if kind == "run" => checks(store, &run, view)?,
         "delivery" if kind == "run" => {
             p.delivery(&run, text(d, "source")?, text(d, "delivery")?, view)?
         }

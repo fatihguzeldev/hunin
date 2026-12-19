@@ -64,14 +64,13 @@ impl Server {
             && let Ok(job) =
                 hunin_core::control::Controller::new(project.clone()).recorded_request(id)
             && job.action == "launch"
-            && phase["run"] == job.run.id
-            && phase["generation"] == job.generation
+            && control::matches_dispatch(&phase, &job)
             && matches!(
                 job.state.as_str(),
                 "succeeded" | "failed" | "cancelled" | "reconciled"
             )
         {
-            let mut answer = execution::launch_report(&self.config.data_root, &project, &job)?;
+            let mut answer = execution::report(&project, &job, &job.arguments["intent"])?;
             answer["limits"]["host_receipt"] = json!("unconfirmed");
             return Ok(answer);
         }

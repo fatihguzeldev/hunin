@@ -61,21 +61,26 @@ fn new_run(project: &Project, d: &Value) -> Result<NewRun> {
     })
 }
 
+pub(super) fn matches_dispatch(phase: &Value, job: &RequestOutcome) -> bool {
+    phase["run"] == job.run.id && phase["generation"] == job.generation
+}
+
 // a project launch can share a key with an interrupted host reservation
 // for unrelated work. only refresh the receipt for the dispatched measurement.
-fn refresh_launch(state: &State, job: &RequestOutcome) -> Result<()> {
+fn refresh_launch(project: &Project, state: &State, job: &RequestOutcome) -> Result<()> {
     let id = &job.request.id;
     if state.digest("measure", id)?.is_some()
-        && state.get("phase", id)?.is_some_and(|phase| {
-            phase["run"] == job.run.id && phase["generation"] == job.generation
-        })
+        && state
+            .get("phase", id)?
+            .is_some_and(|phase| matches_dispatch(&phase, job))
         && let Some(prior) = state.receipt(id)?
         && matches!(
             prior["status"].as_str(),
             Some("accepted" | "pending" | "uncertain" | "error")
         )
     {
-        state.record(id, &response(job))?;
+        let report = super::execution::report(project, job, &job.arguments["intent"])?;
+        state.record(id, &report)?;
     }
     Ok(())
 }
@@ -126,7 +131,7 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
         )?;
         if !controller
             .recorded_request(launch)
-            .is_ok_and(|job| refresh_launch(state, &job).is_ok())
+            .is_ok_and(|job| refresh_launch(project, state, &job).is_ok())
         {
             answer["limits"]["launch_receipt"] = json!("unconfirmed");
         }
@@ -135,7 +140,7 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
     only(&d, "")?;
     if action == "recover" {
         let mut answer = response(&job);
-        if answer["status"] != "pending" && refresh_launch(state, &job).is_err() {
+        if answer["status"] != "pending" && refresh_launch(project, state, &job).is_err() {
             answer["limits"]["launch_receipt"] = json!("unconfirmed");
         }
         answer["view"] = json!(project.revision()?);

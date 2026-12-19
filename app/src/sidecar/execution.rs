@@ -36,17 +36,15 @@ impl Execution<'_> {
                 let project = self.store.project();
                 let outcome =
                     hunin_core::control::Controller::new(project.clone()).recorded_request(id)?;
-                if phase["run"] != outcome.run.id {
+                if !control::matches_dispatch(&phase, &outcome) {
                     return Err(error);
                 }
-                let mut reply = control::response(&outcome);
+                let mut reply = report(project, &outcome, &a["intent"])?;
                 if reply["status"] == "pending" {
                     reply["status"] = json!("uncertain");
                     reply["phase"] = json!("owner_lost");
                     reply["control"] = json!([{"name":"hunin_control","arguments":{"launch":id,"run":outcome.run.id,"action":"recover"}}]);
                 }
-                reply["view"] = json!(project.revision()?);
-                coverage(&mut reply, &a["intent"]);
                 Ok(reply)
             }
         }
@@ -110,26 +108,23 @@ impl Execution<'_> {
             }
             Resolved::Ordered => return Err("invalid child".into()),
         };
-        let mut v = launch_report(&self.config.data_root, project, &out)?;
-        coverage(&mut v, i);
-        Ok(v)
+        report(project, &out, i)
     }
 }
 
-pub(super) fn launch_report(
-    root: &std::path::Path,
+pub(super) fn report(
     project: &hunin_core::project::Project,
     out: &hunin_core::control::RequestOutcome,
+    intent: &Value,
 ) -> Result<Value> {
     let mut v = control::response(out);
-    v["view"] = json!(project.revision()?);
-    v["checks"] = match read::open(
-        root,
-        &project.binding(),
-        &json!({"action":"checks","lookup":{"run":out.run.id}}),
-    ) {
-        Ok(mut answer) => answer["data"].take(),
-        Err(_) => json!({"status":"unavailable"}),
-    };
+    let view = project.revision()?;
+    v["view"] = json!(view);
+    if out.action == "launch" {
+        v["checks"] = read::checks(&Store::new(project.clone()), &out.run, view)
+            .and_then(|checks| project.check_binding(&project.binding()).map(|()| checks))
+            .unwrap_or_else(|_| json!({"status":"unavailable"}));
+    }
+    coverage(&mut v, intent);
     Ok(v)
 }

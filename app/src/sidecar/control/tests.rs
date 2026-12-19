@@ -449,6 +449,14 @@ fn lost_launch_reply_requires_a_matching_dispatch_before_showing_the_result() {
     controller
         .complete(&key, job.generation, true, result.clone())
         .unwrap();
+    project
+        .record_output_check(
+            &job.run,
+            "actual",
+            "digest",
+            hunin_core::compare::CheckOutcome::Failed,
+        )
+        .unwrap();
     let server = crate::sidecar::Server::new(Some(config), Default::default()).unwrap();
     let lookup = json!({"project":project.binding(),"lookup":{"request_id":id}});
     assert_eq!(server.request("open", lookup.clone())["status"], "pending");
@@ -458,7 +466,17 @@ fn lost_launch_reply_requires_a_matching_dispatch_before_showing_the_result() {
     assert_eq!(found["receipt"]["run"], job.run.id);
     assert_eq!(found["data"], result);
     assert_eq!(found["limits"]["host_receipt"], "unconfirmed");
-    assert_eq!(server.request("measure", a), found);
+    assert_eq!(found["checks"]["checks"]["digest"], "failed", "{found}");
+    assert!(!crate::sidecar::trial_succeeded(&found), "{found}");
+    assert_eq!(server.request("measure", a.clone()), found);
+    // the missing producer exercises the worker's error path after dispatch.
+    let execution = crate::sidecar::execution::Execution {
+        config: &server.config,
+        store: &Store::new(project.clone()),
+        state: Some(&state),
+    };
+    assert_eq!(execution.run(&a).unwrap()["checks"], found["checks"]);
+    let original = state.get("phase", &id).unwrap().unwrap();
     state
         .put(
             "phase",
@@ -466,5 +484,16 @@ fn lost_launch_reply_requires_a_matching_dispatch_before_showing_the_result() {
             &json!({"run":job.run.id,"generation":job.generation+1}),
         )
         .unwrap();
-    assert_eq!(server.request("open", lookup)["phase"], "owner_lost");
+    assert_eq!(
+        server.request("open", lookup.clone())["phase"],
+        "owner_lost"
+    );
+    assert!(execution.run(&a).is_err());
+    state.put("phase", &id, &original).unwrap();
+    let recovered = send(&project, &mut state, &response(&job), "recover");
+    assert_eq!(recovered["phase"], "succeeded", "{recovered}");
+    let reopened = server.request("open", lookup);
+    assert!(!crate::sidecar::trial_succeeded(&reopened), "{reopened}");
+    assert_eq!(reopened["checks"], found["checks"]);
+    assert_eq!(reopened["view"], found["view"]);
 }
