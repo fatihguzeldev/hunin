@@ -3,7 +3,7 @@ use super::{
     Controller, Duration, Instant, POLL, Project, Result, State, Value, json, only, response, text,
     thread,
 };
-use crate::sidecar::{error, reply::contended, tools::MAX_WAIT_MS};
+use crate::sidecar::{error, reply::contended, state::request_digest, tools::MAX_WAIT_MS};
 use hunin_core::project::{Error, ProjectBinding};
 use std::path::Path;
 
@@ -40,6 +40,14 @@ pub(in crate::sidecar) fn live(
         let project = Project::try_open_read_only(root, binding)?;
         let controller = Controller::new(project);
         let state = State::try_writer(root, binding)?;
+        // committed keys are immutable. replay does not need the host write lock.
+        if let Some(digest) = state.digest("control", id)? {
+            if digest != request_digest("control", a)? {
+                return Err("conflict: request key already reserved".into());
+            }
+            let prior = state.receipt(id)?.ok_or("missing control receipt")?;
+            return Ok((state, prior));
+        }
         let answer = state.reserve_with("control", a, |state| {
             if ms != 0 && Instant::now() >= deadline {
                 return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
@@ -58,6 +66,9 @@ pub(in crate::sidecar) fn live(
     // no sqlite call starts a fresh timeout. zero permits a single nonblocking attempt.
     let state = loop {
         match admit() {
+            Ok((_, answer)) if answer["status"] == "pending" => {
+                return recover_live(root, binding, &answer);
+            }
             Ok((_, answer)) if answer["phase"] != "unconfirmed" => return Ok(answer),
             Ok((state, answer)) => {
                 let observed = recover_live(root, binding, &answer)?;

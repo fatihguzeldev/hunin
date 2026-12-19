@@ -293,9 +293,20 @@ fn queue_and_both_store_locks_share_one_control_deadline() {
     assert_eq!(server.request("control", a.clone())["phase"], "unconfirmed");
     assert!(state.get("command", &launch).unwrap().is_none());
     let done = owner.cancel(id.clone()).unwrap();
+    let lock = Connection::open(root.join("sidecar.sqlite")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     let retried = server.request("control", a.clone());
     assert_eq!(retried["phase"], done.state, "{retried}");
     assert_eq!(retried["data"]["cancelled"], true);
+    lock.execute_batch("ROLLBACK").unwrap();
+    // a persisted pending acknowledgment can also outlive the final host write.
+    state
+        .record(
+            &id,
+            &json!({"status":"pending","phase":"cancelling","receipt":answer["receipt"]}),
+        )
+        .unwrap();
+    assert_eq!(server.request("control", a.clone()), retried);
     let reopened = server.request(
         "open",
         json!({"project":p.binding(),"lookup":{"request_id":id}}),

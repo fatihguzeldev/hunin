@@ -189,7 +189,7 @@ fn cancel(state: &State, worker: &Worker, store: &Store) -> Result<Option<String
     };
     answer["receipt"]["action"] = json!("cancel");
     answer["receipt"]["launch"] = json!(worker.launch().request.id);
-    state.record(&id, &answer)?;
+    state.acknowledge(&id, answer);
     Ok(Some(id))
 }
 
@@ -202,7 +202,8 @@ fn confirm(state: &State, controller: &Controller, id: Option<String>) -> Result
         {
             let mut answer = response(&control);
             answer["receipt"]["action"] = json!("cancel");
-            state.record(&id, &answer)?;
+            answer["receipt"]["launch"] = control.arguments["id"].clone();
+            state.acknowledge(&id, answer);
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -513,8 +514,11 @@ pub(super) fn observe(project: &Project, a: &Value, state: &State) -> Result<Val
     } else {
         observation.stop(key.clone())?
     };
-    if control.is_some() {
-        state.record(&key, &response(&stopped))?;
+    if let Some(cmd) = control {
+        let mut ack = response(&stopped);
+        ack["receipt"]["launch"] = json!(id);
+        ack["receipt"]["action"] = cmd["action"].clone();
+        state.acknowledge(&key, ack);
     }
     let mut answer = response(&stopped);
     answer["receipt"] = json!({"request_id":id,"run":job.run.id,"detach":key});
