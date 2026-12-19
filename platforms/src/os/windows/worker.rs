@@ -53,7 +53,7 @@ pub fn spawn_worker(
     line.push(0);
     let image: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
     let (reader, writer) = io::pipe()?;
-    let sink = File::options().write(true).open("NUL")?;
+    let sink = File::options().write(true).open(r"\\.\NUL")?;
     let handles = [reader.as_raw_handle(), sink.as_raw_handle()];
     let mut size = 0;
     let mut startup = STARTUPINFOEXW::default();
