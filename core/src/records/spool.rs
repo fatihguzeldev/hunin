@@ -1,5 +1,8 @@
-//! private, replayable staging for validated rows. only the owner holds the file.
+//! private, replayable staging for validated rows. only a sealed file may outlive the owner.
 use super::{MAX_RECORD_BYTES, Record};
+use sha2::{Digest, Sha256};
+mod seal;
+pub use seal::Seal;
 use std::{
     fs::File,
     io::{self, BufReader, BufWriter, Read, Seek, Write},
@@ -17,6 +20,8 @@ const CHECK_INTERVAL: usize = 64 << 20;
 #[derive(Debug)]
 pub struct Spool {
     out: BufWriter<File>,
+    path: Option<tempfile::TempPath>,
+    digest: Sha256,
     count: usize,
     buffer: Vec<u8>,
     space: Option<SpaceCheck>,
@@ -24,8 +29,11 @@ pub struct Spool {
 
 impl Spool {
     pub fn new(area: &Path) -> io::Result<Self> {
+        let (file, path) = tempfile::NamedTempFile::new_in(area)?.into_parts();
         Ok(Self {
-            out: BufWriter::with_capacity(128 * 1024, tempfile::tempfile_in(area)?),
+            out: BufWriter::with_capacity(128 * 1024, file),
+            path: Some(path),
+            digest: Sha256::new(),
             count: 0,
             buffer: Vec::new(),
             space: None,
@@ -48,6 +56,9 @@ impl Spool {
         self.count == 0
     }
     pub fn push(&mut self, record: &Record) -> io::Result<()> {
+        if self.path.is_none() {
+            return Err(io::Error::other("sealed recording"));
+        }
         self.buffer.clear();
         crate::project::write_bounded(record, &mut self.buffer).map_err(io::Error::other)?;
         if self.buffer.len() > MAX_RECORD_BYTES {
@@ -67,6 +78,8 @@ impl Spool {
         self.out
             .write_all(&(self.buffer.len() as u32).to_le_bytes())?;
         self.out.write_all(&self.buffer)?;
+        self.digest.update((self.buffer.len() as u32).to_le_bytes());
+        self.digest.update(&self.buffer);
         self.count += 1;
         Ok(())
     }

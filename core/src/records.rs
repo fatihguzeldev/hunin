@@ -11,7 +11,7 @@ mod lifecycle;
 mod registration;
 mod schema;
 mod spool;
-pub use spool::Spool;
+pub use spool::{Seal, Spool};
 
 pub use custom::{CustomSchema, CustomSchemas};
 pub use schema::{FieldSchema, FieldType, RecordSchema};

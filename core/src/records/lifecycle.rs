@@ -67,7 +67,7 @@ impl SourceHandle {
         self.event("gap", id, gap)
     }
 
-    fn event(&self, kind: &str, id: &str, value: Value) -> Result<u64> {
+    pub(super) fn event(&self, kind: &str, id: &str, value: Value) -> Result<u64> {
         self.project.recover_source_owner(&self.run, &self.id)?;
         let body = project::encode_bounded(&value)?;
         self.project.transaction(|transaction| {
