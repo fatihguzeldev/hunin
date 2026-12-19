@@ -71,6 +71,12 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
     let key = text(a, "request_id")?;
     let controller = Controller::new(project.clone());
     let d = a.get("details").cloned().unwrap_or(json!({}));
+    if action == "replay" {
+        only(a, "action project request_id details run")?;
+        only(&d, "source")?;
+        let source = project.source(&project.reference(text(a, "run")?), text(&d, "source")?)?;
+        return Ok(crate::capture::replay(&source)?);
+    }
     if action == "create_run" {
         only(a, "action project request_id details")?;
         only(&d, "label conditions investigation")?;

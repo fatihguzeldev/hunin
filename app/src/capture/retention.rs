@@ -51,6 +51,7 @@ impl Capture {
         let application_success = execution.success && application["outcome"] == "completed";
         // ordinary sdk events retain their own coverage even if custom delivery fails.
         let mut closure = json!({
+            "profile_import_complete":true,
             "supported_retention_complete": capture_complete,
             "extraction_metadata": collection.metadata,
             "application_success": application_success,
@@ -88,6 +89,11 @@ impl Capture {
         closure["warnings"] = json!(self.warnings);
         let custom = closure.get("custom").cloned();
         self.code.close(closure)?;
+        if collection.spill.is_some()
+            && let Some(seal) = self.code.sealed_input(self.project.revision()?)?
+        {
+            seal.remove(&self.project)?;
+        }
         for resource in &self.resources {
             resource.close()?;
         }
@@ -151,11 +157,17 @@ impl Capture {
         )?;
         self.warnings.extend(stream.extraction.warnings.clone());
         source.close(json!({
+            "profile_import_complete":true,
             "supported_retention_complete": stream.extraction.capture_complete,
             "warnings": stream.extraction.warnings,
             "extraction_metadata": stream.extraction.metadata,
             "parent_collection_source": self.code.id()
         }))?;
+        if stream.extraction.spill.is_some()
+            && let Some(seal) = source.sealed_input(self.project.revision()?)?
+        {
+            seal.remove(&self.project)?;
+        }
         Ok((stream_id, count))
     }
 }

@@ -43,12 +43,16 @@ impl Index {
     ) -> Result<Self> {
         let index = Self::open(project)?;
         let mut last = String::new();
+        let mut selected = true;
         let mut count = 0u64;
         project.scan_profile(run, source, None, view, |id, row| -> Result<()> {
             if last != id {
-                index
-                    .prepare_cached("insert or ignore into sources values(?)")?
-                    .execute([id])?;
+                selected = source.is_some() || project.source(run, id)?.selected_import(view)?;
+                if selected {
+                    index
+                        .prepare_cached("insert or ignore into sources values(?)")?
+                        .execute([id])?;
+                }
                 id.clone_into(&mut last);
             }
             count += 1;
@@ -57,6 +61,9 @@ impl Index {
             }
             if count.is_multiple_of(65536) {
                 crate::capacity::check_space(project.directory())?;
+            }
+            if !selected {
+                return Ok(());
             }
             index.add(id, &row, stacks)
         })?;

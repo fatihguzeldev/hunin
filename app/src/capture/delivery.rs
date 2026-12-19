@@ -74,6 +74,19 @@ pub(super) fn ingest(
             Ok(())
         }
     };
+    check()?;
+    let mut tail = tail;
+    let mut spool = spool;
+    if matches!(phase, "extraction" | "native")
+        && let Some(file) = spool.as_mut()
+        && !file.is_empty()
+    {
+        for r in tail {
+            file.push(r)?;
+        }
+        file.seal(source)?;
+        tail = &[];
+    }
     let mut d = Delivery::new(source, phase);
     if let Some(file) = spool {
         file.try_visit(|r, n| {

@@ -436,6 +436,12 @@ fn catalog(
         if action == "sources" {
             item["ref"] = json!({"kind":"source","run":run.id,"id":item["id"],"view":view});
             item["coverage"] = p.custom_coverage(run, text(item, "id")?, view)?;
+            let source = p.source(run, text(item, "id")?)?;
+            if let Some(seal) = source.sealed_input(view)? {
+                item["import"] = json!({"staged_rows":seal.rows,"committed_rows":source.published_profile_rows(view)?,
+                    "staged_bytes":seal.bytes,"sha256":seal.sha256,"sealed_file_available_now":seal.available(p)?,
+                    "replay_source":seal.attempt()});
+            }
             if !item["definition"]["value"].is_null() {
                 item["definition"] = item["definition"]["value"].take();
             }

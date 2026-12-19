@@ -7,7 +7,9 @@ mod evidence;
 mod finish;
 mod native;
 mod prepare;
+mod replay;
 mod resources;
+pub(crate) use replay::replay;
 mod retention;
 
 pub(crate) use backend::Backend;

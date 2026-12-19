@@ -190,16 +190,27 @@ impl NativeCommand {
             report.import(project, dispatched, outcome, &mut source, &stop, path)
         })();
 
+        let published = capture.is_ok();
         if let Err(error) = capture {
             report.cleanup_pending = matches!(&error, Error::Platform(e) if e.kind == hunin_platforms::process::ErrorKind::CleanupPending);
             report.warnings.push(error.to_string());
         }
-        if let Some(source) = source
+        if let Some(source) = source.as_ref()
             && let Err(error) = source.close(json!({
+                "profile_import_complete":published,
                 "supported_retention_complete":report.collection_complete,
                 "application_success":report.application_success,
                 "timed_out":report.timed_out
             }))
+        {
+            report.cleanup_pending = true;
+            report.warnings.push(error.to_string());
+        }
+        if published
+            && !report.cleanup_pending
+            && let Some(source) = source
+            && let Some(seal) = source.sealed_input(project.revision()?)?
+            && let Err(error) = seal.remove(project)
         {
             report.cleanup_pending = true;
             report.warnings.push(error.to_string());
