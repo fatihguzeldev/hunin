@@ -115,18 +115,19 @@ fn server_rechecks_source_ownership_even_on_replay() {
     use hunin_core::control::{Action, Controller, RequestId};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("data");
-    let server = Server(tmp.path().join("config.json"));
+    let config = tmp.path().join("config.json");
     let project = Project::create(&root, "example").unwrap();
     let investigation = project
         .create_investigation("i", "test", json!({}))
         .unwrap();
     let run = project.create_run(&investigation, "r", json!({})).unwrap();
     let call = |tool: &str, publisher: &str, args: Value| -> Value {
-        std::fs::write(
-            &server.0,
-            json!({"data_root":root,"project":"example","publisher":publisher}).to_string(),
-        )
-        .unwrap();
+        let mut settings = json!({"data_root":root,"project":"example"});
+        if publisher != "local" {
+            settings["publisher"] = json!(publisher);
+        }
+        std::fs::write(&config, settings.to_string()).unwrap();
+        let server = Server::new(Some(config.clone())).unwrap();
         let reply = server.call(tool, args);
         serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap()
     };
@@ -143,7 +144,7 @@ fn server_rechecks_source_ownership_even_on_replay() {
             assert_eq!(wrong["error"]["code"], "unavailable", "{wrong}");
         }
         assert_eq!(project.revision().unwrap(), before);
-        let r = call("hunin_publish", "renderer", args);
+        let r = call("hunin_publish", "local", args);
         assert_eq!(r["status"], expected, "{action}: {r}");
         if expected == "committed" {
             assert_eq!(r["receipt"]["action"], action);
@@ -177,7 +178,7 @@ fn server_rechecks_source_ownership_even_on_replay() {
     invalid["records"][1]["payload"]["bytes"] = json!("private payload");
     let error = call(
         "hunin_publish",
-        "renderer",
+        "local",
         json!({"project":project.binding(),"run":"r","source":"renderer","action":"deliver","details":invalid}),
     );
     assert_eq!(
@@ -190,7 +191,7 @@ fn server_rechecks_source_ownership_even_on_replay() {
     assert_eq!(original["inserted"], 2);
     let lookup = call(
         "hunin_open",
-        "renderer",
+        "local",
         json!({"project":project.binding(),"lookup":{"run":"r","source":"renderer","delivery":"frames"}}),
     );
     assert_eq!(lookup["status"], "complete", "{lookup}");

@@ -31,7 +31,7 @@ pub fn wait(s: &State, id: &str, ms: u64) -> Result<Option<Value>> {
         thread::sleep(Duration::from_millis(10))
     }
 }
-fn spawn(path: &Path, s: &State, a: &Value, admission: Admission<'_>) -> Result<()> {
+fn spawn(path: Option<&Path>, s: &State, a: &Value, admission: Admission<'_>) -> Result<()> {
     let id = text(a, "request_id")?;
     let token = Project::new_id()?;
     let mut cmd = Command::new(std::env::current_exe()?);
@@ -42,7 +42,7 @@ fn spawn(path: &Path, s: &State, a: &Value, admission: Admission<'_>) -> Result<
     }
     let mut child = cmd
         .arg("__hunin_owner")
-        .arg(path)
+        .args(path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -67,7 +67,7 @@ fn spawn(path: &Path, s: &State, a: &Value, admission: Admission<'_>) -> Result<
     Ok(())
 }
 
-pub fn submit(path: &Path, s: &State, a: &Value) -> Result<Value> {
+pub fn submit(path: Option<&Path>, s: &State, a: &Value) -> Result<Value> {
     let id = text(a, "request_id")?;
     let mut answer = json!({"status":"accepted","receipt":{"request_id":id},"phase":"queued"});
     if let Some(trials) = a["intent"]["trials"].as_array() {
@@ -88,7 +88,7 @@ pub fn submit(path: &Path, s: &State, a: &Value) -> Result<Value> {
     Ok(wait(s, id, a["wait_ms"].as_u64().unwrap_or(0))?.unwrap_or(answer))
 }
 
-fn single(path: &Path, s: &State, store: &Store, a: &Value) -> Result<Value> {
+fn single(path: Option<&Path>, s: &State, store: &Store, a: &Value) -> Result<Value> {
     let config = Config::load(path)?;
     if config.select(a)? != store.project().binding()
         || Project::discover_binding(&config.data_root, store.project().id())?
@@ -108,7 +108,7 @@ fn single(path: &Path, s: &State, store: &Store, a: &Value) -> Result<Value> {
     execution.run(a)
 }
 
-pub fn owner(path: &Path) -> Result<()> {
+pub fn owner(path: Option<&Path>) -> Result<()> {
     let token: Value = serde_json::from_reader(std::io::stdin().lock())?;
     let config = Config::load(path)?;
     let b: ProjectBinding = config.select(&token)?;

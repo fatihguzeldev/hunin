@@ -4,10 +4,11 @@ use super::*;
 #[test]
 fn both_sidecar_entry_points_offer_the_same_guidance_without_a_project() {
     let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("missing.json");
     let mut guidance = None;
     for mut cmd in [stdio::cli(), Command::new(env!("CARGO_BIN_EXE_hunin-mcp"))] {
-        cmd.arg(&config);
+        cmd.env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env_remove("HUNIN_CONFIG");
         let mut requests = vec![request(
             0,
             "server/discover",

@@ -30,6 +30,7 @@ pub(super) enum Producer {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
+    #[serde(default = "default_root")]
     pub data_root: PathBuf,
     pub project: Option<String>,
     #[serde(default)]
@@ -40,9 +41,20 @@ pub(super) struct Config {
     pub browsers: BTreeMap<String, Browser>,
     pub publisher: Option<String>,
 }
+fn default_root() -> PathBuf {
+    // a missing home yields a relative path, rejected below.
+    std::env::home_dir().unwrap_or_default().join(".hunin")
+}
+
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        let value = hunin_core::knowledge::parse(&std::fs::read(path)?)?;
+    pub fn load(path: Option<&Path>) -> Result<Self> {
+        let value = match path {
+            Some(path) => hunin_core::knowledge::parse(&std::fs::read(path)?)?,
+            None => json!({}),
+        };
+        if !value.is_object() {
+            return Err("expected a sidecar settings object".into());
+        }
         if value.get("grants").is_some() || value.get("targets").is_some() {
             return Err("legacy grants or targets are no longer supported. this integration can run local code and observe processes. review its scope before removing these fields".into());
         }
@@ -91,7 +103,13 @@ impl Config {
         if !self.allowed(name) || a.get("project").is_some() {
             return Err("denied".into());
         }
-        std::fs::create_dir_all(&self.data_root)?;
+        let mut directory = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            directory.mode(0o700);
+        }
+        directory.recursive(true).create(&self.data_root)?;
         let mut s = State::writer(&self.data_root, None)?;
         if let Some(v) = s.reserve("hunin_configure", a)? {
             return Ok(v);

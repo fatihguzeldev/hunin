@@ -17,11 +17,13 @@ fn help() {
     print!("{}", include_str!("help.txt"));
 }
 
-fn serve(path: PathBuf) -> Result<()> {
-    match probe::Server::configured(&path)? {
-        Some(server) => common::serve(server),
-        None => common::serve(hunin_app::sidecar::Server(path)),
+fn serve(path: Option<PathBuf>) -> Result<()> {
+    if let Some(path) = &path
+        && let Some(server) = probe::Server::configured(path)?
+    {
+        return common::serve(server);
     }
+    common::serve(hunin_app::sidecar::Server::new(path)?)
 }
 
 fn main() -> Result<()> {
@@ -30,9 +32,12 @@ fn main() -> Result<()> {
         [command, language, dir] if command == "sdk" => {
             hunin_runtimes::sdk::scaffold(language.to_str().ok_or(USAGE)?, dir.as_ref())?
         }
-        [command, path] if command == "__hunin_owner" => hunin_app::sidecar::owner(path.as_ref())?,
+        [command] if command == "__hunin_owner" => hunin_app::sidecar::owner(None)?,
+        [command, path] if command == "__hunin_owner" => {
+            hunin_app::sidecar::owner(Some(path.as_ref()))?
+        }
         [command] if command == "mcp" => serve(common::config()?)?,
-        [command, path] if command == "mcp" => serve(path.into())?,
+        [command, path] if command == "mcp" => serve(Some(path.into()))?,
         [command, path, input] if command == "run" => {
             probe::run(path.as_ref(), input.to_str().ok_or(USAGE)?)?
         }

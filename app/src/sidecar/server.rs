@@ -2,8 +2,17 @@ use super::{execution::Execution, host::Config, *};
 use hunin_core::{knowledge::Store, project::ProjectBinding};
 use std::path::PathBuf;
 
-pub struct Server(pub PathBuf);
+pub struct Server {
+    path: Option<PathBuf>,
+    config: Config,
+}
+
 impl Server {
+    pub fn new(path: Option<PathBuf>) -> Result<Self> {
+        let config = Config::load(path.as_deref())?;
+        Ok(Self { path, config })
+    }
+
     pub fn call(&self, name: &str, mut a: Value) -> Value {
         render(self.execute(name, &mut a).unwrap_or_else(error))
     }
@@ -13,7 +22,7 @@ impl Server {
         if name == "hunin_guide" {
             return prepared.ok_or("missing guide".into());
         }
-        let c = Config::load(&self.0).map_err(|_| "host unavailable")?;
+        let c = &self.config;
         let root = &c.data_root;
         let action = a["action"].as_str().unwrap_or("");
         if name == "hunin_find" {
@@ -74,13 +83,13 @@ impl Server {
                 complete(json!({"groups":groups}))
             }
             "hunin_find" => crate::read::find(root, &b, a)?,
-            "hunin_open" => self.open(&c, &b, a)?,
+            "hunin_open" => self.open(c, &b, a)?,
             "hunin_compare" => evidence::compare(&Project::open_read_only(root, &b)?, a)?,
             "hunin_plan" => {
                 let s = State::reader(root, Some(&b))?;
                 let store = Store::new(Project::open_read_only(root, &b)?);
                 let mut v = Execution {
-                    config: &c,
+                    config: c,
                     store: &store,
                     state: s.as_ref(),
                 }
@@ -94,7 +103,7 @@ impl Server {
                     crate::publication::publish(&p, a, c.publisher.as_deref().unwrap_or("local"))?;
                 json!({"status":"committed","receipt":r,"view":p.revision()?})
             }
-            _ => self.write(&c, &b, name, a)?,
+            _ => self.write(c, &b, name, a)?,
         };
         if reply.get("control").is_some() {
             let mut controls = reply
@@ -188,9 +197,9 @@ impl Server {
             let p = Project::open_bound(root, b)?;
             let store = Store::new(p.clone());
             match name {
-                "hunin_measure" => jobs::submit(&self.0, &s, a),
+                "hunin_measure" => jobs::submit(self.path.as_deref(), &s, a),
                 "hunin_control" if matches!(action, "stop_admission" | "continue") => {
-                    jobs::control(&self.0, &s, a)
+                    jobs::control(self.path.as_deref(), &s, a)
                 }
                 "hunin_control" => control::control(&p, a, &s),
                 "hunin_configure" if matches!(action, "stage_sdk" | "release_sdk") => {

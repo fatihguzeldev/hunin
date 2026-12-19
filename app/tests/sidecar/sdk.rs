@@ -2,11 +2,15 @@ use super::{python, stdio};
 
 use hunin_core::project::Project;
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{fs, path::Path, process::Command};
 
 fn call(config: &Path, name: &str, args: &Value) -> Value {
     let mut cmd = stdio::cli();
     cmd.arg(config);
+    invoke(cmd, name, args)
+}
+
+fn invoke(cmd: Command, name: &str, args: &Value) -> Value {
     let result = stdio::call(cmd, name, args);
     let reply: Value = serde_json::from_str(
         result["content"][0]["text"]
@@ -21,16 +25,17 @@ fn call(config: &Path, name: &str, args: &Value) -> Value {
 #[test]
 fn guide_to_frozen_measurement_replay_and_reopened_rows() {
     let tmp = tempfile::tempdir().unwrap();
-    let config = tmp.path().join("config.json");
-    let loader = python::executable();
-    let root = tmp.path().join("data");
-    fs::write(
-        &config,
-        json!({"data_root":root,"project":"abc","runtimes":{"python":loader}}).to_string(),
-    )
-    .unwrap();
+    let checkout = tmp.path().join("checkout");
+    fs::create_dir(&checkout).unwrap();
+    let root = tmp.path().join(".hunin");
     let id = || Project::new_id().unwrap();
-    let ask = |name, args: &Value| call(&config, name, args);
+    let ask = |name, args: &Value| {
+        let mut cmd = super::isolated(tmp.path());
+        cmd.current_dir(&checkout);
+        invoke(cmd, name, args)
+    };
+    let projects = ask("hunin_find", &json!({"catalog":"projects"}));
+    assert_eq!(projects["data"]["projects"], json!([]));
     let guide = ask(
         "hunin_guide",
         &json!({"language":"python","runtime":"python","topic":"records"}),
@@ -41,6 +46,14 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
         &json!({"action":"create_project","request_id":id(),"details":{"id":"abc"}}),
     );
     let project = &created["project"];
+    let reopened = ask("hunin_find", &json!({"catalog":"projects"}));
+    assert_eq!(reopened["data"]["projects"], json!([project]));
+    assert!(root.join("sidecar.sqlite").is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&root).unwrap().permissions().mode() & 0o077, 0);
+    }
     let mut stage = guide["data"]["next"]["arguments"].clone();
     stage["project"] = project.clone();
     stage["request_id"] = json!(id());
@@ -176,6 +189,8 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
     assert_eq!(ready["next"]["name"], "hunin_measure", "{ready} {approved}");
     let again = measure(&ready);
     assert_ne!(again["receipt"]["run"], *run);
+    assert!(fs::read_dir(checkout).unwrap().next().is_none());
+    assert!(!tmp.path().join(".config/hunin/config.json").exists());
     assert_eq!(
         again["data"]["custom"]["status"]["cache_release"]["retained"],
         2

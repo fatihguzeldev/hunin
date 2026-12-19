@@ -41,7 +41,7 @@ pub(in crate::sidecar) fn progress(s: &State, id: &str) -> Result<Value> {
     Ok(answer)
 }
 
-pub(in crate::sidecar) fn control(path: &Path, s: &State, a: &Value) -> Result<Value> {
+pub(in crate::sidecar) fn control(path: Option<&Path>, s: &State, a: &Value) -> Result<Value> {
     let id = text(a, "coordination")?;
     let submitted = s.get("group", id)?.ok_or("group not found")?;
     if a["action"] == "stop_admission" {
@@ -71,7 +71,7 @@ pub(in crate::sidecar) fn control(path: &Path, s: &State, a: &Value) -> Result<V
     Ok(json!({"status":"committed","receipt":{"coordination":id,"action":a["action"]}}))
 }
 
-pub(super) fn run(path: &Path, s: &State, store: &Store, a: &Value) -> Result<Value> {
+pub(super) fn run(path: Option<&Path>, s: &State, store: &Store, a: &Value) -> Result<Value> {
     let id = text(a, "request_id")?;
     let mut answer =
         json!({"status":"pending","receipt":{"request_id":id,"coordination":id},"phase":"running"});

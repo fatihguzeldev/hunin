@@ -1,19 +1,23 @@
 project sidecar
 
-hunin mcp serves tools over stdio. without a path it reads HUNIN_CONFIG,
-then ~/.config/hunin/config.json as a fallback. use a private data root and
-absolute paths. this example grants read access to an existing project.
+register "hunin mcp" as a local stdio server only with a trusted client.
+it can run programs and profiling scripts with your account's permissions,
+observe processes and change retained data. your client's shell sandbox may
+not cover it. registering the server enables these operations without a
+second hunin prompt. leave it unregistered if you do not want this access.
+
+no settings file is required. history lives in ~/.hunin. for overrides use
+an explicit file, HUNIN_CONFIG or ~/.config/hunin/config.json, in that order.
+use absolute paths. this example selects one project and a different root.
 
 {
   "data_root": "/path/to/hunin-data",
-  "project": "exporter",
-  "grants": ["hunin_find", "hunin_open", "hunin_compare"]
+  "project": "exporter"
 }
 
-call hunin_guide with {} for the tool directory or {"tool":"hunin_plan"}
-for a worked request. hunin_find with {"catalog":"projects"} lists project
-bindings. pass the selected binding as project. the host controls which
-actions and producers are available.
+call hunin_guide with {} for the tool directory or {"topic":"host"} for
+runtime discovery and named producers. hunin_find with {"catalog":"projects"}
+lists project bindings. pass the selected binding as project.
 
 single probe
 

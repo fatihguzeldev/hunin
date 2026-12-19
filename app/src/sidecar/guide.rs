@@ -22,7 +22,7 @@ pub fn guide(a: &Value) -> Result<Value> {
     if a["topic"] == "host" {
         super::only(a, "topic project")?;
         return Ok(json!({
-            "purpose":"hunin mcp can run local programs and profiling scripts with the permissions of its process. keep data outside editable workloads. use absolute paths for overrides.",
+            "purpose":"hunin mcp needs no settings file. history defaults to ~/.hunin. it can run local programs and profiling scripts with the permissions of its process. keep data outside editable workloads. use absolute paths for overrides.",
             "example":{
                 "data_root":"/srv/hunin/private",
                 "project":"example",

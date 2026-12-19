@@ -177,9 +177,18 @@ impl Tools for hunin_app::sidecar::Server {
         self.call(name, args)
     }
 }
-pub fn config() -> Result<std::path::PathBuf> {
-    std::env::var_os("HUNIN_CONFIG")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|p| p.join(".config/hunin/config.json")))
-        .ok_or("set HUNIN_CONFIG to a trusted configuration path".into())
+
+pub fn config() -> Result<Option<std::path::PathBuf>> {
+    if let Some(path) = std::env::var_os("HUNIN_CONFIG") {
+        return Ok(Some(path.into()));
+    }
+    let path = std::env::home_dir()
+        .ok_or("cannot find user home. specify an explicit configuration path and data_root")?
+        .join(".config/hunin/config.json");
+    // only an absent default selects built-ins. a dangling link is a broken configuration.
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => Ok(Some(path)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
