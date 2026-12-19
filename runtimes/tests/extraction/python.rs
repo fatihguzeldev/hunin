@@ -14,7 +14,12 @@ fn python_keeps_call_edges_and_recursion_separate_from_elapsed_cost() {
         .iter()
         .find(|r| r.id == "profile")
         .unwrap();
-    assert_eq!(header.schema_version, 2);
+    let mut unsupported = header.clone();
+    unsupported.schema_version += 1;
+    assert!(python::profile_metadata(&unsupported).is_err());
+    unsupported.schema_version = header.schema_version;
+    unsupported.payload["thread_coverage"] = json!("main");
+    assert!(python::profile_metadata(&unsupported).is_err());
     assert_eq!(
         python::profile_metadata(header).unwrap()["thread_coverage"],
         "unknown"
@@ -65,60 +70,6 @@ fn negative_python_times_preserve_the_counts_and_the_other_elapsed_components() 
     assert_eq!(edge["reported_total_seconds"], -0.03);
     assert_eq!(edge["self_seconds"], 0.01);
     assert_eq!(edge["calls"], 1);
-}
-
-#[test]
-fn reopened_legacy_python_headers_expose_a_corrected_view_and_the_original_evidence() {
-    use hunin_core::project::Project;
-    use hunin_core::records::{Record, SourceDefinition};
-
-    let area = tempfile::tempdir().unwrap();
-    let project = Project::create(area.path(), "legacy").unwrap();
-    let investigation = project
-        .create_investigation("i", "threads", json!({}))
-        .unwrap();
-    let run = project.create_run(&investigation, "r", json!({})).unwrap();
-    let mut schema = python::schemas().remove(0);
-    schema.version = 1;
-    schema.fields.remove("thread_coverage");
-    let source = project
-        .register_source(
-            &run,
-            SourceDefinition {
-                id: "profiler".into(),
-                target: None,
-                clocks: vec![],
-                schemas: vec![schema],
-                interpretation: "runtime-extractor-v1".into(),
-                metadata: json!({}),
-            },
-        )
-        .unwrap();
-    let header = Record {
-        id: "profile".into(),
-        schema: "python.cprofile".into(),
-        schema_version: 1,
-        subject: "python".into(),
-        time: None,
-        function: None,
-        location: None,
-        operation: None,
-        payload: json!({"runtime":"cpython", "version":"3.14.6", "thread_coverage":"bootstrap thread only"}),
-    };
-    source.append(std::slice::from_ref(&header)).unwrap();
-    let reference = source.record_ref("profile");
-    drop(source);
-    drop(project);
-    let reopened = Project::open(area.path(), "legacy").unwrap();
-    let raw = reopened.record(&reference, None).unwrap();
-    let metadata = python::profile_metadata(&raw).unwrap();
-    assert_eq!(metadata["thread_coverage"], "unknown");
-    assert_eq!(metadata["version"], "3.14.6");
-    assert_eq!(raw, header);
-
-    let mut future = raw;
-    future.schema_version = 3;
-    assert!(python::profile_metadata(&future).is_err());
 }
 
 #[test]

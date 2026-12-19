@@ -132,7 +132,7 @@ pub(super) fn requests(
     let mut response = json!({
         "run":run, "http":http, "application_success":result["application_success"],
         "collection_complete":result["collection_complete"],
-        "scope":"incoming node:http requests, loaded drivers only. at_ms and end_ms are offsets from request entry. client_time covers retained calls with observed ends. in_flight_ms counts overlapping calls once, overlap_ms counts time with at least two active. includes client queues and scheduling, does not measure server execution or exclusive waiting. continued_from links a direct promise continuation or callback to a request-local call id. resumed_via follows an indirect promise settlement chain and may identify only the last input at a join. missing links mean unknown. site is a workload-relative frame, one-based. labels are approximate. older runs may only have starts."
+        "scope":"incoming node:http requests, loaded drivers only. at_ms and end_ms are offsets from request entry. client_time covers retained calls with observed ends. in_flight_ms counts overlapping calls once, overlap_ms counts time with at least two active. includes client queues and scheduling, does not measure server execution or exclusive waiting. continued_from links a direct promise continuation or callback to a request-local call id. resumed_via follows an indirect promise settlement chain and may identify only the last input at a join. missing links mean unknown. site is a workload-relative frame, one-based. labels are approximate."
     });
     if let Some(id) = request {
         let mut row = profile.record(format!("http:{id}"))?;

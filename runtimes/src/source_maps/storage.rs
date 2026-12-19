@@ -2,7 +2,7 @@ use super::{Binding, BoundMap, Segment, Source};
 use crate::{Error, Extraction, Limits, Result, record, schema};
 use hunin_core::records::{FieldType, Record};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 impl BoundMap {
     pub fn records(&self, subject: &str) -> Result<Extraction> {
@@ -126,18 +126,12 @@ impl BoundMap {
                 _ => {}
             }
         }
-        // older captures have no counts. a contiguous prefix alone cannot prove
-        // that the final unmapped segment survived a partial publication.
-        match (header.get("source_count"), header.get("segment_count")) {
-            (None, None) => {}
-            (Some(source_count), Some(segment_count))
-                if source_count.as_u64() == Some(sources.len() as u64)
-                    && segment_count.as_u64() == Some(segments.len() as u64) => {}
-            _ => {
-                return Err(Error(
-                    "source-map record counts do not match the header".into(),
-                ));
-            }
+        if header.get("source_count").and_then(Value::as_u64) != Some(sources.len() as u64)
+            || header.get("segment_count").and_then(Value::as_u64) != Some(segments.len() as u64)
+        {
+            return Err(Error(
+                "source-map record counts do not match the header".into(),
+            ));
         }
         sources.sort_by_key(|s| s.id);
         segments.sort_by_key(|s| s.0);

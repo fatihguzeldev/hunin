@@ -114,7 +114,7 @@ fn retained_maps_detect_lost_trailing_segments_even_when_ordinals_are_contiguous
 }
 
 #[test]
-fn retained_maps_check_source_counts_and_still_read_legacy_headers() {
+fn retained_maps_require_both_counts_and_all_declared_rows() {
     let map = br#"{"version":3,"sources":["a.ts","unused.ts"],"names":[],"mappings":"AAAA"}"#;
     let bound = parse_map(b"f()", map, Limits::default());
     let mut rows = bound.records("script").unwrap().records;
@@ -133,8 +133,7 @@ fn retained_maps_check_source_counts_and_still_read_legacy_headers() {
         .unwrap()
         .remove("segment_count")
         .unwrap();
-    let legacy = BoundMap::from_records(&rows).unwrap();
-    assert_eq!(legacy.lookup(0, 0), bound.lookup(0, 0));
+    assert!(BoundMap::from_records(&rows).is_err());
 }
 
 #[test]
