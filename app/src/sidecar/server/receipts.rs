@@ -24,6 +24,12 @@ impl Server {
             return Ok(json!({"status":"committed","receipt":receipt}));
         }
         if prior["status"] == "uncertain"
+            && prior["receipt"]["kind"] == "import_file"
+            && let Ok(Some(reply)) = self.closed_import(s, b, id)
+        {
+            return Ok(reply);
+        }
+        if prior["status"] == "uncertain"
             && prior["receipt"]["kind"] == "control"
             && let Some(proof) = s.get("submission", id)?
             && let Ok(digest) = serde_json::from_value(proof)

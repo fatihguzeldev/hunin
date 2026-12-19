@@ -1,9 +1,9 @@
 //! a local file is a repeatable producer. validate one immutable snapshot
 //! before allocating a run, then use normal, independently durable deliveries.
-use super::super::{Result, Server, State};
+use super::super::{Result, Server, State, state::fingerprint};
 use crate::{capacity::check_space, publication::publish, scratch::Scratch};
 use hunin_core::{
-    control::{Controller, Investigation, NewRun, RunIntent, RunRequest, Submission},
+    control::{Controller, Investigation, NewRun, RunIntent},
     project::{Project, ProjectBinding},
     records::{CustomSchemas, MAX_BATCH_BYTES, MAX_BATCH_RECORDS, MAX_RECORD_BYTES},
 };
@@ -90,6 +90,42 @@ impl<'de> Visitor<'de> for &mut Stage<'_> {
 }
 
 impl Server {
+    // the close may commit before its host acknowledgement. a prepared close
+    // alone does not prove completion and must never skip a partial delivery.
+    pub(in crate::sidecar) fn closed_import(
+        &self,
+        state: &State,
+        binding: &ProjectBinding,
+        key: &str,
+    ) -> Result<Option<Value>> {
+        let Some(proof) = state.get("closing", key)? else {
+            return Ok(None);
+        };
+        let Some(host) = state.digest("import_file", key)? else {
+            return Ok(None);
+        };
+        if proof["host"] != host {
+            return Ok(None);
+        }
+        let project = self.reader(binding)?;
+        let controller = Controller::new(project.clone());
+        let digest = serde_json::from_value(proof["submission"].clone())?;
+        let Some(request) = controller.matching_submission(key, &digest)? else {
+            return Ok(None);
+        };
+        let status = project.source(&request.run, "import")?.status()?;
+        let (true, Some(view), Some(outcome)) = (status.closed, status.cutoff, status.outcome)
+        else {
+            return Ok(None);
+        };
+        if proof["close"] != fingerprint(&outcome) || request.action != "create_run" {
+            return Ok(None);
+        }
+        Ok(Some(
+            json!({"status":"committed","project":binding,"view":view,"receipt":proof["receipt"]}),
+        ))
+    }
+
     pub fn import_file(
         &self,
         binding: &ProjectBinding,
@@ -111,7 +147,11 @@ impl Server {
         });
         if let Some(state) = State::reader(root, Some(binding))?
             && let Some(prior) = state.replay_input("import_file", &mut frozen)?
-            && prior["status"] == "committed"
+            && let Some(prior) = if prior["status"] == "committed" {
+                Some(prior)
+            } else {
+                self.closed_import(&state, binding, key)?
+            }
         {
             // no scratch space, decoding or deliveries on a completed retry.
             // a supplied replacement must still agree with the original bytes.
@@ -177,22 +217,18 @@ impl Server {
                 metadata: json!({}),
             },
         };
-        let Submission::Accepted(accepted) =
-            Controller::new(project.clone()).submit(RunRequest {
-                project: binding.clone(),
-                request_id: Some(key.into()),
-                intent: RunIntent::Create {
-                    run: NewRun {
-                        investigation,
-                        label: Some(super::FORMAT.into()),
-                        conditions: signature.clone(),
-                    },
-                },
-            })?
-        else {
-            return Err("import request was not accepted".into());
+        let intent = RunIntent::Create {
+            run: NewRun {
+                investigation,
+                label: Some(super::FORMAT.into()),
+                conditions: signature.clone(),
+            },
         };
-        let run = accepted.outcome.run;
+        let digest = intent.digest()?;
+        let run = Controller::new(project.clone())
+            .submit_known(key, intent)?
+            .outcome
+            .run;
         let send = |action: &str, details: Value| -> Result<Value> {
             let mut request = json!({"run":run.id,"source":"import","action":action});
             request["details"] = details;
@@ -236,8 +272,18 @@ impl Server {
             bytes += size;
         }
         flush(&mut batch)?;
-        let close = send("close", json!({"outcome":"complete","schemas":statuses}))?;
-        let reply = json!({"status":"committed","project":binding,"view":close["revision"],"receipt":{"request_id":key,"run":run.id,"source":"import","records":count,"deliveries":deliveries,"input":signature}});
+        let receipt = json!({"request_id":key,"run":run.id,"source":"import","records":count,"deliveries":deliveries,"input":signature});
+        let outcome = json!({"outcome":"complete","schemas":statuses});
+        state.put(
+            "closing",
+            key,
+            &json!({
+                "host":state.digest("import_file", key)?, "submission":digest,
+                "close":fingerprint(&outcome), "receipt":receipt,
+            }),
+        )?;
+        let close = send("close", outcome)?;
+        let reply = json!({"status":"committed","project":binding,"view":close["revision"],"receipt":receipt});
         Ok(state.acknowledge(key, reply))
     }
 }
@@ -264,12 +310,24 @@ fn lost_acknowledgement_replays_deliveries_against_the_closed_source() {
     };
     let reply = import();
     assert_eq!(reply["receipt"]["deliveries"], 2);
-    State::writer(&root, Some(&binding))
-        .unwrap()
-        .record(&key, &json!({"status":"uncertain"}))
+    let state = State::writer(&root, Some(&binding)).unwrap();
+    state
+        .record(
+            &key,
+            &json!({"status":"uncertain","receipt":{"request_id":key,"kind":"import_file"}}),
+        )
         .unwrap();
     let moved = dir.path().join("moved.json");
     std::fs::rename(&path, &moved).unwrap();
+    assert_eq!(import(), reply);
+    assert_eq!(
+        server.request(
+            "open",
+            json!({"project":binding,"lookup":{"request_id":key}})
+        ),
+        reply
+    );
+    state.remove("closing", &key).unwrap();
     assert!(
         server
             .import_file(&binding, &key, &path, &schemas, None)
