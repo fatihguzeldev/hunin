@@ -1,5 +1,9 @@
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    prepared::{BuildCache, cache},
+};
 use hunin_core::execution::PreparedLaunch;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
@@ -13,6 +17,57 @@ pub fn prepare(
     executable: &Path,
     workload: &Path,
     area: &Path,
+) -> Result<crate::prepared::PreparedRuntime> {
+    prepare_with_cache(executable, workload, area, None)
+}
+
+const SDK: &str = "10.0.404";
+const OUTPUT: &str = "bin/Release/net10.0";
+const HELPER: [(&str, &[u8]); 3] = [
+    (
+        "HuninTrace.cs",
+        include_bytes!("../../helpers/clr/HuninTrace.cs"),
+    ),
+    (
+        "HuninTrace.csproj",
+        include_bytes!("../../helpers/clr/HuninTrace.csproj"),
+    ),
+    (
+        "packages.lock.json",
+        include_bytes!("../../helpers/clr/packages.lock.json"),
+    ),
+];
+
+fn helper_key(executable: &Path) -> Option<[u8; 32]> {
+    let mut hash = Sha256::new();
+    hash.update(executable.as_os_str().as_encoded_bytes());
+    hash.update(SDK);
+    hash.update(std::env::consts::OS);
+    hash.update(std::env::consts::ARCH);
+    for (_, bytes) in HELPER {
+        hash.update(Sha256::digest(bytes));
+    }
+    for flag in BUILD_FLAGS {
+        hash.update(flag);
+    }
+    let sdk = executable.parent()?.join("sdk").join(SDK);
+    for tool in [
+        executable,
+        &sdk.join("MSBuild.dll"),
+        &sdk.join("Roslyn/bincore/csc.dll"),
+    ] {
+        hash.update(Sha256::digest(
+            crate::artifact::bounded_file(tool, 16 * 1024 * 1024).ok()?,
+        ));
+    }
+    Some(hash.finalize().into())
+}
+
+pub(crate) fn prepare_with_cache(
+    executable: &Path,
+    workload: &Path,
+    area: &Path,
+    cache: Option<&BuildCache>,
 ) -> Result<crate::prepared::PreparedRuntime> {
     if ![executable, workload, area]
         .iter()
@@ -37,41 +92,47 @@ pub fn prepare(
     if bytes.len() > 4 * 1024 * 1024 {
         return Err(Error("CoreCLR workload source exceeds 4 mib".into()));
     }
-    for (name, bytes) in [
-        (
-            "HuninTrace.cs",
-            include_bytes!("../../helpers/clr/HuninTrace.cs").as_slice(),
-        ),
-        (
-            "HuninTrace.csproj",
-            include_bytes!("../../helpers/clr/HuninTrace.csproj").as_slice(),
-        ),
-        (
-            "packages.lock.json",
-            include_bytes!("../../helpers/clr/packages.lock.json").as_slice(),
-        ),
-        (
-            "global.json",
-            b"{\"sdk\":{\"version\":\"10.0.404\",\"rollForward\":\"disable\"}}".as_slice(),
-        ),
-        ("Workload.cs", bytes.as_slice()),
-    ] {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(area.join(name))
-            .map_err(|error| Error(error.to_string()))?;
-        file.write_all(bytes)
-            .map_err(|error| Error(error.to_string()))?;
-    }
     let environment = environment(&executable, &area);
-    build(&executable, &area, &environment)?;
+    let global = serde_json::json!({"sdk":{"version":SDK,"rollForward":"disable"}}).to_string();
+    write(&area.join("global.json"), global.as_bytes())?;
+    let output = area.join(OUTPUT);
+    fs::create_dir_all(output.parent().unwrap()).map_err(|e| Error(e.to_string()))?;
+    let key = cache.and_then(|_| helper_key(&executable));
+    cache::helper(
+        cache.filter(|_| key.is_some()),
+        "clr",
+        key.unwrap_or_default(),
+        &output,
+        || {
+            for (name, bytes) in HELPER {
+                write(&area.join(name), bytes)?;
+            }
+            build(&executable, &area, &environment, "HuninTrace.csproj")?;
+            if key.is_some() && key != helper_key(&executable) {
+                return Err(Error("dotnet sdk changed during helper build".into()));
+            }
+            Ok(())
+        },
+    )?;
+    // keep user code, its portable pdb and all build intermediates in this run.
+    let project = area.join("work");
+    fs::create_dir(&project).map_err(|e| Error(e.to_string()))?;
+    write(&area.join("Workload.cs"), &bytes)?;
+    write(
+        &project.join("Workload.csproj"),
+        include_bytes!("../../helpers/clr/Workload.csproj"),
+    )?;
+    build(&executable, &area, &environment, "work/Workload.csproj")?;
+    for name in ["Workload.dll", "Workload.pdb"] {
+        fs::rename(project.join(OUTPUT).join(name), output.join(name))
+            .map_err(|e| Error(e.to_string()))?;
+    }
     let profile_path = area.join("runtime-profile.json");
     let report_path = area.join("runtime-report.json");
     if profile_path.exists() || report_path.exists() {
         return Err(Error("CoreCLR prepared outputs already exist".into()));
     }
-    let assembly = area.join("bin/Release/net10.0/HuninTrace.dll");
+    let assembly = output.join("HuninTrace.dll");
     let args = [&assembly, &workload, &profile_path, &report_path]
         .map(|path| path.to_string_lossy().into_owned())
         .to_vec();
@@ -114,29 +175,49 @@ fn environment(executable: &Path, area: &Path) -> BTreeMap<String, String> {
     environment
 }
 
-fn build(executable: &Path, area: &Path, environment: &BTreeMap<String, String>) -> Result<()> {
+fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(bytes))
+        .map_err(|e| Error(e.to_string()))
+}
+
+const BUILD_FLAGS: [&str; 10] = [
+    "--configuration",
+    "Release",
+    // an msvc developer shell otherwise adds its platform to the output path.
+    "-p:Platform=AnyCPU",
+    "--no-incremental",
+    "--disable-build-servers",
+    "-p:UseSharedCompilation=false",
+    "-p:NuGetAudit=false",
+    "-p:ImportDirectoryBuildProps=false",
+    "-p:ImportDirectoryBuildTargets=false",
+    "-p:ImportDirectoryPackagesProps=false",
+];
+
+fn build(
+    executable: &Path,
+    area: &Path,
+    environment: &BTreeMap<String, String>,
+    project: &str,
+) -> Result<()> {
     let mut command = Command::new(executable);
     command
-        .args([
-            "build",
-            "HuninTrace.csproj",
-            "--configuration",
-            "Release",
-            // an msvc developer shell otherwise adds its platform to the output path.
-            "-p:Platform=AnyCPU",
-            "--no-incremental",
-            "--disable-build-servers",
-            "-p:RestoreLockedMode=true",
-            "-p:UseSharedCompilation=false",
-            "-p:NuGetAudit=false",
-        ])
+        .args(["build", project])
+        .args(BUILD_FLAGS)
         .current_dir(area)
         .envs(environment);
+    if project == "HuninTrace.csproj" {
+        command.arg("-p:RestoreLockedMode=true");
+    }
     let output = hunin_platforms::tools::run(&mut command, area, Duration::from_secs(120), 65536)
         .map_err(|error| Error(error.to_string()))?;
     if !output.status.success() {
         return Err(Error(format!(
-            "CoreCLR helper build failed: {} {}",
+            "CoreCLR {project} build failed: {} {}",
             output.stdout, output.stderr
         )));
     }

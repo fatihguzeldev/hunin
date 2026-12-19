@@ -13,6 +13,7 @@ using System.Text.Json;
 
 internal static class HuninTrace
 {
+    static string WorkloadAssembly => Path.Combine(AppContext.BaseDirectory, "Workload.dll");
     const int MaxStackDepth = 1024;
     const long MaxPdbBytes = 16 * 1024 * 1024;
     const int MaxJsonBytes = 16 * 1024 * 1024;
@@ -59,8 +60,9 @@ internal static class HuninTrace
             {
                 if (command == "HUNIN_GO")
                 {
+                    var assembly = Assembly.LoadFrom(WorkloadAssembly);
                     workStart = Stopwatch.GetTimestamp();
-                    var run = Assembly.GetExecutingAssembly().GetTypes()
+                    var run = assembly.GetTypes()
                         .Select(type => type.GetMethod("Run", BindingFlags.Static | BindingFlags.Public, null, Type.EmptyTypes, null))
                         .Where(method => method != null).SingleOrDefault()
                         ?? throw new InvalidOperationException("fixture must expose exactly one public static parameterless Run()");
@@ -114,7 +116,7 @@ internal static class HuninTrace
         var origin = ClockField(log, "_syncTimeQPC");
         if (frequency <= 0) throw new InvalidOperationException("invalid EventPipe frequency");
         var uncertainty = Math.Max(1UL, (ulong)((1000000000L + (Int128)frequency - 1) / frequency));
-        using var symbols = new PortableSymbols(Assembly.GetExecutingAssembly().Location, workload);
+        using var symbols = new PortableSymbols(WorkloadAssembly, workload);
         using var frames = Scratch(profile, "frames");
         using var stacks = Scratch(profile, "stacks");
         using var events = Scratch(profile, "events");
@@ -292,7 +294,13 @@ internal static class HuninTrace
 
         public (string? File, int? Line, string Meaning) Resolve(string? module, int? token, int ilOffset, Guid? tracePdb)
         {
-            if (Reader == null || module == null || Path.GetFullPath(module) != AssemblyPath || token == null || (token.Value & unchecked((int)0xff000000)) != 0x06000000)
+            if (Reader == null || module == null || token == null || (token.Value & unchecked((int)0xff000000)) != 0x06000000)
+                return (null, null, "unresolved");
+            // traceevent can fold the path of a dynamically loaded module to
+            // lowercase. accept that spelling only with the exact pdb identity.
+            var modulePath = Path.GetFullPath(module);
+            if (modulePath != AssemblyPath &&
+                (tracePdb != PdbGuid || PdbGuid == Guid.Empty || !modulePath.Equals(AssemblyPath, StringComparison.OrdinalIgnoreCase)))
                 return (null, null, "unresolved");
             if (tracePdb != null && tracePdb != Guid.Empty && tracePdb != PdbGuid) return (null, null, "trace/build mismatch");
             var debug = Reader.GetMethodDebugInformation(MetadataTokens.MethodDefinitionHandle(token.Value & 0x00ffffff));

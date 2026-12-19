@@ -338,8 +338,17 @@ fn real_coreclr_rejects_missing_foreign_pdb_and_changed_source_associations() {
     )
     .unwrap();
     fs::write(&workload, &original).unwrap();
-    let prepared = clr::prepare(&executable, &workload, &area).unwrap();
-    let pdb = area.join("bin/Release/net10.0/HuninTrace.pdb");
+    let prepare = |source: &std::path::Path, dir: &std::path::Path| {
+        use hunin_runtimes::prepared::{BuildCache, RuntimeKind, prepare_with_cache};
+        let cache = BuildCache::for_project(&project);
+        prepare_with_cache(RuntimeKind::CoreCLR, &executable, source, dir, Some(&cache)).unwrap()
+    };
+    let prepared = prepare(&workload, &area);
+    let cached = project.build_cache_directory().join("clr/files");
+    assert!(cached.join("HuninTrace.dll").is_file());
+    assert!(!cached.join("Workload.dll").exists());
+    assert!(!cached.join("Workload.pdb").exists());
+    let pdb = area.join("bin/Release/net10.0/Workload.pdb");
     let original_pdb = fs::read(&pdb).unwrap();
     let run = |expected: &str| {
         for name in [
@@ -388,12 +397,14 @@ fn real_coreclr_rejects_missing_foreign_pdb_and_changed_source_associations() {
     fs::create_dir(&foreign_area).unwrap();
     let foreign_source = foreign_area.join("Preview.cs");
     fs::write(&foreign_source, original.replace("150000", "150001")).unwrap();
-    let _foreign = clr::prepare(&executable, &foreign_source, &foreign_area).unwrap();
-    fs::copy(
-        foreign_area.join("bin/Release/net10.0/HuninTrace.pdb"),
-        &pdb,
-    )
-    .unwrap();
+    let _foreign = prepare(&foreign_source, &foreign_area);
+    assert!(!foreign_area.join("HuninTrace.cs").exists());
+    assert!(
+        !foreign_area
+            .join("nuget/microsoft.diagnostics.tracing.traceevent")
+            .exists()
+    );
+    fs::copy(foreign_area.join("bin/Release/net10.0/Workload.pdb"), &pdb).unwrap();
     run("portable pdb identity differs");
     fs::write(&pdb, original_pdb).unwrap();
     fs::write(&workload, original.replace("150000", "150002")).unwrap();

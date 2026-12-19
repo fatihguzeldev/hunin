@@ -27,7 +27,7 @@ pub fn prepare_with_cache(
     cache: Option<&BuildCache>,
 ) -> Result<PreparedRuntime> {
     if kind == RuntimeKind::CoreCLR {
-        return clr::prepare(executable, workload, area);
+        return clr::prepare_with_cache(executable, workload, area, cache);
     }
     if ![executable, workload, area].iter().all(|p| p.is_absolute()) {
         return Err(Error("prepared runtime paths must be absolute".into()));

@@ -4,6 +4,7 @@ mod schema;
 
 pub use clock::clocks;
 pub use launch::prepare;
+pub(crate) use launch::prepare_with_cache;
 pub use schema::schemas;
 
 use crate::profile::Index;
