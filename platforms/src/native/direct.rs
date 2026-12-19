@@ -1,6 +1,6 @@
 //! profile one host-selected command without requiring a workload protocol.
 //! the wait result survives skipped collection, sampler loss and import errors.
-use super::{Language, Profile};
+use super::{Language, Profile, Recording};
 use crate::{
     ProcessInstance, inspect_process,
     process::{
@@ -15,13 +15,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub struct Outcome {
+pub struct Outcome<P = Profile> {
     pub status: ExitStatus,
     pub timed_out: bool,
     /// spawn through observing the application exit, excluding profile export.
     pub elapsed: Duration,
     pub instance: Option<ProcessInstance>,
-    pub profile: Result<Profile>,
+    pub profile: Result<P>,
 }
 
 /// launch exactly once, with caller-selected standard streams. use inherited,
@@ -47,7 +47,14 @@ pub fn run_with_exit(
     pdb: Option<&Path>,
     exit: impl FnOnce(ExitStatus, bool, Duration),
 ) -> Result<Outcome> {
-    run_controlled(command, language, timeout, area, pdb, None, exit)
+    let outcome = run_controlled(command, language, timeout, area, pdb, None, exit)?;
+    Ok(Outcome {
+        status: outcome.status,
+        timed_out: outcome.timed_out,
+        elapsed: outcome.elapsed,
+        instance: outcome.instance,
+        profile: outcome.profile.and_then(Recording::into_profile),
+    })
 }
 
 /// the caller signals a stop. only the owner holding the child and collector
@@ -60,7 +67,7 @@ pub fn run_controlled(
     pdb: Option<&Path>,
     stop: Option<&AtomicBool>,
     exit: impl FnOnce(ExitStatus, bool, Duration),
-) -> Result<Outcome> {
+) -> Result<Outcome<Recording>> {
     let cancelled = || stop.is_some_and(|flag| flag.load(Ordering::Acquire));
     let executable = Path::new(command.get_program()).to_owned();
     if !executable.is_absolute()
@@ -92,11 +99,11 @@ pub fn run_controlled(
                 let (program, launch) = setup?;
                 let task =
                     launch.accept(target.pid, timeout.saturating_sub(start.elapsed()), stop)?;
-                program.arm(task, &executable, pid, language)
+                program.arm(task, &executable, pid, language, area)
             }
             #[cfg(target_os = "linux")]
             {
-                super::perf::PerfCollector::start(target, language, 250, 100_000, 128)
+                super::perf::PerfCollector::stream(target, language, 250, 128, area)
             }
             #[cfg(windows)]
             {
@@ -158,8 +165,10 @@ pub fn run_controlled(
             let now = Instant::now();
             if now >= next {
                 #[cfg(target_os = "macos")]
-                if let Ok(recorder) = &mut collector {
-                    recorder.scan();
+                if let Ok(recorder) = &mut collector
+                    && let Err(error) = recorder.scan()
+                {
+                    collector = Err(error);
                 }
                 #[cfg(target_os = "linux")]
                 if let Ok(recorder) = &mut collector
@@ -189,38 +198,42 @@ pub fn run_controlled(
     exit(status, timed_out, elapsed);
     let after = Instant::now();
     #[cfg(target_os = "macos")]
-    let profile = collector.map(|c| c.stop());
-    #[cfg(target_os = "linux")]
     let profile = collector.and_then(|c| c.stop());
+    #[cfg(target_os = "linux")]
+    let profile = collector.and_then(|c| c.stop_streamed());
     #[cfg(windows)]
     let profile = collector.and_then(|mut c| {
         if cancelled() {
             c.stop_session()?;
             return Err(Error::invalid("cancelled before ETW import"));
         }
-        c.stop(language)
+        c.stop_streamed(language)
     });
-    let profile = profile.map(|mut profile| {
+    let profile = profile.and_then(|mut recording| {
         if cancelled() {
-            return profile;
+            return Ok(recording);
         }
         let export = after.elapsed();
-        #[cfg(target_os = "macos")]
-        let resolved = super::macos::resolve_mach_profile(&mut profile, &executable, area);
-        #[cfg(target_os = "linux")]
-        let resolved = super::symbols::resolve_elf_profile(&mut profile, &executable, area);
-        #[cfg(windows)]
-        let resolved = match pdb {
-            Some(path) => super::windows::resolve_pdb_profile(&mut profile, &executable, path),
-            None => {
-                profile.metadata["symbols"] = serde_json::json!("no PDB supplied, addresses only");
-                Ok(())
+        recording.resolve(area, |profile| {
+            #[cfg(target_os = "macos")]
+            {
+                super::macos::resolve_mach_profile(profile, &executable, area)
             }
-        };
-        if let Err(error) = resolved {
-            profile.issues.push(format!("symbol resolution: {error}"))
-        }
-        profile.metadata["direct_launch"] = serde_json::json!({
+            #[cfg(target_os = "linux")]
+            {
+                super::symbols::resolve_elf_profile(profile, &executable, area)
+            }
+            #[cfg(windows)]
+            match pdb {
+                Some(path) => super::windows::resolve_pdb_profile(profile, &executable, path),
+                None => {
+                    profile.metadata["symbols"] =
+                        serde_json::json!("no PDB supplied, addresses only");
+                    Ok(())
+                }
+            }
+        })?;
+        recording.profile.metadata["direct_launch"] = serde_json::json!({
             "spawn_through_arm_ns":arm.as_nanos().to_string(),
             "through_observed_exit_ns":elapsed.as_nanos().to_string(),
             "stop_import_ns":export.as_nanos().to_string(),
@@ -228,7 +241,7 @@ pub fn run_controlled(
             "scope":"owned root process, excluding descendants",
             "timed_out":timed_out
         });
-        profile
+        Ok(recording)
     });
     Ok(Outcome {
         status,

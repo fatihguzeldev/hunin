@@ -1,6 +1,6 @@
 use super::Task;
 use crate::{
-    native::{Frame, Image, Language, Profile, Sample},
+    native::{Frame, Image, Language, Profile, Recording, Sample, Writer},
     process::{Error, ErrorKind, Result},
 };
 use framehop::{CacheNative, ExplicitModuleSectionInfo, Module, UnwindRegsNative, UnwinderNative};
@@ -188,6 +188,7 @@ impl Program {
         path: &Path,
         pid: u32,
         language: Language,
+        area: &Path,
     ) -> Result<Recorder> {
         if self.uuid != task.uuid {
             return Err(Error::new(
@@ -257,7 +258,7 @@ impl Program {
             },
             previous: HashMap::new(),
             next: HashMap::new(),
-            frames: 0,
+            writer: Writer::new(area),
             incomplete_scans: 0,
             list_failures: 0,
             unavailable: 0,
@@ -280,7 +281,7 @@ pub(in crate::native) struct Recorder {
     workers: Workers,
     previous: HashMap<u64, u64>,
     next: HashMap<u64, u64>,
-    frames: usize,
+    writer: Writer,
     incomplete_scans: u64,
     list_failures: u64,
     unavailable: u64,
@@ -295,16 +296,13 @@ impl Recorder {
     pub(in crate::native) fn missed_intervals(&mut self, count: u64) {
         self.missed += count;
     }
-    pub(in crate::native) fn scan(&mut self) {
-        if self.frames >= 60000 || self.profile.samples.len() >= 16000 {
-            return;
-        }
+    pub(in crate::native) fn scan(&mut self) -> Result<()> {
         self.scans += 1;
         let (kr, scan) = self.workers.read(self.task.port);
         if kr != 0 {
             self.list_failures += 1;
             self.incomplete_scans += 1;
-            return;
+            return Ok(());
         }
         self.unavailable += u64::from(scan.unavailable);
         self.over_capacity += u64::from(scan.over_capacity);
@@ -317,10 +315,7 @@ impl Recorder {
                 .cpu_us
                 .saturating_sub(self.previous.get(&w.id).copied().unwrap_or(0));
             if delta > 0 && w.running != 0 {
-                self.record(&w, delta)
-            }
-            if self.frames >= 60000 || self.profile.samples.len() >= 16000 {
-                break;
+                self.record(&w, delta)?;
             }
         }
         self.workers.release();
@@ -328,8 +323,9 @@ impl Recorder {
         if scan.unavailable != 0 || scan.over_capacity != 0 || failures != self.snapshot_failures {
             self.incomplete_scans += 1;
         }
+        Ok(())
     }
-    fn record(&mut self, w: &Worker, delta: u64) {
+    fn record(&mut self, w: &Worker, delta: u64) -> Result<()> {
         let mut registers = Snapshot::default();
         let mut stack = [0u8; 16384];
         let timestamp = self.start.elapsed().as_nanos() as u64;
@@ -346,7 +342,7 @@ impl Recorder {
         };
         if kr != 0 || registers.pc == 0 {
             self.snapshot_failures += 1;
-            return;
+            return Ok(());
         }
         let bytes = &stack[..registers.bytes as usize];
         let mut read = |addr: u64| -> std::result::Result<u64, ()> {
@@ -400,26 +396,24 @@ impl Recorder {
         if partial {
             self.partial += 1;
         }
-        self.frames += frames.len();
-        self.profile.samples.push(Sample {
-            instruction_pointer: registers.pc,
-            producer_fields: json!({"thread_cpu_delta_us":delta,"incomplete_walk":partial}),
-            process_id: self.pid,
-            timestamp,
-            thread_id: w.id,
-            cpu: None,
-            weight: 1,
-            weight_unit: "snapshot".into(),
-            frames,
-        });
+        self.writer.push(
+            &mut self.profile,
+            Sample {
+                instruction_pointer: registers.pc,
+                producer_fields: json!({"thread_cpu_delta_us":delta,"incomplete_walk":partial}),
+                process_id: self.pid,
+                timestamp,
+                thread_id: w.id,
+                cpu: None,
+                weight: 1,
+                weight_unit: "snapshot".into(),
+                frames,
+            },
+            true,
+        )
     }
-    pub(in crate::native) fn stop(mut self) -> Profile {
+    pub(in crate::native) fn stop(mut self) -> Result<Recording> {
         self.profile.end = Some(self.start.elapsed().as_nanos() as u64);
-        if self.frames >= 60000 || self.profile.samples.len() >= 16000 {
-            self.profile
-                .issues
-                .push("Mach sample or frame budget reached".into())
-        }
         if self.incomplete_scans != 0 {
             self.profile.issues.push(format!(
                 "{} of {} Mach scans missed thread data",
@@ -430,7 +424,7 @@ impl Recorder {
             self.profile.issues.push(format!(
                 "{} of {} Mach stack walks were incomplete",
                 self.partial,
-                self.profile.samples.len()
+                self.writer.count(&self.profile)
             ));
         }
         let m = &mut self.profile.metadata;
@@ -445,7 +439,7 @@ impl Recorder {
             (self.list_failures + self.unavailable + self.over_capacity + self.snapshot_failures)
                 .into();
         m["incomplete_walks"] = self.partial.into();
-        self.profile
+        self.writer.finish(self.profile)
     }
 }
 

@@ -1,7 +1,7 @@
 //! a host-defined native command runs once, even when its profile cannot be imported.
 use crate::{
     Error,
-    capture::{check_cancelled, cleanup_area, publish},
+    capture::{check_cancelled, cleanup_area, publish_spool},
     measurements::finish_launch,
 };
 use hunin_core::{
@@ -19,7 +19,7 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
     sync::{Arc, atomic::AtomicBool},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,6 +140,7 @@ impl NativeCommand {
         let mut report = Report::default();
         let capture = (|| -> Result<(), Error> {
             check_cancelled(&stop)?;
+            let _grant = crate::capacity::Grant::acquire()?;
             let tmp = tempfile::Builder::new()
                 .prefix("capture-")
                 .tempdir_in(project.directory().join("tmp"))?;
@@ -185,7 +186,7 @@ impl NativeCommand {
                     );
                 },
             )?;
-            report.import(project, dispatched, outcome, &mut source, &stop)
+            report.import(project, dispatched, outcome, &mut source, &stop, path)
         })();
 
         if let Err(error) = capture {
@@ -237,13 +238,14 @@ impl Report {
         &mut self,
         project: &Project,
         dispatched: &RequestOutcome,
-        outcome: direct::Outcome,
+        outcome: direct::Outcome<hunin_platforms::native::Recording>,
         source: &mut Option<SourceHandle>,
         stop: &Option<Arc<AtomicBool>>,
+        area: &std::path::Path,
     ) -> Result<(), Error> {
         let run = &dispatched.run;
         let key = &dispatched.request;
-        let profile = outcome.profile?;
+        let mut recording = outcome.profile?;
         check_cancelled(stop)?;
         let instance = outcome.instance.ok_or(Error::Invalid(
             "native profile has no verified process identity",
@@ -254,27 +256,21 @@ impl Report {
             serde_json::to_value(&instance)?,
             true,
         )?;
-        let definition = profile.definition(&format!("code-{}", key.id), target.clone());
+        let definition = recording
+            .profile
+            .definition(&format!("code-{}", key.id), target.clone());
         let handle = source.insert(project.register_capture_source(run, definition, key)?);
         self.target = Some(target.clone());
         self.source = Some(handle.id().to_owned());
         handle.ready(
             json!({"basis":"post-exit import of native samples","scope":"main process only"}),
         )?;
-        let records = profile.records(&target.id)?;
+        let (mut records, observed) =
+            recording.stage(area, &target.id, instance.pid, stop.as_deref())?;
         check_cancelled(stop)?;
-        publish(
-            handle,
-            &records,
-            "native",
-            Instant::now() + Duration::from_secs(30),
-        )?;
-        self.warnings = profile.issues;
-        if !profile
-            .samples
-            .iter()
-            .any(|sample| sample.process_id == instance.pid)
-        {
+        publish_spool(handle, &mut records, &[], "native", stop.as_deref())?;
+        self.warnings = recording.profile.issues;
+        if !observed {
             self.warnings
                 .push("no native samples for the selected process".into());
         }
