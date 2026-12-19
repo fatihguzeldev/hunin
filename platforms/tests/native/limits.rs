@@ -110,11 +110,22 @@ fn real_coverage_recording_size_and_build_guards_are_finite() {
     };
     let mut process = spawn_prepared(&launch, OwnedScope::ProcessGroup).unwrap();
     process.await_ready(Duration::from_secs(10)).unwrap();
-    assert!(
-        capture
-            .export_owned_capture(&raw, "before", root.path())
-            .is_ok()
-    );
+    let expected = capture
+        .export_owned_capture(&raw, "before", root.path())
+        .unwrap();
+    let (header, mut rows) = capture
+        .stage_owned_capture(&raw, "before", root.path(), "target", None)
+        .unwrap();
+    assert!(header.records("target").is_empty());
+    let expected = expected.records("target");
+    assert_eq!(rows.len(), expected.len());
+    let mut records = expected.iter();
+    rows.visit(|row| {
+        assert_eq!(Some(&row), records.next());
+        Ok(())
+    })
+    .unwrap();
+    assert!(records.next().is_none());
     let oversized = root.path().join("oversized.profraw");
     std::fs::File::create(&oversized)
         .unwrap()

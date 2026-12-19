@@ -124,6 +124,14 @@ impl CoverageBuild {
         phase: &str,
         temporary: &Path,
     ) -> Result<CoverageSnapshot> {
+        // callers that request an in-memory snapshot retain the small-input
+        // guard. prepared captures use stage_owned_capture and stream the export.
+        if !raw.is_absolute() || std::fs::symlink_metadata(raw)?.len() > 256 << 20 {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                "in-memory coverage requires an absolute raw file of at most 256 mib",
+            ));
+        }
         let mut rows = super::recording::RecordBuffer::default();
         let mut snapshot = self.export(raw, phase, temporary, None, &mut |row| rows.push(row))?;
         snapshot.records = rows.finish();
