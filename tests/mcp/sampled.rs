@@ -19,6 +19,16 @@ fn sampled_capture(runtime: &str, env: &str, file: &str, source: &str) {
         "capture",
         json!({"input":"cpu","expected":true,"function":"absent_from_workload"}),
     );
+    let preparation = &capture["preparation"];
+    assert_eq!(preparation["cache"], "miss", "{capture}");
+    for stage in [
+        "preparation_ms",
+        "startup_ms",
+        "collector_setup_ms",
+        "registration_ms",
+    ] {
+        assert!(preparation[stage].is_u64(), "{capture}");
+    }
     let quality = &capture["evidence_quality"];
     assert_eq!(quality["status"], "target_not_observed", "{capture}");
     assert_eq!(quality["matches"], 0);
@@ -34,6 +44,27 @@ fn sampled_capture(runtime: &str, env: &str, file: &str, source: &str) {
     let next = call("capture", json!({"input":"edited","expected":false}));
     assert_eq!(next["output_check"], "passed", "{next}");
     assert_ne!(&next["run"], run);
+    assert_eq!(next["preparation"]["cache"], "miss", "{next}");
+    assert_ne!(
+        next["preparation"]["compiled_source_sha256"],
+        preparation["compiled_source_sha256"]
+    );
+    std::fs::write(&workload, source).unwrap();
+    let restored = call("capture", json!({"input":"original","expected":true}));
+    assert_eq!(restored["preparation"]["cache"], "hit", "{restored}");
+    assert_eq!(
+        restored["preparation"]["compiled_source_sha256"],
+        preparation["compiled_source_sha256"]
+    );
+    let artifacts = &preparation["compiled_artifacts_sha256"];
+    assert_eq!(artifacts.as_object().unwrap().len(), 1);
+    assert_eq!(
+        restored["preparation"]["compiled_artifacts_sha256"],
+        *artifacts
+    );
+    assert_ne!(next["preparation"]["compiled_artifacts_sha256"], *artifacts);
+    assert_eq!(restored["output_check"], "passed");
+    assert_ne!(restored["run"], *run);
     drop(project);
     std::fs::write(&workload, "not a valid program").unwrap();
     let result = call("functions", json!({"run":run,"limit":30}));
@@ -133,7 +164,7 @@ fn clr_reuses_the_collector_with_fresh_workload_symbols_across_workers() {
         .build_cache_directory()
         .join("clr");
     let stamp = cache.join("stamp");
-    let capture = |value| {
+    let capture = |value, cache| {
         std::fs::write(
             dir.path().join("Work.cs"),
             format!("public class Sample {{ public static int Run() => {value}; }}"),
@@ -141,9 +172,12 @@ fn clr_reuses_the_collector_with_fresh_workload_symbols_across_workers() {
         .unwrap();
         let reply = query(&path, "capture", json!({"input":"edit","expected":value}));
         assert_eq!(reply["data"]["output_check"], "passed", "{reply}");
+        assert_eq!(reply["data"]["preparation"]["cache"], cache, "{reply}");
+        let pair = &reply["data"]["preparation"]["compiled_artifacts_sha256"];
+        assert!(pair["assembly"].is_string() && pair["symbols"].is_string());
         reply["data"]["run"].clone()
     };
-    let first = capture(1);
+    let first = capture(1, "miss");
     // a cold rebuild replaces this file. the second worker must use the same entry.
     let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
     std::fs::File::options()
@@ -152,6 +186,7 @@ fn clr_reuses_the_collector_with_fresh_workload_symbols_across_workers() {
         .unwrap()
         .set_modified(time)
         .unwrap();
-    assert_ne!(first, capture(2));
+    assert_ne!(first, capture(2, "miss"));
+    assert_ne!(first, capture(1, "hit"));
     assert_eq!(std::fs::metadata(stamp).unwrap().modified().unwrap(), time);
 }
