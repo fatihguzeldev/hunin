@@ -11,6 +11,7 @@ pub(super) enum Resolved {
     Observe,
     Import,
     Ordered,
+    Record(Box<super::Record>),
 }
 
 impl Execution<'_> {
@@ -79,6 +80,7 @@ impl Execution<'_> {
                     Ok(Resolved::OneOff(b))
                 }
             }
+            "record" => Ok(Resolved::Record(Box::new(super::Record::from_intent(i)?))),
             "observe" => {
                 let instance = control::validate_observe(i)?;
                 if verify

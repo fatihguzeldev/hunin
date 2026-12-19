@@ -1,6 +1,8 @@
 mod coverage;
 mod plan;
+mod record;
 mod resolve;
+pub use record::{Program, Record};
 
 use super::{Result, State, binding, control, host::Config, import, text};
 use crate::{
@@ -24,6 +26,7 @@ impl Execution<'_> {
         let project = self.store.project();
         let i = &a["intent"];
         let out = match self.resolve(i, false)? {
+            Resolved::Record(record) => record.run(project, state, a)?,
             Resolved::Observe => {
                 let mut v = control::observe(project, a, state)?;
                 v["view"] = json!(project.revision()?);
