@@ -136,7 +136,7 @@ impl Reduction {
         }
         if self.sorted.is_none() {
             let scratch = crate::scratch::Scratch::open(project)?;
-            scratch.db.execute_batch("create table ranks(f blob,i blob,seq integer,v text,primary key(f,i,seq)) without rowid")?;
+            scratch.db.execute_batch(include_str!("ranks.sql"))?;
             for (seq, n) in self.small.drain(..).enumerate() {
                 Self::insert(&scratch, seq, &n)?;
             }

@@ -105,7 +105,7 @@ impl Server {
         let schemas = CustomSchemas::parse(schemas)?;
         check_space(project.directory())?;
         let scratch = Scratch::open(&project)?;
-        scratch.db.execute_batch("create table input(id text unique not null, body text not null, bytes integer not null)")?;
+        scratch.db.execute_batch(include_str!("input.sql"))?;
         let left = Cell::new(MAX_RECORD_BYTES);
         let mut stage = Stage {
             project: &project,

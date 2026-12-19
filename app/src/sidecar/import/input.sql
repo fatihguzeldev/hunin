@@ -1,0 +1,5 @@
+CREATE TABLE input (
+    id TEXT UNIQUE NOT NULL,
+    body TEXT NOT NULL,
+    bytes INTEGER NOT NULL
+);

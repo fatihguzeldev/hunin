@@ -21,16 +21,7 @@ pub(super) const GO: &str = "pprof samples";
 impl Index {
     pub fn open(project: &Project) -> Result<Self> {
         let s = Self(Scratch::open(project)?);
-        s.execute_batch("
-        create table sources(id text primary key);
-        create table scores(src text,unit text,k text,label text,weight numeric,inclusive integer,primary key(src,unit,k)) without rowid;
-        create table pending(src text,kind text,body blob);
-        create index by_source on pending(src);
-        create table frames(src text,sample text,pos integer,body blob,primary key(src,sample,pos)) without rowid;
-        create table parents(src text,child text,parent text,primary key(src,child)) without rowid;
-        create table seen(src text,sample text,k text,primary key(src,sample,k)) without rowid;
-        create table dictionary(src text,kind text,k text,body blob,primary key(src,kind,k)) without rowid;
-        create table samples(src text,unit text,n integer,primary key(src,unit)) without rowid;")?;
+        s.execute_batch(include_str!("schema.sql"))?;
         Ok(s)
     }
     pub fn load(
@@ -393,9 +384,7 @@ pub fn sampled(
     let unit = if go { GO } else { JAVA };
     index.get(source, unit, "header")?;
     // materialize the ranking index incrementally, without a large temporary sort.
-    index.execute_batch(
-        "create table ranked(weight integer,k text,primary key(weight desc,k)) without rowid",
-    )?;
+    index.execute_batch(include_str!("ranked.sql"))?;
     index.execute(
         "insert into ranked select weight,k from scores where src=? and unit=? and k<>''",
         [source, unit],

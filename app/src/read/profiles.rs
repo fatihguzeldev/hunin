@@ -226,7 +226,7 @@ pub fn python_page(
     }
     let scratch = crate::scratch::Scratch::open(source.project())?;
     let db = &scratch.db;
-    db.execute_batch("create table ordered(cost, tie text, id text, body blob, primary key(cost desc,tie,id)) without rowid")?;
+    db.execute_batch(include_str!("profiles/ordered.sql"))?;
     let mut write = db.prepare("insert into ordered values(?,?,?,?)")?;
     let mut unresolved = 0;
     let mut total = 0;
