@@ -1,5 +1,6 @@
 mod build_reuse;
 mod javascript;
+mod managed_reuse;
 mod paths;
 mod php_monitor;
 mod python;
