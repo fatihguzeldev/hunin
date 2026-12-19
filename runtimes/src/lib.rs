@@ -109,8 +109,10 @@ impl Extraction {
 
     pub fn enable_spill(&mut self, area: &std::path::Path) -> Result<()> {
         if self.spill.is_none() {
-            self.spill =
-                Some(hunin_core::records::Spool::new(area).map_err(|e| Error(e.to_string()))?);
+            self.spill = Some(
+                hunin_core::records::Spool::checked(area, hunin_platforms::capacity::check_space)
+                    .map_err(|e| Error(e.to_string()))?,
+            );
         }
         Ok(())
     }

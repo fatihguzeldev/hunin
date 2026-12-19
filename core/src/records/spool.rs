@@ -3,14 +3,23 @@ use super::{MAX_RECORD_BYTES, Record};
 use std::{
     fs::File,
     io::{self, BufReader, BufWriter, Read, Seek, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
+
+#[derive(Debug)]
+struct SpaceCheck {
+    area: PathBuf,
+    check: fn(&Path) -> io::Result<()>,
+    remaining: usize,
+}
+const CHECK_INTERVAL: usize = 64 << 20;
 
 #[derive(Debug)]
 pub struct Spool {
     out: BufWriter<File>,
     count: usize,
     buffer: Vec<u8>,
+    space: Option<SpaceCheck>,
 }
 
 impl Spool {
@@ -19,7 +28,18 @@ impl Spool {
             out: BufWriter::with_capacity(128 * 1024, tempfile::tempfile_in(area)?),
             count: 0,
             buffer: Vec::new(),
+            space: None,
         })
+    }
+    pub fn checked(area: &Path, check: fn(&Path) -> io::Result<()>) -> io::Result<Self> {
+        check(area)?;
+        let mut spool = Self::new(area)?;
+        spool.space = Some(SpaceCheck {
+            area: area.to_owned(),
+            check,
+            remaining: CHECK_INTERVAL,
+        });
+        Ok(spool)
     }
     pub fn len(&self) -> usize {
         self.count
@@ -35,6 +55,14 @@ impl Spool {
                 io::ErrorKind::InvalidData,
                 "staged record exceeds 1 MiB",
             ));
+        }
+        if let Some(space) = &mut self.space {
+            let bytes = self.buffer.len() + 4;
+            if bytes >= space.remaining {
+                (space.check)(&space.area)?;
+                space.remaining = CHECK_INTERVAL;
+            }
+            space.remaining -= bytes;
         }
         self.out
             .write_all(&(self.buffer.len() as u32).to_le_bytes())?;
@@ -115,6 +143,43 @@ mod tests {
             spool.visit(|_| Ok(())).unwrap_err().kind(),
             io::ErrorKind::UnexpectedEof
         );
+    }
+
+    #[test]
+    fn reserve_failure_precedes_the_next_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spool = Spool::checked(dir.path(), |area| {
+            if area.join("full").exists() {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            Ok(())
+        })
+        .unwrap();
+        let row = Record {
+            id: "a".into(),
+            schema: "events".into(),
+            schema_version: 1,
+            subject: "sample".into(),
+            time: None,
+            function: None,
+            location: None,
+            operation: None,
+            payload: json!({"weight":1}),
+        };
+        spool.push(&row).unwrap();
+        spool.space.as_mut().unwrap().remaining = 1;
+        File::create(dir.path().join("full")).unwrap();
+        assert_eq!(
+            spool.push(&row).unwrap_err().kind(),
+            io::ErrorKind::StorageFull
+        );
+        assert_eq!(spool.len(), 1);
+        spool
+            .visit(|r| {
+                assert_eq!(r.id, row.id);
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

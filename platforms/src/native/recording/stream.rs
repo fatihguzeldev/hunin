@@ -55,11 +55,13 @@ impl Writer {
             return Ok(());
         }
         if self.writer.is_none() {
-            let file = tempfile::tempfile_in(&self.area)?;
+            let area = self.area.clone();
+            let file = tempfile::tempfile_in(&area)?;
             let (send, receive) = sync_channel::<Vec<Sample>>(2);
             let handle = thread::Builder::new().spawn(move || {
                 let mut output = BufWriter::with_capacity(128 * 1024, file);
                 for chunk in receive {
+                    crate::capacity::check_space(&area)?;
                     serde_json::to_writer(&mut output, &chunk).map_err(std::io::Error::from)?;
                     output.write_all(b"\n")?;
                 }
@@ -114,7 +116,7 @@ impl Writer {
     #[cfg(any(target_os = "linux", windows, test))]
     pub(in crate::native) fn event(&mut self, value: Value) -> Result<()> {
         if self.events.is_none() {
-            self.events = Some(Spool::new(&self.area)?);
+            self.events = Some(Spool::checked(&self.area, crate::capacity::check_space)?);
         }
         let events = self.events.as_mut().unwrap();
         events.push(&super::record(
@@ -199,6 +201,7 @@ impl Recording {
         let mut output = BufWriter::with_capacity(128 * 1024, tempfile::tempfile_in(area)?);
         let tail = std::mem::take(&mut self.profile.samples);
         chunks(file, self.saved, |chunk| {
+            crate::capacity::check_space(area)?;
             self.profile.samples = chunk;
             update(&mut self.profile)?;
             serde_json::to_writer(&mut output, &self.profile.samples)
@@ -266,7 +269,7 @@ impl Recording {
         pid: u32,
         stop: Option<&AtomicBool>,
     ) -> Result<(Spool, bool)> {
-        let mut out = Spool::new(area)?;
+        let mut out = Spool::checked(area, crate::capacity::check_space)?;
         let mut observed = false;
         let mut index = 0;
         let mut push = |row| {

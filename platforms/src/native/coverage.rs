@@ -136,7 +136,7 @@ impl CoverageBuild {
         temporary: &Path,
         subject: &str,
     ) -> Result<(CoverageSnapshot, Spool)> {
-        let mut rows = Spool::new(temporary)?;
+        let mut rows = Spool::checked(temporary, crate::capacity::check_space)?;
         let snapshot = self.export(raw, phase, temporary, &mut |mut row| {
             row.subject = subject.to_owned();
             rows.push(&row)?;
