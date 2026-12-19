@@ -30,6 +30,8 @@ internal static class HuninTrace
             controlOutput.Write(label + (controlToken == null ? "" : " " + controlToken) + "\n");
             controlOutput.Flush();
         }
+        if (controlToken != null && Environment.GetEnvironmentVariable("HUNIN_CONTROL_PROTOCOL") == "nonce-start-lines")
+            ControlLine("HUNIN_STARTED");
         if (args.Length != 3) throw new ArgumentException("expected original workload, profile and report paths");
         var workload = Path.GetFullPath(args[0]);
         var profile = Path.GetFullPath(args[1]);

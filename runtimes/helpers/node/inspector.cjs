@@ -91,6 +91,9 @@ async function main() {
   const writeControl = process.stdout.write.bind(process.stdout);
   const controlLine = (name) =>
     writeControl(name + (controlToken === undefined ? '' : ' ' + controlToken) + '\n');
+  if (controlToken !== undefined && process.env.HUNIN_CONTROL_PROTOCOL === 'nonce-start-lines') {
+    controlLine('HUNIN_STARTED');
+  }
   const [workloadPath, profilePath, reportPath] = process.argv.slice(2);
   for (const value of [workloadPath, profilePath, reportPath]) {
     if (!value || !path.isAbsolute(value)) throw new Error('helper paths must be absolute');

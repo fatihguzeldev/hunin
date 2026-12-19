@@ -34,6 +34,9 @@ fn target_configuration_preserves_collector_environment_and_lifecycle_ownership(
         kind: RuntimeKind::Node,
         profile_path: PathBuf::from("profile"),
         report_path: PathBuf::from("report"),
+        artifact_lease: None,
+        cache_status: None,
+        compiled_source_sha256: None,
         launch: PreparedLaunch {
             program: PathBuf::from("runtime"),
             args: vec![],
@@ -117,7 +120,7 @@ fn interpreted_preparation_requests_factory_owned_nonce_control() {
         .unwrap();
         assert_eq!(
             prepared.launch.environment["HUNIN_CONTROL_PROTOCOL"],
-            "nonce-lines-v1"
+            "nonce-start-lines"
         );
         assert!(
             !prepared

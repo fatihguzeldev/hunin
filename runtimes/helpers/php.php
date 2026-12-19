@@ -31,6 +31,9 @@ $_huninControlLine = static function (string $label) use ($_huninControlToken, $
     }
 };
 
+if ($_huninControlToken !== false && getenv('HUNIN_CONTROL_PROTOCOL') === 'nonce-start-lines') {
+    $_huninControlLine('HUNIN_STARTED');
+}
 [, $_huninWorkload, $_huninProfile, $_huninReport] = $argv;
 if (!extension_loaded('xdebug') || phpversion('xdebug') !== '3.5.3') {
     throw new RuntimeException('xdebug 3.5.3 must be explicitly loaded');

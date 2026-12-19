@@ -72,7 +72,7 @@ pub fn prepare(
     }
     args.extend([&helper, &workload, &profile_path, &report_path].map(|path| php_path(path)));
     let environment = BTreeMap::from([
-        ("HUNIN_CONTROL_PROTOCOL".into(), "nonce-lines-v1".into()),
+        ("HUNIN_CONTROL_PROTOCOL".into(), "nonce-start-lines".into()),
         ("TMPDIR".into(), area.to_string_lossy().into_owned()),
         ("TMP".into(), area.to_string_lossy().into_owned()),
         ("TEMP".into(), area.to_string_lossy().into_owned()),
@@ -80,6 +80,9 @@ pub fn prepare(
         ("XDEBUG_CONFIG".into(), String::new()),
     ]);
     Ok(crate::prepared::PreparedRuntime {
+        artifact_lease: None,
+        cache_status: None,
+        compiled_source_sha256: None,
         launch: PreparedLaunch {
             program: executable,
             args,

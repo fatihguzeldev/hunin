@@ -108,6 +108,8 @@ public class HuninJfr {
         String controlToken=System.getenv("HUNIN_CONTROL_TOKEN");
         boolean finalizeGate="1".equals(System.getenv("HUNIN_FINALIZE_GATE"));
         PrintStream controlOutput=System.out;
+        if(controlToken!=null&&"nonce-start-lines".equals(System.getenv("HUNIN_CONTROL_PROTOCOL")))
+            controlLine(controlOutput,"HUNIN_STARTED",controlToken);
         String workload=args[0];Path source=Path.of(args[1]),raw=Path.of(args[2]),profile=Path.of(args[3]),report=Path.of(args[4]);
         String sourceHash=null;
         for(String line:Files.readAllLines(Path.of(args[5]))) {

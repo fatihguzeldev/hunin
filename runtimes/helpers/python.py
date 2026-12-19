@@ -100,6 +100,11 @@ def main():
         control_write(name + ("" if control_token is None else " " + control_token) + "\n")
         control_flush()
 
+    if (
+        control_token is not None
+        and os.environ.get("HUNIN_CONTROL_PROTOCOL") == "nonce-start-lines"
+    ):
+        control_line("HUNIN_STARTED")
     workload, profile_path, report_path = [Path(p) for p in sys.argv[1:4]]
     if not all(p.is_absolute() for p in [workload, profile_path, report_path]):
         raise ValueError("helper paths must be absolute")

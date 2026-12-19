@@ -9,6 +9,7 @@ control_line = ->(name) do
   control_flush.call
 end
 
+control_line.call('HUNIN_STARTED') if control_token && ENV['HUNIN_CONTROL_PROTOCOL'] == 'nonce-start-lines'
 workload, profile_path, report_path = ARGV
 raise 'expected CRuby' unless RUBY_ENGINE == 'ruby'
 sdk_probe = ARGV[3] == '--sdk-v1'

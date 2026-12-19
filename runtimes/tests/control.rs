@@ -158,11 +158,7 @@ fn check_control(kind: RuntimeKind, variable: &str, filename: &str, source: &str
     let prepared = prepare_in(&area);
     assert_eq!(
         prepared.launch.environment["HUNIN_CONTROL_PROTOCOL"],
-        if kind == RuntimeKind::Go {
-            "nonce-start-lines"
-        } else {
-            "nonce-lines-v1"
-        }
+        "nonce-start-lines"
     );
     assert!(
         !prepared
