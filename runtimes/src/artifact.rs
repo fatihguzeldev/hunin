@@ -25,8 +25,7 @@ pub(crate) fn stage_helpers(directory: &Path, files: &[(&str, &str)]) -> std::io
     Ok(())
 }
 
-pub(crate) fn bounded_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let mut bytes = vec![];
+pub(crate) fn open_regular(path: &Path) -> Result<fs::File> {
     if !fs::symlink_metadata(path)
         .map_err(|e| Error(e.to_string()))?
         .file_type()
@@ -52,6 +51,12 @@ pub(crate) fn bounded_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
     if !file.metadata().map_err(|e| Error(e.to_string()))?.is_file() {
         return Err(Error("runtime output is not a regular file".into()));
     }
+    Ok(file)
+}
+
+pub(crate) fn bounded_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = open_regular(path)?;
+    let mut bytes = vec![];
     file.take((limit as u64).saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| Error(e.to_string()))?;
