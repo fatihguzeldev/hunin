@@ -4,6 +4,14 @@ use hunin_core::records::{FieldType, RecordSchema};
 pub fn schemas() -> Vec<RecordSchema> {
     vec![
         schema(
+            "pprof.string",
+            "source dictionary entry for a profile with an externalized string table",
+            &[
+                ("index", FieldType::Unsigned, None, "zero-based table index"),
+                ("text", FieldType::String, None, "exact source string"),
+            ],
+        ),
+        schema(
             "pprof.profile",
             "pprof aggregate profile and its declared sample value units",
             &[

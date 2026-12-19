@@ -75,20 +75,16 @@ impl PreparedRuntime {
             }
             RuntimeKind::CRuby => ruby::extract_doc(document(&["events"])?, subject, limits)?,
             RuntimeKind::HotSpot => jfr::extract_doc(document(&["samples"])?, subject, limits)?,
-            RuntimeKind::Go => pprof::extract(
-                &bounded_file(
-                    &self.profile_path,
-                    limits
-                        .max_input_bytes
-                        .min(Limits::default().max_input_bytes),
-                )?,
+            RuntimeKind::Go if streaming => pprof::extract_reader(
+                std::io::BufReader::new(crate::artifact::open_regular(&self.profile_path)?),
                 subject,
-                Limits {
-                    max_input_bytes: limits
-                        .max_input_bytes
-                        .min(Limits::default().max_input_bytes),
-                    ..limits
-                },
+                limits,
+                Some(area),
+            )?,
+            RuntimeKind::Go => pprof::extract(
+                &bounded_file(&self.profile_path, limits.max_input_bytes)?,
+                subject,
+                limits,
             )?,
             RuntimeKind::PHP if streaming => php::extract_reader(
                 std::io::BufReader::new(crate::artifact::open_regular(&self.profile_path)?),

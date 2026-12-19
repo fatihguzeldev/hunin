@@ -11,7 +11,7 @@ pub(super) enum Wire<'a> {
 }
 pub(super) type Message<'a> = BTreeMap<u32, Vec<Wire<'a>>>;
 
-fn varint(bytes: &[u8], cursor: &mut usize) -> Result<u64> {
+pub(super) fn varint(bytes: &[u8], cursor: &mut usize) -> Result<u64> {
     let mut value = 0u64;
     for shift in (0..70).step_by(7) {
         let byte = *bytes

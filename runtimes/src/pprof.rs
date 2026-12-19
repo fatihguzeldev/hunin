@@ -1,29 +1,25 @@
 //! pprof's gzip protobuf data, including source units and unresolved extensions.
 mod costs;
 mod schema;
+mod stream;
 mod wire;
 
-use wire::{Message, Wire, children, extensions, message, number, packed};
+use wire::{Message, children, extensions, message, number, packed};
 
 pub use costs::{Costs, FunctionCost, costs};
 pub use schema::schemas;
 
+use crate::profile::Index;
 use crate::{Error, Extraction, Limits, Result, record};
-use flate2::bufread::GzDecoder;
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io::Read,
-};
 
-fn string<'a>(strings: &[&'a str], index: u64) -> Result<&'a str> {
+fn string(strings: &Index<String>, index: u64) -> Result<String> {
     strings
-        .get(usize::try_from(index).map_err(|_| Error("pprof string index overflow".into()))?)
-        .copied()
+        .get(index)?
         .ok_or_else(|| Error("pprof string index out of range".into()))
 }
 
-fn value_type(fields: &Message, strings: &[&str]) -> Result<Value> {
+fn value_type(fields: &Message, strings: &Index<String>) -> Result<Value> {
     Ok(json!({
         "type": string(strings, number(fields, 1)?)?,
         "unit": string(strings, number(fields, 2)?)?,
@@ -31,53 +27,31 @@ fn value_type(fields: &Message, strings: &[&str]) -> Result<Value> {
     }))
 }
 
-fn decompress(bytes: &[u8], limits: Limits) -> Result<Vec<u8>> {
-    if bytes.len() > limits.max_input_bytes {
-        return Err(Error("compressed pprof byte budget exceeded".into()));
+// repeated references to one dictionary value can expand far beyond the
+// wire size. charge each projection before accumulating the next element.
+fn projected<T: serde::Serialize>(values: impl Iterator<Item = Result<T>>) -> Result<Vec<T>> {
+    let mut remaining = hunin_core::records::MAX_RECORD_BYTES;
+    let mut result = Vec::new();
+    for item in values {
+        let item = item?;
+        let bytes = serde_json::to_vec(&item).map_err(|e| Error(e.to_string()))?;
+        remaining = remaining
+            .checked_sub(bytes.len() + 1)
+            .ok_or_else(|| Error("pprof projection exceeds record limit".into()))?;
+        result.push(item);
     }
-    let mut raw = vec![];
-    let mut decoder = GzDecoder::new(bytes);
-    (&mut decoder)
-        .take((limits.max_input_bytes as u64).saturating_add(1))
-        .read_to_end(&mut raw)
-        .map_err(|e| Error(e.to_string()))?;
-    if raw.len() > limits.max_input_bytes {
-        return Err(Error("decompressed pprof byte budget exceeded".into()));
-    }
-    if !decoder.into_inner().is_empty() {
-        return Err(Error("trailing bytes after pprof gzip member".into()));
-    }
-    Ok(raw)
-}
-
-fn string_table<'a>(root: &Message<'a>, limits: Limits) -> Result<Vec<&'a str>> {
-    let mut strings = vec![];
-    for wire in root.get(&6).into_iter().flatten() {
-        match wire {
-            Wire::Bytes(bytes) => {
-                if bytes.len() > limits.max_string_bytes {
-                    return Err(Error("pprof string budget exceeded".into()));
-                }
-                strings.push(std::str::from_utf8(bytes).map_err(|e| Error(e.to_string()))?);
-            }
-            _ => return Err(Error("invalid pprof string table".into())),
-        }
-    }
-    if strings.first().copied() != Some("") {
-        return Err(Error("pprof string_table[0] must be empty".into()));
-    }
-    Ok(strings)
+    Ok(result)
 }
 
 fn publish_header(
     root: &Message,
-    strings: &[&str],
+    strings: &Index<String>,
     subject: &str,
     out: &mut Extraction,
+    inline: Option<Vec<String>>,
+    count: u64,
 ) -> Result<usize> {
-    let sample_types = children(root, 1)
-        .map(|v| value_type(&v?, strings))
-        .collect::<Result<Vec<_>>>()?;
+    let sample_types = projected(children(root, 1).map(|v| value_type(&v?, strings)))?;
     if sample_types.is_empty() {
         return Err(Error("pprof has no value types".into()));
     }
@@ -89,16 +63,17 @@ fn publish_header(
         .as_ref()
         .map(|v| value_type(v, strings))
         .transpose()?;
-    let comments = packed(root, 13)?
-        .into_iter()
-        .map(|index| string(strings, index))
-        .collect::<Result<Vec<_>>>()?;
+    let comments = projected(
+        packed(root, 13)?
+            .into_iter()
+            .map(|index| string(strings, index)),
+    )?;
     out.push(record(
         "profile".into(),
         "pprof.profile",
         subject,
         json!({
-            "string_table": strings,
+            "string_table": inline,
             "sample_types": sample_types,
             "period_type": period_type,
             "period": number(root, 12)? as i64,
@@ -112,20 +87,40 @@ fn publish_header(
             "extensions": extensions(root, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
         }),
     ))?;
+    if inline.is_none() {
+        for index in 0..count {
+            out.push(record(
+                format!("string:{index}"),
+                "pprof.string",
+                subject,
+                json!({"index":index,"text":string(strings,index)?}),
+            ))?;
+        }
+    }
     Ok(sample_types.len())
 }
 
 pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
-    let raw = decompress(bytes, limits)?;
-    let root = message(&raw)?;
-    let dictionary_records = [2, 3, 4, 5]
-        .into_iter()
-        .map(|tag| root.get(&tag).map_or(0, Vec::len))
-        .sum::<usize>();
-    if dictionary_records >= limits.max_records {
-        return Err(Error("pprof record budget exceeded".into()));
+    if bytes.len() > limits.max_input_bytes {
+        return Err(Error("compressed pprof byte budget exceeded".into()));
     }
-    let strings = string_table(&root, limits)?;
+    extract_reader(bytes, subject, limits, None)
+}
+
+pub(crate) fn extract_reader(
+    reader: impl std::io::BufRead,
+    subject: &str,
+    limits: Limits,
+    area: Option<&std::path::Path>,
+) -> Result<Extraction> {
+    let stream::Profile {
+        header,
+        names: strings,
+        count,
+        inline,
+        groups: [samples, mapping_rows, location_rows, function_rows],
+    } = stream::split(reader, limits, area)?;
+    let root = message(&header)?;
     let mut out = Extraction::new(
         limits,
         json!({
@@ -136,16 +131,20 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         }),
     );
     out.schemas = schemas();
-    let columns = publish_header(&root, &strings, subject, &mut out)?;
-    let mut mappings = BTreeSet::new();
-    let mut loss_locations = BTreeSet::new();
+    if let Some(area) = area {
+        out.enable_spill(area)?;
+    }
+    let columns = publish_header(&root, &strings, subject, &mut out, inline, count)?;
+    let mappings = Index::new(area)?;
+    let loss_locations = Index::new(area)?;
     let mut loss_samples = 0usize;
-    let mut functions = BTreeMap::new();
-    let mut locations = BTreeMap::new();
-    for m in children(&root, 3) {
-        let m = m?;
+    let functions = Index::new(area)?;
+    let locations = Index::new(area)?;
+    for m in mapping_rows.rows()? {
+        let bytes = m?;
+        let m = message(&bytes)?;
         let id = number(&m, 1)?;
-        if id == 0 || !mappings.insert(id) {
+        if id == 0 || !mappings.insert(id, ())? {
             return Err(Error("duplicate/zero pprof mapping id".into()));
         }
         let start = number(&m, 2)?;
@@ -172,15 +171,16 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             }),
         ))?;
     }
-    for f in children(&root, 5) {
-        let f = f?;
+    for f in function_rows.rows()? {
+        let bytes = f?;
+        let f = message(&bytes)?;
         let id = number(&f, 1)?;
-        if id == 0 || functions.contains_key(&id) {
+        if id == 0 || functions.get(id)?.is_some() {
             return Err(Error("duplicate/zero pprof function id".into()));
         }
         let name = string(&strings, number(&f, 2)?)?;
         let file = string(&strings, number(&f, 4)?)?;
-        functions.insert(id, (name, file));
+        functions.insert(id, (name.clone(), file.clone()))?;
         let mut row = record(
             format!("function:{id}"),
             "pprof.function",
@@ -194,14 +194,17 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                 "extensions": extensions(&f, &[1, 2, 3, 4, 5])
             }),
         );
-        row.function = (!name.is_empty()).then(|| name.into());
+        row.function = (!name.is_empty()).then_some(name);
         out.push(row)?;
     }
-    for l in children(&root, 4) {
-        let l = l?;
+    for l in location_rows.rows()? {
+        let bytes = l?;
+        let l = message(&bytes)?;
         let id = number(&l, 1)?;
         let mapping = number(&l, 2)?;
-        if id == 0 || locations.contains_key(&id) || (mapping != 0 && !mappings.contains(&mapping))
+        if id == 0
+            || locations.get(id)?.is_some()
+            || (mapping != 0 && mappings.get(mapping)?.is_none())
         {
             return Err(Error("invalid pprof location identity/mapping".into()));
         }
@@ -210,7 +213,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         for line in children(&l, 4) {
             let line = line?;
             let function_id = number(&line, 1)?;
-            let Some(&(name, file)) = functions.get(&function_id) else {
+            let Some((name, file)) = functions.get(function_id)? else {
                 return Err(Error(
                     "pprof inline frame references missing function".into(),
                 ));
@@ -220,9 +223,9 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                 "runtime._LostExternalCode",
                 "runtime._LostSIGPROFDuringAtomic64",
             ]
-            .contains(&name)
+            .contains(&name.as_str())
             {
-                loss_locations.insert(id);
+                loss_locations.insert(id, ())?;
             }
             let line_number = number(&line, 2)? as i64;
             let column = number(&line, 3)? as i64;
@@ -240,7 +243,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                 "extensions": extensions(&line, &[1, 2, 3])
             }));
         }
-        locations.insert(id, projection.clone());
+        locations.insert(id, projection.clone())?;
         let mut row = record(
             format!("location:{id}"),
             "pprof.location",
@@ -255,15 +258,27 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             }),
         );
         if let Some((name, location)) = projection {
-            row.function = Some(name.into());
+            row.function = Some(name);
             row.location = location;
         }
         out.push(row)?;
     }
-    for (index, sample) in children(&root, 2).enumerate() {
-        let sample = sample?;
+    for (index, sample) in samples.rows()?.enumerate() {
+        let bytes = sample?;
+        let sample = message(&bytes)?;
         let ids = packed(&sample, 1)?;
-        if ids.iter().any(|id| loss_locations.contains(id)) {
+        let mut lost = false;
+        let mut leaf = None;
+        for (position, &id) in ids.iter().enumerate() {
+            let entry = locations
+                .get(id)?
+                .ok_or_else(|| Error("pprof sample references missing location".into()))?;
+            if position == 0 {
+                leaf = entry;
+            }
+            lost |= loss_locations.get(id)?.is_some();
+        }
+        if lost {
             out.capture_complete = false;
             loss_samples += 1;
         }
@@ -271,23 +286,21 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             .into_iter()
             .map(|n| n as i64)
             .collect::<Vec<_>>();
-        if values.len() != columns || ids.iter().any(|id| !locations.contains_key(id)) {
+        if values.len() != columns {
             return Err(Error(
                 "pprof sample value cardinality or location reference invalid".into(),
             ));
         }
-        let labels = children(&sample, 3)
-            .map(|label| {
-                let label = label?;
-                Ok(json!({
-                    "key": string(&strings, number(&label, 1)?)?,
-                    "string": string(&strings, number(&label, 2)?)?,
-                    "number": number(&label, 3)? as i64,
-                    "number_unit": string(&strings, number(&label, 4)?)?,
-                    "extensions": extensions(&label, &[1, 2, 3, 4])
-                }))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let labels = projected(children(&sample, 3).map(|label| {
+            let label = label?;
+            Ok(json!({
+                "key": string(&strings, number(&label, 1)?)?,
+                "string": string(&strings, number(&label, 2)?)?,
+                "number": number(&label, 3)? as i64,
+                "number_unit": string(&strings, number(&label, 4)?)?,
+                "extensions": extensions(&label, &[1, 2, 3, 4])
+            }))
+        }))?;
         let mut row = record(
             format!("sample:{index}"),
             "pprof.sample",
@@ -299,9 +312,9 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                 "extensions": extensions(&sample, &[1, 2, 3])
             }),
         );
-        if let Some(Some((name, location))) = ids.first().and_then(|id| locations.get(id)) {
-            row.function = Some((*name).into());
-            row.location = location.clone();
+        if let Some((name, location)) = leaf {
+            row.function = Some(name);
+            row.location = location;
         }
         out.push(row)?;
     }
