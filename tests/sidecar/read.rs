@@ -1,6 +1,6 @@
 //! per-request stdio client. all assertions use the public tool result.
 use hunin_core::{
-    control::{Action, Controller, RequestId},
+    control::{Controller, RunIntent},
     project::Project,
     records::{FieldSchema, FieldType, Record, RecordSchema, SourceDefinition},
 };
@@ -376,22 +376,20 @@ fn frozen_and_run_selections_compare_without_executing_or_changing_the_project()
                 json!({"input":"fixed","project.tier":matches!(r,"a"|"c")}),
             )
             .unwrap();
-        let request = RequestId {
-            project: p.id().into(),
-            caller: "fixture".into(),
-            id: r.into(),
-        };
-        controller
-            .accept(
-                &request,
-                &run,
-                Action::Launch,
-                json!({
-                    "measurement": {"version": 1, "roles": {"trace": "source"}},
-                    "intent": {"quantities": {"duration": duration}}
-                }),
+        let request = controller
+            .submit_known(
+                &Project::new_id().unwrap(),
+                RunIntent::Launch {
+                    run: run.clone(),
+                    arguments: json!({
+                        "measurement": {"version": 1, "roles": {"trace": "source"}},
+                        "intent": {"quantities": {"duration": duration}}
+                    }),
+                },
             )
-            .unwrap();
+            .unwrap()
+            .outcome
+            .request;
         let effect = controller.dispatch(&request).unwrap();
         let source = p
             .register_source(
@@ -735,21 +733,19 @@ fn zero_baseline_uses_the_same_undefined_ratio_status_for_run_comparisons() {
     let controller = Controller::new(project.clone());
     for (id, elapsed) in [("baseline", 0), ("changed", 42)] {
         let run = project.create_run(&investigation, id, json!({})).unwrap();
-        let request = RequestId {
-            project: project.id().into(),
-            caller: "fixture".into(),
-            id: id.into(),
-        };
-        controller
-            .accept(
-                &request,
-                &run,
-                Action::Launch,
-                json!({
-                    "native_command": 1, "language": "rust"
-                }),
+        let request = controller
+            .submit_known(
+                &Project::new_id().unwrap(),
+                RunIntent::Launch {
+                    run: run.clone(),
+                    arguments: json!({
+                        "native_command": 1, "language": "rust"
+                    }),
+                },
             )
-            .unwrap();
+            .unwrap()
+            .outcome
+            .request;
         let effect = controller.dispatch(&request).unwrap();
         let source = project
             .register_source(

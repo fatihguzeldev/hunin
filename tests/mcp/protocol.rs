@@ -72,7 +72,7 @@ fn protocol_discovery_and_errors() {
 #[test]
 fn failed_capture_reopens_without_an_application_report() {
     use hunin_core::{
-        control::{Action, Controller, RequestId},
+        control::{Controller, RunIntent},
         project::Project,
     };
 
@@ -84,14 +84,17 @@ fn failed_capture_reopens_without_an_application_report() {
         .unwrap();
     let run = project.create_run(&inv, "r", json!({})).unwrap();
     let controller = Controller::new(project);
-    let key = RequestId {
-        project: "example".into(),
-        caller: "test".into(),
-        id: "launch".into(),
-    };
-    controller
-        .accept(&key, &run, Action::Launch, json!({"runtime":"Node"}))
-        .unwrap();
+    let key = controller
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({"runtime":"Node"}),
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
     let effect = controller.dispatch(&key).unwrap();
     let failure = json!({
         "error":"execution: source readiness deadline exceeded",
@@ -106,7 +109,7 @@ fn failed_capture_reopens_without_an_application_report() {
     assert_eq!(reply["status"], "complete", "{reply}");
     assert_eq!(reply["data"]["state"], "failed");
     assert_eq!(reply["data"]["run"], "r");
-    assert_eq!(reply["data"]["request_id"], "launch");
+    assert_eq!(reply["data"]["request_id"], key.id);
     assert_eq!(reply["data"]["failure"], failure);
     assert!(reply["data"].get("output").is_none());
 }

@@ -6,7 +6,7 @@ mod toolchain;
 
 use events::{expected, ingest_events, instrumentation};
 use hunin_core::{
-    control::{Action, Controller, RequestId},
+    control::{Controller, RunIntent},
     execution::PreparedLaunch,
     project::Project,
     query::{Context, Direction, FieldFilter, Origin, Query, QueryLimits, Relationship},
@@ -40,22 +40,20 @@ fn explicit_thread_and_process_handoffs_survive_reopen_without_attributing_unlin
         "architecture": std::env::consts::ARCH
     })).unwrap();
     let controller = Controller::new(project.clone());
-    let key = RequestId {
-        project: project.id().into(),
-        caller: "agent".into(),
-        id: "launch".into(),
-    };
-    controller
-        .accept(
-            &key,
-            &run,
-            Action::Launch,
-            json!({
-                "fixture": "native thread/process handoff",
-                "owned_scope": "process group/job including launched child"
-            }),
+    let key = controller
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({
+                    "fixture": "native thread/process handoff",
+                    "owned_scope": "process group/job including launched child"
+                }),
+            },
         )
-        .unwrap();
+        .unwrap()
+        .outcome
+        .request;
     let launch_request = controller.dispatch(&key).unwrap();
     let area = tempfile::Builder::new()
         .prefix("handoff-")

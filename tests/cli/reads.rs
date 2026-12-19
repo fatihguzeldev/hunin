@@ -2,7 +2,7 @@
 use super::stdio;
 
 use hunin_core::{
-    control::{Action, Controller, RequestId},
+    control::{Controller, RunIntent},
     project::Project,
     records::{Record, SourceDefinition, SourceHandle, Spool},
 };
@@ -272,19 +272,17 @@ fn a_conditional_comparison_is_a_report_but_never_passes_a_gate() {
     let d = Project::new_id().unwrap();
     for (id, time) in [(&a, 100), (&b, 75), (&c, 120), (&d, 85)] {
         let run = p.create_run(&investigation, id, json!({})).unwrap();
-        let key = RequestId {
-            project: p.id().into(),
-            caller: "fixture".into(),
-            id: id.clone(),
-        };
-        controller
-            .accept(
-                &key,
-                &run,
-                Action::Launch,
-                json!({"native_command":1,"language":"rust"}),
+        let key = controller
+            .submit_known(
+                id,
+                RunIntent::Launch {
+                    run: run.clone(),
+                    arguments: json!({"native_command":1,"language":"rust"}),
+                },
             )
-            .unwrap();
+            .unwrap()
+            .outcome
+            .request;
         let dispatched = controller.dispatch(&key).unwrap();
         let source = p
             .register_source(
