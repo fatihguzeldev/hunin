@@ -14,6 +14,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub fn profiles(
     project: &Project,
     run: &Reference,
+    view: u64,
     source: Option<&str>,
     stacks: bool,
     limit: usize,
@@ -21,7 +22,6 @@ pub fn profiles(
     if !(1..=100).contains(&limit) {
         return Err("expected a limit between 1 and 100".into());
     }
-    let view = project.revision()?;
     let mut q = Query::new(run.clone());
     q.source = source.map(str::to_owned);
     let mut cursor = None;
@@ -63,6 +63,7 @@ pub fn profiles(
             sources.push(json!({"source":id,"items":data}));
         }
     }
+    project.check_binding(&project.binding())?;
     if sources.is_empty() {
         return Err(
             "no supported observations for this view, inspect --sources or --records".into(),
