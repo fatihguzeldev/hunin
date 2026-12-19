@@ -1,0 +1,405 @@
+//! keep the live sampler off the disk and only resolve after final loss accounting.
+use crate::{
+    native::{Profile, Sample},
+    process::{Error, ErrorKind, Result},
+};
+use hunin_core::records::Spool;
+use serde_json::Value;
+use std::{
+    fs::File,
+    io::{BufReader, BufWriter, Seek, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{SyncSender, sync_channel},
+    },
+    thread::{self, JoinHandle},
+};
+
+// cap both shallow and deep stacks. raw batches contain only sampler fields,
+// never expanded symbols. an oversized resolved batch stays an explicit error.
+const FRAMES: usize = 8192;
+
+type Worker = (SyncSender<Vec<Sample>>, JoinHandle<Result<File>>);
+
+pub(in crate::native) struct Writer {
+    area: PathBuf,
+    writer: Option<Worker>,
+    frames: usize,
+    saved: usize,
+    lost: usize,
+    events: Option<Spool>,
+}
+
+impl Writer {
+    pub(in crate::native) fn new(area: &Path) -> Self {
+        Self {
+            area: area.to_owned(),
+            writer: None,
+            frames: 0,
+            saved: 0,
+            lost: 0,
+            events: None,
+        }
+    }
+
+    pub(in crate::native) fn push(
+        &mut self,
+        profile: &mut Profile,
+        sample: Sample,
+        live: bool,
+    ) -> Result<()> {
+        self.frames += sample.frames.len().max(1);
+        profile.samples.push(sample);
+        if self.frames < FRAMES {
+            return Ok(());
+        }
+        if self.writer.is_none() {
+            let file = tempfile::tempfile_in(&self.area)?;
+            let (send, receive) = sync_channel::<Vec<Sample>>(2);
+            let handle = thread::Builder::new().spawn(move || {
+                let mut output = BufWriter::with_capacity(128 * 1024, file);
+                for chunk in receive {
+                    serde_json::to_writer(&mut output, &chunk).map_err(std::io::Error::from)?;
+                    output.write_all(b"\n")?;
+                }
+                output.flush()?;
+                Ok(output.into_inner().map_err(|e| e.into_error())?)
+            })?;
+            self.writer = Some((send, handle));
+        }
+        let sender = &self.writer.as_ref().unwrap().0;
+        self.frames = 0;
+        let batch = std::mem::take(&mut profile.samples);
+        let n = batch.len();
+        if live {
+            use std::sync::mpsc::TrySendError;
+            match sender.try_send(batch) {
+                Ok(()) => (),
+                Err(TrySendError::Full(_)) => {
+                    self.lost += n;
+                    return Ok(());
+                }
+                Err(TrySendError::Disconnected(_)) => return Err(self.failure()),
+            }
+        } else if sender.send(batch).is_err() {
+            return Err(self.failure());
+        }
+        self.saved += n;
+        Ok(())
+    }
+
+    fn failure(&mut self) -> Error {
+        self.join()
+            .err()
+            .unwrap_or_else(|| Error::invalid("native staging stopped"))
+    }
+
+    fn join(&mut self) -> Result<Option<File>> {
+        let Some((sender, handle)) = self.writer.take() else {
+            return Ok(None);
+        };
+        drop(sender);
+        handle
+            .join()
+            .map_err(|_| {
+                Error::new(
+                    ErrorKind::CollectorFailure,
+                    "native staging worker panicked",
+                )
+            })?
+            .map(Some)
+    }
+
+    #[cfg(any(target_os = "linux", windows, test))]
+    pub(in crate::native) fn event(&mut self, value: Value) -> Result<()> {
+        if self.events.is_none() {
+            self.events = Some(Spool::new(&self.area)?);
+        }
+        let events = self.events.as_mut().unwrap();
+        events.push(&super::record(
+            format!("event-{}", events.len()),
+            "native.event",
+            "pending",
+            None,
+            None,
+            value,
+        ))?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(in crate::native) fn events(
+        &mut self,
+        mut visit: impl FnMut(usize, &Value) -> Result<()>,
+    ) -> Result<()> {
+        let mut index = 0;
+        if let Some(events) = &mut self.events {
+            events.try_visit(|row, _| {
+                visit(index, &row.payload)?;
+                index += 1;
+                Ok::<_, Error>(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::native) fn directory(&self) -> &Path {
+        &self.area
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::native) fn count(&self, profile: &Profile) -> usize {
+        self.saved + profile.samples.len()
+    }
+
+    pub(in crate::native) fn finish(mut self, mut profile: Profile) -> Result<Recording> {
+        let file = self.join()?;
+        if self.lost != 0 {
+            profile.issues.push(format!(
+                "native staging queue dropped {} samples",
+                self.lost
+            ));
+            profile.metadata["dropped_samples"] = self.lost.into();
+        }
+        Ok(Recording {
+            profile,
+            file,
+            saved: self.saved,
+            events: self.events.take(),
+        })
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.join();
+    }
+}
+
+pub struct Recording {
+    pub profile: Profile,
+    events: Option<Spool>,
+    file: Option<File>,
+    saved: usize,
+}
+
+impl Recording {
+    // apply symbol updates only in bounded windows. no partially rewritten file
+    // becomes visible to a reader if a temporary write fails.
+    pub fn transform(
+        &mut self,
+        area: &Path,
+        mut update: impl FnMut(&mut Profile) -> Result<()>,
+    ) -> Result<()> {
+        let Some(file) = &mut self.file else {
+            return update(&mut self.profile);
+        };
+        let mut output = BufWriter::with_capacity(128 * 1024, tempfile::tempfile_in(area)?);
+        let tail = std::mem::take(&mut self.profile.samples);
+        chunks(file, self.saved, |chunk| {
+            self.profile.samples = chunk;
+            update(&mut self.profile)?;
+            serde_json::to_writer(&mut output, &self.profile.samples)
+                .map_err(std::io::Error::from)?;
+            output.write_all(b"\n")?;
+            Ok(())
+        })?;
+        self.profile.samples = tail;
+        if !self.profile.samples.is_empty() {
+            update(&mut self.profile)?;
+        }
+        self.file = Some(output.into_inner().map_err(|e| e.into_error())?);
+        Ok(())
+    }
+
+    pub fn resolve(
+        &mut self,
+        area: &Path,
+        mut resolve: impl FnMut(&mut Profile) -> Result<()>,
+    ) -> Result<()> {
+        let multiple = self.file.is_some();
+        let mut failed = false;
+        self.transform(area, |chunk| {
+            if failed {
+                return Ok(());
+            }
+            if let Err(error) = resolve(chunk) {
+                failed = true;
+                chunk.issues.push(format!("symbol resolution: {error}"));
+                chunk.metadata["symbol_resolution_incomplete"] = true.into();
+            }
+            if multiple && let Some(info) = chunk.metadata["symbolizer"].as_object_mut() {
+                info.remove("unique_addresses");
+                info.insert("scope".into(), "bounded sample batches".into());
+            }
+            Ok(())
+        })
+    }
+
+    pub fn into_profile(mut self) -> Result<Profile> {
+        if let Some(file) = &mut self.file {
+            let mut samples = Vec::new();
+            chunks(file, self.saved, |chunk| {
+                samples.extend(chunk);
+                Ok(())
+            })?;
+            samples.append(&mut self.profile.samples);
+            self.profile.samples = samples;
+        }
+        if let Some(mut events) = self.events {
+            let mut rows = Vec::new();
+            events.visit(|row| {
+                rows.push(row.payload);
+                Ok(())
+            })?;
+            self.profile.metadata["lifetime_events"] = Value::Array(rows);
+        }
+        Ok(self.profile)
+    }
+
+    pub fn stage(
+        &mut self,
+        area: &Path,
+        subject: &str,
+        pid: u32,
+        stop: Option<&AtomicBool>,
+    ) -> Result<(Spool, bool)> {
+        let mut out = Spool::new(area)?;
+        let mut observed = false;
+        let mut index = 0;
+        let mut push = |row| {
+            if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(Error::invalid("native import cancelled"));
+            }
+            out.push(&row)?;
+            Ok(())
+        };
+        if let Some(events) = &mut self.events {
+            events.try_visit(|mut row, _| {
+                row.subject = subject.to_owned();
+                push(row)
+            })?;
+        }
+        self.profile.header(subject, &mut push)?;
+        let mut write = |samples: &[Sample]| {
+            observed |= samples.iter().any(|s| s.process_id == pid);
+            self.profile
+                .write_samples(subject, samples, index, &mut push)?;
+            index += samples.len();
+            Ok(())
+        };
+        if let Some(file) = &mut self.file {
+            chunks(file, self.saved, |chunk| write(&chunk))?;
+        }
+        write(&self.profile.samples)?;
+        Ok((out, observed))
+    }
+}
+
+fn chunks(
+    file: &mut File,
+    expected: usize,
+    mut accept: impl FnMut(Vec<Sample>) -> Result<()>,
+) -> Result<()> {
+    file.rewind()?;
+    let input = BufReader::with_capacity(128 * 1024, file);
+    let mut count = 0;
+    for part in serde_json::Deserializer::from_reader(input).into_iter::<Vec<Sample>>() {
+        let part = part.map_err(std::io::Error::from)?;
+        count += part.len();
+        accept(part)?;
+    }
+    if count != expected {
+        return Err(Error::invalid("native staging sample count mismatch"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::{Frame, Language, etw};
+    use serde_json::json;
+
+    fn sample(timestamp: u64) -> Sample {
+        Sample {
+            process_id: 22,
+            thread_id: 1,
+            timestamp,
+            weight: 1,
+            weight_unit: "sample".into(),
+            instruction_pointer: 7,
+            producer_fields: json!({"raw":timestamp}),
+            cpu: None,
+            frames: vec![
+                Frame {
+                    address: 7,
+                    alternate_addresses: vec![],
+                    addresses_truncated: false,
+                    image: None,
+                    function: None,
+                    reported_function: None,
+                    inline_sites: vec![],
+                    source: None,
+                    resolution: "unresolved".into()
+                };
+                64
+            ],
+        }
+    }
+    #[test]
+    fn spilled_frames_keep_global_ids_and_late_resolution() {
+        let area = tempfile::tempdir().unwrap();
+        let mut profile = etw::profile::new(Path::new("fixture"), Language::Rust, vec![], 1);
+        let mut writer = Writer::new(area.path());
+        writer.event(json!({"event":"ready"})).unwrap();
+        let count = FRAMES * 2 / 64 + 1;
+        for i in 0..count {
+            writer.push(&mut profile, sample(i as u64), false).unwrap();
+        }
+        assert_eq!(profile.samples.len(), 1);
+        let mut recording = writer.finish(profile).unwrap();
+        assert!(recording.file.is_some());
+        let mut batches = 0;
+        recording
+            .resolve(area.path(), |p| {
+                batches += 1;
+                for s in &mut p.samples {
+                    s.frames[0].function = Some("render".into());
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(batches, 3);
+        let stop = AtomicBool::new(true);
+        assert!(
+            recording
+                .stage(area.path(), "target", 22, Some(&stop))
+                .is_err()
+        );
+        let (mut spool, observed) = recording.stage(area.path(), "target", 22, None).unwrap();
+        assert!(observed);
+        assert_eq!(spool.len(), 2 + 65 * count);
+        let mut i = 0;
+        spool
+            .visit(|r| {
+                assert_eq!(r.subject, "target");
+                if r.schema == "native.sample" {
+                    assert_eq!(r.id, format!("sample-{i}"));
+                    assert_eq!(r.payload["producer_fields"]["raw"], i);
+                    i += 1;
+                }
+                if r.schema == "native.frame" && r.payload["position"] == 0 {
+                    assert_eq!(r.function.as_deref(), Some("render"));
+                    assert_eq!(r.payload["sample"], format!("sample-{}", i - 1));
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(i, count);
+        recording.file.as_mut().unwrap().set_len(0).unwrap();
+        assert!(recording.stage(area.path(), "target", 22, None).is_err());
+    }
+}

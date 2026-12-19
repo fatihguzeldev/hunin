@@ -1,6 +1,7 @@
 mod schema;
+pub(super) mod stream;
 
-use super::{Frame, Profile};
+use super::{Frame, Profile, Sample};
 use crate::process::{Error, ErrorKind, Result};
 use hunin_core::{
     project::TargetRef,
@@ -92,113 +93,8 @@ impl Profile {
             ));
         }
         let mut result = RecordBuffer::default();
-        if let Some(events) = self
-            .metadata
-            .get("lifetime_events")
-            .and_then(|v| v.as_array())
-        {
-            for (i, event) in events.iter().enumerate() {
-                result.push(record(
-                    format!("event-{i}"),
-                    "native.event",
-                    subject,
-                    None,
-                    None,
-                    event.clone(),
-                ))?;
-            }
-        }
-        let mut capture = json!({
-            "producer": self.producer,
-            "format": self.schema,
-            "declared_build_language": self.language,
-            "clock": self.clock,
-            "ticks_per_second": self.clock.as_ref().map(|_| self.ticks_per_second),
-            "period": self.period,
-            "start": self.start,
-            "end": self.end,
-            "issues": self.issues
-        });
-        capture["metadata"] = self.source_metadata();
-        result.push(record(
-            "capture".into(),
-            "native.capture",
-            subject,
-            None,
-            None,
-            capture,
-        ))?;
-        for (i, image) in self.images.iter().enumerate() {
-            result.push(record(
-                format!("image-{i}"),
-                "native.image",
-                subject,
-                None,
-                None,
-                json!({"image":image}),
-            ))?;
-        }
-        for (i, sample) in self.samples.iter().enumerate() {
-            if sample.frames.len() > 1024 {
-                return Err(Error::new(
-                    ErrorKind::LimitExceeded,
-                    "native sample exceeds frame budget",
-                ));
-            }
-            let time = self
-                .clock
-                .as_ref()
-                .map(|clock| {
-                    i64::try_from(sample.timestamp).map(|start| RecordTime {
-                        clock: clock.clone(),
-                        start,
-                        end: None,
-                        uncertainty: 0,
-                    })
-                })
-                .transpose()
-                .map_err(|_| Error::invalid("sample clock exceeds signed record range"))?;
-            let id = format!("sample-{i}");
-            result.push(record(
-                id.clone(),
-                "native.sample",
-                subject,
-                time.clone(),
-                None,
-                json!({
-                    "process_id": sample.process_id,
-                    "thread_id": sample.thread_id,
-                    "timestamp": sample.timestamp,
-                    "cpu": sample.cpu,
-                    "weight": sample.weight,
-                    "weight_unit": sample.weight_unit,
-                    "frame_count": sample.frames.len(),
-                    "instruction_pointer": sample.instruction_pointer,
-                    "producer_fields": sample.producer_fields
-                }),
-            ))?;
-            for (position, frame) in sample.frames.iter().enumerate() {
-                result.push(record(
-                    format!("frame-{i}-{position}"),
-                    "native.frame",
-                    subject,
-                    time.clone(),
-                    Some(frame),
-                    json!({"sample":id,"position":position,"frame":frame}),
-                ))?;
-                for (inline, site) in frame.inline_sites.iter().enumerate() {
-                    result.push(inline_record(
-                        format!("frame-{i}-{position}-inline-{inline}"),
-                        &format!("frame-{i}-{position}"),
-                        inline,
-                        site,
-                        frame.address,
-                        subject,
-                        time.clone(),
-                    ))?;
-                }
-            }
-        }
+        self.header(subject, &mut |r| result.push(r))?;
+        self.write_samples(subject, &self.samples, 0, &mut |r| result.push(r))?;
         for node in &self.aggregates {
             result.push(record(
                 format!("aggregate-{}", node.id),
@@ -227,6 +123,126 @@ impl Profile {
             }
         }
         Ok(result.finish())
+    }
+    fn header(&self, subject: &str, push: &mut impl FnMut(Record) -> Result<()>) -> Result<()> {
+        if let Some(events) = self
+            .metadata
+            .get("lifetime_events")
+            .and_then(|v| v.as_array())
+        {
+            for (i, event) in events.iter().enumerate() {
+                push(record(
+                    format!("event-{i}"),
+                    "native.event",
+                    subject,
+                    None,
+                    None,
+                    event.clone(),
+                ))?;
+            }
+        }
+        let mut capture = json!({
+            "producer": self.producer,
+            "format": self.schema,
+            "declared_build_language": self.language,
+            "clock": self.clock,
+            "ticks_per_second": self.clock.as_ref().map(|_| self.ticks_per_second),
+            "period": self.period,
+            "start": self.start,
+            "end": self.end,
+            "issues": self.issues
+        });
+        capture["metadata"] = self.source_metadata();
+        push(record(
+            "capture".into(),
+            "native.capture",
+            subject,
+            None,
+            None,
+            capture,
+        ))?;
+        for (i, image) in self.images.iter().enumerate() {
+            push(record(
+                format!("image-{i}"),
+                "native.image",
+                subject,
+                None,
+                None,
+                json!({"image":image}),
+            ))?;
+        }
+        Ok(())
+    }
+    fn write_samples(
+        &self,
+        subject: &str,
+        samples: &[Sample],
+        offset: usize,
+        push: &mut impl FnMut(Record) -> Result<()>,
+    ) -> Result<()> {
+        for (i, sample) in samples.iter().enumerate() {
+            let i = i + offset;
+            if sample.frames.len() > 1024 {
+                return Err(Error::new(
+                    ErrorKind::LimitExceeded,
+                    "native sample exceeds frame budget",
+                ));
+            }
+            let time = self
+                .clock
+                .as_ref()
+                .map(|clock| {
+                    i64::try_from(sample.timestamp).map(|start| RecordTime {
+                        clock: clock.clone(),
+                        start,
+                        end: None,
+                        uncertainty: 0,
+                    })
+                })
+                .transpose()
+                .map_err(|_| Error::invalid("sample clock exceeds signed record range"))?;
+            let id = format!("sample-{i}");
+            push(record(
+                id.clone(),
+                "native.sample",
+                subject,
+                time.clone(),
+                None,
+                json!({
+                    "process_id": sample.process_id,
+                    "thread_id": sample.thread_id,
+                    "timestamp": sample.timestamp,
+                    "cpu": sample.cpu,
+                    "weight": sample.weight,
+                    "weight_unit": sample.weight_unit,
+                    "frame_count": sample.frames.len(),
+                    "instruction_pointer": sample.instruction_pointer,
+                    "producer_fields": sample.producer_fields
+                }),
+            ))?;
+            for (position, frame) in sample.frames.iter().enumerate() {
+                push(record(
+                    format!("frame-{i}-{position}"),
+                    "native.frame",
+                    subject,
+                    time.clone(),
+                    Some(frame),
+                    json!({"sample":id,"position":position,"frame":frame}),
+                ))?;
+                for (inline, site) in frame.inline_sites.iter().enumerate() {
+                    push(inline_record(
+                        format!("frame-{i}-{position}-inline-{inline}"),
+                        &format!("frame-{i}-{position}"),
+                        inline,
+                        site,
+                        frame.address,
+                        subject,
+                        time.clone(),
+                    ))?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 fn record(

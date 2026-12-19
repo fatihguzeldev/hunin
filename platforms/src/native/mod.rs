@@ -7,6 +7,8 @@ pub mod etw;
 pub mod macos;
 pub mod perf;
 mod recording;
+pub use recording::stream::Recording;
+use recording::stream::Writer;
 pub mod symbols;
 #[cfg(windows)]
 pub mod windows;
