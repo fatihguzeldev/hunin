@@ -174,7 +174,7 @@ pub fn save(store: &Store, binding: &ProjectBinding, id: &str, batch: Value) -> 
     if let Some(receipt) = store.prepare_write(binding, id, &intent)? {
         return Ok(receipt);
     }
-    let mut calc = Calculation::new(store.project());
+    let mut calc = Calculation::profile(store.project());
     let entries = batch["entries"]
         .as_array()
         .ok_or_else(|| invalid("entries"))?;

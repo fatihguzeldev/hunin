@@ -35,6 +35,7 @@ pub struct Calculation<'a> {
     deadline: Instant,
     cells: usize,
     runs: BTreeSet<String>,
+    large: bool,
     records: usize,
     bytes: usize,
 }
@@ -64,6 +65,13 @@ impl Calculation<'_> {
             },
         )
     }
+    /// an explicit profile reduction can scan beyond interactive discovery limits.
+    pub(crate) fn profile(project: &Project) -> Self {
+        Self {
+            large: true,
+            ..Self::new(project)
+        }
+    }
     pub fn with_control(project: &Project, control: QueryControl) -> Self {
         let deadline = Instant::now() + control.timeout.min(Duration::from_secs(5));
         Self {
@@ -74,6 +82,7 @@ impl Calculation<'_> {
             deadline,
             cells: 0,
             runs: BTreeSet::new(),
+            large: false,
             records: 0,
             bytes: 0,
         }
@@ -85,6 +94,9 @@ impl Calculation<'_> {
             .load(std::sync::atomic::Ordering::Relaxed)
         {
             return Err(Error::Interrupted("calculation cancelled".into()));
+        }
+        if self.large {
+            return Ok(self.control.clone());
         }
         let timeout = self
             .deadline
@@ -115,6 +127,9 @@ impl Calculation<'_> {
         Ok(())
     }
     fn charge_record(&mut self, bytes: usize) -> Result<()> {
+        if self.large {
+            return self.remaining().map(|_| ());
+        }
         self.records += 1;
         if self.records > 100_000 {
             return Err(limit("records"));

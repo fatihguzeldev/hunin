@@ -101,7 +101,7 @@ pub(super) fn compare(project: &Project, a: &Value) -> Result<Value> {
             }),
         ));
     }
-    let result = Calculation::new(project)
+    let result = Calculation::profile(project)
         .compare_references(arm, other, view, quantity, group, &controls)?;
     Ok(retained(view, result))
 }
@@ -125,7 +125,7 @@ pub(super) fn calculate(project: &Project, a: &Value) -> Result<Value> {
     if run.is_some() && a["action"] != "select" {
         return Err("use the inputs in details for a ratio or series".into());
     }
-    let mut calc = Calculation::new(project);
+    let mut calc = Calculation::profile(project);
     Ok(retained(
         view,
         match text(a, "action")? {

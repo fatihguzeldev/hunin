@@ -1,4 +1,4 @@
-use super::{Calculation, arithmetic::aggregate, invalid};
+use super::{Calculation, arithmetic::Reduction, invalid};
 use hunin_core::{
     project::{Error, Reference, Result},
     records::{FieldType, RecordSchema, SourceStatus},
@@ -56,7 +56,7 @@ impl Calculation<'_> {
     /// return one page of exact record references after verifying the whole
     /// pinned slice, including the membership digest and coverage.
     pub fn members(&mut self, body: &Value, offset: usize, limit: usize) -> Result<Vec<Value>> {
-        if !(1..=256).contains(&limit) || offset > 100_000 {
+        if !(1..=256).contains(&limit) || offset.checked_add(limit).is_none() {
             return Err(invalid("member range"));
         }
         self.member_page = Some((offset..offset + limit, Vec::new()));
@@ -127,13 +127,14 @@ impl Calculation<'_> {
         let mut members = Sha256::new();
         let mut count = 0usize;
         let mut first = Value::Null;
-        let mut values = Vec::new();
+        let mut values = Reduction::default();
         let mut problem = None;
         let mut attempted = 0;
         let control = self.remaining()?;
         let project = self.store.project().clone();
         self.authorize(&json!({"kind":"source","run":run.id,"id":source,"view":view}))?;
-        let status = project.visit_source(run, source, schema, view, &control, |mut row, bytes| {
+        let large = self.large;
+        let read = |mut row: hunin_core::records::Record, bytes| {
             if self.authorization.is_some() {
                 self.authorize(
                     &json!({"kind":"record","run":run.id,"source":source,"id":row.id,"view":view}),
@@ -180,12 +181,19 @@ impl Calculation<'_> {
             count += 1;
             if method != "count" {
                 match row.payload.get_mut(field) {
-                    Some(value) if check || value.is_number() => values.push(value.take()),
+                    Some(value) if check || value.is_number() => {
+                        values.push(&project, method, value.take())?
+                    }
                     _ => problem = Some("missing field"),
                 }
             }
             Ok(())
-        });
+        };
+        let status = if large {
+            project.profile_source(run, source, schema, view, read)
+        } else {
+            project.visit_source(run, source, schema, view, &control, read)
+        };
         let status = match status {
             Err(Error::NotFound(_)) => return Ok(unobserved(input)),
             s => s?,
@@ -223,7 +231,7 @@ impl Calculation<'_> {
         }
         if let Some(e) = spec.get("evidence") {
             exact &= e["coverage"] == "exhaustive" && selected.is_empty();
-            if e["kind"] == "occurrence_total" && values.iter().any(|v| !v.is_u64()) {
+            if e["kind"] == "occurrence_total" && values.non_unsigned {
                 problem = Some("expected a nonnegative integer total");
             }
             if status.definition.metadata["producer"]
@@ -306,11 +314,7 @@ impl Calculation<'_> {
         if count == 1 {
             input["record"] = first;
         }
-        let included = if method == "count" {
-            count
-        } else {
-            values.len()
-        };
+        let included = if method == "count" { count } else { values.len };
         if problem.is_some() {
             exact = false;
         }
@@ -325,7 +329,7 @@ impl Calculation<'_> {
         let value = match (problem, method) {
             (Some(_), _) => Value::Null,
             (None, "count") => json!(count),
-            (None, _) => aggregate(method, values, signed)?,
+            (None, _) => values.finish(method, signed)?,
         };
         let coverage = if exact { "complete" } else { "partial" };
         let result = json!({"value":value,"coverage":coverage,"attempted":attempted,"included":included,

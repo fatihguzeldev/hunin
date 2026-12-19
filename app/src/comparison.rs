@@ -63,7 +63,7 @@ pub fn compare_runs(
     }
     let revision = project.revision()?;
     let mut qualifications = std::collections::BTreeSet::new();
-    let mut calculation = Calculation::new(project);
+    let mut calculation = Calculation::profile(project);
     let mut read_group = |runs: &[Reference]| -> Result<Series, Error> {
         let mut trials = Vec::with_capacity(runs.len());
         let mut group_meaning = None;
