@@ -54,6 +54,10 @@ impl EtwRecording {
         if path.exists() {
             return Err(Error::invalid("etw output already exists"));
         }
+        let available_mib = crate::capacity::usable_bytes(directory)? >> 20;
+        if available_mib == 0 {
+            return Err(Error::invalid("no etl space above the profile reserve"));
+        }
         let filename = wide(path.as_os_str());
         let base = mem::size_of::<EVENT_TRACE_PROPERTIES>();
         let length = base + (name.len() + filename.len()) * 2;
@@ -72,7 +76,7 @@ impl EtwRecording {
             p.MaximumBuffers = 64;
             // sequential etl is a producer-side disk allocation, independent
             // of how many target samples survive decoding.
-            p.MaximumFileSize = 4096;
+            p.MaximumFileSize = available_mib.min(4096) as u32;
             p.LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL | EVENT_TRACE_SYSTEM_LOGGER_MODE;
             p.FlushTimer = 1;
             // system configuration rundown is unrelated to the requested process.

@@ -144,6 +144,7 @@ impl NativeCommand {
             let tmp = tempfile::Builder::new()
                 .prefix("capture-")
                 .tempdir_in(project.directory().join("tmp"))?;
+            crate::capacity::check_space(tmp.path())?;
             controller.bind_capture_directory(key, tmp.path())?;
             let path = area.insert(tmp).path();
             let mut command = Command::new(&self.executable);

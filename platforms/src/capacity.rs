@@ -121,3 +121,35 @@ fn current_volume_and_host_are_measurable() {
     let (available, total) = volume_bytes(&std::env::current_dir().unwrap()).unwrap();
     assert!(available <= total && total > 0);
 }
+
+pub fn check_space(path: &Path) -> io::Result<()> {
+    usable_bytes(path).map(|_| ())
+}
+
+pub(crate) fn usable_bytes(path: &Path) -> io::Result<u64> {
+    let (free, capacity) = volume_bytes(path)?;
+    after_reserve(free, capacity)
+}
+
+fn after_reserve(free: u64, capacity: u64) -> io::Result<u64> {
+    const MIB: u64 = 1 << 20;
+    let floor = (capacity / 50).clamp(1024 * MIB, 8192 * MIB);
+    if free <= floor {
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            format!("profile storage below {} MiB reserve", floor / MIB),
+        ));
+    }
+    Ok(free - floor)
+}
+
+#[test]
+fn reserve_scales_with_the_volume_between_one_and_eight_gib() {
+    let gib = 1 << 30;
+    assert_eq!(
+        after_reserve(gib, 16 * gib).unwrap_err().kind(),
+        io::ErrorKind::StorageFull
+    );
+    assert_eq!(after_reserve(9 * gib, 100 * gib).unwrap(), 7 * gib);
+    assert_eq!(after_reserve(9 * gib, 1024 * gib).unwrap(), gib);
+}

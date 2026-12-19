@@ -1,6 +1,7 @@
 //! admission for independent cli, mcp and detached processes. locks expire with
 //! their owner. grants coordinate work, they do not predict external profiler rss.
-use hunin_platforms::capacity::{memory_bytes, volume_bytes};
+pub(crate) use hunin_platforms::capacity::check_space;
+use hunin_platforms::capacity::memory_bytes;
 use std::{
     fs::{self, File, TryLockError},
     io,
@@ -99,18 +100,6 @@ impl Grant {
     pub fn mib(&self) -> u64 {
         self.slots.len() as u64 * SLOT
     }
-}
-
-pub(crate) fn check_space(path: &Path) -> io::Result<()> {
-    let (free, capacity) = volume_bytes(path)?;
-    let floor = (capacity / 50).clamp(1024 * MIB, 8192 * MIB);
-    if free < floor {
-        return Err(io::Error::new(
-            io::ErrorKind::StorageFull,
-            format!("profile storage below {} MiB reserve", floor / MIB),
-        ));
-    }
-    Ok(())
 }
 
 #[test]
