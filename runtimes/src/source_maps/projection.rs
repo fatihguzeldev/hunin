@@ -87,6 +87,17 @@ impl BoundMap {
         limits: Limits,
         decorate: impl Fn(&mut Record),
     ) -> Result<Extraction> {
+        let mut result = self.frame_projection(limits);
+        for node in records {
+            if let Some(mut row) = self.project_frame(script_id, node, subject) {
+                decorate(&mut row);
+                result.push(row)?;
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn frame_projection(&self, limits: Limits) -> Extraction {
         let limits = Limits {
             max_records: self.limits.max_records.min(limits.max_records),
             max_string_bytes: self.limits.max_string_bytes.min(limits.max_string_bytes),
@@ -149,54 +160,50 @@ impl BoundMap {
                 ),
             ],
         )];
-        for node in records.iter().filter(|r| r.schema == "v8.node") {
-            let frame = &node.payload["callFrame"];
-            if frame["scriptId"].as_str() != Some(script_id) {
-                continue;
-            }
-            let Some(line) = frame["lineNumber"]
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-            else {
-                continue;
-            };
-            let Some(column) = frame["columnNumber"]
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-            else {
-                continue;
-            };
-            let Some(original) = self.lookup(line, column) else {
-                continue;
-            };
-            let mut row = record(
-                format!("original:{}", node.id),
-                "sourcemap.location",
-                subject.unwrap_or(&node.subject),
-                json!({
-                    "generated_record": node.id,
-                    "script_id": script_id,
-                    "generated_sha256": self.binding.generated_sha256,
-                    "map_sha256": self.binding.map_sha256,
-                    "generated_line": line,
-                    "generated_column": column,
-                    "generated_url": frame["url"],
-                    "source": original.source,
-                    "line": original.line,
-                    "column": original.column,
-                    "name": original.name
-                }),
-            );
-            row.function = original.name.or_else(|| node.function.clone());
-            row.location = Some(format!(
-                "{}:{}:{}",
-                original.source,
-                u64::from(original.line) + 1,
-                u64::from(original.column) + 1
-            ));
-            decorate(&mut row);
-            result.push(row)?;
+        result
+    }
+
+    pub(crate) fn project_frame(
+        &self,
+        script_id: &str,
+        node: &Record,
+        subject: Option<&str>,
+    ) -> Option<Record> {
+        if node.schema != "v8.node" {
+            return None;
         }
-        Ok(result)
+        let frame = &node.payload["callFrame"];
+        if frame["scriptId"].as_str() != Some(script_id) {
+            return None;
+        }
+        let line = u32::try_from(frame["lineNumber"].as_u64()?).ok()?;
+        let column = u32::try_from(frame["columnNumber"].as_u64()?).ok()?;
+        let original = self.lookup(line, column)?;
+        let mut row = record(
+            format!("original:{}", node.id),
+            "sourcemap.location",
+            subject.unwrap_or(&node.subject),
+            json!({
+                "generated_record": node.id,
+                "script_id": script_id,
+                "generated_sha256": self.binding.generated_sha256,
+                "map_sha256": self.binding.map_sha256,
+                "generated_line": line,
+                "generated_column": column,
+                "generated_url": frame["url"],
+                "source": original.source,
+                "line": original.line,
+                "column": original.column,
+                "name": original.name
+            }),
+        );
+        row.function = original.name.or_else(|| node.function.clone());
+        row.location = Some(format!(
+            "{}:{}:{}",
+            original.source,
+            u64::from(original.line) + 1,
+            u64::from(original.column) + 1
+        ));
+        Some(row)
     }
 }

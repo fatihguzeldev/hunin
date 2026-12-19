@@ -18,31 +18,36 @@ fn chromium_mapping_cannot_borrow_debugger_bytes_from_another_profiler_session()
     .unwrap();
     let profile = json!({"startTime":0,"endTime":10,"nodes":[{"id":1,"callFrame":{"functionName":"resize","scriptId":"7","url":"file:///generated.js","lineNumber":0,"columnNumber":0}}],"samples":[1],"timeDeltas":[1]});
     let body = json!({"kind":"chromium","profiles":[{"targetId":"page","sessionId":"page-session","profile":profile},{"targetId":"worker","sessionId":"worker-session","profile":profile}],"scripts":[{"scriptId":"7","url":"file:///generated.js","sessionId":"page-session","source":std::str::from_utf8(a).unwrap(),"sha256":digest(a)},{"scriptId":"7","url":"file:///generated.js","sessionId":"worker-session","source":std::str::from_utf8(b).unwrap(),"sha256":digest(b)}]});
-    let extracted = browser::extract(&body, "b", Limits::default(), None).unwrap();
+    let mut extracted = browser::extract(&body, "b", Limits::default(), None).unwrap();
+    let area = tempfile::tempdir().unwrap();
+    let subject = extracted.streams[0]
+        .extraction
+        .records
+        .iter()
+        .find(|r| r.schema == "v8.node")
+        .unwrap()
+        .subject
+        .clone();
+    extracted.streams[0]
+        .extraction
+        .enable_spill(area.path())
+        .unwrap();
+    extracted.streams[0].extraction.flush_spill().unwrap();
     let projected = browser::maps::project_chromium(
         &map,
-        &extracted,
-        &extracted.streams[0],
+        &mut extracted,
+        0,
         "file:///generated.js",
         Limits::default(),
     )
     .unwrap();
     assert_eq!(projected.records.len(), 1);
-    assert_eq!(
-        projected.records[0].subject,
-        extracted.streams[0]
-            .extraction
-            .records
-            .iter()
-            .find(|r| r.schema == "v8.node")
-            .unwrap()
-            .subject
-    );
+    assert_eq!(projected.records[0].subject, subject);
     assert!(
         browser::maps::project_chromium(
             &map,
-            &extracted,
-            &extracted.streams[1],
+            &mut extracted,
+            1,
             "file:///generated.js",
             Limits::default()
         )
@@ -77,10 +82,16 @@ fn gecko_source_mapping_cannot_upgrade_an_unsupported_raw_window_identity() {
         json!(11.0),
     ] {
         let body = json!({"kind":"firefox","scopeBindings":{"realms":{"realms":[]}},"scripts":[{"scriptId":"file:///generated.js","url":"file:///generated.js","context":"page","page_url":"file:///main.html","source":std::str::from_utf8(generated).unwrap(),"sha256":digest(generated)}],"profile":{"meta":{"version":36,"sampleUnits":{"time":"ms"}},"pages":[{"innerWindowID":window,"url":"file:///main.html"}],"threads":[{"pid":7,"tid":7,"name":"GeckoMain","stringTable":["resize (file:///generated.js:1:1)"],"frameTable":{"schema":{"location":0,"innerWindowID":1},"data":[[0,window]]},"stackTable":{"schema":{"prefix":0,"frame":1},"data":[[null,0]]},"samples":{"schema":{"stack":0,"time":1},"data":[[0,1]]}}],"processes":[]}});
-        let extracted = browser::extract(&body, "collection", Limits::default(), None).unwrap();
+        let mut extracted = browser::extract(&body, "collection", Limits::default(), None).unwrap();
+        let area = tempfile::tempdir().unwrap();
+        extracted.streams[0]
+            .extraction
+            .enable_spill(area.path())
+            .unwrap();
+        extracted.streams[0].extraction.flush_spill().unwrap();
         let mapped = browser::maps::project_gecko(
             &map,
-            &extracted,
+            &mut extracted,
             "file:///generated.js",
             "selected-page",
             Limits::default(),
@@ -117,7 +128,7 @@ fn browser_typescript_projection_requires_debugger_bytes_and_survives_source_rem
         Limits::default(),
     )
     .unwrap();
-    let browser = browser::extract(&raw, "browser", Limits::default(), None).unwrap();
+    let mut browser = browser::extract(&raw, "browser", Limits::default(), None).unwrap();
     let script = raw["scripts"]
         .as_array()
         .unwrap()
@@ -126,14 +137,14 @@ fn browser_typescript_projection_requires_debugger_bytes_and_survives_source_rem
         .unwrap();
     let mut projections = Vec::new();
     if raw["kind"] == "chromium" {
-        for stream in &browser.streams {
-            if stream.extraction.metadata["session_id"] != script["sessionId"] {
+        for stream in 0..browser.streams.len() {
+            if browser.streams[stream].extraction.metadata["session_id"] != script["sessionId"] {
                 continue;
             }
             projections.push(
                 browser::maps::project_chromium(
                     &map,
-                    &browser,
+                    &mut browser,
                     stream,
                     script["url"].as_str().unwrap(),
                     Limits::default(),
@@ -160,7 +171,7 @@ fn browser_typescript_projection_requires_debugger_bytes_and_survives_source_rem
         projections.push(
             browser::maps::project_safari(
                 &map,
-                &browser.streams[0],
+                &mut browser.streams[0],
                 "prepared-page",
                 Limits::default(),
             )
@@ -170,7 +181,7 @@ fn browser_typescript_projection_requires_debugger_bytes_and_survives_source_rem
         projections.push(
             browser::maps::project_gecko(
                 &map,
-                &browser,
+                &mut browser,
                 script["url"].as_str().unwrap(),
                 "prepared-page",
                 Limits::default(),
@@ -203,11 +214,11 @@ fn browser_typescript_projection_requires_debugger_bytes_and_survives_source_rem
                 .and_then(|v| v.iter_mut().find_map(add_same_url_worker))
         }
         let worker_index = add_same_url_worker(&mut shared_creator["profile"]).unwrap();
-        let shared_creator =
+        let mut shared_creator =
             browser::extract(&shared_creator, "browser", Limits::default(), None).unwrap();
         let projected = browser::maps::project_gecko(
             &map,
-            &shared_creator,
+            &mut shared_creator,
             script["url"].as_str().unwrap(),
             "prepared-page",
             Limits::default(),
@@ -244,11 +255,12 @@ fn browser_typescript_projection_requires_debugger_bytes_and_survives_source_rem
                 .is_some_and(|v| v.iter_mut().any(duplicate_page))
         }
         assert!(duplicate_page(&mut ambiguous["profile"]));
-        let ambiguous = browser::extract(&ambiguous, "browser", Limits::default(), None).unwrap();
+        let mut ambiguous =
+            browser::extract(&ambiguous, "browser", Limits::default(), None).unwrap();
         assert!(
             browser::maps::project_gecko(
                 &map,
-                &ambiguous,
+                &mut ambiguous,
                 script["url"].as_str().unwrap(),
                 "prepared-page",
                 Limits::default()

@@ -6,14 +6,19 @@ use serde_json::json;
 /// binds debugger identities to the same profiler session; script ids alone are isolate-local.
 pub fn project_chromium(
     map: &BoundMap,
-    browser: &BrowserExtraction,
-    stream: &super::BrowserStream,
+    browser: &mut BrowserExtraction,
+    stream_index: usize,
     script_url: &str,
     limits: Limits,
 ) -> Result<Extraction> {
+    let stream = browser
+        .streams
+        .get_mut(stream_index)
+        .ok_or_else(|| Error("invalid browser stream".into()))?;
     let session = stream.extraction.metadata["session_id"]
         .as_str()
-        .ok_or_else(|| Error("chromium mapping needs a profiler session binding".into()))?;
+        .ok_or_else(|| Error("chromium mapping needs a profiler session binding".into()))?
+        .to_owned();
     let scripts: Vec<_> = browser
         .collection
         .records
@@ -32,8 +37,13 @@ pub fn project_chromium(
     let id = scripts[0].payload["script_id"]
         .as_str()
         .ok_or_else(|| Error("chromium script id missing".into()))?;
-    let mut result = map.project_frames(id, &stream.extraction.records, None, limits, |row| {
-        row.payload["generated_source"] = json!(stream.key);
+    let mut result = map.frame_projection(limits);
+    super::visit(&mut stream.extraction, |node| {
+        if let Some(mut row) = map.project_frame(id, node, None) {
+            row.payload["generated_source"] = json!(stream.key);
+            result.push(row)?;
+        }
+        Ok(())
     })?;
     result.metadata["generated_source"] = json!(stream.key);
     result.metadata["session_id"] = json!(session);
@@ -55,32 +65,30 @@ pub fn project_chromium(
 
 pub fn project_safari(
     map: &BoundMap,
-    stream: &super::BrowserStream,
+    stream: &mut super::BrowserStream,
     subject: &str,
     limits: Limits,
 ) -> Result<Extraction> {
-    let scripts: Vec<_> = stream
-        .extraction
-        .records
-        .iter()
-        .filter(|r| {
-            r.schema == "safari.script"
-                && r.payload["original_sha256"] == map.binding().generated_sha256
-        })
-        .collect();
-    if scripts.len() != 1 {
+    let mut scripts = Vec::new();
+    let mut observed = std::collections::BTreeSet::new();
+    super::visit(&mut stream.extraction, |r| {
+        if r.schema == "safari.script"
+            && r.payload["original_sha256"] == map.binding().generated_sha256
+        {
+            scripts.push(r.payload["id"].clone());
+        }
+        if r.schema == "safari.call"
+            && let Some(id) = r.payload["function_id"].as_str()
+        {
+            observed.insert(id.to_owned());
+        }
+        Ok(())
+    })?;
+    let [script] = scripts.as_slice() else {
         return Err(Error(
             "Safari map requires one matching compiler-bound original script".into(),
         ));
-    }
-    let script = &scripts[0].payload["id"];
-    let observed: std::collections::BTreeSet<_> = stream
-        .extraction
-        .records
-        .iter()
-        .filter(|r| r.schema == "safari.call")
-        .filter_map(|r| r.payload["function_id"].as_str())
-        .collect();
+    };
     let mut out = Extraction::new(
         limits,
         json!({"interpretation":"safari-instrumented-declaration-source-map-v1","generated_source":stream.key,"generated_sha256":map.binding().generated_sha256,"map_sha256":map.binding().map_sha256,"position_meaning":"compiler-observed original JS declaration; only functions with observed body events are projected"}),
@@ -121,14 +129,14 @@ pub fn project_safari(
             ),
         ],
     )];
-    for row in &stream.extraction.records {
+    super::visit(&mut stream.extraction, |row| {
         if row.schema != "safari.function"
             || row.payload["script"] != *script
             || !row.payload["id"]
                 .as_str()
                 .is_some_and(|id| observed.contains(id))
         {
-            continue;
+            return Ok(());
         }
         let line = row.payload["line"]
             .as_u64()
@@ -139,7 +147,7 @@ pub fn project_safari(
             .and_then(|n| u32::try_from(n).ok())
             .ok_or_else(|| Error("Safari generated column out of range".into()))?;
         let Some(original) = map.lookup(line, column) else {
-            continue;
+            return Ok(());
         };
         let mut projected = record(
             format!("original:{}", row.id),
@@ -154,8 +162,8 @@ pub fn project_safari(
             u64::from(original.line) + 1,
             u64::from(original.column) + 1
         ));
-        out.push(projected)?;
-    }
+        out.push(projected)
+    })?;
     Ok(out)
 }
 
@@ -163,7 +171,7 @@ pub fn project_safari(
 /// the returned records preserve references to the unchanged process-local frame rows.
 pub fn project_gecko(
     map: &BoundMap,
-    browser: &BrowserExtraction,
+    browser: &mut BrowserExtraction,
     script_url: &str,
     subject: &str,
     limits: Limits,
@@ -189,13 +197,13 @@ pub fn project_gecko(
         .as_str()
         .ok_or_else(|| Error("debugger page binding missing".into()))?;
     let mut windows = Vec::new();
-    for stream in &browser.streams {
+    for (stream_i, stream) in browser.streams.iter_mut().enumerate() {
         if stream.extraction.metadata["format"] != "gecko-36" {
             return Err(Error(
                 "gecko mapping requires gecko36 source streams".into(),
             ));
         }
-        for row in &stream.extraction.records {
+        super::visit(&mut stream.extraction, |row| {
             if row.schema == "gecko.metadata"
                 && row.payload["owner"] == "process"
                 && row.payload["field"] == "pages"
@@ -206,40 +214,33 @@ pub fn project_gecko(
                         .ok_or_else(|| {
                             Error("profile window identity is missing or nonexact".into())
                         })?;
-                    windows.push((stream, window));
+                    windows.push((stream_i, window));
                 }
             }
-        }
+            Ok(())
+        })?;
     }
     if windows.len() != 1 {
         return Err(Error(
             "debugger page URL does not identify one profile window; mapping withheld".into(),
         ));
     }
-    let (stream, window) = windows[0];
+    let (stream_i, window) = windows[0];
+    let stream = &mut browser.streams[stream_i];
     // Firefox160 registers GeckoMain as its native page main-thread name.
     // a worker's creator window does not bind that worker's executed script bytes.
-    let main_threads: Vec<_> = stream
-        .extraction
-        .records
-        .iter()
-        .filter(|row| {
-            row.schema == "gecko.metadata"
-                && row.payload["field"] == "name"
-                && row.payload["value"]["data"] == "GeckoMain"
-        })
-        .filter_map(|row| row.payload["owner"].as_str())
-        .collect();
-    if main_threads.len() != 1 {
-        return Err(Error(
-            "gecko mapping requires one provider-defined page main thread".into(),
-        ));
-    }
-    let main_thread = main_threads[0];
+    let mut main_threads = Vec::new();
     let mut window_columns = std::collections::BTreeMap::new();
-    for layout in &stream.extraction.records {
+    super::visit(&mut stream.extraction, |layout| {
+        if layout.schema == "gecko.metadata"
+            && layout.payload["field"] == "name"
+            && layout.payload["value"]["data"] == "GeckoMain"
+            && let Some(thread) = layout.payload["owner"].as_str()
+        {
+            main_threads.push(thread.to_owned());
+        }
         if layout.schema != "gecko.table-schema" || layout.payload["table"] != "frameTable" {
-            continue;
+            return Ok(());
         }
         let thread = layout.payload["thread"]
             .as_str()
@@ -248,10 +249,16 @@ pub fn project_gecko(
             .as_u64()
             .and_then(|n| usize::try_from(n).ok())
             .ok_or_else(|| Error("gecko frame window column missing".into()))?;
-        if window_columns.insert(thread, column).is_some() {
+        if window_columns.insert(thread.to_owned(), column).is_some() {
             return Err(Error("duplicate gecko frame layout".into()));
         }
-    }
+        Ok(())
+    })?;
+    let [main_thread] = main_threads.as_slice() else {
+        return Err(Error(
+            "gecko mapping requires one provider-defined page main thread".into(),
+        ));
+    };
     let mut result = Extraction::new(
         limits,
         json!({"interpretation":"gecko36-declaration-source-map-v2","generated_sha256":map.binding().generated_sha256,"map_sha256":map.binding().map_sha256,"process_stream":stream.key,"inner_window_id":window,"profile_thread":main_thread,"thread_binding":"provider-defined GeckoMain page thread; worker frames withheld even when creator window id matches","context":descriptor.payload["metadata"]["context"],"position_meaning":"function declaration in gecko36 location string, not sampled instruction"}),
@@ -292,21 +299,21 @@ pub fn project_gecko(
             ),
         ],
     )];
-    for row in &stream.extraction.records {
+    super::visit(&mut stream.extraction, |row| {
         if row.schema != "gecko.table-row" || row.payload["table"] != "frameTable" {
-            continue;
+            return Ok(());
         }
         let thread = row.payload["thread"]
             .as_str()
             .ok_or_else(|| Error("gecko frame thread missing".into()))?;
         if thread != main_thread {
-            continue;
+            return Ok(());
         }
         let column = *window_columns
             .get(thread)
             .ok_or_else(|| Error("gecko frame layout missing".into()))?;
         if row.payload["values"][column].as_u64() != Some(window) {
-            continue;
+            return Ok(());
         }
         let Some(coordinates) = row
             .location
@@ -314,19 +321,19 @@ pub fn project_gecko(
             .and_then(|p| p.strip_prefix(script_url))
             .and_then(|p| p.strip_prefix(':'))
         else {
-            continue;
+            return Ok(());
         };
         let Some((line, column)) = coordinates.split_once(':') else {
-            continue;
+            return Ok(());
         };
         let Some(line) = line.parse::<u32>().ok().and_then(|v| v.checked_sub(1)) else {
-            continue;
+            return Ok(());
         };
         let Some(column) = column.parse::<u32>().ok().and_then(|v| v.checked_sub(1)) else {
-            continue;
+            return Ok(());
         };
         let Some(original) = map.lookup(line, column) else {
-            continue;
+            return Ok(());
         };
         let mut projection = record(
             format!("original:{}", row.id),
@@ -341,7 +348,7 @@ pub fn project_gecko(
             u64::from(original.line) + 1,
             u64::from(original.column) + 1
         ));
-        result.push(projection)?;
-    }
+        result.push(projection)
+    })?;
     Ok(result)
 }
