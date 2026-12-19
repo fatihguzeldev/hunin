@@ -52,7 +52,7 @@ fn target_configuration_preserves_collector_environment_and_lifecycle_ownership(
         ("TMPDIR", "elsewhere"),
         ("XDEBUG_MODE", "off"),
         ("HUNIN_FINALIZE_GATE", "0"),
-        ("HUNIN_CONTROL_PROTOCOL", "legacy"),
+        ("HUNIN_CONTROL_PROTOCOL", "caller-supplied"),
         ("HUNIN_CONTROL_TOKEN", "caller-supplied"),
         ("hunin_control_token", "caller-supplied"),
     ] {

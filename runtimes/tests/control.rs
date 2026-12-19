@@ -137,25 +137,21 @@ fn check_control(kind: RuntimeKind, variable: &str, filename: &str, source: &str
     fs::create_dir(&area).unwrap();
     let workload = directory.join(filename);
     fs::write(&workload, source).unwrap();
-    let prepare_in = |area: &std::path::Path| {
-        let mut runtime = if kind == RuntimeKind::PHP {
-            hunin_runtimes::php::prepare(
-                &executable,
-                &PathBuf::from(std::env::var_os("HUNIN_XDEBUG").unwrap()),
-                &workload,
-                area,
-            )
-        } else {
-            prepare(kind, &executable, &workload, area)
-        }
-        .unwrap_or_else(|error| panic!("{name}: {error}"));
-        runtime
-            .launch
-            .environment
-            .insert("HUNIN_FINALIZE_GATE".into(), "1".into());
-        runtime
-    };
-    let prepared = prepare_in(&area);
+    let mut prepared = if kind == RuntimeKind::PHP {
+        hunin_runtimes::php::prepare(
+            &executable,
+            &PathBuf::from(std::env::var_os("HUNIN_XDEBUG").unwrap()),
+            &workload,
+            &area,
+        )
+    } else {
+        prepare(kind, &executable, &workload, &area)
+    }
+    .unwrap_or_else(|error| panic!("{name}: {error}"));
+    prepared
+        .launch
+        .environment
+        .insert("HUNIN_FINALIZE_GATE".into(), "1".into());
     assert_eq!(
         prepared.launch.environment["HUNIN_CONTROL_PROTOCOL"],
         "nonce-start-lines"
