@@ -1,5 +1,7 @@
 //! a fresh stdio process for every operation. the workload's own file is
 //! independent of the control journal and tells us how many starts occurred.
+mod observation;
+
 use super::python;
 
 use hunin_core::project::Project;

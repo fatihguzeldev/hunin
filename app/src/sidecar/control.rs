@@ -445,7 +445,18 @@ pub(super) fn observe(project: &Project, a: &Value, state: &State) -> Result<Val
     let (instance, count, interval) = observation(intent)?;
     let mut run = new_run(project, intent)?;
     run.conditions = json!({"schedule":intent["schedule"],"observations":intent["observations"]});
-    let started = borrowed::begin(project, project.binding(), id.into(), run, instance)?;
+    let digest = borrowed::intent(run.clone(), &instance).digest()?;
+    let started = match borrowed::begin(project, project.binding(), id.into(), run, instance) {
+        Ok(started) => started,
+        Err(e) => {
+            // a process can disappear before the first phase is visible.
+            let Some(job) = Controller::new(project.clone()).matching_submission(id, &digest)?
+            else {
+                return Err(e.into());
+            };
+            return Ok(response(&job));
+        }
+    };
     let mut observation = match started {
         BeginObservation::Existing(outcome) => return Ok(response(&outcome)),
         BeginObservation::Started(o) => o,
@@ -465,7 +476,20 @@ pub(super) fn observe(project: &Project, a: &Value, state: &State) -> Result<Val
     while remaining > 0 {
         if let Some(cmd) = command(state, &job, "command")? {
             if cmd["action"] == "sample" {
-                observation.snapshot()?;
+                if let Err(error) = observation.snapshot() {
+                    let outcome = Controller::new(project.clone()).recorded_request(id)?;
+                    if outcome.state != "failed" {
+                        return Err(error.into());
+                    }
+                    let key = text(&cmd, "request_id")?;
+                    let answer = response(&outcome);
+                    let mut sample = answer.clone();
+                    sample["receipt"] =
+                        json!({"request_id":key,"run":job.run.id,"launch":id,"action":"sample"});
+                    state.remove("command", id)?;
+                    state.acknowledge(key, sample);
+                    return Ok(answer);
+                }
                 ack(state, &job, &cmd, "sampled")?;
             } else {
                 control = Some(cmd);

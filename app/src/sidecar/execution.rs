@@ -23,6 +23,36 @@ pub(super) struct Execution<'a> {
 }
 impl Execution<'_> {
     pub fn run(&self, a: &Value) -> Result<Value> {
+        match self.execute(a) {
+            Ok(reply) => Ok(reply),
+            Err(error) => {
+                // after dispatch, a collector error must not replace the
+                // durable outcome with a new argument error in the journal.
+                let id = text(a, "request_id")?;
+                let state = self.state.ok_or("missing journal")?;
+                let Some(phase) = state.get("phase", id)? else {
+                    return Err(error);
+                };
+                let project = self.store.project();
+                let outcome =
+                    hunin_core::control::Controller::new(project.clone()).recorded_request(id)?;
+                if phase["run"] != outcome.run.id {
+                    return Err(error);
+                }
+                let mut reply = control::response(&outcome);
+                if reply["status"] == "pending" {
+                    reply["status"] = json!("uncertain");
+                    reply["phase"] = json!("owner_lost");
+                    reply["control"] = json!([{"name":"hunin_control","arguments":{"launch":id,"run":outcome.run.id,"action":"recover"}}]);
+                }
+                reply["view"] = json!(project.revision()?);
+                coverage(&mut reply, &a["intent"]);
+                Ok(reply)
+            }
+        }
+    }
+
+    fn execute(&self, a: &Value) -> Result<Value> {
         let state = self.state.ok_or("missing journal")?;
         let project = self.store.project();
         let i = &a["intent"];
