@@ -7,7 +7,7 @@ use super::bindings::{bind_sample_images, invalidate_mappings};
 use super::{
     SAMPLE_TYPE, callchain_coverage, decode_lifetime, decode_sample, parse_maps, reconcile_loss,
 };
-use crate::native::{Image, Language, Profile, symbols};
+use crate::native::{Image, Language, Profile, Recording, Writer, symbols};
 use crate::process::{Error, ErrorKind, ProcessInstance, Result, inspect_process};
 use events::Events;
 use std::fs;
@@ -74,6 +74,9 @@ pub struct PerfCollector {
     maximum_samples: usize,
     maximum_frames: usize,
     extracted_bytes: usize,
+    writer: Option<Writer>,
+    inline_lost: u64,
+    sample_loss: bool,
     captured_bytes: u64,
     invalid_images: std::collections::BTreeSet<usize>,
     images_valid_after: u64,
@@ -180,20 +183,34 @@ impl PerfCollector {
             maximum_frames,
             events,
             extracted_bytes: 0,
+            writer: None,
+            inline_lost: 0,
+            sample_loss: false,
             captured_bytes: 0,
             invalid_images: std::collections::BTreeSet::new(),
             images_valid_after,
         })
     }
+    pub fn stream(
+        target: &ProcessInstance,
+        language: Language,
+        frequency: u32,
+        maximum_frames: usize,
+        area: &std::path::Path,
+    ) -> Result<Self> {
+        let mut collector = Self::start(target, language, frequency, usize::MAX, maximum_frames)?;
+        collector.writer = Some(Writer::new(area));
+        Ok(collector)
+    }
     pub fn drain(&mut self) -> Result<usize> {
-        let before = self.profile.samples.len();
+        let mut decoded = 0;
 
         for ring in &mut self.events.rings {
             ring.drain(&mut self.captured_bytes, |kind, data| {
                 self.extracted_bytes = self.extracted_bytes
                     .checked_add(data.len() * 8 + 256)
                     .ok_or_else(|| Error::invalid("native extraction size overflow"))?;
-                if self.extracted_bytes > 64 * 1024 * 1024 {
+                if self.writer.is_none() && self.extracted_bytes > 64 * 1024 * 1024 {
                     return Err(Error::new(
                         ErrorKind::LimitExceeded,
                         "perf extracted profile exceeds 64 mib",
@@ -219,7 +236,12 @@ impl PerfCollector {
                         } else if sample.timestamp < self.images_valid_after {
                             issue_once(&mut self.profile, "samples precede armed image snapshot; retained addresses have no image attribution");
                         }
-                        self.profile.samples.push(sample);
+                        if let Some(writer)=&mut self.writer {
+                            writer.push(&mut self.profile,sample,true)?;
+                        }else{
+                            self.profile.samples.push(sample);
+                        }
+                        decoded+=1;
                     }
                     1 | 2 | 3 | 4 | 7 | 10 | 13 => {
                         let event = decode_lifetime(kind, data)?;
@@ -235,7 +257,16 @@ impl PerfCollector {
                             issue_once(&mut self.profile, "mapping changed; overlapping initial mappings remain unresolved because event timestamps were not requested");
                         }
                         if kind == 2 || kind == 13 {
-                            self.profile.issues.push(format!("perf_lost:{}", event["properties"]["lost"]));
+                            let lost=event["properties"]["lost"].as_u64().ok_or_else(||Error::invalid("missing perf loss count"))?;
+                            self.sample_loss |= lost>0;
+                            if kind==2 && self.writer.is_some(){
+                                self.inline_lost=self.inline_lost.checked_add(lost).ok_or_else(||Error::invalid("perf loss count overflow"))?;
+                            }
+                            issue_once(&mut self.profile,"perf sample or record loss");
+                        }
+                        if let Some(writer)=&mut self.writer {
+                            writer.event(event)?;
+                            return Ok(());
                         }
                         self.profile.metadata["lifetime_events"]
                             .as_array_mut()
@@ -247,34 +278,59 @@ impl PerfCollector {
                 Ok(())
             })?;
         }
-        Ok(self.profile.samples.len() - before)
+        Ok(decoded)
     }
-    pub fn stop(mut self) -> Result<Profile> {
+    pub fn stop(self) -> Result<Profile> {
+        self.stop_streamed()?.into_profile()
+    }
+    pub fn stop_streamed(mut self) -> Result<Recording> {
         self.events.disable()?;
         self.drain()?;
         self.profile.end = Some(crate::os::monotonic_ns()?);
         let total = self.events.lost()?;
-        let missing = reconcile_loss(&mut self.profile.metadata, total)?;
+        let missing = reconcile_loss(&mut self.profile.metadata, total, self.inline_lost)?;
+        self.profile.metadata["sample_loss"] = self.sample_loss.into();
+        if let Some(writer) = &mut self.writer {
+            for event in self.profile.metadata["lifetime_events"]
+                .as_array_mut()
+                .unwrap()
+                .drain(..)
+            {
+                writer.event(event)?;
+            }
+        }
         if missing > 0 {
             self.profile.issues.push(format!("perf_lost:{missing}"));
         }
-        if self.profile.metadata["lost_records"] != 0 {
-            // mapping events share the ring. loss can hide executable replacements.
-            for frame in self.profile.samples.iter_mut().flat_map(|s| &mut s.frames) {
-                if frame.image.take().is_some() {
-                    frame.resolution =
-                        "perf record loss prevents verifying mapping lifetime".into();
-                }
-            }
-        }
-        self.profile.metadata["callchain_coverage"] = callchain_coverage(
-            &self.profile.samples,
-            self.profile.metadata["sample_max_stack"].as_u64().unwrap() as usize,
-        );
         self.profile.metadata["captured_recording_bytes"] = self.captured_bytes.into();
         self.profile.metadata["kernel_ring_capacity_bytes"] = self.recording_buffer_bytes().into();
-
-        Ok(self.profile)
+        let limit = self.profile.metadata["sample_max_stack"].as_u64().unwrap() as usize;
+        let writer = self
+            .writer
+            .take()
+            .unwrap_or_else(|| Writer::new(std::path::Path::new("")));
+        let area = writer.directory().to_owned();
+        let mut recording = writer.finish(self.profile)?;
+        let mut coverage = callchain_coverage(&[], limit);
+        // loss and remapping can arrive in a later ring or after a chunk has
+        // already spilled. revoke stale bindings before resolving any address.
+        recording.transform(&area,|chunk|{
+            for frame in chunk.samples.iter_mut().flat_map(|s|&mut s.frames){
+                if frame.image.is_some_and(|id|self.invalid_images.contains(&id)){
+                    frame.image=None;
+                    frame.resolution="mapping lifetime ambiguous; retained address without stale image attribution".into();
+                } else if chunk.metadata["lost_records"]!=0 && frame.image.take().is_some(){
+                    frame.resolution="perf record loss prevents verifying mapping lifetime".into();
+                }
+            }
+            let counts=callchain_coverage(&chunk.samples,limit);
+            for field in ["samples_without_addresses","samples_with_one_address","samples_at_stack_limit"] {
+                coverage[field]=(coverage[field].as_u64().unwrap()+counts[field].as_u64().unwrap()).into();
+            }
+            Ok(())
+        })?;
+        recording.profile.metadata["callchain_coverage"] = coverage;
+        Ok(recording)
     }
     pub fn recording_buffer_bytes(&self) -> u64 {
         self.events

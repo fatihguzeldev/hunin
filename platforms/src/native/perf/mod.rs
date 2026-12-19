@@ -156,14 +156,18 @@ fn callchain_coverage(samples: &[Sample], stack_limit: usize) -> serde_json::Val
 // PERF_FORMAT_LOST also counts that unreported tail. publish only the
 // difference, so summing lifetime events never counts it twice.
 #[cfg(any(target_os = "linux", test))]
-fn reconcile_loss(metadata: &mut serde_json::Value, total: u64) -> Result<u64> {
+fn reconcile_loss(
+    metadata: &mut serde_json::Value,
+    total: u64,
+    already_staged: u64,
+) -> Result<u64> {
     let events = metadata["lifetime_events"]
         .as_array_mut()
         .ok_or_else(|| Error::invalid("missing perf event list"))?;
     let inline = events
         .iter()
         .filter(|e| e["provider"] == "linux.perf.record.2")
-        .try_fold(0u64, |sum, e| {
+        .try_fold(already_staged, |sum, e| {
             sum.checked_add(e["properties"]["lost"].as_u64()?)
         })
         .ok_or_else(|| Error::invalid("invalid perf loss count"))?;
@@ -287,7 +291,7 @@ mod tests {
         assert!(decode_lifetime(13, &[0; 7]).is_err());
         for (counter, missing) in [(0, 0), (5, 0), (11, 6)] {
             let mut metadata = serde_json::json!({"lifetime_events":[inline,samples]});
-            assert_eq!(reconcile_loss(&mut metadata, counter).unwrap(), missing);
+            assert_eq!(reconcile_loss(&mut metadata, counter, 0).unwrap(), missing);
             assert_eq!(metadata["lost_records"], 5 + missing);
             let events = metadata["lifetime_events"].as_array().unwrap();
             assert_eq!(events.len(), 2 + usize::from(missing > 0));
