@@ -89,7 +89,9 @@ async function main() {
       }
     }
     const workEndNs = process.hrtime.bigint().toString();
-    const profile = await observation.stop();
+    const profile = await observation.stop(
+      finalizeGate ? (name, value) => writeNew(path.join(area, name), value) : undefined,
+    );
     writeNew(path.join(area, 'browser-profile.json'), profile);
     writeNew(path.join(area, 'browser-report.json'), {
       outcome,

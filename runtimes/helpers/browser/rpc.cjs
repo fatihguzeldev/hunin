@@ -1,5 +1,7 @@
 'use strict';
 
+const maxMessageBytes = 16 * 1024 * 1024;
+
 class Rpc {
   constructor(socket) {
     this.socket = socket;
@@ -9,7 +11,7 @@ class Rpc {
     this.attached = null;
     this.contexts = [];
     socket.addEventListener('message', (event) => {
-      if (typeof event.data !== 'string' || Buffer.byteLength(event.data) > 16 * 1024 * 1024) {
+      if (typeof event.data !== 'string' || Buffer.byteLength(event.data) > maxMessageBytes) {
         socket.close();
         return;
       }
@@ -104,4 +106,4 @@ function workloadExpression(input) {
   })`;
 }
 
-module.exports = { Rpc, workloadExpression };
+module.exports = { maxMessageBytes, Rpc, workloadExpression };

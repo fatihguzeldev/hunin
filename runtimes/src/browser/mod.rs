@@ -121,7 +121,14 @@ impl PreparedBrowser {
         } else {
             collect(&body, subject, limits, Some(report), tables.as_ref())?
         };
-        extract_streams(kind, &body, subject, collection, tables.as_ref())
+        extract_streams(
+            kind,
+            &body,
+            subject,
+            collection,
+            tables.as_ref(),
+            Some(area),
+        )
     }
 }
 
@@ -132,7 +139,7 @@ pub fn extract(
     report: Option<Value>,
 ) -> Result<BrowserExtraction> {
     let (kind, collection) = collect(body, subject, limits, report, None)?;
-    extract_streams(kind, body, subject, collection, None)
+    extract_streams(kind, body, subject, collection, None, None)
 }
 
 fn extract_streams(
@@ -141,10 +148,11 @@ fn extract_streams(
     subject: &str,
     collection: Extraction,
     tables: Option<&gecko::Tables<'_>>,
+    area: Option<&std::path::Path>,
 ) -> Result<BrowserExtraction> {
     let remaining_limits = remaining_after(&collection)?;
     let streams = match kind {
-        "chromium" => cdp::extract(body, remaining_limits)?,
+        "chromium" => cdp::extract(body, remaining_limits, area)?,
         "firefox" => gecko::extract(
             tables.map_or(&body["profile"], |t| &t.profile),
             subject,
@@ -180,4 +188,20 @@ fn remaining_after(part: &Extraction) -> Result<Limits> {
         .checked_sub(part.output_bytes)
         .ok_or_else(|| Error("browser streams exceed output budget".into()))?;
     Ok(remaining)
+}
+
+// read the immutable committed prefix before the bounded in-memory tail.
+fn visit(
+    extraction: &mut Extraction,
+    mut f: impl FnMut(&hunin_core::records::Record) -> Result<()>,
+) -> Result<()> {
+    if let Some(spill) = extraction.spill.as_mut() {
+        spill
+            .visit(|row| f(&row).map_err(std::io::Error::other))
+            .map_err(|e| Error(e.to_string()))?;
+    }
+    for row in &extraction.records {
+        f(row)?;
+    }
+    Ok(())
 }

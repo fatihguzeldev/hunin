@@ -5,7 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const tools = require('./tools.cjs');
-const { Rpc, workloadExpression } = require('./rpc.cjs');
+const { Rpc, workloadExpression, maxMessageBytes } = require('./rpc.cjs');
 
 function chromiumEndpoint(filename) {
   let text;
@@ -165,14 +165,21 @@ async function chromium(browser, workload, area) {
         if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
         return result.result.value;
       },
-      async stop() {
+      async stop(save) {
         await Promise.all(arming);
         const profiles = [];
         for (const identity of sessions) {
           if (!identity.ready) continue;
           try {
             const { profile } = await rpc.call('Profiler.stop', {}, identity.sessionId);
-            profiles.push({ ...identity, profile });
+            // the inspector returns one atomic response per target.
+            if (save) {
+              const profileFile = `chromium-${profiles.length}.json`;
+              save(profileFile, profile);
+              profiles.push({ ...identity, profileFile, maxMessageBytes });
+            } else {
+              profiles.push({ ...identity, profile });
+            }
           } catch (error) {
             sourceFailures.push(`${identity.targetId}: ${String(error)}`);
           }

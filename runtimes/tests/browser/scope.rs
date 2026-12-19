@@ -440,3 +440,56 @@ fn terminated_worker_retains_main_evidence_and_an_explicit_durable_gap() {
         false
     );
 }
+
+#[test]
+fn disk_backed_chromium_targets_preserve_their_own_context_and_order() {
+    let area = tempfile::tempdir().unwrap();
+    let bin = std::env::current_exe().unwrap();
+    let prepared = browser::prepare(
+        browser::BrowserKind::Chromium,
+        &bin,
+        &bin,
+        None,
+        &bin,
+        area.path(),
+    )
+    .unwrap();
+    let mut body = chromium();
+    let inline = browser::extract(&body, "page", Limits::default(), None).unwrap();
+    for (index, descriptor) in body["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        let path = format!("chromium-{index}.json");
+        let profile = descriptor
+            .as_object_mut()
+            .unwrap()
+            .remove("profile")
+            .unwrap();
+        std::fs::write(area.path().join(&path), profile.to_string()).unwrap();
+        descriptor["profileFile"] = json!(path);
+    }
+    std::fs::write(&prepared.profile_path, body.to_string()).unwrap();
+    std::fs::write(&prepared.report_path, br#"{"outcome":"completed"}"#).unwrap();
+    let mut extracted = prepared.extract("page", Limits::profile()).unwrap();
+    assert_eq!(extracted.streams.len(), 2);
+    for (stream, original) in extracted.streams.iter_mut().zip(inline.streams) {
+        let mut rows = vec![];
+        stream
+            .extraction
+            .spill
+            .as_mut()
+            .unwrap()
+            .visit(|row| {
+                rows.push(row);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(rows, original.extraction.records);
+    }
+    body["profiles"][1]["profileFile"] = json!("chromium-0.json");
+    std::fs::write(&prepared.profile_path, body.to_string()).unwrap();
+    assert!(prepared.extract("page", Limits::profile()).is_err());
+}
