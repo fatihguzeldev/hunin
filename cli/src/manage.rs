@@ -1,4 +1,6 @@
 mod knowledge;
+mod methods;
+pub(crate) use methods::method_ref;
 
 use crate::{Context, Output, Result, input};
 use clap::Subcommand;
@@ -7,6 +9,13 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub(crate) enum Manage {
+    /// register and review reusable measurements
+    #[command(subcommand)]
+    Method(methods::Method),
+    /// approve a local producer to run a specific measurement
+    Bind(methods::Bind),
+    /// revoke one local execution binding
+    Unbind { revision: String },
     #[command(flatten)]
     Knowledge(knowledge::Knowledge),
     /// manage projects stored outside the checkout
@@ -71,6 +80,15 @@ pub(crate) enum Project {
 impl Manage {
     pub(crate) fn run(self, cx: &Context) -> Result<Output> {
         match self {
+            Self::Method(action) => action.run(cx),
+            Self::Bind(action) => action.run(cx),
+            Self::Unbind { revision } => {
+                let v = cx.call(
+                    "configure",
+                    json!({"action":"unbind","details":{"binding_revision":revision}}),
+                )?;
+                Ok(Output::new(v, format!("unbound {revision}")))
+            }
             Self::Knowledge(action) => action.run(cx),
             Self::Project(action) => action.run(cx),
             Self::Storage => {

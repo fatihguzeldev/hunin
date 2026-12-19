@@ -117,3 +117,35 @@ fn reopen_project_knowledge_across_cli_sessions() {
     c.ok(&["snapshot", "snapshot.json"]);
     c.ok(&["artifact", "snapshot.json", "--format", "application/json"]);
 }
+
+#[test]
+fn changing_a_method_requires_the_reviewed_definition() {
+    let c = Cli::new();
+    let method = json!({
+        "format":"measurement/1","key":"cache.clear","operation":"clear",
+        "driver":{"kind":"probe","name":"fixture","version":"1","collector":"metrics"},
+        "cases":{"fixed":{"expected":{}}},"controls":[],"variables":[],"quantities":{},
+        "schemas":{"cache_retention":{"cache":"string"}},"checks":[]
+    });
+    c.write("method.json", method);
+    let saved = c.ok(&["method", "register", "method.json"]);
+    let head = saved["receipt"]["entries"][0]["id"].as_str().unwrap();
+    let list = c.ok(&["method", "list"]);
+    assert_eq!(list["data"]["items"][0]["ref"]["id"], head);
+    let opened = c.ok(&["method", "show", "cache.clear"]);
+    assert_eq!(
+        opened["data"]["original"]["body"]["definition"]["key"],
+        "cache.clear"
+    );
+    assert!(
+        !c.invoke(&["method", "register", "method.json"])
+            .status
+            .success()
+    );
+    c.ok(&["method", "retire", "cache.clear", "--previous", head]);
+    assert!(
+        !c.invoke(&["method", "show", "cache.clear"])
+            .status
+            .success()
+    );
+}
