@@ -108,7 +108,34 @@ pub(super) fn run(
                 Value::Null,
             );
         }
-        Producer::Native(n) => Program::Native(n.clone()),
+        Producer::Native(n) => {
+            let controller = hunin_core::control::Controller::new(project.clone());
+            let accepted = n.submit(
+                &controller,
+                project.binding(),
+                text(a, "request_id")?.into(),
+                input,
+            )?;
+            if !accepted.newly_accepted {
+                return Ok(accepted.outcome);
+            }
+            let peer = state.peer()?;
+            let job = controller.dispatch(&accepted.outcome.request)?;
+            let job = &job;
+            return control::drive_job(project, state, job, "running", move |stop| {
+                let mut published = Ok(());
+                n.execute(project, &controller, job, Some(stop), |exit| {
+                    published = peer.record(
+                        &job.request.id,
+                        &json!({
+                            "status":"pending","phase":"finalizing","data":exit,
+                            "receipt":{"request_id":job.request.id,"run":job.run.id}
+                        }),
+                    );
+                })?;
+                published
+            });
+        }
         Producer::Capture {
             capture,
             executable,

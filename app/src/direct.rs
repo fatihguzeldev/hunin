@@ -77,6 +77,22 @@ impl NativeCommand {
         input: String,
         on_exit: impl FnOnce(serde_json::Value),
     ) -> Result<RequestOutcome, Error> {
+        let controller = Controller::new(project.clone());
+        let accepted = self.submit(&controller, binding, request_id, input)?;
+        if !accepted.newly_accepted {
+            return Ok(accepted.outcome);
+        }
+        let dispatched = controller.dispatch(&accepted.outcome.request)?;
+        self.execute(project, &controller, &dispatched, None, on_exit)
+    }
+
+    pub(crate) fn submit(
+        &self,
+        controller: &Controller,
+        binding: ProjectBinding,
+        request_id: String,
+        input: String,
+    ) -> Result<hunin_core::control::AcceptedRequest, Error> {
         if !self.executable.is_absolute()
             || !self.directory.is_absolute()
             || self.timeout_ms == 0
@@ -94,7 +110,6 @@ impl NativeCommand {
 
         // bind retries to the entire host plan without publishing its arguments.
         let digest = Sha256::digest(serde_json::to_vec(self)?);
-        let controller = Controller::new(project.clone());
         let submission = controller.submit(RunRequest {
             project: binding,
             request_id: Some(request_id),
@@ -119,11 +134,7 @@ impl NativeCommand {
         let Submission::Accepted(accepted) = submission else {
             unreachable!("request id supplied")
         };
-        if !accepted.newly_accepted {
-            return Ok(accepted.outcome);
-        }
-        let dispatched = controller.dispatch(&accepted.outcome.request)?;
-        self.execute(project, &controller, &dispatched, None, on_exit)
+        Ok(accepted)
     }
 
     pub(crate) fn execute(

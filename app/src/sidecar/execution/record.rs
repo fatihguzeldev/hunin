@@ -162,25 +162,14 @@ impl Record {
         if !accepted.newly_accepted {
             return Ok(accepted.outcome);
         }
-        let peer = state.peer()?;
         let job = controller.dispatch(&accepted.outcome.request)?;
         let job = &job;
-        control::drive_job(project, state, job, "running", move |stop| {
+        let mut output_check = None;
+        let check_slot = &mut output_check;
+        let outcome = control::drive_job(project, state, job, "running", move |stop| {
             match self.program {
                 Program::Native(command) => {
-                    let mut published = Ok(());
-                    command.execute(project, &controller, job, Some(stop), |exit| {
-                        if producer {
-                            published = peer.record(
-                                &job.request.id,
-                                &json!({
-                                    "status":"pending","phase":"finalizing","data":exit,
-                                    "receipt":{"request_id":job.request.id,"run":job.run.id}
-                                }),
-                            );
-                        }
-                    })?;
-                    published?;
+                    command.execute(project, &controller, job, Some(stop), |_| {})?;
                 }
                 Program::Runtime {
                     runtime,
@@ -237,17 +226,21 @@ impl Record {
                         } else {
                             CheckOutcome::Failed
                         };
-                        project.record_output_check(
-                            &job.run,
-                            "expected",
-                            &format!("exact json output sha256 {}", fingerprint(expected)),
-                            check,
-                        )?;
+                        *check_slot = Some((fingerprint(expected), check));
                     }
                 }
             }
             Ok(())
-        })
+        })?;
+        if let Some((digest, check)) = output_check {
+            project.record_output_check(
+                &job.run,
+                "expected",
+                &format!("exact json output sha256 {digest}"),
+                check,
+            )?;
+        }
+        Ok(outcome)
     }
 }
 

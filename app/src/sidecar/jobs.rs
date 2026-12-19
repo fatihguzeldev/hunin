@@ -20,10 +20,15 @@ use std::{
 };
 
 pub fn wait(s: &State, id: &str, ms: u64) -> Result<Option<Value>> {
+    wait_for(s, id, ms, false)
+}
+
+fn wait_for(s: &State, id: &str, ms: u64, exit: bool) -> Result<Option<Value>> {
     let deadline = Instant::now() + Duration::from_millis(ms.min(super::tools::MAX_WAIT_MS));
     loop {
         let v = s.receipt(id)?;
         if Instant::now() >= deadline
+            || (exit && v.as_ref().is_some_and(|v| v["phase"] == "finalizing"))
             || !v
                 .as_ref()
                 .is_some_and(|v| matches!(v["status"].as_str(), Some("pending" | "accepted")))
@@ -97,7 +102,7 @@ pub fn submit(host: &super::Server, s: &State, a: &Value) -> Result<Value> {
         answer["phase"] = json!("owner_unconfirmed");
         s.record(id, &answer)?;
     }
-    Ok(wait(s, id, a["wait_ms"].as_u64().unwrap_or(0))?.unwrap_or(answer))
+    Ok(wait_for(s, id, a["wait_ms"].as_u64().unwrap_or(0), true)?.unwrap_or(answer))
 }
 
 fn single(path: Option<&Path>, s: &State, store: &Store, a: &Value) -> Result<Value> {
