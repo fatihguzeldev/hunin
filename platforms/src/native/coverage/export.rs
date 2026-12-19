@@ -1,8 +1,9 @@
-use super::{CoverageSnapshot, Language};
+use super::{CoverageSnapshot, Language, reader::Reader};
 use crate::native::recording::RecordBuffer;
 use crate::process::{Error, ErrorKind, Result};
 use hunin_core::records::Record;
 use serde_json::{Value, json};
+use std::io::{Cursor, Read, Seek};
 
 fn object(value: &Value) -> Result<&serde_json::Map<String, Value>> {
     value
@@ -35,16 +36,6 @@ fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| Error::invalid(format!("coverage missing string:{key}")))
-}
-
-fn fields_without(value: &Value, excluded: &[&str]) -> Result<Value> {
-    Ok(Value::Object(
-        object(value)?
-            .iter()
-            .filter(|(key, _)| !excluded.contains(&key.as_str()))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-    ))
 }
 
 fn source_position(row: &[Value], file: &str) -> Result<Option<String>> {
@@ -93,8 +84,34 @@ pub fn parse_export(
     phase: &str,
     producer: Value,
 ) -> Result<CoverageSnapshot> {
-    if text.len() > 64 * 1024 * 1024
-        || phase.is_empty()
+    if text.len() > 64 * 1024 * 1024 {
+        return Err(Error::new(
+            ErrorKind::LimitExceeded,
+            "in-memory coverage input exceeds budget",
+        ));
+    }
+    let mut rows = RecordBuffer::default();
+    let mut snapshot = decode(
+        Cursor::new(text.as_bytes()),
+        binary_sha256,
+        language,
+        phase,
+        producer,
+        &mut |row| rows.push(row),
+    )?;
+    snapshot.records = rows.finish();
+    Ok(snapshot)
+}
+
+pub(super) fn decode(
+    input: impl Read + Seek,
+    binary_sha256: &str,
+    language: Language,
+    phase: &str,
+    producer: Value,
+    rows: &mut dyn FnMut(Record) -> Result<()>,
+) -> Result<CoverageSnapshot> {
+    if phase.is_empty()
         || phase.len() > 64
         || !phase
             .bytes()
@@ -110,8 +127,10 @@ pub fn parse_export(
             "coverage requires capture-bound binary sha256",
         ));
     }
-    let root: Value = serde_json::from_str(text)
-        .map_err(|e| Error::new(ErrorKind::UnsupportedFormat, e.to_string()))?;
+    let mut reader = Reader::new(input);
+    let document = reader.object(&["data"])?;
+    reader.end()?;
+    let root = &document.header;
     let format_version = root
         .get("version")
         .and_then(Value::as_str)
@@ -132,9 +151,12 @@ pub fn parse_export(
         version: &format_version,
         phase,
         binary_sha256,
-        records: RecordBuffer::default(),
+        records: rows,
     };
-    let extra = fields_without(&root, &["type", "version", "data"])?;
+    let mut extra = root.clone();
+    let fields = extra.as_object_mut().unwrap();
+    fields.remove("type");
+    fields.remove("version");
     export.push(
         "capture".into(),
         "capture",
@@ -147,26 +169,25 @@ pub fn parse_export(
             "extra_top_level": extra
         }),
     )?;
-    for (group, data) in array(&root, "data")?.iter().enumerate() {
-        for (fi, function) in array(data, "functions")?.iter().enumerate() {
-            export.function(format!("g{group}-function-{fi}"), function)?;
-        }
-        for (fi, file) in array(data, "files")?.iter().enumerate() {
-            export.file(format!("g{group}-file-{fi}"), file)?;
-        }
+    let mut found = false;
+    reader.rows(&document, "data", true, |group, r| {
+        let data = r.object(&["functions", "files"])?;
+        r.rows(&data, "functions", true, |fi, r| {
+            found = true;
+            export.function(format!("g{group}-function-{fi}"), r)
+        })?;
+        r.rows(&data, "files", true, |fi, r| {
+            export.file(format!("g{group}-file-{fi}"), r)
+        })?;
         export.push(
             format!("g{group}-totals"),
             "totals",
             None,
             None,
-            fields_without(data, &["functions", "files"])?,
-        )?;
-    }
-    let records = export.records.finish();
-    if !records
-        .iter()
-        .any(|r| r.schema == "native.llvm_coverage.function")
-    {
+            data.header,
+        )
+    })?;
+    if !found {
         return Err(Error::new(
             ErrorKind::CollectorFailure,
             "coverage export contains no instrumented functions",
@@ -183,7 +204,7 @@ pub fn parse_export(
             "toolchain": producer,
             "extra_top_level": extra
         }),
-        records,
+        records: vec![],
     })
 }
 
@@ -191,7 +212,7 @@ struct Export<'a> {
     version: &'a str,
     phase: &'a str,
     binary_sha256: &'a str,
-    records: RecordBuffer,
+    records: &'a mut dyn FnMut(Record) -> Result<()>,
 }
 
 impl Export<'_> {
@@ -217,10 +238,12 @@ impl Export<'_> {
             operation: None,
             payload,
         };
-        self.records.push(record)
+        (self.records)(record)
     }
 
-    fn function(&mut self, parent: String, function: &Value) -> Result<()> {
+    fn function<R: Read + Seek>(&mut self, parent: String, reader: &mut Reader<R>) -> Result<()> {
+        let table = reader.object(&["regions", "branches", "mcdc_records"])?;
+        let function = &table.header;
         let full_id = format!("{}-{parent}", self.phase);
         let name = string(function, "name")?;
         uint(function, "count")?;
@@ -228,11 +251,12 @@ impl Export<'_> {
         if filenames.iter().any(|f| f.as_str().is_none()) {
             return Err(Error::invalid("coverage filename must be string"));
         }
-        let mut header = fields_without(function, &["regions", "branches", "mcdc_records"])?;
+        let mut header = function.clone();
         header["function_id"] = json!(full_id);
         self.push(parent.clone(), "function", Some(name), None, header)?;
-        for (i, value) in array(function, "regions")?.iter().enumerate() {
-            let row = numeric_row(value, 8)?;
+        reader.rows(&table, "regions", true, |i, r| {
+            let value = r.value()?;
+            let row = numeric_row(&value, 8)?;
             let file_id = usize::try_from(row[5].as_u64().unwrap())
                 .map_err(|_| Error::invalid("coverage file id overflow"))?;
             let file = filenames
@@ -255,38 +279,31 @@ impl Export<'_> {
                     "expanded_file_id": row[6],
                     "kind": row[7]
                 }),
-            )?;
-        }
+            )
+        })?;
         for (kind, schema) in [("branches", "branch"), ("mcdc_records", "mcdc")] {
-            if let Some(values) = function.get(kind) {
-                for (i, value) in values
-                    .as_array()
-                    .ok_or_else(|| Error::invalid("coverage branch/mcdc list expected"))?
-                    .iter()
-                    .enumerate()
-                {
-                    let mut payload = json!({"function_id": full_id});
-                    payload["value"] = detail_value(kind, value)?;
-                    self.push(
-                        format!("{parent}-{kind}-{i}"),
-                        schema,
-                        Some(name),
-                        None,
-                        payload,
-                    )?;
-                }
-            }
+            reader.rows(&table, kind, false, |i, r| {
+                let value = &r.value()?;
+                let mut payload = json!({"function_id": full_id});
+                payload["value"] = detail_value(kind, value)?;
+                self.push(
+                    format!("{parent}-{kind}-{i}"),
+                    schema,
+                    Some(name),
+                    None,
+                    payload,
+                )
+            })?;
         }
         Ok(())
     }
 
-    fn file(&mut self, parent: String, file: &Value) -> Result<()> {
+    fn file<R: Read + Seek>(&mut self, parent: String, reader: &mut Reader<R>) -> Result<()> {
+        let table = reader.object(&["segments", "branches", "mcdc_records", "expansions"])?;
+        let file = &table.header;
         let full_id = format!("{}-{parent}", self.phase);
         let filename = string(file, "filename")?;
-        let mut header = fields_without(
-            file,
-            &["segments", "branches", "mcdc_records", "expansions"],
-        )?;
+        let mut header = file.clone();
         header["file_id"] = json!(full_id);
         self.push(parent.clone(), "file", None, Some(filename.into()), header)?;
         for (kind, schema) in [
@@ -295,41 +312,35 @@ impl Export<'_> {
             ("mcdc_records", "file_mcdc"),
             ("expansions", "expansion"),
         ] {
-            if let Some(values) = file.get(kind) {
-                for (i, value) in values
-                    .as_array()
-                    .ok_or_else(|| Error::invalid("coverage file-detail list expected"))?
-                    .iter()
-                    .enumerate()
-                {
-                    let location = if kind == "segments" {
-                        let row = value
-                            .as_array()
-                            .ok_or_else(|| Error::invalid("coverage segment tuple expected"))?;
-                        if row.len() != 6
-                            || row[..3].iter().any(|v| v.as_u64().is_none())
-                            || row[3..].iter().any(|v| v.as_bool().is_none())
-                        {
-                            return Err(Error::new(
-                                ErrorKind::UnsupportedFormat,
-                                "unsupported coverage segment layout",
-                            ));
-                        }
-                        source_position(row, filename)?
-                    } else {
-                        None
-                    };
-                    let mut payload = json!({"file_id": full_id});
-                    payload["value"] = detail_value(kind, value)?;
-                    self.push(
-                        format!("{parent}-{kind}-{i}"),
-                        schema,
-                        None,
-                        location,
-                        payload,
-                    )?;
-                }
-            }
+            reader.rows(&table, kind, false, |i, r| {
+                let value = &r.value()?;
+                let location = if kind == "segments" {
+                    let row = value
+                        .as_array()
+                        .ok_or_else(|| Error::invalid("coverage segment tuple expected"))?;
+                    if row.len() != 6
+                        || row[..3].iter().any(|v| v.as_u64().is_none())
+                        || row[3..].iter().any(|v| v.as_bool().is_none())
+                    {
+                        return Err(Error::new(
+                            ErrorKind::UnsupportedFormat,
+                            "unsupported coverage segment layout",
+                        ));
+                    }
+                    source_position(row, filename)?
+                } else {
+                    None
+                };
+                let mut payload = json!({"file_id": full_id});
+                payload["value"] = detail_value(kind, value)?;
+                self.push(
+                    format!("{parent}-{kind}-{i}"),
+                    schema,
+                    None,
+                    location,
+                    payload,
+                )
+            })?;
         }
         Ok(())
     }

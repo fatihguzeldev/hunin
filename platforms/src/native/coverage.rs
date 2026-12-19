@@ -1,4 +1,5 @@
 mod export;
+mod reader;
 mod schema;
 
 pub use export::parse_export;
