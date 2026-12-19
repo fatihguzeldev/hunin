@@ -1,7 +1,7 @@
 use super::{images::Snapshot, stacks};
-use crate::native::{Frame, Image, Language, Profile};
+use crate::native::{Frame, Image, Language, Profile, Recording, Writer};
 use crate::process::{Error, ErrorKind, Result};
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 pub(in crate::native) fn new(
     path: &Path,
@@ -28,35 +28,21 @@ pub(in crate::native) fn new(
 
 pub(in crate::native) fn finish(
     mut profile: Profile,
-    mut stacks: stacks::Index,
+    join: super::spill::Join,
     snapshot: Snapshot,
     loss: bool,
-) -> Result<Profile> {
-    let before = profile.samples.len();
-    profile
-        .samples
-        .retain(|s| s.timestamp < snapshot.process_end);
-    if before != profile.samples.len() {
-        profile
-            .issues
-            .push("samples at or after process exit or pid reuse excluded".into());
-    }
+    mut writer: Writer,
+) -> Result<Recording> {
     profile.metadata["image_binding"] = if loss {
         "unbound after session-wide loss or incomplete recording"
     } else {
         "initial mapping after snapshot until first overlapping image load or unload, excluding equal QPC ticks"
     }.into();
-    let mut multiplicity = BTreeMap::new();
-    for sample in &profile.samples {
-        *multiplicity
-            .entry((sample.timestamp, sample.thread_id as u32))
-            .or_insert(0usize) += 1;
-    }
     let mut missing = 0;
     let mut kernel_only = 0;
-    for sample in &mut profile.samples {
+    let mut joined = 0;
+    let counts = join.visit(snapshot.process_end, |mut sample, unique, mut stacks| {
         let key = (sample.timestamp, sample.thread_id as u32);
-        let unique = multiplicity[&key] == 1;
         let allow_split = unique && !loss && sample.producer_fields["pointer_width"] == 8;
         let walk = stacks
             .take(key, sample.instruction_pointer, allow_split)
@@ -90,26 +76,32 @@ pub(in crate::native) fn finish(
                 resolution: "unresolved; source lookup requires a matching pe/pdb identity".into(),
             });
         }
+        joined += stacks.joined;
+        profile.start = Some(profile.start.unwrap_or(u64::MAX).min(sample.timestamp));
+        profile.end = Some(profile.end.unwrap_or_default().max(sample.timestamp));
+        writer.push(&mut profile, sample, false)
+    })?;
+    if counts.excluded {
+        profile
+            .issues
+            .push("samples at or after process exit or pid reuse excluded".into());
     }
-    profile.start = profile.samples.iter().map(|s| s.timestamp).min();
-    profile.end = profile.samples.iter().map(|s| s.timestamp).max();
-    let ambiguous_samples = multiplicity.values().filter(|&&count| count > 1).count();
-    profile.metadata["ambiguous_sample_keys"] = ambiguous_samples.into();
-    profile.metadata["ambiguous_stackwalk_count"] = stacks.ambiguous.into();
+    profile.metadata["ambiguous_sample_keys"] = counts.duplicate.into();
+    profile.metadata["ambiguous_stackwalk_count"] = (counts.ambiguous - joined).into();
     profile.metadata["kernel_only_stackwalk_count"] = kernel_only.into();
-    profile.metadata["joined_stackwalk_count"] = stacks.joined.into();
-    profile.metadata["unmatched_stackwalk_count"] = stacks.unmatched().into();
+    profile.metadata["joined_stackwalk_count"] = joined.into();
+    profile.metadata["unmatched_stackwalk_count"] = counts.unmatched.into();
     profile.metadata["missing_stackwalk_count"] = missing.into();
     if missing > 0 {
         profile.issues.push(format!("{missing} samples have missing or ambiguous stackwalks and retain only the sampled instruction"));
     }
-    if profile.samples.is_empty() {
+    if profile.start.is_none() {
         return Err(Error::new(
             ErrorKind::CollectorFailure,
             "etl has no target sampled-profile events",
         ));
     }
-    Ok(profile)
+    writer.finish(profile)
 }
 
 #[cfg(test)]
@@ -128,11 +120,13 @@ mod tests {
             file_offset: 0,
             mapped_virtual_address: None,
         };
-        let mut profile = new(Path::new("app.etl"), Language::Cpp, vec![image], 10_000_000);
+        let profile = new(Path::new("app.etl"), Language::Cpp, vec![image], 10_000_000);
         let mut snapshot = Snapshot::new(&profile.images, 10);
         snapshot.process_end = 15;
+        let area = tempfile::tempdir().unwrap();
+        let join = super::super::spill::Join::new(area.path()).unwrap();
         for timestamp in [11, 12, 12, 15] {
-            profile.samples.push(Sample {
+            join.sample(&Sample {
                 instruction_pointer: 0x10020,
                 producer_fields: serde_json::json!({"pointer_width":8}),
                 process_id: 4,
@@ -142,21 +136,25 @@ mod tests {
                 weight: 1,
                 weight_unit: "sample".into(),
                 frames: vec![],
-            });
+            })
+            .unwrap();
         }
-        let mut index = stacks::Index::default();
         for timestamp in [11, 12, 15] {
-            index.insert(
-                StackEvent {
+            join.insert(
+                &StackEvent {
                     timestamp,
                     process_id: 4,
                     thread_id: 7,
                     addresses: vec![0x10020, 0x10044],
                 },
                 8,
-            );
+            )
+            .unwrap();
         }
-        finish(profile, index, snapshot, loss).unwrap()
+        finish(profile, join, snapshot, loss, Writer::new(area.path()))
+            .unwrap()
+            .into_profile()
+            .unwrap()
     }
 
     #[test]

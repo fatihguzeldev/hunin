@@ -70,7 +70,9 @@ impl EtwRecording {
             p.BufferSize = 64;
             p.MinimumBuffers = 16;
             p.MaximumBuffers = 64;
-            p.MaximumFileSize = 256;
+            // sequential etl is a producer-side disk allocation, independent
+            // of how many target samples survive decoding.
+            p.MaximumFileSize = 4096;
             p.LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL | EVENT_TRACE_SYSTEM_LOGGER_MODE;
             p.FlushTimer = 1;
             // system configuration rundown is unrelated to the requested process.
@@ -206,13 +208,16 @@ impl EtwRecording {
         self.closed = true;
         Ok(())
     }
-    pub fn stop(mut self, language: Language) -> Result<Profile> {
+    pub fn stop(self, language: Language) -> Result<Profile> {
+        self.stop_streamed(language)?.into_profile()
+    }
+    pub fn stop_streamed(mut self, language: Language) -> Result<crate::native::Recording> {
         let stopping = Instant::now();
         self.stop_session()?;
         let stopped = Instant::now();
         let recording_elapsed = self.start.elapsed();
         let properties = unsafe { &*self.properties.as_ptr().cast::<EVENT_TRACE_PROPERTIES>() };
-        let mut profile = etl::extract(
+        let mut recording = etl::extract(
             &self.path,
             &self.target,
             language,
@@ -220,6 +225,7 @@ impl EtwRecording {
             Duration::from_secs(30),
             properties.EventsLost > 0 || properties.LogBuffersLost > 0,
         )?;
+        let profile = &mut recording.profile;
         profile.metadata["etw_stop_ns"] =
             (stopped.duration_since(stopping).as_nanos() as u64).into();
         profile.metadata["etl_import_ns"] = (stopped.elapsed().as_nanos() as u64).into();
@@ -232,7 +238,7 @@ impl EtwRecording {
                 .issues
                 .push("etw recording reports lost events or buffers".into());
         }
-        Ok(profile)
+        Ok(recording)
     }
 }
 impl Drop for EtwRecording {

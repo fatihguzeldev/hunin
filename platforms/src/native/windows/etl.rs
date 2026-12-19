@@ -1,5 +1,5 @@
 use super::{KERNEL_PROCESS, PERF_INFO, guid, modules::Modules, tdh, wide, win_error};
-use crate::native::{Image, Language, Profile, Sample, etw};
+use crate::native::{Image, Language, Profile, Recording, Sample, Writer, etw};
 use crate::process::{Error, ErrorKind, ProcessInstance, Result};
 use std::{
     collections::BTreeMap,
@@ -22,12 +22,12 @@ fn equal(a: GUID, b: GUID) -> bool {
 struct Consumer {
     target: u32,
     profile: Profile,
-    stacks: etw::stacks::Index,
+    join: etw::spill::Join,
+    writer: Writer,
     threads: BTreeMap<u32, u32>,
     error: Option<Error>,
     deadline: Instant,
-    maximum_bytes: usize,
-    bytes: usize,
+    timeout: Duration,
 }
 unsafe extern "system" fn buffer_callback(log: *mut EVENT_TRACE_LOGFILEW) -> u32 {
     let consumer = unsafe { &mut *((*log).Context.cast::<Consumer>()) };
@@ -40,6 +40,7 @@ unsafe extern "system" fn buffer_callback(log: *mut EVENT_TRACE_LOGFILEW) -> u32
         }
         0
     } else {
+        consumer.deadline = Instant::now() + consumer.timeout;
         1
     }
 }
@@ -81,19 +82,9 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
             std::slice::from_raw_parts(event.UserData.cast::<u8>(), event.UserDataLength as usize)
         }
     };
-    state.bytes = state
-        .bytes
-        .checked_add(data.len() + 256)
-        .ok_or_else(|| Error::invalid("etw extraction size overflow"))?;
-    if state.bytes > state.maximum_bytes {
-        return Err(Error::new(
-            ErrorKind::LimitExceeded,
-            "etl extraction exceeds 64 mib budget",
-        ));
-    }
     if equal(header.ProviderId, STACK_WALK) && opcode == 32 {
         if let Some(stack) = etw::target_stack_event(data, width, version, state.target)? {
-            state.stacks.insert(stack, width);
+            state.join.insert(&stack, width)?;
         }
         return Ok(());
     }
@@ -111,7 +102,7 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
             return Ok(());
         }
         let timestamp = header.TimeStamp as u64;
-        state.profile.samples.push(Sample {
+        state.join.sample(&Sample {
             instruction_pointer: sample.instruction_pointer,
             producer_fields: serde_json::json!({"provider":guid(header.ProviderId),"opcode":opcode,"version":version,"pointer_width":width,"unused_count":sample.count}),
             process_id: pid,
@@ -121,7 +112,7 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
             weight: 1,
             weight_unit: "sample".into(),
             frames: Vec::new(),
-        });
+        })?;
         return Ok(());
     }
     let thread = equal(header.ProviderId, THREAD);
@@ -175,10 +166,7 @@ fn consume(event: &EVENT_RECORD, state: &mut Consumer) -> Result<()> {
             return Err(Error::invalid("missing image lifetime process id"));
         }
         if pid == Some(state.target as u64) {
-            let events = state.profile.metadata["lifetime_events"]
-                .as_array_mut()
-                .unwrap();
-            events.push(serde_json::json!({"provider":provider,"id":id,"opcode":opcode,"version":version,"timestamp":header.TimeStamp,"properties":properties}));
+            state.writer.event(serde_json::json!({"provider":provider,"id":id,"opcode":opcode,"version":version,"timestamp":header.TimeStamp,"properties":properties}))?;
         }
     }
     Ok(())
@@ -219,6 +207,12 @@ pub fn import_etl(
     images: Vec<Image>,
     timeout: Duration,
 ) -> Result<Profile> {
+    if std::fs::metadata(path)?.len() > 256 * 1024 * 1024 {
+        return Err(Error::new(
+            ErrorKind::LimitExceeded,
+            "in-memory etl import exceeds 256 mib",
+        ));
+    }
     extract(
         path,
         target,
@@ -229,7 +223,8 @@ pub fn import_etl(
         },
         timeout,
         false,
-    )
+    )?
+    .into_profile()
 }
 
 pub(super) fn extract(
@@ -239,16 +234,16 @@ pub(super) fn extract(
     modules: Modules,
     timeout: Duration,
     loss: bool,
-) -> Result<Profile> {
+) -> Result<Recording> {
     let Modules {
         images,
         after: snapshot_qpc,
         pending,
         suspended,
     } = modules;
-    if std::fs::metadata(path)?.len() > 256 * 1024 * 1024 {
-        return Err(Error::new(ErrorKind::LimitExceeded, "etl exceeds 256 mib"));
-    }
+    let area = path
+        .parent()
+        .ok_or_else(|| Error::invalid("missing etl parent"))?;
     let mut name = wide(path.as_os_str());
     let mut log: EVENT_TRACE_LOGFILEW = unsafe { mem::zeroed() };
     log.LogFileName = name.as_mut_ptr();
@@ -262,12 +257,12 @@ pub(super) fn extract(
     let mut consumer = Consumer {
         target: target.pid,
         profile,
-        stacks: Default::default(),
+        writer: Writer::new(area),
+        join: etw::spill::Join::new(area)?,
         threads: BTreeMap::new(),
         error: None,
         deadline: Instant::now() + timeout,
-        maximum_bytes: 64 * 1024 * 1024,
-        bytes: 0,
+        timeout,
     };
     log.Context = (&mut consumer as *mut Consumer).cast();
     let handle = unsafe { OpenTraceW(&mut log) };
@@ -300,17 +295,27 @@ pub(super) fn extract(
         || header["buffers_lost"] != 0;
     let process = guid(PROCESS);
     let image = guid(IMAGE);
-    let events = consumer.profile.metadata["lifetime_events"]
-        .as_array()
-        .unwrap();
     let manifest = guid(KERNEL_PROCESS);
     let mut launch_load = None;
     let mut after = snapshot_qpc;
     if let Some((name, mut main)) = pending {
         if suspended {
-            if let Some((index, time, base, end)) =
-                etw::images::launch(events, &manifest, &name, snapshot_qpc)
-            {
+            let mut first = None;
+            consumer.writer.events(|index, event| {
+                if first.is_none() && event["provider"] == manifest && event["id"] == 5 {
+                    first = Some(
+                        etw::images::launch(
+                            std::slice::from_ref(event),
+                            &manifest,
+                            &name,
+                            snapshot_qpc,
+                        )
+                        .map(|(_, t, b, e)| (index, t, b, e)),
+                    );
+                }
+                Ok(())
+            })?;
+            if let Some((index, time, base, end)) = first.flatten() {
                 main.load_address = base;
                 main.end_address = Some(end);
                 consumer.profile.images.push(main);
@@ -325,29 +330,39 @@ pub(super) fn extract(
         } else {
             // DCStart identifies what was mapped at arm time. windows reports
             // the same range as a load when the primary thread starts running.
-            let matching = |event: &&serde_json::Value| {
+            let matching = |event: &serde_json::Value| {
                 event["provider"] == image && event["properties"]["FileName"] == name
             };
-            let armed = events.iter().filter(matching).find(|e| {
-                e["opcode"] == 3 && e["timestamp"].as_u64().is_some_and(|t| t <= snapshot_qpc)
-            });
-            if let Some((base, end)) = armed.and_then(|e| etw::images::range(&e["properties"])) {
+            let mut armed = None;
+            consumer.writer.events(|_, event| {
+                if armed.is_none()
+                    && matching(event)
+                    && event["opcode"] == 3
+                    && event["timestamp"]
+                        .as_u64()
+                        .is_some_and(|t| t <= snapshot_qpc)
+                {
+                    armed = Some(etw::images::range(&event["properties"]));
+                }
+                Ok(())
+            })?;
+            if let Some((base, end)) = armed.flatten() {
                 main.load_address = base;
                 main.end_address = Some(end);
                 consumer.profile.images.push(main);
-                launch_load = events.iter().enumerate().find_map(|(index, event)| {
-                    let time = event["timestamp"].as_u64()?;
-                    if matching(&event)
+                consumer.writer.events(|index, event| {
+                    if launch_load.is_none()
+                        && let Some(time) = event["timestamp"].as_u64()
+                        && matching(event)
                         && event["opcode"] == 10
                         && time > snapshot_qpc
                         && etw::images::range(&event["properties"]) == Some((base, end))
                     {
                         after = time;
-                        Some(index)
-                    } else {
-                        None
+                        launch_load = Some(index);
                     }
-                });
+                    Ok(())
+                })?;
             } else {
                 consumer
                     .profile
@@ -357,9 +372,9 @@ pub(super) fn extract(
         }
     }
     let mut snapshot = etw::images::Snapshot::new(&consumer.profile.images, after);
-    for (index, event) in events.iter().enumerate() {
+    consumer.writer.events(|index, event| {
         if launch_load == Some(index) {
-            continue;
+            return Ok(());
         }
         let time = event["timestamp"]
             .as_u64()
@@ -373,13 +388,20 @@ pub(super) fn extract(
         if event["provider"] == process && matches!(opcode, Some(1 | 2)) {
             snapshot.process_end = snapshot.process_end.min(time);
         }
-    }
+        Ok(())
+    })?;
     if suspended {
         consumer.profile.metadata["image_provider"] = "Microsoft-Windows-Kernel-Process".into();
     }
     consumer.profile.metadata["module_snapshot_qpc"] = snapshot_qpc.into();
     consumer.profile.metadata["image_bindings_after_qpc"] = after.into();
-    etw::profile::finish(consumer.profile, consumer.stacks, snapshot, loss)
+    etw::profile::finish(
+        consumer.profile,
+        consumer.join,
+        snapshot,
+        loss,
+        consumer.writer,
+    )
 }
 
 #[cfg(test)]

@@ -79,6 +79,7 @@ impl Index {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::native) fn unmatched(&self) -> usize {
         self.walks
             .values()

@@ -104,3 +104,6 @@ pub(super) mod images;
 pub(super) mod profile;
 #[cfg(any(windows, test))]
 pub(super) mod stacks;
+
+#[cfg(any(windows, test))]
+pub(super) mod spill;
