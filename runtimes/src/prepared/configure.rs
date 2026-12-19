@@ -117,8 +117,14 @@ impl PreparedRuntime {
             crate::artifact::stage_helpers(
                 area,
                 &[
-                    ("requests.cjs", include_str!("../../helpers/requests.cjs")),
-                    ("callsite.cjs", include_str!("../../helpers/callsite.cjs")),
+                    (
+                        "requests.cjs",
+                        include_str!("../../helpers/node/requests.cjs"),
+                    ),
+                    (
+                        "callsite.cjs",
+                        include_str!("../../helpers/node/callsite.cjs"),
+                    ),
                 ],
             )
             .map_err(|e| Error(e.to_string()))?;

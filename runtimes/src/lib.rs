@@ -18,7 +18,7 @@ pub mod v8;
 pub use prepared::{PreparedRuntime, RuntimeKind, prepare};
 
 pub mod helpers {
-    pub const INSPECTOR: &str = include_str!("../helpers/node.cjs");
+    pub const INSPECTOR: &str = include_str!("../helpers/node/inspector.cjs");
     pub const PYTHON: &str = include_str!("../helpers/python.py");
     pub const RUBY: &str = include_str!("../helpers/ruby.rb");
     pub const JFR: &str = include_str!("../helpers/HuninJfr.java");

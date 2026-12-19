@@ -49,7 +49,7 @@ pub fn instrument(
     let helper = area.join("safari-instrument.mjs");
     if helper.exists() {
         if crate::artifact::bounded_file(&helper, 64 * 1024)?
-            != include_bytes!("../../helpers/safari-instrument.mjs")
+            != include_bytes!("../../helpers/browser/safari-instrument.mjs")
         {
             return Err(Error(
                 "owned Safari compiler helper differs from selected implementation".into(),
@@ -62,7 +62,7 @@ pub fn instrument(
             .create_new(true)
             .open(&helper)
             .map_err(|e| Error(e.to_string()))?;
-        file.write_all(include_str!("../../helpers/safari-instrument.mjs").as_bytes())
+        file.write_all(include_str!("../../helpers/browser/safari-instrument.mjs").as_bytes())
             .map_err(|e| Error(e.to_string()))?;
     }
     let mut command = Command::new(node);
