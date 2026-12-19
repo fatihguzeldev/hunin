@@ -52,12 +52,7 @@ impl Project {
         let selected = discovery::bind(&tx, &directory, id, Some(binding))?;
         tx.commit()?;
         schema::configure(&connection)?;
-        Ok(Self::from_store(
-            selected,
-            directory,
-            connection,
-            Some(lease),
-        ))
+        Ok(Self::from_store(selected, directory, connection, lease))
     }
 
     pub fn create(data_root: impl AsRef<Path>, id: &str) -> Result<Self> {
@@ -106,7 +101,7 @@ impl Project {
             ));
         }
         fs::create_dir_all(&temporary)?;
-        let project = Self::from_store(binding, directory, connection, Some(lease));
+        let project = Self::from_store(binding, directory, connection, lease);
         project.recover_interrupted()?;
         Ok(project)
     }
@@ -143,7 +138,7 @@ impl Project {
         binding: ProjectBinding,
         directory: PathBuf,
         connection: Connection,
-        lease: Option<FileLease>,
+        lease: FileLease,
     ) -> Self {
         Self {
             publications: None,

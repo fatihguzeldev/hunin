@@ -44,13 +44,8 @@ pub(super) fn writer_lease(projects: &Path, id: &str) -> Result<FileLease> {
     gate(projects, id, Access::Writer)
 }
 
-pub(super) fn reader_lease(projects: &Path, id: &str) -> Result<Option<FileLease>> {
-    match gate(projects, id, Access::Reader) {
-        // pre-lease stores remain readable without creating files. as for
-        // migrations, stop legacy readers before the first writable open.
-        Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
-        r => r.map(Some),
-    }
+pub(super) fn reader_lease(projects: &Path, id: &str) -> Result<FileLease> {
+    gate(projects, id, Access::Reader)
 }
 
 struct Offline {
@@ -221,7 +216,7 @@ fn a_duplicate_descriptor_does_not_extend_a_reader_lease() {
     let project = Project::create(root.path(), "p").unwrap();
     let binding = project.binding();
     let reader = Project::open_read_only(root.path(), &binding).unwrap();
-    let duplicate = reader.inner._lease.as_ref().unwrap().duplicate_descriptor();
+    let duplicate = reader.inner._lease.duplicate_descriptor();
     drop(reader);
     assert!(matches!(
         Project::retire(root.path(), &binding, 0),

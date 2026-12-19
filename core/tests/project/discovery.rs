@@ -8,6 +8,16 @@ use rusqlite::Connection;
 use serde_json::json;
 
 #[test]
+fn readers_require_the_project_lock_without_creating_it() {
+    let data = tempfile::tempdir().unwrap();
+    let binding = Project::create(data.path(), "p").unwrap().binding();
+    let lock = data.path().join("projects/.p.lock");
+    fs::remove_file(&lock).unwrap();
+    assert!(Project::open_read_only(data.path(), &binding).is_err());
+    assert!(!lock.exists());
+}
+
+#[test]
 fn discovery_pages_only_verified_and_currently_allowed_projects() {
     let data = tempfile::tempdir().unwrap();
     let root = data.path();
