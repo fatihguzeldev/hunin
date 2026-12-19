@@ -1,5 +1,5 @@
 //! editable workspaces and host execution snapshots have independent lifetimes.
-use super::{Result, complete, guide, only, state::State, text};
+use super::{Result, complete, only, state::State, text};
 use hunin_core::project::Project;
 use hunin_runtimes::sdk;
 use serde_json::{Value, json};
@@ -9,6 +9,8 @@ use std::{
     io::Read,
     path::{Component, Path, PathBuf},
 };
+
+pub(super) const LIFETIME: &str = "private host scratch until explicit release_sdk. review the digest again after edits. approved snapshots live separately until unbind.";
 
 fn area(project: &Project, prefix: &str) -> Result<tempfile::TempDir> {
     let root = project.directory().join("tmp");
@@ -119,29 +121,31 @@ pub(super) fn stage(project: &Project, a: &Value, state: &State) -> Result<Value
         return Ok(complete(json!({"released":id})));
     }
     only(d, "language runtime browser bundle")?;
-    let target = guide::guide(d)?;
-    if text(d, "bundle")? != target["bundle"] {
+    let optional = |key| d.get(key).map(|_| text(d, key)).transpose();
+    let browser = optional("browser")?;
+    let target = sdk::describe(text(d, "language")?, optional("runtime")?, browser)?;
+    if text(d, "bundle")? != target.bundle {
         return Err("conflict: stale SDK bundle, request the current guide".into());
     }
-    let language = text(&target, "language")?;
-    let runtime = match d.get("runtime") {
-        Some(_) => text(d, "runtime")?,
-        None if target["runtimes"].as_array().unwrap().len() == 1 => {
-            target["runtimes"][0].as_str().unwrap()
-        }
-        _ => return Err("choose runtime from guide before staging".into()),
-    };
-    if language == "browser" {
-        text(d, "browser")?;
+    let runtime = target
+        .runtime
+        .ok_or("choose runtime from guide before staging")?;
+    if target.language == "browser" && browser.is_none() {
+        return Err("missing browser".into());
     }
     let area = area(project, "sdk-")?;
-    for (name, data) in sdk::bundle(language)? {
+    for (name, data) in target.files {
         use std::io::Write;
         fs::File::create_new(area.path().join(name))?.write_all(data.as_bytes())?;
     }
     let digest = tree(area.path(), None)?;
     let id = Project::new_id()?;
-    let item = json!({"workspace":id,"path":area.path(),"language":language,"runtime":runtime,"browser":d["browser"],"bundle":target["bundle"],"entry":target["entry"],"files":target["files"],"digest":digest,"lifetime":guide::LIFETIME,"producer":{"workspace":id,"entry":target["binding_entry"]}});
+    let item = json!({
+        "workspace":id, "path":area.path(), "language":target.language,
+        "runtime":runtime, "browser":browser, "bundle":target.bundle,
+        "entry":target.entry, "files":target.file_names(), "digest":digest,
+        "lifetime":LIFETIME, "producer":{"workspace":id,"entry":target.binding_entry}
+    });
     if !state.try_put("workspace", &id, &item)? {
         return Err("workspace identity conflict".into());
     }

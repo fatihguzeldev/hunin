@@ -15,12 +15,14 @@ mod delivery;
 pub mod exact;
 mod launch;
 pub mod monitor;
+mod target;
 pub mod wall;
 
 pub(crate) use batch::project_output;
 pub use bundles::{bundle, bundle_digest, example, languages, scaffold};
 pub use delivery::Delivery;
 pub use launch::{configure_custom, prepare, prepare_profile};
+pub use target::{Target, describe};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

@@ -60,4 +60,16 @@ fn guides_match_scaffolds_and_release_checks_the_reviewed_workspace() {
         data["digest"].as_str().unwrap(),
     ]);
     assert!(!path.exists());
+    assert!(!invoke(&["sdk", "stage", "javascript"]).status.success());
+    assert!(!invoke(&["sdk", "stage", "browser"]).status.success());
+    let browser = ok(&["sdk", "stage", "javascript", "--browser", "firefox"]);
+    assert_eq!(browser["data"]["language"], "browser");
+    assert_eq!(browser["data"]["runtime"], "node");
+    assert_eq!(browser["data"]["producer"]["entry"], "probe.html");
+    let compiled = ok(&["sdk", "stage", "rust"]);
+    assert_eq!(compiled["data"]["entry"], "probe.rs");
+    assert_eq!(
+        compiled["data"]["producer"]["entry"],
+        format!("probe{}", std::env::consts::EXE_SUFFIX)
+    );
 }

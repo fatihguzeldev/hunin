@@ -124,12 +124,12 @@ impl Sdk {
             }
             Some(Command::Stage(target)) => {
                 let mut d = target.details();
-                let lang = if target.browser.is_some() {
-                    "browser"
-                } else {
-                    &target.language
-                };
-                d["bundle"] = json!(sdk::bundle_digest(lang)?);
+                let resolved = sdk::describe(
+                    &target.language,
+                    target.runtime.as_deref(),
+                    target.browser.as_deref(),
+                )?;
+                d["bundle"] = json!(resolved.bundle);
                 let v = cx.call("configure", json!({"action":"stage_sdk","details":d}))?;
                 if v["status"] != "committed" {
                     return Ok(Output::from(v));
