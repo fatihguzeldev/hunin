@@ -182,8 +182,11 @@ fn command(state: &State, job: &RequestOutcome, slot: &str) -> Result<Option<Val
 
 fn ack(state: &State, job: &RequestOutcome, cmd: &Value, stage: &str) -> Result<()> {
     let key = text(cmd, "request_id")?;
-    state.remove("command", &job.request.id)?;
-    state.record(key,&json!({"status":"committed","receipt":{"request_id":key,"run":job.run.id,"launch":job.request.id,"action":cmd["action"]},"phase":stage}))
+    let reply = json!({
+        "status":"committed", "phase":stage,
+        "receipt":{"request_id":key,"run":job.run.id,"launch":job.request.id,"action":cmd["action"]}
+    });
+    state.ack_command(&job.request.id, cmd, &reply)
 }
 
 fn cancel(state: &State, worker: &Worker, store: &Store) -> Result<Option<String>> {
@@ -311,7 +314,7 @@ pub(super) fn probe(
             )?;
         }
         let mut sample = Instant::now() + Duration::from_millis(50);
-        loop {
+        let finish = loop {
             if stop.load(std::sync::atomic::Ordering::Acquire) {
                 return Err("cancelled".into());
             }
@@ -344,16 +347,13 @@ pub(super) fn probe(
                         capture.sample()?;
                         ack(&peer, job, &cmd, "sampled")?;
                     }
-                    "finish" if capture.is_released() => {
-                        ack(&peer, job, &cmd, "finishing")?;
-                        break;
-                    }
+                    "finish" if capture.is_released() => break Some(cmd),
                     _ => return Err("invalid owner command".into()),
                 }
             }
             if capture.is_released() {
                 if capture.work_complete()? {
-                    break;
+                    break None;
                 }
                 if Instant::now() >= sample {
                     capture.sample()?;
@@ -361,8 +361,11 @@ pub(super) fn probe(
                 }
             }
             thread::sleep(POLL);
-        }
+        };
         phase(project, &peer, job, "finishing", &["cancel"])?;
+        if let Some(cmd) = finish {
+            ack(&peer, job, &cmd, "finishing")?;
+        }
         capture.finish_for(
             deadline.saturating_duration_since(Instant::now()),
             function.as_deref(),
@@ -497,12 +500,13 @@ pub(super) fn observe(project: &Project, a: &Value, state: &State) -> Result<Val
                         return Err(error.into());
                     }
                     let key = text(&cmd, "request_id")?;
-                    let answer = response(&outcome);
+                    let mut answer = response(&outcome);
                     let mut sample = answer.clone();
                     sample["receipt"] =
                         json!({"request_id":key,"run":job.run.id,"launch":id,"action":"sample"});
-                    state.remove("command", id)?;
-                    state.acknowledge(key, sample);
+                    if state.ack_command(id, &cmd, &sample).is_err() {
+                        answer["limits"]["control_receipt"] = json!("unconfirmed");
+                    }
                     return Ok(answer);
                 }
                 ack(state, &job, &cmd, "sampled")?;
@@ -528,13 +532,15 @@ pub(super) fn observe(project: &Project, a: &Value, state: &State) -> Result<Val
     } else {
         observation.stop(key.clone())?
     };
+    let mut answer = response(&stopped);
     if let Some(cmd) = control {
-        let mut ack = response(&stopped);
+        let mut ack = answer.clone();
         ack["receipt"]["launch"] = json!(id);
         ack["receipt"]["action"] = cmd["action"].clone();
-        state.acknowledge(&key, ack);
+        if state.ack_command(id, &cmd, &ack).is_err() {
+            answer["limits"]["control_receipt"] = json!("unconfirmed");
+        }
     }
-    let mut answer = response(&stopped);
     answer["receipt"] = json!({"request_id":id,"run":job.run.id,"detach":key});
     Ok(answer)
 }

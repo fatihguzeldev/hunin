@@ -135,6 +135,23 @@ impl State {
         Ok(())
     }
 
+    // publish the result before another controller can claim this slot.
+    // a late acknowledgment must never consume a newer command.
+    pub fn ack_command(&self, launch: &str, command: &Value, reply: &Value) -> Result<()> {
+        let id = text(command, "request_id")?;
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "DELETE FROM objects WHERE scope=? AND kind='command' AND id=? AND body=?",
+            params![self.scope, launch, command.to_string()],
+        )? != 1
+        {
+            return Err("conflict: command no longer in flight".into());
+        }
+        self.record(id, reply)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// a second client must see the queued receipt even after the worker
     /// has consumed its dispatch token and before it starts the first trial.
     pub fn queue(&self, id: &str, dispatch: &Value, admission: Admission<'_>) -> Result<()> {
@@ -203,6 +220,45 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failed_ack_preserves_the_slot_and_a_stale_ack_cannot_clear_its_successor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = State::writer(tmp.path(), None).unwrap();
+        let other = state.peer().unwrap();
+        let command = json!({"request_id":"first","action":"sample"});
+        let next = json!({"request_id":"second","action":"finish"});
+        let pending = json!({"status":"uncertain","phase":"unconfirmed"});
+        let done = json!({"status":"committed","phase":"sampled"});
+        state
+            .reserve_with("control", &command, |s| {
+                assert!(s.try_put("command", "launch", &command)?);
+                Ok(Some(pending.clone()))
+            })
+            .unwrap();
+        state
+            .db
+            .execute_batch(
+                "CREATE TRIGGER fail_ack BEFORE UPDATE OF answer ON requests
+             BEGIN SELECT RAISE(ABORT, 'host acknowledgement unavailable'); END;",
+            )
+            .unwrap();
+        let error = state.ack_command("launch", &command, &done).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("host acknowledgement unavailable")
+        );
+        assert_eq!(other.receipt("first").unwrap().unwrap(), pending);
+        assert!(!other.try_put("command", "launch", &next).unwrap());
+        state.db.execute_batch("DROP TRIGGER fail_ack").unwrap();
+        state.ack_command("launch", &command, &done).unwrap();
+        assert_eq!(other.receipt("first").unwrap().unwrap(), done);
+        assert!(other.try_put("command", "launch", &next).unwrap());
+        assert!(state.ack_command("launch", &command, &pending).is_err());
+        assert_eq!(other.get("command", "launch").unwrap().unwrap(), next);
+        assert_eq!(other.receipt("first").unwrap().unwrap(), done);
+    }
+
     #[test]
     fn resume_owns_the_handoff_even_after_the_dispatch_token_is_consumed() {
         let tmp = tempfile::tempdir().unwrap();
