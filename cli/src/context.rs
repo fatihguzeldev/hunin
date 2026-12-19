@@ -4,6 +4,23 @@ use hunin_core::project::{Project, ProjectBinding};
 use serde_json::{Value, json};
 use std::{cell::OnceCell, path::PathBuf};
 
+#[derive(Debug)]
+pub(crate) struct OperationError(pub Value);
+
+impl std::fmt::Display for OperationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let e = &self.0["error"];
+        write!(
+            f,
+            "{}: {}",
+            e["code"].as_str().unwrap_or("error"),
+            e["message"].as_str().unwrap_or("request failed")
+        )
+    }
+}
+
+impl std::error::Error for OperationError {}
+
 pub(crate) struct Context {
     pub server: Server,
     project_id: Option<String>,
@@ -93,13 +110,7 @@ impl Context {
         }
         let reply = self.server.request(verb, args);
         if reply["status"] == "error" {
-            let e = &reply["error"];
-            return Err(format!(
-                "{}: {}",
-                e["code"].as_str().unwrap_or("error"),
-                e["message"].as_str().unwrap_or("request failed")
-            )
-            .into());
+            return Err(OperationError(reply).into());
         }
         Ok(reply)
     }

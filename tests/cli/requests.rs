@@ -103,12 +103,9 @@ fn scope_is_explicit_and_replay_does_not_allocate_another_run() {
     assert!(created["receipt"]["run"].is_string(), "{created}");
     assert_eq!(invoke(&dir, &args, 0)["receipt"], created["receipt"]);
     args[5] = "changed";
-    assert!(
-        invoke(&dir, &args, 1)["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("conflict")
-    );
+    let conflict = invoke(&dir, &args, 1);
+    assert_eq!(conflict["error"]["code"], "conflict");
+    assert_eq!(conflict["error"]["commit"], "none");
     invoke(&dir, &["-p", "other", "status", &key], 1);
     let history = invoke(&dir, &["-p", "demo", "history"], 0);
     assert_eq!(history["data"]["items"].as_array().unwrap().len(), 1);

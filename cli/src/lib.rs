@@ -228,10 +228,13 @@ pub fn main(serve: Serve) -> u8 {
                 out.text
             },
         ),
-        Err(err) if json => (
-            1,
-            json!({"status":"error","error":{"message":err.to_string()}}).to_string(),
-        ),
+        Err(err) if json => {
+            let body = match err.downcast::<context::OperationError>() {
+                Ok(operation) => operation.0,
+                Err(err) => json!({"status":"error","error":{"message":err.to_string()}}),
+            };
+            (1, body.to_string())
+        }
         Err(err) => {
             eprintln!("hunin: {err}");
             return 1;

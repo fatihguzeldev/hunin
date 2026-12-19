@@ -71,7 +71,7 @@ pub(crate) enum Action {
 impl Requests {
     pub fn run(self, cx: &Context) -> Result<Output> {
         let (action, request, details) = match self {
-            Self::Status { request } => return cx.report(cx.lookup(&request)?, false, None),
+            Self::Status { request } => return cx.receipt(cx.lookup(&request)?),
             Self::Wait { request, timeout } => {
                 return cx.report(
                     cx.lookup(&request)?,
@@ -137,7 +137,11 @@ impl Requests {
                 .ok_or("run not assigned yet, check status before controlling this request")?;
             json!({"action":action,"launch":id,"run":run,"details":details})
         };
-        cx.finish(cx.call("control", args)?, true)
+        let reply = cx.call("control", args)?;
+        if action == "recover" {
+            return cx.receipt(reply);
+        }
+        cx.finish(reply, true)
     }
 }
 
@@ -145,6 +149,15 @@ impl Context {
     fn lookup(&self, request: &str) -> Result<Value> {
         let id = self.server.request_id(self.selection()?, request)?;
         self.call("open", json!({"lookup":{"request_id":id}}))
+    }
+    // status and recovery report an existing outcome. only a submission
+    // or an explicit wait uses the workload's outcome as the exit status.
+    fn receipt(&self, reply: Value) -> Result<Output> {
+        let mut output = self.report(reply, false, None)?;
+        if output.value["status"] == "terminal" {
+            output.code = 0;
+        }
+        Ok(output)
     }
     pub fn finish(&self, reply: Value, detach: bool) -> Result<Output> {
         self.report(reply, !detach, None)
@@ -204,7 +217,11 @@ impl Context {
     }
     fn summary(&self, v: &Value) -> String {
         let r = &v["receipt"];
-        let d = &v["data"];
+        let d = if r["action"] == "recover" {
+            &v["data"]["request"]["data"]
+        } else {
+            &v["data"]
+        };
         let phase = v["phase"]
             .as_str()
             .or_else(|| v["status"].as_str())
@@ -257,6 +274,9 @@ impl Context {
                     trial["run"].as_str().unwrap_or("-")
                 );
             }
+        }
+        if let Some(kind) = d["error"]["kind"].as_str() {
+            let _ = write!(text, "\nreason            {kind}");
         }
         if let Some(err) = v["error"]["message"].as_str() {
             let _ = write!(text, "\n{err}");
