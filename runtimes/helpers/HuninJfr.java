@@ -130,29 +130,39 @@ public class HuninJfr {
             } catch(Throwable error){outcome="application_failed";Throwable cause=error instanceof InvocationTargetException&&error.getCause()!=null?error.getCause():error;failure=cause.toString();}
             finally{if(workStart!=null)workEnd=System.nanoTime();}
             recording.stop();recording.dump(raw);
-            List<Object> samples=new ArrayList<>();Map<String,Long> unsupported=new TreeMap<>();long lost=0;
-            try(RecordingFile file=new RecordingFile(raw)) {
+            Map<String,Long> unsupported=new TreeMap<>();
+            try(RecordingFile file=new RecordingFile(raw);
+                BufferedWriter writer=Files.newBufferedWriter(profile,StandardOpenOption.CREATE_NEW)) {
+                writer.write("{\"samples\":[");
+                boolean first=true;
                 while(file.hasMoreEvents()) {
                     RecordedEvent event=file.readEvent();String kind=event.getEventType().getName();
                     if(!kind.equals("jdk.ExecutionSample")){unsupported.merge(kind,1L,Long::sum);continue;}
-                    if(samples.size()>=100_000){lost++;continue;}
                     RecordedThread thread=event.getValue("sampledThread");RecordedStackTrace stack=event.getStackTrace();
                     Instant time=event.getStartTime();long epochNs=Math.addExact(Math.multiplyExact(time.getEpochSecond(),1_000_000_000L),time.getNano());
-                    samples.add(values("timestamp_ns",epochNs,"duration_ns",event.getDuration().toNanos(),
+                    if(!first)writer.write(',');
+                    first=false;
+                    StringBuilder row=new StringBuilder();
+                    json(values("timestamp_ns",epochNs,"duration_ns",event.getDuration().toNanos(),
                         "event_type",kind,"thread_java_id",thread==null?null:thread.getJavaThreadId(),
                         "thread_os_id",thread==null?null:thread.getOSThreadId(),"thread_name",thread==null?null:thread.getJavaName(),
                         "state",event.getString("state"),"truncated",stack!=null&&stack.isTruncated(),
-                        "frames",frames(stack,workload,source)));
+                        "frames",frames(stack,workload,source)),row);
+                    writer.append(row);
                 }
-            }
-            write(profile,values("runtime","hotspot","version",System.getProperty("java.runtime.version"),
+                writer.write("],");
+                StringBuilder header=new StringBuilder();
+                json(values("runtime","hotspot","version",System.getProperty("java.runtime.version"),
                 "vm_name",System.getProperty("java.vm.name"),"vm_version",System.getProperty("java.vm.version"),
                 "vm_arguments",java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments(),"settings",recording.getSettings(),
                 "pid",ProcessHandle.current().pid(),"period_ns",10_000_000,"clock","jdk RecordingFile Instant conversion; no helper-clock alignment assumed",
-                "samples",samples,"lost_samples",lost,"unsupported_event_types",unsupported,
+                "lost_samples",0,"unsupported_event_types",unsupported,
                 "source_binding","prepared app-loader class resource SourceFile and class-file hash; loaded-byte/redefinition identity is not observed",
                 "expected_classes",expectedClasses,"source_sha256",sourceHash,
-                "omitted_fields",List.of("thread group ancestry","unselected JFR event payloads","JFR binary constant-pool layout")));
+                "omitted_fields",List.of("thread group ancestry","unselected JFR event payloads","JFR binary constant-pool layout")),header);
+                writer.append(header,1,header.length());
+            }
+            try(var channel=java.nio.channels.FileChannel.open(profile,StandardOpenOption.WRITE)){channel.force(true);}
             write(report,values("outcome",outcome,"output",output,"application_error",failure,"helper_clock","System.nanoTime",
                 "source_ready_ns",readyNs,"work_start_ns",workStart,"work_end_ns",workEnd));
         }

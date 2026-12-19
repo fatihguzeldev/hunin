@@ -14,8 +14,7 @@ using System.Text.Json;
 internal static class HuninTrace
 {
     const int MaxStackDepth = 1024;
-    const long MaxTraceBytes = 16 * 1024 * 1024;
-    const int MaxRecords = 100000;
+    const long MaxPdbBytes = 16 * 1024 * 1024;
     const int MaxJsonBytes = 16 * 1024 * 1024;
     static readonly List<string> Warnings = [];
 
@@ -53,7 +52,7 @@ internal static class HuninTrace
         using (var session = new DiagnosticsClient(Environment.ProcessId).StartEventPipeSession(providers, true, 16))
         {
             using var file = new FileStream(raw, FileMode.CreateNew, FileAccess.Write);
-            var copying = CopyBounded(session.EventStream, file);
+            var copying = session.EventStream.CopyToAsync(file, 65536);
             ControlLine("HUNIN_READY");
             var command = controlInput.ReadLine();
             try
@@ -98,18 +97,6 @@ internal static class HuninTrace
         return applicationError == null ? 0 : 1;
     }
 
-    static async Task CopyBounded(Stream source, Stream target)
-    {
-        var buffer = new byte[65536];long total = 0;
-        int count;
-        while ((count = await source.ReadAsync(buffer)) != 0)
-        {
-            total += count;
-            if (total > MaxTraceBytes) throw new InvalidOperationException("EventPipe input exceeds 16 mib capture limit");
-            await target.WriteAsync(buffer.AsMemory(0, count));
-        }
-    }
-
     static long ClockField(TraceEventSource source, string name)
     {
         // TraceEvent 4.0.0 exposes raw timestamps publicly, but keeps its decoded
@@ -128,19 +115,16 @@ internal static class HuninTrace
         if (frequency <= 0) throw new InvalidOperationException("invalid EventPipe frequency");
         var uncertainty = Math.Max(1UL, (ulong)((1000000000L + (Int128)frequency - 1) / frequency));
         using var symbols = new PortableSymbols(Assembly.GetExecutingAssembly().Location, workload);
-        var frames = new List<object>();
-        var stacks = new List<object>();
-        var events = new List<object>();
-        var seenFrames = new HashSet<int>();
-        var stackDepths = new Dictionary<int, int>();
+        using var frames = Scratch(profile, "frames");
+        using var stacks = Scratch(profile, "stacks");
+        using var events = Scratch(profile, "events");
+        using var seenFrames = Scratch(profile, "seen");
+        using var stackDepths = Scratch(profile, "depth");
         var pending = new List<int>();
-        int bytes = 0;
-        void Add(List<object> target, object value)
+        static void Add(FileStream table, object value)
         {
-            if (frames.Count + stacks.Count + events.Count >= MaxRecords) throw new InvalidOperationException("EventPipe extracted record limit exceeded");
-            bytes = checked(bytes + JsonSerializer.SerializeToUtf8Bytes(value).Length);
-            if (bytes > MaxJsonBytes) throw new InvalidOperationException("EventPipe extracted byte limit exceeded");
-            target.Add(value);
+            if (table.Position > 0) table.WriteByte((byte)',');
+            JsonSerializer.Serialize(table, value);
         }
         foreach (var data in log.Events)
         {
@@ -151,20 +135,21 @@ internal static class HuninTrace
             for (var current = stack; current != null; current = current.Caller)
             {
                 var stackId = (int)current.CallStackIndex;
-                if (stackDepths.TryGetValue(stackId, out depth))
+                if ((depth = ReadSlot(stackDepths, stackId)) != 0)
                 {
-                    if (depth == 0) throw new InvalidOperationException("cyclic EventPipe stack");
+                    if (depth == -1) throw new InvalidOperationException("cyclic EventPipe stack");
                     break;
                 }
                 if (pending.Count == MaxStackDepth)
                     throw new InvalidOperationException("EventPipe stack depth exceeds 1024");
-                stackDepths.Add(stackId, 0);
+                WriteSlot(stackDepths, stackId, -1);
                 pending.Add(stackId);
                 var address = current.CodeAddress;
                 var frameId = (int)address.CodeAddressIndex;
                 Add(stacks, new { id = stackId, frame = frameId, caller = current.Caller == null ? (int?)null : (int)current.Caller.CallStackIndex });
-                if (seenFrames.Add(frameId))
+                if (ReadSlot(seenFrames, frameId) == 0)
                 {
+                    WriteSlot(seenFrames, frameId, 1);
                     var token = address.Method?.MethodToken;
                     var module = address.ModuleFile;
                     var location = symbols.Resolve(module?.FilePath, token, address.ILOffset, module?.PdbSignature);
@@ -177,7 +162,7 @@ internal static class HuninTrace
             if (pending.Count + depth > MaxStackDepth)
                 throw new InvalidOperationException("EventPipe stack depth exceeds 1024");
             for (int i = pending.Count - 1; i >= 0; i--)
-                stackDepths[pending[i]] = ++depth;
+                WriteSlot(stackDepths, pending[i], ++depth);
             pending.Clear();
 
             var payload = new Dictionary<string, JsonElement>();
@@ -193,11 +178,47 @@ internal static class HuninTrace
                 time_ns = relative, uncertainty_ns = uncertainty, activity = data.ActivityID, related_activity = data.RelatedActivityID,
                 stack = head, payload });
         }
-        WriteNew(profile, new { format = "hunin-eventpipe-v1", traceevent = "4.0.0", runtime = Environment.Version.ToString(),
+        using var output = new FileStream(profile, FileMode.CreateNew, FileAccess.Write);
+        var header = JsonSerializer.SerializeToUtf8Bytes(new { format = "hunin-eventpipe-v1", traceevent = "4.0.0", runtime = Environment.Version.ToString(),
             frequency, origin_qpc = origin, events_lost = log.EventsLost,
             clock_projection = "signed integer qpc difference scaled to nanoseconds; raw source ticks retained", 
             providers = new[] { "Microsoft-DotNETCore-SampleProfiler:0xF00000000000:4", "Microsoft-Windows-DotNETRuntime:0x100003801D:4" },
-            source_binding = symbols.Binding, warnings = Warnings, frames, stacks, events });
+            source_binding = symbols.Binding, warnings = Warnings });
+        output.Write(header, 0, header.Length - 1);
+        foreach (var (name, table) in new[]{ ("frames", frames), ("stacks", stacks), ("events", events) })
+        {
+            output.Write(Encoding.UTF8.GetBytes($",\"{name}\":["));
+            table.Position = 0;
+            table.CopyTo(output);
+            output.WriteByte((byte)']');
+        }
+        output.WriteByte((byte)'}');
+        output.Flush(true);
+    }
+
+    // traceevent assigns compact, non-negative indices. keep depth and
+    // identity checks on disk instead of retaining a dictionary per event.
+    static FileStream Scratch(string path, string suffix) =>
+        new(path + "." + suffix, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.DeleteOnClose);
+
+    static int ReadSlot(FileStream slots, int index)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        long offset = (long)index * sizeof(int);
+        if (offset >= slots.Length) return 0;
+        slots.Position = offset;
+        Span<byte> buffer = stackalloc byte[sizeof(int)];
+        slots.ReadExactly(buffer);
+        return BitConverter.ToInt32(buffer);
+    }
+
+    static void WriteSlot(FileStream slots, int index, int value)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        slots.Position = (long)index * sizeof(int);
+        Span<byte> buffer = stackalloc byte[sizeof(int)];
+        BitConverter.TryWriteBytes(buffer, value);
+        slots.Write(buffer);
     }
 
     static string? EmptyNull(string? value) => string.IsNullOrEmpty(value) ? null : value;
@@ -250,7 +271,7 @@ internal static class HuninTrace
                 var debug = pe.ReadDebugDirectory().Single(entry => entry.Type == DebugDirectoryEntryType.CodeView);
                 var codeview = pe.ReadCodeViewDebugDirectoryData(debug);
                 var pdb = File.OpenRead(Path.ChangeExtension(assembly, ".pdb"));
-                if (pdb.Length > MaxTraceBytes) { pdb.Dispose();throw new InvalidOperationException("portable pdb exceeds 16 mib source-metadata limit"); }
+                if (pdb.Length > MaxPdbBytes) { pdb.Dispose();throw new InvalidOperationException("portable pdb exceeds 16 mib source-metadata limit"); }
                 Provider = MetadataReaderProvider.FromPortablePdbStream(pdb);
                 var reader = Provider.GetMetadataReader();var content = new BlobContentId(reader.DebugMetadataHeader!.Id);
                 if (content.Guid != codeview.Guid || content.Stamp != debug.Stamp) throw new InvalidOperationException("portable pdb identity differs from executable");
