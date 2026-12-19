@@ -1,7 +1,7 @@
 use hunin_app::{BeginCapture, CapturePlan};
 use hunin_core::{
     channel::ProducerListener,
-    control::RequestId,
+    control::Controller,
     project::Project,
     query::{Direction, Origin, Query, QueryLimits, Relationship},
     records::{Clock, FieldSchema, FieldType, RecordSchema, SourceDefinition},
@@ -29,24 +29,25 @@ fn external_process_contributes_a_live_measurement_with_bidirectional_evidence_l
     let run = project
         .create_run(&i, "r", json!({"input":"fixed pixel vector"}))
         .unwrap();
-    let request = RequestId {
-        project: "p".into(),
-        caller: "agent".into(),
-        id: "capture".into(),
-    };
+    let request = Controller::new(project.clone())
+        .request_key(&Project::new_id().unwrap())
+        .unwrap();
     let BeginCapture::Started(mut capture) = hunin_app::begin(
         project.clone(),
         CapturePlan {
             request,
             run: run.clone(),
-            runtime: RuntimeKind::CPython,
-            executable: python.clone(),
-            workload: workload.clone(),
-            conditions: json!({}),
-            environment: BTreeMap::new(),
-            read_paths: vec![],
-            write_paths: vec![],
-            xdebug_extension: None,
+            target: hunin_app::CaptureTarget::Runtime(hunin_app::RuntimeCapturePlan {
+                python_script: None,
+                runtime: RuntimeKind::CPython,
+                executable: python.clone(),
+                workload: workload.clone(),
+                conditions: json!({}),
+                environment: BTreeMap::new(),
+                read_paths: vec![],
+                write_paths: vec![],
+                xdebug_extension: None,
+            }),
         },
     )
     .unwrap() else {

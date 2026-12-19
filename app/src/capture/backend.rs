@@ -1,9 +1,8 @@
-use super::CapturePlan;
+use super::RuntimeCapturePlan;
 use crate::Error;
 use hunin_core::{
-    control::RequestId,
     execution::PreparedLaunch,
-    project::{Reference, TargetRef},
+    project::TargetRef,
     records::{Record, SourceDefinition},
 };
 use hunin_platforms::{ProcessInstance, discover_processes, inspect_process};
@@ -18,8 +17,6 @@ use std::{
 };
 
 pub struct BrowserCapturePlan {
-    pub request: RequestId,
-    pub run: Reference,
     pub kind: BrowserKind,
     pub browser: PathBuf,
     pub node: PathBuf,
@@ -70,9 +67,8 @@ impl From<Extraction> for Extracted {
 impl Backend {
     pub fn project_runtime(
         project: &hunin_core::project::Project,
-        plan: &CapturePlan,
+        plan: &RuntimeCapturePlan,
         area: &Path,
-        python_script: Option<(&Path, &[String])>,
         stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<Self, Error> {
         let mut runtime = if plan.runtime == RuntimeKind::PHP {
@@ -97,7 +93,7 @@ impl Backend {
             )?
         };
         runtime.configure(&plan.environment, &plan.read_paths, &plan.write_paths)?;
-        if let Some((directory, arguments)) = python_script {
+        if let Some((directory, arguments)) = &plan.python_script {
             runtime.launch.directory = directory.to_owned();
             runtime.launch.args.push("--script".into());
             runtime.launch.args.extend_from_slice(arguments);

@@ -1,19 +1,34 @@
-use super::{Backend, BeginCapture, BrowserCapturePlan, prepare_capture};
+use super::{
+    Backend, BeginCapture, BrowserCapturePlan, Capture, NativeCapturePlan, prepare_capture,
+};
 use crate::Error;
 use hunin_core::{
-    control::{Action, Controller, RequestId},
+    control::{Controller, RequestId, RequestOutcome, RunIntent},
     project::{Project, Reference},
 };
 use hunin_runtimes::RuntimeKind;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 pub struct CapturePlan {
     pub request: RequestId,
     pub run: Reference,
+    pub target: CaptureTarget,
+}
+
+pub enum CaptureTarget {
+    Runtime(RuntimeCapturePlan),
+    Browser(BrowserCapturePlan),
+    Native(NativeCapturePlan),
+}
+
+pub struct RuntimeCapturePlan {
+    /// working directory and argv for a file executed as __main__.
+    pub python_script: Option<(PathBuf, Vec<String>)>,
     pub runtime: RuntimeKind,
     pub executable: PathBuf,
     pub workload: PathBuf,
@@ -25,149 +40,157 @@ pub struct CapturePlan {
 }
 
 pub fn begin(project: Project, plan: CapturePlan) -> Result<BeginCapture, Error> {
-    begin_runtime(project, plan, None)
-}
-
-/// run an existing python file as `__main__` with its normal arguments and project directory.
-pub fn begin_python_script(
-    project: Project,
-    plan: CapturePlan,
-    working_directory: &Path,
-    arguments: &[String],
-) -> Result<BeginCapture, Error> {
-    if !matches!(plan.runtime, RuntimeKind::CPython | RuntimeKind::PyPy)
-        || !working_directory.is_absolute()
-    {
-        return Err(Error::Invalid(
-            "Python script capture needs a Python runtime and an absolute working directory",
-        ));
-    }
-    begin_runtime(project, plan, Some((working_directory, arguments)))
-}
-
-fn begin_runtime(
-    project: Project,
-    plan: CapturePlan,
-    python_script: Option<(&Path, &[String])>,
-) -> Result<BeginCapture, Error> {
-    if !plan.executable.is_absolute() || !plan.workload.is_absolute() {
-        return Err(Error::Invalid(
-            "capture requires absolute executable and workload paths",
-        ));
-    }
-    let mut intent = json!({
-        "runtime": format!("{:?}", plan.runtime),
-        "executable": plan.executable,
-        "workload": plan.workload,
-        "conditions": plan.conditions,
-        "environment": plan.environment,
-        "read_paths": plan.read_paths,
-        "write_paths": plan.write_paths,
-        "xdebug_extension": plan.xdebug_extension,
-        "ownership": "new process group or job and its launched descendants"
-    });
-    if let Some((directory, arguments)) = python_script {
-        intent["python_script"] = json!({"working_directory":directory,"arguments":arguments});
-    }
-    let mut artifacts = vec![
-        ("executable", plan.executable.clone()),
-        ("workload", plan.workload.clone()),
-    ];
-    if let Some(extension) = &plan.xdebug_extension {
-        artifacts.push(("xdebug", extension.clone()));
-    }
-    begin_with(
-        project.clone(),
-        &plan.request,
-        &plan.run,
-        intent,
-        artifacts,
-        |area| Backend::project_runtime(&project, &plan, area, python_script, None),
-    )
-}
-
-pub fn begin_browser(project: Project, plan: BrowserCapturePlan) -> Result<BeginCapture, Error> {
-    if ![&plan.browser, &plan.node, &plan.workload]
-        .iter()
-        .all(|path| path.is_absolute())
-    {
-        return Err(Error::Invalid(
-            "browser capture needs absolute executable and workload paths",
-        ));
-    }
-    let mut intent = json!({
-        "browser_kind": format!("{:?}", plan.kind),
-        "browser": plan.browser,
-        "node": plan.node,
-        "driver": plan.driver,
-        "driver_script": plan.driver_script,
-        "workload": plan.workload,
-        "conditions": plan.conditions,
-        "environment": plan.environment,
-        "read_paths": plan.read_paths,
-        "write_paths": plan.write_paths,
-        "ownership": "owned observer process group or job; resource scope does not imply page cpu ownership"
-    });
-    // older requests included the script fields for every browser. preserve their
-    // exact identity on retry without adding those fields to new profiler runs.
-    let with_scripts = match Controller::new(project.clone()).lookup(&plan.request) {
-        Ok(previous) => previous.arguments.get("safari_scripts").is_some(),
-        Err(hunin_core::project::Error::NotFound(_)) => false,
-        Err(error) => return Err(error.into()),
-    };
-    #[cfg(target_os = "macos")]
-    let with_scripts = with_scripts
-        || plan.kind == hunin_runtimes::browser::BrowserKind::Safari
-        || !plan.safari_scripts.is_empty()
-        || plan.babel_root.is_some()
-        || plan.babel_node.is_some();
-    if with_scripts {
-        #[cfg(target_os = "macos")]
-        let (scripts, root, node) = (&plan.safari_scripts, &plan.babel_root, &plan.babel_node);
-        #[cfg(not(target_os = "macos"))]
-        let (scripts, root, node) = (Vec::<PathBuf>::new(), None::<PathBuf>, None::<PathBuf>);
-        intent["safari_scripts"] = json!(scripts);
-        intent["babel_root"] = json!(root);
-        intent["babel_node"] = json!(node);
-        intent["ownership"] = json!(
-            "owned observer process group or job; shared Safari application remains borrowed; resource scope does not imply page cpu ownership"
-        );
-    }
-    let mut artifacts = vec![
-        ("browser", plan.browser.clone()),
-        ("node", plan.node.clone()),
-        ("workload", plan.workload.clone()),
-    ];
-    if let Some(driver) = &plan.driver {
-        artifacts.push(("browser_driver", driver.clone()));
-    }
-    if let Some(driver) = &plan.driver_script {
-        artifacts.push(("agent_driver", driver.clone()));
-    }
-    begin_with(
-        project,
-        &plan.request,
-        &plan.run,
-        intent,
-        artifacts,
-        |area| Backend::browser(&plan, area, None),
-    )
-}
-
-pub(super) fn begin_with(
-    project: Project,
-    request: &RequestId,
-    run: &Reference,
-    intent: Value,
-    artifacts: Vec<(&str, PathBuf)>,
-    prepare: impl FnOnce(&Path) -> Result<Backend, Error>,
-) -> Result<BeginCapture, Error> {
     let controller = Controller::new(project.clone());
-    let accepted = controller.accept(request, run, Action::Launch, intent)?;
+    if controller.request_key(&plan.request.id)? != plan.request {
+        return Err(Error::Invalid("capture request is outside this project"));
+    }
+    let accepted = controller.submit_known(
+        &plan.request.id,
+        RunIntent::Launch {
+            run: plan.run,
+            arguments: plan.target.arguments()?,
+        },
+    )?;
     if !accepted.newly_accepted {
         return Ok(BeginCapture::Existing(Box::new(accepted.outcome)));
     }
-    let dispatched = controller.dispatch(request)?;
-    prepare_capture(project, &controller, &dispatched, None, artifacts, prepare)
+    let dispatched = controller.dispatch(&plan.request)?;
+    plan.target
+        .prepare(&project, &controller, &dispatched, None)
         .map(|capture| BeginCapture::Started(Box::new(capture)))
+}
+
+impl CaptureTarget {
+    fn arguments(&self) -> Result<Value, Error> {
+        match self {
+            Self::Runtime(plan) => {
+                if !plan.executable.is_absolute() || !plan.workload.is_absolute() {
+                    return Err(Error::Invalid(
+                        "capture requires absolute executable and workload paths",
+                    ));
+                }
+                let mut intent = json!({
+                    "runtime": format!("{:?}", plan.runtime),
+                    "executable": plan.executable,
+                    "workload": plan.workload,
+                    "conditions": plan.conditions,
+                    "environment": plan.environment,
+                    "read_paths": plan.read_paths,
+                    "write_paths": plan.write_paths,
+                    "xdebug_extension": plan.xdebug_extension,
+                    "ownership": "new process group or job and its launched descendants"
+                });
+                if let Some((directory, arguments)) = &plan.python_script {
+                    if !matches!(plan.runtime, RuntimeKind::CPython | RuntimeKind::PyPy)
+                        || !directory.is_absolute()
+                    {
+                        return Err(Error::Invalid(
+                            "Python script capture needs a Python runtime and an absolute working directory",
+                        ));
+                    }
+                    intent["python_script"] =
+                        json!({"working_directory":directory,"arguments":arguments});
+                }
+
+                Ok(intent)
+            }
+            Self::Browser(plan) => {
+                if ![&plan.browser, &plan.node, &plan.workload]
+                    .iter()
+                    .all(|path| path.is_absolute())
+                {
+                    return Err(Error::Invalid(
+                        "browser capture needs absolute executable and workload paths",
+                    ));
+                }
+                let intent = json!({
+                    "browser_kind": format!("{:?}", plan.kind),
+                    "browser": plan.browser,
+                    "node": plan.node,
+                    "driver": plan.driver,
+                    "driver_script": plan.driver_script,
+                    "workload": plan.workload,
+                    "conditions": plan.conditions,
+                    "environment": plan.environment,
+                    "read_paths": plan.read_paths,
+                    "write_paths": plan.write_paths,
+                    "ownership": "owned observer process group or job; resource scope does not imply page cpu ownership"
+                });
+
+                #[cfg(target_os = "macos")]
+                if plan.kind == hunin_runtimes::browser::BrowserKind::Safari {
+                    let mut intent = intent;
+                    intent["safari_scripts"] = json!(plan.safari_scripts);
+                    intent["babel_root"] = json!(plan.babel_root);
+                    intent["babel_node"] = json!(plan.babel_node);
+                    intent["ownership"] = json!(
+                        "owned observer process group or job; shared Safari application remains borrowed; resource scope does not imply page cpu ownership"
+                    );
+                    return Ok(intent);
+                } else if !plan.safari_scripts.is_empty()
+                    || plan.babel_root.is_some()
+                    || plan.babel_node.is_some()
+                {
+                    return Err(Error::Invalid("Safari instrumentation requires Safari"));
+                }
+                Ok(intent)
+            }
+            Self::Native(plan) => plan.arguments(),
+        }
+    }
+
+    pub(crate) fn prepare(
+        self,
+        project: &Project,
+        controller: &Controller,
+        dispatched: &RequestOutcome,
+        stop: Option<Arc<AtomicBool>>,
+    ) -> Result<Capture, Error> {
+        let artifacts = match &self {
+            Self::Runtime(plan) => {
+                let mut artifacts = vec![
+                    ("executable", plan.executable.clone()),
+                    ("workload", plan.workload.clone()),
+                ];
+                if let Some(extension) = &plan.xdebug_extension {
+                    artifacts.push(("xdebug", extension.clone()));
+                }
+                artifacts
+            }
+            Self::Browser(plan) => {
+                let mut artifacts = vec![
+                    ("browser", plan.browser.clone()),
+                    ("node", plan.node.clone()),
+                    ("workload", plan.workload.clone()),
+                ];
+                if let Some(driver) = &plan.driver {
+                    artifacts.push(("browser_driver", driver.clone()));
+                }
+                if let Some(driver) = &plan.driver_script {
+                    artifacts.push(("agent_driver", driver.clone()));
+                }
+                artifacts
+            }
+            Self::Native(plan) => plan.artifacts(),
+        };
+        prepare_capture(
+            project.clone(),
+            controller,
+            dispatched,
+            stop.clone(),
+            artifacts,
+            |area| match self {
+                Self::Runtime(plan) => Backend::project_runtime(project, &plan, area, stop),
+                Self::Browser(plan) => {
+                    let mut backend = Backend::browser(&plan, area, stop.as_deref())?;
+                    if let Backend::Browser(browser) = &mut backend {
+                        browser.sdk_output = dispatched.arguments["sdk"] == 1
+                            && dispatched.arguments["measurement"]["driver"]["kind"] != "capture";
+                    }
+                    Ok(backend)
+                }
+                Self::Native(plan) => plan.prepare_backend(area),
+            },
+        )
+    }
 }

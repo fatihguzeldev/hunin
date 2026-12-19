@@ -1,5 +1,5 @@
 use hunin_app::{BeginCapture, CapturePlan};
-use hunin_core::{control::RequestId, project::Project};
+use hunin_core::{control::Controller, project::Project};
 use hunin_runtimes::RuntimeKind;
 use serde_json::json;
 use std::{fs, path::PathBuf, process::Command, time::Duration};
@@ -66,24 +66,25 @@ if __name__ == "__main__":
     let i = project
         .create_investigation("i", "two project entries", json!({}))
         .unwrap();
-    let plan = |id: &str, workload: PathBuf| CapturePlan {
-        request: RequestId {
-            project: "p".into(),
-            caller: "test".into(),
-            id: id.into(),
-        },
+    let plan = |id: &str, workload: PathBuf, python_script| CapturePlan {
+        request: Controller::new(project.clone())
+            .request_key(&if id == "script" { "b" } else { "a" }.repeat(32))
+            .unwrap(),
         run: project.create_run(&i, id, json!({})).unwrap(),
-        runtime,
-        executable: interpreter.clone(),
-        workload,
-        conditions: json!({}),
-        environment: Default::default(),
-        read_paths: vec![],
-        write_paths: vec![],
-        xdebug_extension: None,
+        target: hunin_app::CaptureTarget::Runtime(hunin_app::RuntimeCapturePlan {
+            python_script,
+            runtime,
+            executable: interpreter.clone(),
+            workload,
+            conditions: json!({}),
+            environment: Default::default(),
+            read_paths: vec![],
+            write_paths: vec![],
+            xdebug_extension: None,
+        }),
     };
     let BeginCapture::Started(mut capture) =
-        hunin_app::begin(project.clone(), plan("prepared", prepared)).unwrap()
+        hunin_app::begin(project.clone(), plan("prepared", prepared, None)).unwrap()
     else {
         panic!("fresh prepared entry")
     };
@@ -95,11 +96,9 @@ if __name__ == "__main__":
         report.application
     );
     let args = vec!["input.txt".into(), "result.txt".into()];
-    let BeginCapture::Started(mut capture) = hunin_app::begin_python_script(
+    let BeginCapture::Started(mut capture) = hunin_app::begin(
         project.clone(),
-        plan("script", script.clone()),
-        &root,
-        &args,
+        plan("script", script.clone(), Some((root.clone(), args))),
     )
     .unwrap() else {
         panic!("fresh script entry")
@@ -116,7 +115,10 @@ if __name__ == "__main__":
         "REAL INPUT"
     );
     assert!(
-        hunin_app::begin_python_script(project.clone(), plan("script", script), &root, &[])
-            .is_err()
+        hunin_app::begin(
+            project.clone(),
+            plan("script", script, Some((root.clone(), vec![])))
+        )
+        .is_err()
     );
 }

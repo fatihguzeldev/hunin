@@ -1,15 +1,15 @@
 use super::plan;
 use hunin_app::BeginCapture;
-use hunin_core::control::{Controller, RequestId};
+use hunin_core::control::Controller;
 use hunin_core::project::Project;
 use hunin_core::query::QueryLimits;
-use serde_json::json;
+
 use std::fs;
 
 #[test]
 #[ignore = "requires selected HUNIN_PYTHON"]
 fn terminal_control_fences_work_release_and_drop_confirms_owned_cleanup() {
-    use hunin_core::control::Action;
+    use hunin_core::control::RunIntent;
     let directory = tempfile::tempdir().unwrap();
     let project = Project::create(directory.path(), "p").unwrap();
     let workload = directory.path().join("work.py");
@@ -34,15 +34,12 @@ fn terminal_control_fences_work_release_and_drop_confirms_owned_cleanup() {
         .unwrap() as u32;
     let controller = Controller::new(project.clone());
     controller
-        .accept(
-            &RequestId {
-                project: "p".into(),
-                caller: "other-controller".into(),
-                id: "stop".into(),
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Cancel {
+                run: run.clone(),
+                launch: request.clone(),
             },
-            &run,
-            Action::Cancel,
-            json!({}),
         )
         .unwrap();
     assert!(capture.release().is_err());
@@ -70,21 +67,18 @@ fn cancellation_before_and_during_work_has_a_durable_cleanup_outcome() {
         let pid = capture.resource_source().definition().unwrap().metadata["instance"]["pid"]
             .as_u64()
             .unwrap() as u32;
-        let foreign = RequestId {
-            project: "foreign".into(),
-            caller: "agent".into(),
-            id: "cancel".into(),
-        };
+        let mut foreign = Controller::new(project.clone())
+            .request_key(&Project::new_id().unwrap())
+            .unwrap();
+        foreign.project = "foreign".into();
         assert!(capture.cancel(foreign).is_err());
         assert!(hunin_platforms::inspect_process(pid).is_ok());
         if release {
             capture.release().unwrap();
         }
-        let cancel = RequestId {
-            project: "p".into(),
-            caller: "agent".into(),
-            id: "cancel".into(),
-        };
+        let cancel = Controller::new(project.clone())
+            .request_key(&Project::new_id().unwrap())
+            .unwrap();
         let outcome = capture.cancel(cancel.clone()).unwrap();
         assert_eq!(outcome.state, "succeeded");
         assert_eq!(outcome.result.as_ref().unwrap()["cleanup_pending"], false);

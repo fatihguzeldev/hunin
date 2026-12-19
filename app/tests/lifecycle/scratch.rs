@@ -1,6 +1,6 @@
 use super::{plan, scratch_area, wait_for_report};
 use hunin_app::BeginCapture;
-use hunin_core::control::{Controller, RequestId};
+use hunin_core::control::Controller;
 use hunin_core::project::Project;
 use hunin_core::query::{Query, QueryLimits};
 use serde_json::json;
@@ -118,11 +118,9 @@ fn failed_cancellation_delete_keeps_its_locator_across_cleanup_retries() {
     capture.release().unwrap();
     let area = scratch_area(&project);
     let blocker = DeleteBlocker::new(&area);
-    let cancel = RequestId {
-        project: "p".into(),
-        caller: "agent".into(),
-        id: "cancel".into(),
-    };
+    let cancel = Controller::new(project.clone())
+        .request_key(&Project::new_id().unwrap())
+        .unwrap();
     let first = capture.cancel(cancel.clone());
     let second = capture.cancel(cancel.clone());
     drop(blocker);

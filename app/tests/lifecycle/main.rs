@@ -6,7 +6,7 @@ mod outcomes;
 mod scratch;
 
 use hunin_app::{BeginCapture, CapturePlan};
-use hunin_core::control::{Controller, RequestId};
+use hunin_core::control::Controller;
 use hunin_core::project::Project;
 use hunin_core::query::{Query, QueryLimits};
 use hunin_core::records::SourceDefinition;
@@ -51,22 +51,23 @@ fn plan(project: &Project, workload: &Path) -> CapturePlan {
         .unwrap();
     let run = project.create_run(&investigation, "r", json!({})).unwrap();
     CapturePlan {
-        request: RequestId {
-            project: project.id().into(),
-            caller: "agent".into(),
-            id: "capture".into(),
-        },
+        request: Controller::new(project.clone())
+            .request_key(&"a".repeat(32))
+            .unwrap(),
         run,
-        runtime: RuntimeKind::CPython,
-        executable: PathBuf::from(
-            std::env::var_os("HUNIN_PYTHON").expect("set selected HUNIN_PYTHON"),
-        ),
-        workload: workload.into(),
-        conditions: json!({}),
-        environment: std::collections::BTreeMap::new(),
-        read_paths: vec![],
-        write_paths: vec![],
-        xdebug_extension: None,
+        target: hunin_app::CaptureTarget::Runtime(hunin_app::RuntimeCapturePlan {
+            python_script: None,
+            runtime: RuntimeKind::CPython,
+            executable: PathBuf::from(
+                std::env::var_os("HUNIN_PYTHON").expect("set selected HUNIN_PYTHON"),
+            ),
+            workload: workload.into(),
+            conditions: json!({}),
+            environment: std::collections::BTreeMap::new(),
+            read_paths: vec![],
+            write_paths: vec![],
+            xdebug_extension: None,
+        }),
     }
 }
 

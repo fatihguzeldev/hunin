@@ -3,10 +3,7 @@
 mod collector;
 pub use collector::Collector;
 
-use crate::{
-    Error,
-    capture::{Backend, prepare_capture},
-};
+use crate::{Error, capture::prepare_capture};
 use hunin_core::{
     control::{
         Controller, Investigation, NewRun, RequestOutcome, RunIntent, RunRequest, Submission,
@@ -327,7 +324,28 @@ impl ProbePlan {
         collector: Collector,
         function: Option<&str>,
     ) -> Result<crate::Capture, Error> {
-        let key = &dispatched.request;
+        if let Some(browser) = &self.browser {
+            let plan = crate::BrowserCapturePlan {
+                kind: browser.kind,
+                browser: browser.executable.clone(),
+                node: self.executable.clone(),
+                driver: browser.driver.clone(),
+                driver_script: None,
+                workload: self.workload.clone(),
+                conditions: json!({}),
+                environment: Default::default(),
+                read_paths: vec![],
+                write_paths: vec![],
+                #[cfg(target_os = "macos")]
+                safari_scripts: browser.safari_scripts.clone(),
+                #[cfg(target_os = "macos")]
+                babel_root: browser.babel_root.clone(),
+                #[cfg(target_os = "macos")]
+                babel_node: browser.babel_node.clone(),
+            };
+            return crate::CaptureTarget::Browser(plan)
+                .prepare(project, controller, dispatched, stop);
+        }
         let mut artifacts = vec![("workload", self.workload.clone())];
         if self.runtime != Runtime::Executable {
             artifacts.push(("executable", self.executable.clone()));
@@ -337,53 +355,13 @@ impl ProbePlan {
         {
             artifacts.push(("xdebug", path.clone()));
         }
-        if let Some(browser) = &self.browser {
-            artifacts.push(("browser", browser.executable.clone()));
-            if let Some(driver) = &browser.driver {
-                artifacts.push(("driver", driver.clone()));
-            }
-        }
         prepare_capture(
             project.clone(),
             controller,
             dispatched,
-            stop.clone(),
+            stop,
             artifacts,
-            |area| {
-                if let Some(browser) = &self.browser {
-                    let mut backend = Backend::browser(
-                        &crate::BrowserCapturePlan {
-                            request: key.clone(),
-                            run: dispatched.run.clone(),
-                            kind: browser.kind,
-                            browser: browser.executable.clone(),
-                            node: self.executable.clone(),
-                            driver: browser.driver.clone(),
-                            driver_script: None,
-                            workload: self.workload.clone(),
-                            conditions: json!({}),
-                            environment: Default::default(),
-                            read_paths: vec![],
-                            write_paths: vec![],
-                            #[cfg(target_os = "macos")]
-                            safari_scripts: browser.safari_scripts.clone(),
-                            #[cfg(target_os = "macos")]
-                            babel_root: browser.babel_root.clone(),
-                            #[cfg(target_os = "macos")]
-                            babel_node: browser.babel_node.clone(),
-                        },
-                        area,
-                        stop.as_deref(),
-                    )?;
-                    let Backend::Browser(prepared) = &mut backend else {
-                        unreachable!()
-                    };
-                    prepared.sdk_output =
-                        dispatched.arguments["measurement"]["driver"]["kind"] != "capture";
-                    return Ok(backend);
-                }
-                self.prepare_runtime(collector, function, area)
-            },
+            |area| self.prepare_runtime(collector, function, area),
         )
     }
 }

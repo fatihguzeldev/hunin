@@ -1,12 +1,7 @@
 //! local command launches share the durable measurement journal. only a host
 //! entry point can construct this request, never a remote measurement intent.
 use super::super::{Result, Server, State, control, import, state::fingerprint, text};
-use crate::{
-    CapturePlan,
-    capture::{Backend, prepare_capture},
-    direct::NativeCommand,
-    inputs::file_digest,
-};
+use crate::{CaptureTarget, RuntimeCapturePlan, direct::NativeCommand, inputs::file_digest};
 use hunin_core::{
     control::{
         Controller, Investigation, NewRun, RequestOutcome, RunIntent, RunRequest, Submission,
@@ -192,10 +187,12 @@ impl Record {
                     xdebug_extension,
                     timeout_ms,
                 } => {
-                    let plan = CapturePlan {
-                        request: job.request.clone(),
-                        run: job.run.clone(),
-                        runtime: serde_json::from_value(json!(runtime))?,
+                    let runtime = serde_json::from_value(json!(runtime))?;
+                    let plan = RuntimeCapturePlan {
+                        runtime,
+                        python_script: (!producer
+                            && matches!(runtime, RuntimeKind::CPython | RuntimeKind::PyPy))
+                        .then_some((directory, arguments)),
                         executable,
                         workload,
                         xdebug_extension,
@@ -208,21 +205,11 @@ impl Record {
                         read_paths: vec![],
                         write_paths: vec![],
                     };
-                    let script = (!producer
-                        && matches!(plan.runtime, RuntimeKind::CPython | RuntimeKind::PyPy))
-                    .then_some((directory.as_path(), arguments.as_slice()));
-                    let mut files = vec![
-                        ("executable", plan.executable.clone()),
-                        ("workload", plan.workload.clone()),
-                    ];
-                    files.extend(plan.xdebug_extension.iter().cloned().map(|p| ("xdebug", p)));
-                    let mut capture = prepare_capture(
-                        project.clone(),
+                    let mut capture = CaptureTarget::Runtime(plan).prepare(
+                        project,
                         &controller,
                         job,
-                        Some(stop.clone()),
-                        files,
-                        |area| Backend::project_runtime(project, &plan, area, script, Some(stop)),
+                        Some(stop),
                     )?;
                     capture.release()?;
                     let released = std::time::Instant::now();

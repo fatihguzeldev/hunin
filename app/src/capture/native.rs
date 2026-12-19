@@ -1,15 +1,10 @@
 //! native workloads use the prepared stdin/stdout gates. on macos an instrumented
 //! build flushes llvm counters before acknowledging readiness and completion.
-use super::{
-    BeginCapture,
-    backend::{Backend, Extracted},
-    begin::begin_with,
-};
+use super::backend::{Backend, Extracted};
 use crate::Error;
 use hunin_core::{
-    control::RequestId,
     execution::{ExecutionOutcome, PreparedLaunch},
-    project::{Project, Reference, TargetRef},
+    project::TargetRef,
     records::{FieldSchema, FieldType, Record, RecordSchema, SourceDefinition},
 };
 use hunin_platforms::{ProcessInstance, native::Language};
@@ -23,8 +18,6 @@ use std::{
 /// on macos the llvm tools must match the instrumented build. on windows supply
 /// the matching pdb. linux uses the executable's elf build id and debug symbols.
 pub struct NativeCapturePlan {
-    pub request: RequestId,
-    pub run: Reference,
     pub language: Language,
     pub launch: PreparedLaunch,
     pub conditions: Value,
@@ -39,46 +32,47 @@ pub struct NativeCapturePlan {
 /// capture a prepared native application with the platform's code and resource collectors.
 /// the application signals readiness on stdout, waits for `HUNIN_GO` on stdin,
 /// signals completion and waits for HUNIN_EXIT. both markers include the launch token.
-pub fn begin_native(project: Project, plan: NativeCapturePlan) -> Result<BeginCapture, Error> {
-    if !plan.launch.program.is_absolute() || !plan.launch.directory.is_absolute() {
-        return Err(Error::Invalid(
-            "native capture needs absolute executable and working directory paths",
-        ));
+impl NativeCapturePlan {
+    pub(super) fn arguments(&self) -> Result<Value, Error> {
+        if !self.launch.program.is_absolute() || !self.launch.directory.is_absolute() {
+            return Err(Error::Invalid(
+                "native capture needs absolute executable and working directory paths",
+            ));
+        }
+        #[cfg(windows)]
+        if !self.pdb.is_absolute() {
+            return Err(Error::Invalid("native capture needs an absolute PDB path"));
+        }
+        #[cfg(target_os = "macos")]
+        let collector =
+            json!({"method":"llvm coverage","profdata":self.llvm_profdata,"cov":self.llvm_cov});
+        #[cfg(target_os = "linux")]
+        let collector = json!({"method":"perf_event_open","frequency_hz":99});
+        #[cfg(windows)]
+        let collector = json!({"method":"ETW sampled profile","pdb":self.pdb});
+        Ok(json!({
+            "native": self.language,
+            "collector": collector,
+            "executable": self.launch.program,
+            "arguments": self.launch.args,
+            "working_directory": self.launch.directory,
+            "environment": self.launch.environment,
+            "stdout_limit": self.launch.stdout_limit,
+            "conditions": self.conditions,
+            "ownership": "new process group or job and its launched descendants"
+        }))
     }
-    #[cfg(windows)]
-    if !plan.pdb.is_absolute() {
-        return Err(Error::Invalid("native capture needs an absolute PDB path"));
+    pub(super) fn artifacts(&self) -> Vec<(&'static str, PathBuf)> {
+        vec![
+            ("executable", self.launch.program.clone()),
+            #[cfg(windows)]
+            ("pdb", self.pdb.clone()),
+        ]
     }
-    #[cfg(target_os = "macos")]
-    let collector =
-        json!({"method":"llvm coverage","profdata":plan.llvm_profdata,"cov":plan.llvm_cov});
-    #[cfg(target_os = "linux")]
-    let collector = json!({"method":"perf_event_open","frequency_hz":99});
-    #[cfg(windows)]
-    let collector = json!({"method":"ETW sampled profile","pdb":plan.pdb});
-    let intent = json!({
-        "native": plan.language,
-        "collector": collector,
-        "executable": plan.launch.program,
-        "arguments": plan.launch.args,
-        "working_directory": plan.launch.directory,
-        "environment": plan.launch.environment,
-        "stdout_limit": plan.launch.stdout_limit,
-        "conditions": plan.conditions,
-        "ownership": "new process group or job and its launched descendants"
-    });
-    let artifacts = vec![("executable", plan.launch.program.clone())];
-    #[cfg(windows)]
-    let artifacts = {
-        let mut artifacts = artifacts;
-        artifacts.push(("pdb", plan.pdb.clone()));
-        artifacts
-    };
-    let request = plan.request.clone();
-    let run = plan.run.clone();
-    begin_with(project, &request, &run, intent, artifacts, |area| {
-        Ok(Backend::Native(Box::new(Native::prepare(plan, area)?)))
-    })
+
+    pub(super) fn prepare_backend(self, area: &Path) -> Result<Backend, Error> {
+        Ok(Backend::Native(Box::new(Native::prepare(self, area)?)))
+    }
 }
 
 pub(crate) struct Native {

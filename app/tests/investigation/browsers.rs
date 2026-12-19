@@ -1,7 +1,7 @@
-use hunin_app::{BeginCapture, BrowserCapturePlan, CaptureMetric, compare_runs};
+use hunin_app::{BeginCapture, CaptureMetric, CapturePlan, compare_runs};
 use hunin_core::{
     compare::{CheckOutcome, ComparisonStatus},
-    control::{Action, Controller, RequestId},
+    control::{Controller, RunIntent},
     project::Project,
     query::{Context, Origin, Query, QueryLimits},
 };
@@ -18,47 +18,53 @@ fn chromium_retries_match_the_original_launch_without_a_browser() {
         .create_investigation("i", "browser", json!({}))
         .unwrap();
     let run = project.create_run(&investigation, "r", json!({})).unwrap();
-    let request = RequestId {
-        project: "p".into(),
-        caller: "agent".into(),
-        id: "retry".into(),
-    };
+    let request = Controller::new(project.clone())
+        .request_key(&Project::new_id().unwrap())
+        .unwrap();
     let path = dir.path().join("removed");
     let original = json!({
         "browser_kind":"Chromium", "browser":path, "node":path, "workload":path,
         "driver":null, "driver_script":null, "environment":{}, "conditions":{},
-        "read_paths":[], "write_paths":[], "safari_scripts":[], "babel_root":null, "babel_node":null,
-        "ownership":"owned observer process group or job; shared Safari application remains borrowed; resource scope does not imply page cpu ownership"
+        "read_paths":[], "write_paths":[],
+        "ownership":"owned observer process group or job; resource scope does not imply page cpu ownership"
     });
     Controller::new(project.clone())
-        .accept(&request, &run, Action::Launch, original)
+        .submit_known(
+            &request.id,
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: original,
+            },
+        )
         .unwrap();
-    let plan = |workload| BrowserCapturePlan {
+    let plan = |workload| CapturePlan {
         request: request.clone(),
         run: run.clone(),
-        kind: BrowserKind::Chromium,
-        browser: path.clone(),
-        node: path.clone(),
-        workload,
-        driver: None,
-        driver_script: None,
-        environment: BTreeMap::new(),
-        conditions: json!({}),
-        read_paths: vec![],
-        write_paths: vec![],
-        #[cfg(target_os = "macos")]
-        safari_scripts: vec![],
-        #[cfg(target_os = "macos")]
-        babel_root: None,
-        #[cfg(target_os = "macos")]
-        babel_node: None,
+        target: hunin_app::CaptureTarget::Browser(hunin_app::BrowserCapturePlan {
+            kind: BrowserKind::Chromium,
+            browser: path.clone(),
+            node: path.clone(),
+            workload,
+            driver: None,
+            driver_script: None,
+            environment: BTreeMap::new(),
+            conditions: json!({}),
+            read_paths: vec![],
+            write_paths: vec![],
+            #[cfg(target_os = "macos")]
+            safari_scripts: vec![],
+            #[cfg(target_os = "macos")]
+            babel_root: None,
+            #[cfg(target_os = "macos")]
+            babel_node: None,
+        }),
     };
     assert!(matches!(
-        hunin_app::begin_browser(project.clone(), plan(path.clone())).unwrap(),
+        hunin_app::begin(project.clone(), plan(path.clone())).unwrap(),
         BeginCapture::Existing(_)
     ));
     assert!(matches!(
-        hunin_app::begin_browser(project, plan(path.with_extension("other"))),
+        hunin_app::begin(project, plan(path.with_extension("other"))),
         Err(hunin_app::Error::Core(
             hunin_core::project::Error::Conflict(_)
         ))
@@ -181,53 +187,54 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
                 .directory()
                 .join(format!("output-{variant}-{repetition}"));
             fs::create_dir(&output).unwrap();
-            let request = RequestId {
-                project: "p".into(),
-                caller: "browser-agent".into(),
-                id: run.id.clone(),
-            };
-            let plan = || BrowserCapturePlan {
+            let request = Controller::new(project.clone())
+                .request_key(&Project::new_id().unwrap())
+                .unwrap();
+            let plan = || CapturePlan {
                 request: request.clone(),
                 run: run.clone(),
-                kind,
-                browser: browser.clone(),
-                node: node.clone(),
-                driver: driver.clone(),
-                driver_script: Some(fixtures.join("driver.cjs")),
-                workload: fixtures.join("browser-assets.html"),
-                conditions: json!({"algorithm":"nearest-neighbor-rgb8","passes":passes}),
-                environment: BTreeMap::from([
-                    ("PREVIEW_INPUT".into(), input.to_string_lossy().into_owned()),
-                    (
-                        "PREVIEW_OUTPUT".into(),
-                        output.to_string_lossy().into_owned(),
-                    ),
-                    ("PREVIEW_REPETITIONS".into(), passes.to_string()),
-                ]),
-                read_paths: vec![input.clone()],
-                write_paths: vec![output.clone()],
-                #[cfg(target_os = "macos")]
-                safari_scripts: if kind == BrowserKind::Safari {
-                    vec![fixtures.join("browser-assets.js")]
-                } else {
-                    vec![]
-                },
-                #[cfg(target_os = "macos")]
-                babel_root: (kind == BrowserKind::Safari).then(|| {
-                    PathBuf::from(
-                        std::env::var_os("HUNIN_BABEL_ROOT")
-                            .expect("set selected Babel installation"),
-                    )
-                }),
-                #[cfg(target_os = "macos")]
-                babel_node: (kind == BrowserKind::Safari).then(|| {
-                    PathBuf::from(
-                        std::env::var_os("HUNIN_BABEL_NODE").expect("set selected compiler Node"),
-                    )
+                target: hunin_app::CaptureTarget::Browser(hunin_app::BrowserCapturePlan {
+                    kind,
+                    browser: browser.clone(),
+                    node: node.clone(),
+                    driver: driver.clone(),
+                    driver_script: Some(fixtures.join("driver.cjs")),
+                    workload: fixtures.join("browser-assets.html"),
+                    conditions: json!({"algorithm":"nearest-neighbor-rgb8","passes":passes}),
+                    environment: BTreeMap::from([
+                        ("PREVIEW_INPUT".into(), input.to_string_lossy().into_owned()),
+                        (
+                            "PREVIEW_OUTPUT".into(),
+                            output.to_string_lossy().into_owned(),
+                        ),
+                        ("PREVIEW_REPETITIONS".into(), passes.to_string()),
+                    ]),
+                    read_paths: vec![input.clone()],
+                    write_paths: vec![output.clone()],
+                    #[cfg(target_os = "macos")]
+                    safari_scripts: if kind == BrowserKind::Safari {
+                        vec![fixtures.join("browser-assets.js")]
+                    } else {
+                        vec![]
+                    },
+                    #[cfg(target_os = "macos")]
+                    babel_root: (kind == BrowserKind::Safari).then(|| {
+                        PathBuf::from(
+                            std::env::var_os("HUNIN_BABEL_ROOT")
+                                .expect("set selected Babel installation"),
+                        )
+                    }),
+                    #[cfg(target_os = "macos")]
+                    babel_node: (kind == BrowserKind::Safari).then(|| {
+                        PathBuf::from(
+                            std::env::var_os("HUNIN_BABEL_NODE")
+                                .expect("set selected compiler Node"),
+                        )
+                    }),
                 }),
             };
             let BeginCapture::Started(mut capture) =
-                hunin_app::begin_browser(project.clone(), plan()).unwrap()
+                hunin_app::begin(project.clone(), plan()).unwrap()
             else {
                 panic!("fresh browser capture")
             };
@@ -321,7 +328,7 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
             assert!(!descriptor.clocks.is_empty());
             retained.push(evidence);
             assert!(matches!(
-                hunin_app::begin_browser(project.clone(), plan()).unwrap(),
+                hunin_app::begin(project.clone(), plan()).unwrap(),
                 BeginCapture::Existing(_)
             ));
             project

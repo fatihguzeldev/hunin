@@ -1,7 +1,7 @@
 use super::Capture;
 use crate::Error;
 use hunin_core::{
-    control::{Action, Controller, RequestId, RequestOutcome},
+    control::{Controller, RequestId, RequestOutcome, RunIntent},
     execution::PreparedProcess,
     records::SourceHandle,
 };
@@ -130,11 +130,17 @@ impl Capture {
     }
 
     pub fn cancel(&mut self, request: RequestId) -> Result<RequestOutcome, Error> {
-        let accepted = self.controller.accept(
-            &request,
-            &self.code.run(),
-            Action::Cancel,
-            json!({"capture_request":self.request,"owned_scope":"prepared process group or job"}),
+        if self.controller.request_key(&request.id)? != request {
+            return Err(Error::Invalid(
+                "cancellation request is outside this project",
+            ));
+        }
+        let accepted = self.controller.submit_known(
+            &request.id,
+            RunIntent::Cancel {
+                run: self.code.run(),
+                launch: self.request.clone(),
+            },
         )?;
         let dispatched = if accepted.newly_accepted || accepted.outcome.state == "accepted" {
             self.controller.dispatch(&request)?

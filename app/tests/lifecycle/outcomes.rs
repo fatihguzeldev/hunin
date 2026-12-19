@@ -181,7 +181,7 @@ fn a_failed_recording_keeps_valid_resources_and_closes_the_failed_source() {
 #[cfg(unix)]
 fn readiness_failure_records_failed_intent_and_removes_preparation_scratch() {
     use hunin_app::CapturePlan;
-    use hunin_core::control::RequestId;
+
     use hunin_runtimes::RuntimeKind;
     let directory = tempfile::tempdir().unwrap();
     let project = Project::create(directory.path(), "p").unwrap();
@@ -191,22 +191,23 @@ fn readiness_failure_records_failed_intent_and_removes_preparation_scratch() {
     let run = project.create_run(&investigation, "r", json!({})).unwrap();
     let workload = directory.path().join("work.py");
     fs::write(&workload, "def run(): return 1\n").unwrap();
-    let request = RequestId {
-        project: "p".into(),
-        caller: "agent".into(),
-        id: "readiness".into(),
-    };
+    let request = Controller::new(project.clone())
+        .request_key(&Project::new_id().unwrap())
+        .unwrap();
     let plan = || CapturePlan {
         request: request.clone(),
         run: run.clone(),
-        runtime: RuntimeKind::CPython,
-        executable: PathBuf::from("/usr/bin/false"),
-        workload: workload.clone(),
-        conditions: json!({}),
-        environment: std::collections::BTreeMap::new(),
-        read_paths: vec![],
-        write_paths: vec![],
-        xdebug_extension: None,
+        target: hunin_app::CaptureTarget::Runtime(hunin_app::RuntimeCapturePlan {
+            python_script: None,
+            runtime: RuntimeKind::CPython,
+            executable: PathBuf::from("/usr/bin/false"),
+            workload: workload.clone(),
+            conditions: json!({}),
+            environment: std::collections::BTreeMap::new(),
+            read_paths: vec![],
+            write_paths: vec![],
+            xdebug_extension: None,
+        }),
     };
     assert!(hunin_app::begin(project.clone(), plan()).is_err());
     let outcome = Controller::new(project.clone()).lookup(&request).unwrap();
@@ -225,6 +226,15 @@ fn readiness_failure_records_failed_intent_and_removes_preparation_scratch() {
             .count(),
         0
     );
+    let controller = Controller::new(project.clone());
+    let mut duplicate = plan();
+    duplicate.request = controller.request_key(&Project::new_id().unwrap()).unwrap();
+    assert!(matches!(
+        hunin_app::begin(project.clone(), duplicate),
+        Err(hunin_app::Error::Core(
+            hunin_core::project::Error::Conflict(_)
+        ))
+    ));
     assert!(matches!(
         hunin_app::begin(project, plan()).unwrap(),
         BeginCapture::Existing(_)

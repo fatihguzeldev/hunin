@@ -5,7 +5,7 @@ use std::time::Duration;
 use hunin_app::{BeginCapture, CapturePlan};
 use hunin_app::{CaptureMetric, compare_runs};
 use hunin_core::compare::ComparisonStatus;
-use hunin_core::control::RequestId;
+use hunin_core::control::Controller;
 use hunin_core::project::Project;
 use hunin_core::query::{Context, Origin, Query, QueryLimits};
 use hunin_runtimes::RuntimeKind;
@@ -45,27 +45,28 @@ fn run_investigation(kind: RuntimeKind, variable: &str, fixture: &str) {
                 json!({"input":"fixed pixel vector","runtime":format!("{kind:?}")}),
             )
             .unwrap();
-        let request = RequestId {
-            project: project.id().into(),
-            caller: "integration-agent".into(),
-            id: format!("capture-{repetition}"),
-        };
+        let request = Controller::new(project.clone())
+            .request_key(&Project::new_id().unwrap())
+            .unwrap();
         let plan = || CapturePlan {
             request: request.clone(),
             run: run.clone(),
-            runtime: kind,
-            executable: executable.clone(),
-            workload: workload.clone(),
-            conditions: json!({"input":"fixed pixel vector"}),
-            // seven python batches can finish inside a single linux cpu tick.
-            environment: if kind == RuntimeKind::CPython {
-                BTreeMap::from([("PREVIEW_REPETITIONS".into(), batches.to_string())])
-            } else {
-                BTreeMap::new()
-            },
-            read_paths: vec![],
-            write_paths: vec![],
-            xdebug_extension: None,
+            target: hunin_app::CaptureTarget::Runtime(hunin_app::RuntimeCapturePlan {
+                python_script: None,
+                runtime: kind,
+                executable: executable.clone(),
+                workload: workload.clone(),
+                conditions: json!({"input":"fixed pixel vector"}),
+                // seven python batches can finish inside a single linux cpu tick.
+                environment: if kind == RuntimeKind::CPython {
+                    BTreeMap::from([("PREVIEW_REPETITIONS".into(), batches.to_string())])
+                } else {
+                    BTreeMap::new()
+                },
+                read_paths: vec![],
+                write_paths: vec![],
+                xdebug_extension: None,
+            }),
         };
         let BeginCapture::Started(mut capture) = hunin_app::begin(project.clone(), plan()).unwrap()
         else {

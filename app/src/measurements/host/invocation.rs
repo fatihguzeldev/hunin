@@ -1,7 +1,6 @@
 use super::{Binding, Host, Plan, Result, decoder::IMPORT_TIMEOUT, ensure};
 use crate::{
-    CapturePlan, Error,
-    capture::{Backend, prepare_capture},
+    CaptureTarget, Error, RuntimeCapturePlan,
     knowledge::artifact::artifact_bytes,
     measurements::{finish_launch, owner::Background},
     probe::Collector,
@@ -171,9 +170,8 @@ impl Host<'_> {
                 workload,
                 xdebug_extension,
             } => {
-                let plan = CapturePlan {
-                    request: dispatched.request.clone(),
-                    run: dispatched.run.clone(),
+                let plan = RuntimeCapturePlan {
+                    python_script: None,
                     runtime: runtime.to_owned(),
                     executable: executable.clone(),
                     workload: workload.clone(),
@@ -183,20 +181,11 @@ impl Host<'_> {
                     write_paths: vec![],
                     xdebug_extension: xdebug_extension.clone(),
                 };
-                let mut paths = vec![
-                    ("executable", executable.clone()),
-                    ("workload", workload.clone()),
-                ];
-                if let Some(p) = xdebug_extension {
-                    paths.push(("xdebug", p.clone()));
-                }
-                let mut capture = prepare_capture(
-                    project.clone(),
+                let mut capture = CaptureTarget::Runtime(plan).prepare(
+                    project,
                     &controller,
                     &dispatched,
-                    stop.clone(),
-                    paths,
-                    |area| Backend::project_runtime(project, &plan, area, None, stop),
+                    stop,
                 )?;
                 capture.release()?;
                 Ok(capture.finish(Duration::from_secs(60))?.request)

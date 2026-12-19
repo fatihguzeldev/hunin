@@ -1,5 +1,5 @@
 use hunin_app::{BeginCapture, CapturePlan};
-use hunin_core::{control::RequestId, project::Project};
+use hunin_core::{control::Controller, project::Project};
 use hunin_runtimes::RuntimeKind;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
@@ -77,20 +77,21 @@ fn application_stdout_cannot_arm_or_complete_node_and_python_captures() {
                 .create_run(&investigation, "r", json!({"mode":mode}))
                 .unwrap();
             let plan = CapturePlan {
-                request: RequestId {
-                    project: "p".into(),
-                    caller: "test".into(),
-                    id: "capture".into(),
-                },
+                request: Controller::new(project.clone())
+                    .request_key(&Project::new_id().unwrap())
+                    .unwrap(),
                 run,
-                runtime: kind,
-                executable: executable.clone(),
-                workload,
-                conditions: json!({"expected_cpu_ns":150_000_000u64}),
-                environment: BTreeMap::new(),
-                read_paths: vec![],
-                write_paths: vec![],
-                xdebug_extension: None,
+                target: hunin_app::CaptureTarget::Runtime(hunin_app::RuntimeCapturePlan {
+                    python_script: None,
+                    runtime: kind,
+                    executable: executable.clone(),
+                    workload,
+                    conditions: json!({"expected_cpu_ns":150_000_000u64}),
+                    environment: BTreeMap::new(),
+                    read_paths: vec![],
+                    write_paths: vec![],
+                    xdebug_extension: None,
+                }),
             };
             let BeginCapture::Started(mut capture) = hunin_app::begin(project, plan).unwrap()
             else {
@@ -155,32 +156,33 @@ fn browser_driver_stdout_cannot_rewrite_or_complete_the_control_channel() {
         .create_investigation("i", "browser stdout boundary", json!({}))
         .unwrap();
     let run = project.create_run(&investigation, "r", json!({})).unwrap();
-    let plan = hunin_app::BrowserCapturePlan {
-        request: RequestId {
-            project: "p".into(),
-            caller: "test".into(),
-            id: "capture".into(),
-        },
+    let plan = CapturePlan {
+        request: Controller::new(project.clone())
+            .request_key(&Project::new_id().unwrap())
+            .unwrap(),
         run,
-        kind: hunin_runtimes::browser::BrowserKind::Chromium,
-        browser: PathBuf::from(std::env::var_os("HUNIN_CHROME").expect("selected headless Chrome")),
-        node: PathBuf::from(std::env::var_os("HUNIN_NODE").expect("selected Node")),
-        driver: None,
-        driver_script: Some(driver),
-        workload,
-        conditions: json!({}),
-        environment: BTreeMap::new(),
-        read_paths: vec![],
-        write_paths: vec![],
-        #[cfg(target_os = "macos")]
-        safari_scripts: vec![],
-        #[cfg(target_os = "macos")]
-        babel_root: None,
-        #[cfg(target_os = "macos")]
-        babel_node: None,
+        target: hunin_app::CaptureTarget::Browser(hunin_app::BrowserCapturePlan {
+            kind: hunin_runtimes::browser::BrowserKind::Chromium,
+            browser: PathBuf::from(
+                std::env::var_os("HUNIN_CHROME").expect("selected headless Chrome"),
+            ),
+            node: PathBuf::from(std::env::var_os("HUNIN_NODE").expect("selected Node")),
+            driver: None,
+            driver_script: Some(driver),
+            workload,
+            conditions: json!({}),
+            environment: BTreeMap::new(),
+            read_paths: vec![],
+            write_paths: vec![],
+            #[cfg(target_os = "macos")]
+            safari_scripts: vec![],
+            #[cfg(target_os = "macos")]
+            babel_root: None,
+            #[cfg(target_os = "macos")]
+            babel_node: None,
+        }),
     };
-    let BeginCapture::Started(mut capture) = hunin_app::begin_browser(project, plan).unwrap()
-    else {
+    let BeginCapture::Started(mut capture) = hunin_app::begin(project, plan).unwrap() else {
         panic!("fresh browser capture")
     };
     capture.release().unwrap();

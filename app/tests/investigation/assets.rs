@@ -1,7 +1,7 @@
 use hunin_app::{BeginCapture, CaptureMetric, CapturePlan, compare_runs};
 use hunin_core::{
     compare::{CheckOutcome, ComparisonStatus},
-    control::RequestId,
+    control::Controller,
     project::Project,
     query::{Context, Direction, FieldFilter, Origin, Query, QueryLimits, Relationship},
     records::{FieldSchema, FieldType, Record, RecordSchema, SourceDefinition},
@@ -76,11 +76,9 @@ fn asset_investigation(kind: RuntimeKind, variable: &str, fixture: &str, repetit
                 .directory()
                 .join(format!("output-{variant}-{repetition}"));
             fs::create_dir(&output).unwrap();
-            let request = RequestId {
-                project: "p".into(),
-                caller: "asset-agent".into(),
-                id: run.id.clone(),
-            };
+            let request = Controller::new(project.clone())
+                .request_key(&Project::new_id().unwrap())
+                .unwrap();
             let environment = BTreeMap::from([
                 ("PREVIEW_INPUT".into(), input.to_string_lossy().into_owned()),
                 (
@@ -92,20 +90,24 @@ fn asset_investigation(kind: RuntimeKind, variable: &str, fixture: &str, repetit
             let plan = || CapturePlan {
                 request: request.clone(),
                 run: run.clone(),
-                runtime: kind,
-                executable: executable.clone(),
-                workload: workload.clone(),
-                conditions: json!({"input":input_identity,"algorithm":"nearest-neighbor-rgb8","configured_repeated_work":count}),
-                environment: environment.clone(),
-                read_paths: vec![input.clone()],
-                write_paths: vec![output.clone()],
-                xdebug_extension: if kind == RuntimeKind::PHP {
-                    Some(PathBuf::from(
-                        std::env::var_os("HUNIN_XDEBUG").expect("set matching Xdebug extension"),
-                    ))
-                } else {
-                    None
-                },
+                target: hunin_app::CaptureTarget::Runtime(hunin_app::RuntimeCapturePlan {
+                    python_script: None,
+                    runtime: kind,
+                    executable: executable.clone(),
+                    workload: workload.clone(),
+                    conditions: json!({"input":input_identity,"algorithm":"nearest-neighbor-rgb8","configured_repeated_work":count}),
+                    environment: environment.clone(),
+                    read_paths: vec![input.clone()],
+                    write_paths: vec![output.clone()],
+                    xdebug_extension: if kind == RuntimeKind::PHP {
+                        Some(PathBuf::from(
+                            std::env::var_os("HUNIN_XDEBUG")
+                                .expect("set matching Xdebug extension"),
+                        ))
+                    } else {
+                        None
+                    },
+                }),
             };
             let BeginCapture::Started(mut capture) =
                 hunin_app::begin(project.clone(), plan()).unwrap()

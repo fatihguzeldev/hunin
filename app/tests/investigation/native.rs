@@ -2,10 +2,10 @@
 mod output;
 #[path = "../../../tests/support/native/mod.rs"]
 mod support;
-use hunin_app::{BeginCapture, CaptureMetric, NativeCapturePlan, begin_native, compare_runs};
+use hunin_app::{BeginCapture, CaptureMetric, CapturePlan, begin, compare_runs};
 use hunin_core::{
     compare::{CheckOutcome, ComparisonStatus},
-    control::RequestId,
+    control::Controller,
     execution::PreparedLaunch,
     project::{Project, Reference},
     query::{Context, Direction, Origin, Query, QueryLimits, RecordRef, Relationship},
@@ -111,14 +111,6 @@ fn context_record() -> Record {
         payload: json!({"asset":"alpha.ppm","origin":"contributed","scope":"one whole batch containing this asset; aggregate code evidence does not isolate this asset's cpu"}),
     }
 }
-fn request(project: &Project, id: &str) -> RequestId {
-    RequestId {
-        project: project.id().into(),
-        caller: "native-agent".into(),
-        id: id.into(),
-    }
-}
-
 fn investigation(language: Language) {
     let root = tempfile::tempdir().unwrap();
     let build = root.path().join("build");
@@ -145,31 +137,38 @@ fn investigation(language: Language) {
             let run = project.create_run(&inv, &id, conditions.clone()).unwrap();
             let output = root.path().join(&id);
             std::fs::create_dir(&output).unwrap();
-            let plan = || NativeCapturePlan {
-                request: request(&project, &id),
+            let request = Controller::new(project.clone())
+                .request_key(&Project::new_id().unwrap())
+                .unwrap();
+            let plan = || CapturePlan {
+                request: request.clone(),
                 run: run.clone(),
-                language,
-                conditions: conditions.clone(),
-                launch: PreparedLaunch {
-                    program: binary.clone(),
-                    args: vec![
-                        input.display().to_string(),
-                        output.display().to_string(),
-                        variant.into(),
-                    ],
-                    directory: build.clone(),
-                    environment: BTreeMap::from([("PREVIEW_REPETITIONS".into(), "10000".into())]),
-                    stdout_limit: 65536,
-                },
-                #[cfg(target_os = "macos")]
-                llvm_profdata: profdata.clone(),
-                #[cfg(target_os = "macos")]
-                llvm_cov: cov.clone(),
-                #[cfg(windows)]
-                pdb: binary.with_extension("pdb"),
+                target: hunin_app::CaptureTarget::Native(hunin_app::NativeCapturePlan {
+                    language,
+                    conditions: conditions.clone(),
+                    launch: PreparedLaunch {
+                        program: binary.clone(),
+                        args: vec![
+                            input.display().to_string(),
+                            output.display().to_string(),
+                            variant.into(),
+                        ],
+                        directory: build.clone(),
+                        environment: BTreeMap::from([(
+                            "PREVIEW_REPETITIONS".into(),
+                            "10000".into(),
+                        )]),
+                        stdout_limit: 65536,
+                    },
+                    #[cfg(target_os = "macos")]
+                    llvm_profdata: profdata.clone(),
+                    #[cfg(target_os = "macos")]
+                    llvm_cov: cov.clone(),
+                    #[cfg(windows)]
+                    pdb: binary.with_extension("pdb"),
+                }),
             };
-            let BeginCapture::Started(mut capture) = begin_native(project.clone(), plan()).unwrap()
-            else {
+            let BeginCapture::Started(mut capture) = begin(project.clone(), plan()).unwrap() else {
                 panic!("fresh launch")
             };
             let code = capture.collection_source().id().to_owned();
@@ -242,7 +241,7 @@ fn investigation(language: Language) {
                 .unwrap();
             contributions.close(json!({"complete":true})).unwrap();
             assert!(matches!(
-                begin_native(project.clone(), plan()).unwrap(),
+                begin(project.clone(), plan()).unwrap(),
                 BeginCapture::Existing(_)
             ));
             retained.extend([
