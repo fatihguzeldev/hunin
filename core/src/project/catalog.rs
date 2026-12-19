@@ -230,3 +230,53 @@ pub(crate) fn ensure_run_active(connection: &Connection, run: &str) -> Result<()
     }
     Ok(())
 }
+
+impl Project {
+    /// resolve a display abbreviation within one kind and project. exact ids
+    /// win even when another record has the same prefix.
+    pub fn resolve_id(&self, kind: &str, prefix: &str) -> Result<String> {
+        let sql = match kind {
+            "run" => "SELECT id FROM runs WHERE substr(id,1,length(?1))=?1 ORDER BY id LIMIT 2",
+            "investigation" => {
+                "SELECT id FROM investigations WHERE substr(id,1,length(?1))=?1 ORDER BY id LIMIT 2"
+            }
+            _ => return Err(Error::Invalid("unknown catalog kind".into())),
+        };
+        validate_id(prefix)?;
+        self.with_connection(|connection| {
+            let mut query = connection.prepare(sql)?;
+            let ids = query
+                .query_map([prefix], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            match ids.as_slice() {
+                [] => Err(Error::NotFound(format!("{kind} {prefix}"))),
+                [id, ..] if ids.len() == 1 || id == prefix => Ok(id.clone()),
+                _ => Err(Error::Invalid(format!(
+                    "ambiguous {kind} id, supply a longer prefix"
+                ))),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+
+    #[test]
+    fn prefixes_stay_within_the_requested_kind_and_must_be_unique() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Project::create(dir.path(), "demo").unwrap();
+        let inv = p
+            .create_investigation("abc", "demo", serde_json::json!({}))
+            .unwrap();
+        for id in ["abc12", "abc123", "def45"] {
+            p.create_run(&inv, id, serde_json::json!({})).unwrap();
+        }
+        assert!(p.resolve_id("run", "abc").is_err());
+        assert_eq!(p.resolve_id("run", "abc12").unwrap(), "abc12");
+        assert_eq!(p.resolve_id("investigation", "ab").unwrap(), "abc");
+        assert_eq!(p.resolve_id("run", "def").unwrap(), "def45");
+        assert!(p.resolve_id("run", "%").is_err());
+    }
+}

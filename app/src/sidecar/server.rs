@@ -261,3 +261,14 @@ impl Server {
         Ok(r)
     }
 }
+
+impl Server {
+    pub fn request_id(&self, binding: &ProjectBinding, prefix: &str) -> Result<String> {
+        if self.select(Some(binding.project_id()))? != *binding {
+            return Err("stale_binding".into());
+        }
+        State::reader(&self.config.data_root, Some(binding))?
+            .ok_or("request not found")?
+            .request_id(prefix)
+    }
+}
