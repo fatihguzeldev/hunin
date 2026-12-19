@@ -23,7 +23,7 @@ pub fn prepare(
 }
 
 const SDK: &str = "10.0.404";
-const OUTPUT: &str = "bin/Release/net10.0";
+pub(crate) const OUTPUT: &str = "bin/Release/net10.0";
 const WORKLOAD: &[u8] = include_bytes!("../../helpers/clr/Workload.csproj");
 const PAIR: [&str; 2] = ["Workload.dll", "Workload.pdb"];
 const HELPER: [(&str, &[u8]); 3] = [

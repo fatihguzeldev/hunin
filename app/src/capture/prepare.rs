@@ -100,6 +100,11 @@ pub(crate) fn prepare_capture(
                     return Err(Error::Invalid("capture inputs changed during compilation"));
                 }
             }
+            let mut compiled = BTreeMap::new();
+            for (name, artifact) in runtime.compiled_artifacts() {
+                compiled.insert(name, file_digest(&artifact)?);
+            }
+            timing["compiled_artifacts_sha256"] = json!(compiled);
             timing["cache"] = json!(runtime.cache_status);
             timing["compiled_source_sha256"] = json!(snapshot);
         }

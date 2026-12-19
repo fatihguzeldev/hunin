@@ -61,6 +61,20 @@ impl RuntimeKind {
 }
 
 impl PreparedRuntime {
+    /// the jfr manifest binds the complete class set, including inner classes.
+    pub fn compiled_artifacts(&self) -> Vec<(&'static str, PathBuf)> {
+        let area = &self.launch.directory;
+        match self.kind {
+            RuntimeKind::Go => vec![("go_binary", self.launch.program.clone())],
+            RuntimeKind::HotSpot => vec![("class_bindings", area.join("class-bindings.txt"))],
+            RuntimeKind::CoreCLR => vec![
+                ("assembly", area.join(clr::OUTPUT).join("Workload.dll")),
+                ("symbols", area.join(clr::OUTPUT).join("Workload.pdb")),
+            ],
+            _ => vec![],
+        }
+    }
+
     fn sdk_output(&self) -> bool {
         self.launch
             .environment

@@ -56,8 +56,15 @@ pub(super) fn prepare(
         .open(&manifest)
         .map_err(|e| Error(e.to_string()))?;
     writeln!(bindings, "source {digest}").map_err(|e| Error(e.to_string()))?;
-    for entry in fs::read_dir(area).map_err(|e| Error(e.to_string()))? {
-        let path = entry.map_err(|e| Error(e.to_string()))?.path();
+    let mut files = fs::read_dir(area)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|item| item.path()))
+                .collect::<std::io::Result<Vec<_>>>()
+        })
+        .map_err(|e| Error(e.to_string()))?;
+    files.sort_unstable();
+    for path in files {
         if path.extension().is_some_and(|ext| ext == "class") {
             let name = path
                 .file_stem()
