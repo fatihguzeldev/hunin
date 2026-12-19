@@ -220,6 +220,15 @@ pub(crate) fn format_profiles(reply: &Value) -> String {
     let mut text = String::new();
     for source in reply["data"]["sources"].as_array().into_iter().flatten() {
         let _ = writeln!(text, "source {}", label(&source["source"]));
+        if source["closed"] != true {
+            text.push_str("  live source · observed through the selected view only\n");
+        }
+        if source["retention_complete"] == false {
+            text.push_str("  incomplete retention\n");
+        }
+        for warning in source["warnings"].as_array().into_iter().flatten() {
+            let _ = writeln!(text, "  warning · {}", label(warning));
+        }
         for item in source["items"].as_array().into_iter().flatten() {
             if let Some(frames) = item["frames"].as_array() {
                 let _ = writeln!(text, "  sample {} · leaf first", label(&item["sample"]));

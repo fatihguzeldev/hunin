@@ -52,6 +52,7 @@ pub fn profiles(
             break;
         }
     }
+    let store = hunin_core::knowledge::Store::new(project.clone());
     let mut sources = Vec::new();
     for (id, rows) in by_source {
         let data = if stacks {
@@ -60,7 +61,14 @@ pub fn profiles(
             rank(&rows, limit)?
         };
         if !data.is_empty() {
-            sources.push(json!({"source":id,"items":data}));
+            let state =
+                store.resolve(&json!({"kind":"source","run":run.id,"id":id,"view":view}))?;
+            let outcome = &state["outcome"];
+            sources.push(json!({
+                "source":id,"items":data,"closed":state["closed"],"cutoff":state["cutoff"],
+                "retention_complete":outcome["supported_retention_complete"],
+                "warnings":outcome["warnings"]
+            }));
         }
     }
     project.check_binding(&project.binding())?;

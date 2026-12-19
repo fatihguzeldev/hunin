@@ -61,7 +61,10 @@ fn retained_profiles_survive_client_exit_and_preserve_citations() {
     let before = p.revision().unwrap();
     source.ready(json!({})).unwrap();
     source.append_batch("batch", &v8.records).unwrap();
-    source.close(json!({})).unwrap();
+    let live = p.revision().unwrap();
+    source
+        .close(json!({"supported_retention_complete":false,"warnings":["dropped observations"]}))
+        .unwrap();
     drop(source);
     let revision = p.revision().unwrap();
     let prefix = &id[..8];
@@ -99,6 +102,19 @@ fn retained_profiles_survive_client_exit_and_preserve_citations() {
             .success()
     );
     let top = read(root, &["inspect", prefix, "--hotspots", "--limit", "1"]);
+    let at = read(
+        root,
+        &["inspect", &format!("{prefix}@{live}"), "--hotspots"],
+    );
+    assert_eq!(at["data"]["sources"][0]["closed"], false);
+    assert!(at["data"]["sources"][0]["retention_complete"].is_null());
+    assert_eq!(top["data"]["sources"][0]["retention_complete"], false);
+    let report = call(root, &["inspect", prefix, "--hotspots"]);
+    assert!(
+        String::from_utf8(report.stdout)
+            .unwrap()
+            .contains("dropped observations")
+    );
     let group = &top["data"]["sources"][0]["items"][0];
     assert_eq!(group["total"], 3.);
     assert_eq!(group["rows"][0]["value"], 2.);
