@@ -9,7 +9,7 @@ use crate::{
     process::{Error, ErrorKind, Result},
     tools,
 };
-use hunin_core::records::Record;
+use hunin_core::records::{Record, Spool};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -42,12 +42,16 @@ pub struct CoverageSnapshot {
 }
 
 pub fn sha256(path: &Path) -> Result<String> {
+    hash_file(path, 1024 * 1024 * 1024)
+}
+
+fn hash_file(path: &Path, limit: u64) -> Result<String> {
     let mut input = File::open(path)?;
     let length = input.metadata()?.len();
     if !input.metadata()?.is_file() {
         return Err(Error::invalid("hash input must be a regular file"));
     }
-    if length > 1024 * 1024 * 1024 {
+    if length > limit {
         return Err(Error::new(
             ErrorKind::LimitExceeded,
             "binary exceeds 1 gib hashing budget",
@@ -62,7 +66,7 @@ pub fn sha256(path: &Path) -> Result<String> {
             break;
         }
         total += count as u64;
-        if total > 1024 * 1024 * 1024 {
+        if total > limit {
             return Err(Error::new(
                 ErrorKind::LimitExceeded,
                 "hash input grew beyond 1 gib",
@@ -120,19 +124,46 @@ impl CoverageBuild {
         phase: &str,
         temporary: &Path,
     ) -> Result<CoverageSnapshot> {
+        let mut rows = super::recording::RecordBuffer::default();
+        let mut snapshot = self.export(raw, phase, temporary, &mut |row| rows.push(row))?;
+        snapshot.records = rows.finish();
+        Ok(snapshot)
+    }
+    pub fn stage_owned_capture(
+        &self,
+        raw: &Path,
+        phase: &str,
+        temporary: &Path,
+        subject: &str,
+    ) -> Result<(CoverageSnapshot, Spool)> {
+        let mut rows = Spool::new(temporary)?;
+        let snapshot = self.export(raw, phase, temporary, &mut |mut row| {
+            row.subject = subject.to_owned();
+            rows.push(&row)?;
+            Ok(())
+        })?;
+        Ok((snapshot, rows))
+    }
+    fn export(
+        &self,
+        raw: &Path,
+        phase: &str,
+        temporary: &Path,
+        rows: &mut dyn FnMut(Record) -> Result<()>,
+    ) -> Result<CoverageSnapshot> {
         if self.sha256 != sha256(&self.binary)? {
             return Err(Error::new(
                 ErrorKind::SymbolMismatch,
                 "coverage target binary changed after capture binding",
             ));
         }
-        if !raw.is_absolute() || std::fs::metadata(raw)?.len() > 256 * 1024 * 1024 {
+        if !raw.is_absolute() || !std::fs::symlink_metadata(raw)?.is_file() {
             return Err(Error::new(
                 ErrorKind::LimitExceeded,
-                "coverage raw input must be absolute and at most 256 mib",
+                "coverage raw input must be an absolute regular file",
             ));
         }
-        let raw_sha256 = sha256(raw)?;
+        let raw_sha256 = hash_file(raw, u64::MAX)?;
         let id =
             hunin_core::project::Project::new_id().map_err(|e| Error::invalid(e.to_string()))?;
         let merged = temporary.join(format!("coverage-{id}.profdata"));
@@ -147,49 +178,53 @@ impl CoverageBuild {
                 Duration::from_secs(30),
                 1024 * 1024,
             )?)?;
-            let export = tools::require_success(tools::run(
+            let (available, capacity) = crate::capacity::volume_bytes(temporary)?;
+            let reserve = (capacity / 50).clamp(1 << 30, 8 << 30);
+            tools::run_file(
                 Command::new(&self.cov)
                     .arg("export")
                     .arg(&self.binary)
                     .arg(format!("-instr-profile={}", merged.display())),
                 temporary,
-                Duration::from_secs(30),
-                64 * 1024 * 1024,
-            )?)?;
-            if !export.stderr.trim().is_empty() {
-                return Err(Error::new(
-                    ErrorKind::CollectorFailure,
-                    format!(
-                        "llvm coverage export diagnostics require explicit interpretation: {}",
-                        export.stderr
-                    ),
-                ));
-            }
-            if raw_sha256 != sha256(raw)? {
-                return Err(Error::new(
-                    ErrorKind::CollectorFailure,
-                    "coverage raw capture changed during extraction",
-                ));
-            }
-            if self.sha256 != sha256(&self.binary)? {
-                return Err(Error::new(
-                    ErrorKind::SymbolMismatch,
-                    "coverage binary changed during extraction",
-                ));
-            }
-            parse_export(
-                &export.stdout,
-                &self.sha256,
-                self.language,
-                phase,
-                json!({
-                    "profdata": self.profdata,
-                    "profdata_version": self.profdata_version,
-                    "llvm_cov": self.cov,
-                    "llvm_cov_version": self.cov_version,
-                    "raw_sha256": raw_sha256,
-                    "raw_origin": "caller-owned capture from the hash-bound executable; arbitrary external raw files do not establish build provenance"
-                }),
+                Duration::from_secs(300),
+                available.saturating_sub(reserve),
+                |status, out, err| {
+                    let mut diagnostics = String::new();
+                    err.take(64 * 1024).read_to_string(&mut diagnostics)?;
+                    if !status.success() || !diagnostics.trim().is_empty() {
+                        return Err(Error::new(
+                            ErrorKind::CollectorFailure,
+                            format!("llvm coverage export exited {status}: {diagnostics}"),
+                        ));
+                    }
+                    if raw_sha256 != hash_file(raw, u64::MAX)? {
+                        return Err(Error::new(
+                            ErrorKind::CollectorFailure,
+                            "coverage raw capture changed during extraction",
+                        ));
+                    }
+                    if self.sha256 != sha256(&self.binary)? {
+                        return Err(Error::new(
+                            ErrorKind::SymbolMismatch,
+                            "coverage binary changed during extraction",
+                        ));
+                    }
+                    export::decode(
+                        out,
+                        &self.sha256,
+                        self.language,
+                        phase,
+                        json!({
+                            "profdata": self.profdata,
+                            "profdata_version": self.profdata_version,
+                            "llvm_cov": self.cov,
+                            "llvm_cov_version": self.cov_version,
+                            "raw_sha256": raw_sha256,
+                            "raw_origin": "caller-owned capture from the hash-bound executable; arbitrary external raw files do not establish build provenance"
+                        }),
+                        rows,
+                    )
+                },
             )
         })();
         let _ = std::fs::remove_file(merged);

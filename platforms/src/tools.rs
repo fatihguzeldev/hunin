@@ -82,6 +82,34 @@ pub fn run(
     timeout: Duration,
     output_limit: u64,
 ) -> Result<Output> {
+    run_file(
+        command,
+        directory,
+        timeout,
+        output_limit,
+        |status, out, err| {
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            out.take(output_limit.saturating_add(1))
+                .read_to_string(&mut stdout)?;
+            err.take(output_limit.saturating_add(1))
+                .read_to_string(&mut stderr)?;
+            Ok(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        },
+    )
+}
+
+pub(crate) fn run_file<T>(
+    command: &mut Command,
+    directory: &Path,
+    timeout: Duration,
+    output_limit: u64,
+    read: impl FnOnce(ExitStatus, &mut File, &mut File) -> Result<T>,
+) -> Result<T> {
     if timeout.is_zero() || output_limit == 0 {
         return Err(Error::invalid(
             "tool timeout and output limit must be positive",
@@ -157,15 +185,7 @@ pub fn run(
         }
         out.seek(SeekFrom::Start(0))?;
         err.seek(SeekFrom::Start(0))?;
-        let mut stdout = String::new();
-        let mut stderr = String::new();
-        out.take(output_limit + 1).read_to_string(&mut stdout)?;
-        err.take(output_limit + 1).read_to_string(&mut stderr)?;
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
+        read(status, &mut out, &mut err)
     })();
     let _ = fs::remove_file(out_path);
     let _ = fs::remove_file(err_path);
