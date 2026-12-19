@@ -89,9 +89,15 @@ fn failed_finalization_delete_retains_a_durable_cleanup_locator() {
             .is_empty()
     );
     fs::remove_dir_all(&area).unwrap();
+    let evidence = json!({"temporary_area_removed":area});
+    assert!(matches!(
+        controller.reconcile(&request, evidence.clone(), true),
+        Err(hunin_core::project::Error::Conflict(_))
+    ));
+    drop(project);
     assert_eq!(
         controller
-            .reconcile(&request, json!({"temporary_area_removed":area}), true)
+            .reconcile(&request, evidence, true)
             .unwrap()
             .state,
         "reconciled"
