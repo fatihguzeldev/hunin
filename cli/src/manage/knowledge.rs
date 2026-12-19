@@ -66,8 +66,8 @@ pub(crate) enum Investigation {
     Create { name: String },
     /// browse investigations
     List {
-        #[arg(long)]
-        cursor: Option<String>,
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u16).range(1..))]
+        page: u16,
     },
     /// resume an investigation or show changes since a project revision
     Open {
@@ -76,6 +76,8 @@ pub(crate) enum Investigation {
         section: Option<String>,
         #[arg(long)]
         since: Option<u64>,
+        #[arg(long,value_parser=clap::value_parser!(u16).range(1..))]
+        page: Option<u16>,
     },
 }
 
@@ -153,21 +155,66 @@ impl Knowledge {
                 cx,
                 json!({"kind":"inquiry","body":{"name":name,"metadata":{}}}),
             ),
-            Self::Investigation(Investigation::List { cursor }) => {
-                catalog(cx, "investigations", cursor)
+            Self::Investigation(Investigation::List { page }) => {
+                catalog(cx, "investigations", page)
             }
-            Self::Investigation(Investigation::Open { id, section, since }) => {
+            Self::Investigation(Investigation::Open {
+                id,
+                section,
+                since,
+                page,
+            }) => {
                 let r = cx.reference("investigation", &id)?;
                 let mut d = json!({});
-                if let Some(section) = section {
-                    d["section"] = json!(section);
+                if let Some(name) = &section {
+                    d["section"] = json!(name);
+                    d["mode"] = json!("browse");
                 }
                 if let Some(since) = since {
                     d["since"] = json!(since);
                 }
                 let action = if since.is_some() { "refresh" } else { "resume" };
-                let v = cx.call("open", json!({"ref":r,"action":action,"details":d}))?;
-                Ok(Output::from(v))
+                let args = json!({"ref":r,"action":action,"details":d});
+                if section.is_some() || since.is_some() {
+                    return crate::reads::list(crate::reads::page(
+                        cx,
+                        "open",
+                        args,
+                        page.unwrap_or(1),
+                    )?);
+                }
+                if page.is_some() {
+                    return Err("--page needs --section or --since".into());
+                }
+                let v = cx.call("open", args)?;
+                let data = &v["data"];
+                let mut lines = vec![format!(
+                    "{} · revision {}",
+                    data["name"].as_str().unwrap_or(&id),
+                    v["view"]
+                )];
+                for name in data["order"]
+                    .as_array()
+                    .ok_or("missing investigation sections")?
+                    .iter()
+                    .filter_map(Value::as_str)
+                {
+                    let part = &data[name];
+                    for item in part["items"].as_array().into_iter().flatten() {
+                        let item_id = item["ref"]["id"].as_str().unwrap_or("");
+                        let label = item["text"]
+                            .as_str()
+                            .or_else(|| item["state"].as_str())
+                            .unwrap_or("");
+                        lines.push(format!("{name:<12}  {item_id}  {label}"));
+                    }
+                    if part["search"] == "partial" || part["more"] != "no" {
+                        lines.push(format!(
+                            "more · hunin investigation open {id} --section {name}"
+                        ));
+                    }
+                }
+                Ok(Output::new(v, lines.join("\n")))
             }
             Self::Note(s) => s.save(cx, "note", json!({})),
             Self::Question(s) => s.save(cx, "question", json!({"state":"open"})),

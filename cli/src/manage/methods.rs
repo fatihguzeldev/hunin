@@ -9,8 +9,8 @@ use std::path::PathBuf;
 pub(crate) enum Method {
     /// browse retained measurement definitions
     List {
-        #[arg(long)]
-        cursor: Option<String>,
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u16).range(1..))]
+        page: u16,
     },
     /// show the current method and its entry id
     Show { key: String },
@@ -52,7 +52,7 @@ pub(crate) fn method_ref(cx: &Context, key: &str) -> Result<Value> {
 impl Method {
     pub(crate) fn run(self, cx: &Context) -> Result<Output> {
         match self {
-            Self::List { cursor } => catalog(cx, "capabilities", cursor),
+            Self::List { page } => catalog(cx, "capabilities", page),
             Self::Show { key } => {
                 let r = super::method_ref(cx, &key)?;
                 let v = cx.call("open", json!({"ref":r}))?;

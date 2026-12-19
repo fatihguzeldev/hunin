@@ -228,31 +228,10 @@ fn saved(cx: &Context, args: Value) -> Result<Output> {
     Ok(Output::new(reply, rows.join("\n")))
 }
 
-fn catalog(cx: &Context, name: &str, cursor: Option<String>) -> Result<Output> {
-    let q = match cursor {
-        Some(c) => json!({"cursor":c}),
-        None => json!({"catalog":name,"mode":"browse"}),
-    };
-    let v = cx.call("find", q)?;
-    let mut lines = vec![];
-    for item in v["data"]["items"].as_array().ok_or("missing catalog")? {
-        let label = item["name"]
-            .as_str()
-            .or_else(|| item["definition"]["key"].as_str())
-            .unwrap_or("");
-        lines.push(format!(
-            "{}  {label}",
-            item["ref"]["id"].as_str().ok_or("missing citation")?
-        ));
+fn catalog(cx: &Context, name: &str, page: u16) -> Result<Output> {
+    crate::reads::Reads::History {
+        catalog: name.to_owned(),
+        page,
     }
-    if v["status"] != "complete" {
-        lines.push(format!("incomplete · {}", v["reasons"]));
-    }
-    if lines.is_empty() {
-        lines.push(format!("no {name}"));
-    }
-    if let Some(c) = v["cursor"].as_str() {
-        lines.push(format!("more · --cursor {c}"));
-    }
-    Ok(Output::new(v, lines.join("\n")))
+    .run(cx)
 }
