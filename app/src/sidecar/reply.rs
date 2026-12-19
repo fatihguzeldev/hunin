@@ -20,7 +20,25 @@ fn invalid(field: &[Value], message: &str) -> Value {
     v
 }
 
+pub(super) fn contended(mut e: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if let Some(sqlite) = e.downcast_ref::<rusqlite::Error>() {
+            return matches!(
+                sqlite.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            );
+        }
+        let Some(source) = e.source() else {
+            return false;
+        };
+        e = source;
+    }
+}
+
 pub fn error(e: Box<dyn std::error::Error>) -> Value {
+    if contended(&*e) {
+        return tool_error("busy", "database is busy");
+    }
     if let Some(err) = e.downcast_ref::<crate::needs::Invalid>() {
         return invalid(&err.field, &err.message);
     }
