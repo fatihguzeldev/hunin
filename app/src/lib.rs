@@ -11,6 +11,7 @@ pub mod needs;
 pub mod probe;
 pub mod publication;
 pub mod read;
+mod scratch;
 pub mod sidecar;
 
 pub use capture::{

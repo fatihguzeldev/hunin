@@ -2,7 +2,6 @@ use super::Result;
 use hunin_core::{
     control::Controller,
     project::Project,
-    query::{Query, QueryLimits},
     records::{Record, SourceHandle},
 };
 use serde_json::Value;
@@ -41,45 +40,5 @@ impl Profile {
             .source
             .project()
             .record(&self.source.record_ref(id), Some(self.view))?)
-    }
-
-    pub fn scan<'a>(
-        &self,
-        schema: impl Into<Option<&'a str>>,
-        mut visit: impl FnMut(Record) -> Result<()>,
-    ) -> Result<()> {
-        let source = &self.source;
-        let mut query = Query::new(source.run());
-        query.source = Some(source.id().to_owned());
-        query.schema = schema.into().map(str::to_owned);
-        let mut cursor = None;
-        let mut budget = hunin_runtimes::Limits::default();
-        loop {
-            let page = source.project().query_at(
-                &query,
-                QueryLimits::default(),
-                self.view,
-                None,
-                cursor.as_ref(),
-            )?;
-            for entry in page.records {
-                if budget.max_records == 0 || entry.value.bytes > budget.max_output_bytes {
-                    return Err("profile exceeds the runtime record or byte budget".into());
-                }
-                budget.max_records -= 1;
-                budget.max_output_bytes -= entry.value.bytes;
-                let record = match entry.record {
-                    Some(record) => record,
-                    None => source
-                        .project()
-                        .record(&entry.reference, Some(page.revision))?,
-                };
-                visit(record)?;
-            }
-            cursor = page.continuation;
-            if cursor.is_none() {
-                return Ok(());
-            }
-        }
     }
 }

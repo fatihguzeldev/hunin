@@ -1,12 +1,13 @@
 //! rank retained observations within one source and unit at a time.
-use super::stack::Callers;
+mod index;
 use hunin_core::{
     project::{Project, Reference},
-    query::{Query, QueryLimits},
     records::Record,
 };
+use index::Index;
+pub use index::{SamplePage, sampled};
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -22,44 +23,23 @@ pub fn profiles(
     if !(1..=100).contains(&limit) {
         return Err("expected a limit between 1 and 100".into());
     }
-    let mut q = Query::new(run.clone());
-    q.source = source.map(str::to_owned);
-    let mut cursor = None;
-    let mut by_source = BTreeMap::<String, Vec<Record>>::new();
-    let mut budget = hunin_runtimes::Limits::default();
-    loop {
-        let page = project.query_at(&q, QueryLimits::default(), view, None, cursor.as_ref())?;
-        for item in page.records {
-            if budget.max_records == 0 || item.value.bytes > budget.max_output_bytes {
-                return Err(
-                    "profile exceeds scan budget, select a single --source or inspect --records"
-                        .into(),
-                );
-            }
-            budget.max_records -= 1;
-            budget.max_output_bytes -= item.value.bytes;
-            let row = match item.record {
-                Some(r) => r,
-                None => project.record(&item.reference, Some(view))?,
-            };
-            by_source
-                .entry(item.reference.source)
-                .or_default()
-                .push(row);
-        }
-        cursor = page.continuation;
-        if cursor.is_none() {
-            break;
-        }
-    }
+    let index = Index::load(project, run, view, source, stacks)?;
     let store = hunin_core::knowledge::Store::new(project.clone());
     let mut sources = Vec::new();
-    for (id, rows) in by_source {
+    let mut st = index.prepare("select id from sources order by id")?;
+    let mut ids = st.query([])?;
+    let mut size = 0;
+    while let Some(row) = ids.next()? {
+        let id: String = row.get(0)?;
         let data = if stacks {
-            paths(project, run, &id, view, &rows, limit)?
+            paths(project, run, &id, view, &index, limit)?
         } else {
-            rank(&rows, limit)?
+            index.rankings(&id, limit)?
         };
+        size += serde_json::to_vec(&data)?.len();
+        if size > 16 * 1024 * 1024 {
+            return Err("profile reply exceeds 16 MiB, narrow --source or --limit".into());
+        }
         if !data.is_empty() {
             let state =
                 store.resolve(&json!({"kind":"source","run":run.id,"id":id,"view":view}))?;
@@ -82,150 +62,33 @@ pub fn profiles(
     )
 }
 
-fn rank(rows: &[Record], limit: usize) -> Result<Vec<Value>> {
-    let mut groups = BTreeMap::<&str, Vec<Value>>::new();
-    let mut totals = BTreeMap::new();
-    let leaves: BTreeMap<_, _> = rows
-        .iter()
-        .filter(|r| r.schema == "native.frame" && r.payload["position"] == 0)
-        .filter_map(|r| Some((r.payload["sample"].as_str()?, r)))
-        .collect();
-    for r in rows {
-        let p = &r.payload;
-        let (frame, unit, value) = match r.schema.as_str() {
-            "native.sample" => (
-                leaves.get(r.id.as_str()).copied(),
-                p["weight_unit"]
-                    .as_str()
-                    .ok_or("missing native weight unit")?,
-                p["weight"].as_f64().ok_or("missing native sample weight")?,
-            ),
-            "v8.sample" => (Some(r), "v8 samples", 1.),
-            "ruby.event" if matches!(p["event"].as_str(), Some("call" | "c_call" | "b_call")) => {
-                (Some(r), "ruby call events", 1.)
-            }
-            "eventpipe.event" if !p["stack"].is_null() => {
-                (Some(r), "eventpipe events with stacks", 1.)
-            }
-            "xdebug.cost" => (
-                Some(r),
-                "xdebug 10ns ticks",
-                p["time_10ns"].as_f64().ok_or("missing cost")?,
-            ),
-            "python.cprofile-function" => (
-                Some(r),
-                "self seconds",
-                p["self_seconds"].as_f64().ok_or("missing function cost")?,
-            ),
-            _ => continue,
-        };
-        let key = (
-            unit,
-            frame.and_then(|f| f.function.as_deref()),
-            frame.and_then(|f| f.location.as_deref()),
-            frame.and_then(|f| f.payload.pointer("/frame/image")?.as_u64()),
-        );
-        let total = totals.entry(key).or_insert((0., &r.id));
-        total.0 += value;
-    }
-    for ((unit, function, location, image), (value, example)) in totals {
-        groups.entry(unit).or_default().push(json!({"function":function,"location":location,"image":image,"value":value,"record":example}));
-    }
-    if rows.iter().any(|r| r.schema == "jfr.sample") {
-        let costs = hunin_runtimes::jfr::costs(rows)?;
-        let group = groups.entry("jfr execution samples").or_default();
-        for m in costs.methods {
-            group.push(json!({"function":m.function,"descriptor":m.descriptor,"class_id":m.class_id,"value":m.self_samples}));
-        }
-        if costs.unresolved > 0 {
-            group.push(json!({"value":costs.unresolved}));
-        }
-    }
-    if rows.iter().any(|r| r.schema == "pprof.sample") {
-        let costs = hunin_runtimes::pprof::costs(rows, "samples", "count")?;
-        let group = groups.entry("pprof samples").or_default();
-        for f in costs.functions {
-            group.push(
-                json!({"function":f.name,"location":f.filename,"id":f.id,"value":f.self_value}),
-            );
-        }
-        if costs.unresolved_self_value > 0 {
-            group.push(json!({"value":costs.unresolved_self_value}));
-        }
-    }
-    let mut result = Vec::new();
-    for (unit, mut rows) in groups {
-        let total = rows
-            .iter()
-            .map(|r| r["value"].as_f64().ok_or("invalid profile cost"))
-            .sum::<std::result::Result<f64, _>>()?;
-        if !total.is_finite() {
-            return Err("non-finite profile total".into());
-        }
-        rows.sort_by(|a, b| {
-            b["value"]
-                .as_f64()
-                .partial_cmp(&a["value"].as_f64())
-                .unwrap()
-        });
-        let count = rows.len();
-        rows.truncate(limit);
-        result.push(json!({"unit":unit,"total":total,"count":count,"rows":rows}));
-    }
-    Ok(result)
-}
-
 fn paths(
     project: &Project,
     run: &Reference,
     source: &str,
     view: u64,
-    rows: &[Record],
+    index: &Index,
     limit: usize,
 ) -> Result<Vec<Value>> {
     let mut paths = Vec::new();
-    let mut callers = Callers::default();
-    let mut frames = BTreeMap::new();
-    for r in rows {
-        let p = &r.payload;
-        match r.schema.as_str() {
-            "v8.edge" => callers.push(r)?,
-            "native.frame" | "jfr.frame" => {
-                let (sample, index) = if r.schema == "native.frame" {
-                    (
-                        p["sample"].as_str().ok_or("missing sample")?.to_owned(),
-                        p["position"].as_u64(),
-                    )
-                } else {
-                    (format!("sample:{}", p["sample"]), p["ordinal"].as_u64())
-                };
-                frames
-                    .entry(sample)
-                    .or_insert_with(BTreeMap::new)
-                    .insert(index.ok_or("missing position")?, r);
-            }
-            _ => (),
-        }
-    }
-    let index: BTreeMap<_, _> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
-    let lookup = |schema: &str, prefix: &str, id: &Value| -> Result<&Record> {
+    let handle = project.source(run, source)?;
+    let lookup = |schema: &str, prefix: &str, id: &Value| -> Result<Record> {
         let key = format!("{prefix}:{}", id.as_u64().ok_or("invalid stack identity")?);
-        index
-            .get(key.as_str())
-            .copied()
-            .filter(|r| r.schema == schema)
-            .ok_or_else(|| "missing stack record".into())
+        let r = project.record(&handle.record_ref(key), Some(view))?;
+        if r.schema != schema {
+            return Err("missing stack record".into());
+        }
+        Ok(r)
     };
     let frame = |f: &Record| json!({"record":f.id,"function":f.function,"location":f.location});
-    for r in rows {
+    let mut st =
+        index.prepare("select body from pending where src=? and kind='path' order by rowid")?;
+    let mut rows = st.query([source])?;
+    while let Some(row) = rows.next()? {
+        let r: Record = serde_json::from_slice(row.get_ref(0)?.as_blob()?)?;
         let (path, truncated) = match r.schema.as_str() {
             "v8.sample" => {
-                let stack = callers.resolve(
-                    project,
-                    project.source(run, source)?.record_ref(&r.id),
-                    r,
-                    view,
-                )?;
+                let stack = resolve(index, project, source, handle.record_ref(&r.id), &r, view)?;
                 (
                     stack
                         .frames
@@ -242,32 +105,40 @@ fn paths(
                 let path = locations
                     .iter()
                     .take(64)
-                    .map(|id| lookup("pprof.location", "location", id).map(frame))
+                    .map(|id| lookup("pprof.location", "location", id).map(|r| frame(&r)))
                     .collect::<Result<Vec<_>>>()?;
                 (path, locations.len() > 64)
             }
             "eventpipe.event" if r.payload["stack"].is_number() => {
-                let mut stack = &r.payload["stack"];
+                let mut stack = r.payload["stack"].clone();
                 let mut path = Vec::new();
                 while !stack.is_null() && path.len() < 64 {
-                    let part = lookup("eventpipe.stack", "stack", stack)?;
-                    path.push(frame(lookup(
+                    let part = lookup("eventpipe.stack", "stack", &stack)?;
+                    path.push(frame(&lookup(
                         "eventpipe.frame",
                         "frame",
                         &part.payload["frame"],
                     )?));
-                    stack = &part.payload["caller"];
+                    stack = part.payload["caller"].clone();
                 }
                 (path, !stack.is_null())
             }
             "native.sample" | "jfr.sample" => {
-                let Some(stack) = frames.get(&r.id) else {
+                let mut frames = index.prepare(
+                    "select body from frames where src=? and sample=? order by pos limit 65",
+                )?;
+                let mut rows = frames.query(params![source, r.id])?;
+                let mut path = vec![];
+                while let Some(row) = rows.next()? {
+                    let f = serde_json::from_slice(row.get_ref(0)?.as_blob()?)?;
+                    path.push(frame(&f));
+                }
+                if path.is_empty() {
                     continue;
-                };
-                (
-                    stack.values().take(64).copied().map(frame).collect(),
-                    stack.len() > 64 || r.payload["truncated"] == true,
-                )
+                }
+                let truncated = path.len() > 64 || r.payload["truncated"] == true;
+                path.truncate(64);
+                (path, truncated)
             }
             _ => continue,
         };
@@ -277,6 +148,53 @@ fn paths(
         }
     }
     Ok(paths)
+}
+
+fn resolve(
+    index: &Index,
+    project: &Project,
+    source: &str,
+    reference: hunin_core::query::RecordRef,
+    sample: &Record,
+    view: u64,
+) -> Result<super::stack::Stack> {
+    let count = index.query_row("select count(*) from parents where src=?", [source], |r| {
+        r.get(0)
+    })?;
+    let mut st = index.prepare_cached("select parent from parents where src=? and child=?")?;
+    Ok(super::stack::resolve(
+        project,
+        reference,
+        sample,
+        view,
+        count,
+        |node| {
+            let parent: Option<String> = st
+                .query_row(params![source, node.to_string()], |r| r.get(0))
+                .optional()?;
+            parent
+                .map(|v| {
+                    v.parse()
+                        .map_err(|_| hunin_core::project::Error::Invalid("bad parent".into()))
+                })
+                .transpose()
+        },
+    )?)
+}
+
+pub fn sampled_path(
+    project: &Project,
+    reference: hunin_core::query::RecordRef,
+    sample: &Record,
+    view: u64,
+) -> Result<super::stack::Stack> {
+    let run = project.reference(&reference.run);
+    let source = reference.source.clone();
+    let index = Index::open(project)?;
+    project.scan_profile(&run, Some(&source), Some("v8.edge"), view, |id, row| {
+        index.add(id, &row, true)
+    })?;
+    resolve(&index, project, &source, reference, sample, view)
 }
 
 #[cfg(test)]
@@ -331,7 +249,13 @@ mod tests {
                 json!({"weight":5,"weight_unit":"snapshot"}),
             ),
         ];
-        let ranking = rank(&samples, 1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::create(dir.path(), "p").unwrap();
+        let index = Index::open(&project).unwrap();
+        for row in &samples {
+            index.add("a", row, false).unwrap();
+        }
+        let ranking = index.rankings("a", 1).unwrap();
         assert_eq!(ranking.len(), 2);
         assert_eq!(ranking[0]["total"], 100.);
         assert_eq!(ranking[0]["count"], 2);
@@ -339,4 +263,75 @@ mod tests {
         assert_eq!(ranking[0]["rows"][0]["value"], 80.);
         assert_eq!(ranking[1]["total"], 5.);
     }
+}
+
+/// exact page order without retaining all python edges or functions in memory.
+pub fn python_page(
+    source: &hunin_core::records::SourceHandle,
+    view: u64,
+    callee: Option<u64>,
+    offset: usize,
+    limit: usize,
+) -> Result<(usize, usize, Vec<Record>)> {
+    if !(1..=30).contains(&limit) {
+        return Err("invalid python page size".into());
+    }
+    let scratch = crate::scratch::Scratch::open(source.project())?;
+    let db = &scratch.db;
+    db.execute_batch("create table ordered(cost, tie text, id text, body blob, primary key(cost desc,tie,id)) without rowid")?;
+    let mut write = db.prepare("insert into ordered values(?,?,?,?)")?;
+    let mut unresolved = 0;
+    let mut total = 0;
+    let schema = if callee.is_some() {
+        "python.cprofile-edge"
+    } else {
+        "python.cprofile-function"
+    };
+    source.project().scan_profile(
+        &source.run(),
+        Some(source.id()),
+        Some(schema),
+        view,
+        |_, row| -> Result<()> {
+            let p = &row.payload;
+            if let Some(id) = callee {
+                match p["callee"].as_u64() {
+                    None => {
+                        unresolved += 1;
+                        return Ok(());
+                    }
+                    Some(target) if target != id => return Ok(()),
+                    _ => (),
+                }
+                let calls = p["calls"].as_u64().ok_or("missing calls")?;
+                let caller = p["caller"].as_u64().ok_or("missing caller")?;
+                write.execute(params![
+                    format!("{calls:020}"),
+                    format!("{caller:020}"),
+                    row.id,
+                    serde_json::to_vec(&row)?
+                ])?;
+            } else {
+                write.execute(params![
+                    p["self_seconds"].as_f64().unwrap_or(-1.),
+                    row.id,
+                    row.id,
+                    serde_json::to_vec(&row)?
+                ])?;
+            }
+            total += 1;
+            Ok(())
+        },
+    )?;
+    if offset > total {
+        return Err("offset exceeds retained rows".into());
+    }
+    let mut st =
+        db.prepare("select body from ordered order by cost desc,tie,id limit ? offset ?")?;
+    let mut page = st.query(params![limit, offset])?;
+    let mut result = vec![];
+    while let Some(row) = page.next()? {
+        result.push(serde_json::from_slice(row.get_ref(0)?.as_blob()?)?);
+    }
+    Ok((total, unresolved, result))
 }

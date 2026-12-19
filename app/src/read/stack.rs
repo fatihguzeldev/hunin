@@ -40,38 +40,50 @@ impl Callers {
     pub fn resolve(
         &self,
         project: &Project,
-        mut reference: RecordRef,
+        reference: RecordRef,
         sample: &Record,
         view: u64,
     ) -> Result<Stack> {
-        if sample.schema != "v8.sample" {
-            return Err(invalid());
-        }
-        let mut node = sample.payload["node"].as_u64().ok_or_else(invalid)?;
-        let mut frames = Vec::new();
-        // a path with n edges visits at most n + 1 nodes. check the tail for
-        // cycles even when the display limit stops further record reads.
-        for depth in 0..=self.0.len() {
-            if depth < FRAME_LIMIT {
-                reference.id = format!("node:{node}");
-                let frame = project.record(&reference, Some(view))?;
-                if frame.schema != "v8.node" || frame.payload["id"].as_u64() != Some(node) {
-                    return Err(invalid());
-                }
-                frames.push(Frame {
-                    id: frame.id,
-                    function: frame.function,
-                    location: frame.location,
-                });
-            }
-            let Some(&parent) = self.0.get(&node) else {
-                return Ok(Stack {
-                    frames,
-                    truncated: depth >= FRAME_LIMIT,
-                });
-            };
-            node = parent;
-        }
-        Err(invalid())
+        resolve(project, reference, sample, view, self.0.len(), |node| {
+            Ok(self.0.get(&node).copied())
+        })
     }
+}
+pub(super) fn resolve(
+    project: &Project,
+    mut reference: RecordRef,
+    sample: &Record,
+    view: u64,
+    count: usize,
+    mut parent: impl FnMut(u64) -> Result<Option<u64>>,
+) -> Result<Stack> {
+    if sample.schema != "v8.sample" {
+        return Err(invalid());
+    }
+    let mut node = sample.payload["node"].as_u64().ok_or_else(invalid)?;
+    let mut frames = Vec::new();
+    // a path with n edges visits at most n + 1 nodes. check the tail for
+    // cycles even when the display limit stops further record reads.
+    for depth in 0..=count {
+        if depth < FRAME_LIMIT {
+            reference.id = format!("node:{node}");
+            let frame = project.record(&reference, Some(view))?;
+            if frame.schema != "v8.node" || frame.payload["id"].as_u64() != Some(node) {
+                return Err(invalid());
+            }
+            frames.push(Frame {
+                id: frame.id,
+                function: frame.function,
+                location: frame.location,
+            });
+        }
+        let Some(parent) = parent(node)? else {
+            return Ok(Stack {
+                frames,
+                truncated: depth >= FRAME_LIMIT,
+            });
+        };
+        node = parent;
+    }
+    Err(invalid())
 }

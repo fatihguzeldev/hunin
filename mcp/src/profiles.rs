@@ -13,60 +13,31 @@ pub(super) fn sampled(
     offset: usize,
     limit: usize,
 ) -> Result<Value> {
-    use hunin_runtimes::{RuntimeKind, jfr, pprof};
-    use std::cmp::Reverse;
+    use hunin_runtimes::RuntimeKind;
     if !(1..=30).contains(&limit) {
         return Err("limit must be between 1 and 30".into());
     }
     let (profile, result) = Profile::open(project, run, &format!("{runtime:?}"))?;
-    let mut records = Vec::new();
-    profile.scan(None, |r| {
-        records.push(r);
-        Ok(())
-    })?;
-    let (unit, total_samples, unresolved, total, items) =
-        match runtime {
-            RuntimeKind::Go => {
-                let mut costs = pprof::costs(&records, "samples", "count")?;
-                let unresolved = u64::try_from(costs.unresolved_self_value)?;
-                let rows = &mut costs.functions;
-                let samples = rows
-                    .iter()
-                    .try_fold(unresolved, |sum, row| {
-                        sum.checked_add(u64::try_from(row.self_value).ok()?)
-                    })
-                    .ok_or("invalid pprof sample total")?;
-                rows.sort_by_key(|f| (Reverse(f.self_value), f.id));
-                let items: Vec<_> = rows
-                    .iter()
-                    .skip(offset)
-                    .take(limit)
-                    .map(|f| {
-                        json!({"function":f.name,"id":f.id,"file":f.filename,
-                "self_samples":f.self_value,"inclusive_samples":f.inclusive_value})
-                    })
-                    .collect();
-                ("samples", samples, unresolved, rows.len(), items)
-            }
-            RuntimeKind::HotSpot => {
-                let mut costs = jfr::costs(&records)?;
-                let rows = &mut costs.methods;
-                let samples = costs.unresolved + rows.iter().map(|m| m.self_samples).sum::<usize>();
-                rows.sort_by_key(|m| Reverse(m.self_samples));
-                let items = rows.iter().skip(offset).take(limit).map(|m|
-                json!({"function":m.function,"descriptor":m.descriptor,"class_id":m.class_id,
-                "self_samples":m.self_samples,"inclusive_samples":m.inclusive_samples})
-            ).collect();
-                (
-                    "events",
-                    samples as u64,
-                    costs.unresolved as u64,
-                    rows.len(),
-                    items,
-                )
-            }
-            _ => return Err("expected a sampled go or java profile".into()),
-        };
+    let go = match runtime {
+        RuntimeKind::Go => true,
+        RuntimeKind::HotSpot => false,
+        _ => return Err("expected a sampled go or java profile".into()),
+    };
+    let unit = if go { "samples" } else { "events" };
+    let hunin_app::read::profiles::SamplePage {
+        items,
+        total,
+        samples: total_samples,
+        unresolved,
+    } = hunin_app::read::profiles::sampled(
+        project,
+        &profile.source.run(),
+        profile.view,
+        profile.source.id(),
+        go,
+        offset,
+        limit,
+    )?;
     if offset > total {
         return Err("offset exceeds retained rows".into());
     }
@@ -101,38 +72,21 @@ pub(super) fn python(
         }
         Ok(record)
     };
-    let mut rows = Vec::new();
-    let mut unresolved = 0;
     let key = if let Some(id) = callee {
         function(id)?;
-        profile.scan("python.cprofile-edge", |edge| {
-            match edge.payload["callee"].as_u64() {
-                None => unresolved += 1,
-                Some(target) if target == id => rows.push(edge),
-                _ => {}
-            }
-            Ok(())
-        })?;
-        rows.sort_by_key(|r| {
-            (
-                std::cmp::Reverse(r.payload["calls"].as_u64()),
-                r.payload["caller"].as_u64(),
-            )
-        });
         "callers"
     } else {
-        profile.scan("python.cprofile-function", |row| {
-            rows.push(row);
-            Ok(())
-        })?;
-        let cost = |r: &Record| r.payload["self_seconds"].as_f64().unwrap_or(-1.0);
-        rows.sort_by(|a, b| cost(b).total_cmp(&cost(a)).then_with(|| a.id.cmp(&b.id)));
         "functions"
     };
-    let total = rows.len();
-    let page = rows.get(offset..).ok_or("offset exceeds retained rows")?;
+    let (total, unresolved, page) = hunin_app::read::profiles::python_page(
+        &profile.source,
+        profile.view,
+        callee,
+        offset,
+        limit,
+    )?;
     let mut items = Vec::new();
-    for row in page.iter().take(limit) {
+    for row in &page {
         let p = &row.payload;
         let caller;
         let identity = if callee.is_some() {
@@ -224,14 +178,25 @@ pub(super) fn requests(
         response["request"] = row.payload;
     } else {
         let mut rows = Vec::new();
-        profile.scan("node.http.request", |mut r| {
-            r.payload
-                .as_object_mut()
-                .ok_or("invalid http record")?
-                .remove("calls");
-            rows.push(r.payload);
-            Ok(())
-        })?;
+        let mut bytes = 0;
+        project.scan_profile(
+            &profile.source.run(),
+            Some(profile.source.id()),
+            Some("node.http.request"),
+            profile.view,
+            |_, mut r| -> Result<()> {
+                bytes += r.encoded_len()?;
+                if bytes > 64 * 1024 * 1024 {
+                    return Err("http request summaries exceed budget".into());
+                }
+                r.payload
+                    .as_object_mut()
+                    .ok_or("invalid http record")?
+                    .remove("calls");
+                rows.push(r.payload);
+                Ok(())
+            },
+        )?;
         rows.sort_by_key(|r| r["id"].as_u64());
         response["requests"] = json!(rows);
     }
@@ -243,25 +208,17 @@ pub(super) fn hotspots(project: &Project, run: &str, limit: usize) -> Result<Val
         return Err("limit must be between 1 and 30".into());
     }
     let (profile, result) = Profile::open(project, run, "Node")?;
-    let mut counts = BTreeMap::new();
-    let mut total = 0usize;
-    profile.scan("v8.sample", |record| {
-        total += 1;
-        let group = counts
-            .entry((record.function, record.location))
-            .or_insert((0usize, record.id));
-        group.0 += 1;
-        Ok(())
-    })?;
-    let mut ranked: Vec<_> = counts.into_iter().collect();
-    ranked.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
-    let rows: Vec<_> = ranked
-        .into_iter()
-        .take(limit)
-        .map(|((function, location), (count, sample))| {
-            json!({"function":function, "location":location, "self_samples":count, "sample":sample})
-        })
-        .collect();
+    let ranked = hunin_app::read::profiles::profiles(
+        project,
+        &profile.source.run(),
+        profile.view,
+        Some(profile.source.id()),
+        false,
+        limit,
+    )?;
+    let group = &ranked["data"]["sources"][0]["items"][0];
+    let total = group["total"].as_f64().ok_or("missing sample total")? as u64;
+    let rows:Vec<_>=group["rows"].as_array().ok_or("missing sample rows")?.iter().map(|r|json!({"function":r["function"],"location":r["location"],"self_samples":r["value"].as_f64().unwrap() as u64,"sample":r["record"]})).collect();
     Ok(json!({
         "run":run,"source":profile.source.id(),"collection_complete":result["collection_complete"],
         "application_success":result["application_success"],"total_samples":total,"hotspots":rows,
@@ -276,9 +233,7 @@ pub(super) fn evidence(project: &Project, run: &str, sample: &str) -> Result<Val
     if record.schema != "v8.sample" {
         return Err("select a sample returned by hotspots".into());
     }
-    let mut callers = hunin_app::read::stack::Callers::default();
-    profile.scan("v8.edge", |edge| Ok(callers.push(&edge)?))?;
-    let stack = callers.resolve(project, reference, &record, profile.view)?;
+    let stack = hunin_app::read::profiles::sampled_path(project, reference, &record, profile.view)?;
     let frames: Vec<_> = stack
         .frames
         .into_iter()
