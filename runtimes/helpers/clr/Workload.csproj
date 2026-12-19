@@ -5,6 +5,9 @@
     <Nullable>enable</Nullable>
     <DebugType>portable</DebugType>
     <DebugSymbols>true</DebugSymbols>
+    <Deterministic>true</Deterministic>
+    <ScratchRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '..'))</ScratchRoot>
+    <PathMap>$(ScratchRoot.Replace(',', ',,').Replace('=', '=='))=/_/hunin/</PathMap>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
