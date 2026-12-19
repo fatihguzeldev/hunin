@@ -295,8 +295,14 @@ mod tests {
     #[test]
     #[ignore = "large profile scale suite"]
     fn large_v8_profile() {
-        for count in [1_000_000, 10_000_000] {
+        if let Ok(n) = std::env::var("HUNIN_V8_SCALE_ROWS") {
+            let count = n.parse().expect("positive v8 sample count");
+            assert!(count >= 100_001);
             replay_v8(count);
+        } else {
+            for count in [1_000_000, 10_000_000] {
+                replay_v8(count);
+            }
         }
     }
 
