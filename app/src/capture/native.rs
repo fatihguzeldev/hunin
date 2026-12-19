@@ -292,6 +292,7 @@ impl Native {
             (records, complete, warnings)
         };
         Ok(Extracted {
+            spill: None,
             custom: None,
             records,
             capture_complete: complete,

@@ -45,6 +45,7 @@ pub(crate) enum Backend {
     Native(Box<super::native::Native>),
 }
 pub(crate) struct Extracted {
+    pub spill: Option<hunin_core::records::Spool>,
     pub records: Vec<Record>,
     pub custom: Option<hunin_runtimes::Result<hunin_runtimes::sdk::Delivery>>,
     pub capture_complete: bool,
@@ -56,6 +57,7 @@ pub(crate) struct Extracted {
 impl From<Extraction> for Extracted {
     fn from(collection: Extraction) -> Self {
         Self {
+            spill: collection.spill,
             records: collection.records,
             custom: collection.custom,
             capture_complete: collection.capture_complete,
@@ -192,10 +194,10 @@ impl Backend {
     }
     pub fn extract(&mut self, subject: &str) -> Result<Extracted, Error> {
         Ok(match self {
-            Self::Runtime(source) => source.extract(subject, Limits::default())?.into(),
+            Self::Runtime(source) => source.extract(subject, Limits::profile())?.into(),
             Self::Probe(source) => source.extract(subject, Limits::default())?.into(),
             Self::Browser(source) => {
-                let extracted = source.extract(subject, Limits::default())?;
+                let extracted = source.extract(subject, Limits::profile())?;
                 Extracted {
                     streams: extracted.streams,
                     ..extracted.collection.into()

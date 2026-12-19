@@ -14,7 +14,7 @@ pub(crate) use backend::Backend;
 pub use backend::BrowserCapturePlan;
 pub use begin::{CapturePlan, begin, begin_browser, begin_python_script, begin_with_cache};
 pub(crate) use cleanup::cleanup_area;
-pub(crate) use delivery::publish;
+pub(crate) use delivery::{publish, publish_spool};
 pub use native::{NativeCapturePlan, begin_native};
 pub(crate) use prepare::prepare_capture;
 

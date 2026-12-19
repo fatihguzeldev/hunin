@@ -6,9 +6,10 @@ use serde_json::{Value, json};
 
 pub(crate) fn summarize(
     backend: &Backend,
-    data: &Extracted,
+    data: &mut Extracted,
     function: Option<&str>,
-) -> Option<Value> {
+    stop: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<Option<Value>, crate::Error> {
     use RuntimeKind::*;
     let (method, schema, unit, scope) = match backend {
         Backend::Runtime(runtime) => match runtime.kind {
@@ -59,7 +60,7 @@ pub(crate) fn summarize(
                 "selected PHP name during run(), no time or allocation attribution",
             ),
             sdk::Observation::Metrics => {
-                return Some(json!({"collector":"metrics","status":"not_profiled"}));
+                return Ok(Some(json!({"collector":"metrics","status":"not_profiled"})));
             }
         },
         Backend::Browser(browser) => match browser.kind {
@@ -83,19 +84,53 @@ pub(crate) fn summarize(
                 "entry and exit events in transformed Safari scripts",
             ),
         },
-        Backend::Native(_) => return None,
+        Backend::Native(_) => return Ok(None),
     };
-    let mut summary = if method == "browser" {
-        let records = data
-            .streams
-            .iter()
-            .flat_map(|stream| &stream.extraction.records);
-        let mut summary = count(records, schema, function);
-        summary["streams"] = json!(data.streams.len());
-        summary
+    let loss = match schema {
+        "ruby.event" => Some(("ruby.trace", "lost_events")),
+        "jfr.sample" => Some(("jfr.recording", "lost_samples")),
+        "eventpipe.event" => Some(("eventpipe.profile", "events_lost")),
+        _ => None,
+    };
+    let mut lost = None;
+    let mut counter = Counter::default();
+    let mut visit = |spill: Option<&mut hunin_core::records::Spool>,
+                     tail: &[Record]|
+     -> Result<(), crate::Error> {
+        let mut observe = |row: &Record| {
+            if let Some((header, field)) = loss
+                && row.schema == header
+            {
+                lost = Some(row.payload[field].clone());
+            }
+            counter.add(row, schema, function);
+        };
+        if let Some(file) = spill {
+            file.try_visit(|row, _| {
+                super::check_cancelled(stop)?;
+                observe(&row);
+                Ok::<_, crate::Error>(())
+            })?;
+        }
+        for row in tail {
+            observe(row);
+        }
+        Ok(())
+    };
+    if method == "browser" {
+        for stream in &mut data.streams {
+            visit(stream.extraction.spill.as_mut(), &stream.extraction.records)?;
+        }
     } else {
-        count(&data.records, schema, function)
-    };
+        visit(data.spill.as_mut(), &data.records)?;
+    }
+    let mut summary = counter.summary(schema, function);
+    if method == "browser" {
+        summary["streams"] = json!(data.streams.len());
+    }
+    if let Some(n) = lost {
+        summary["lost"] = n;
+    }
     summary["collector"] = json!(method);
     summary["unit"] = json!(unit);
     summary["scope"] = json!(scope);
@@ -106,53 +141,57 @@ pub(crate) fn summarize(
     if let Some(resolution) = data.metadata.get("callee_resolution") {
         summary["callee_resolution"] = resolution.clone();
     }
-    let loss = match schema {
-        "ruby.event" => Some(("ruby.trace", "lost_events")),
-        "jfr.sample" => Some(("jfr.recording", "lost_samples")),
-        "eventpipe.event" => Some(("eventpipe.profile", "events_lost")),
-        _ => None,
-    };
-    if let Some((header, field)) = loss
-        && let Some(trace) = data.records.iter().rev().find(|r| r.schema == header)
-    {
-        summary["lost"] = trace.payload[field].clone();
-    }
     if !data.capture_complete || data.streams.iter().any(|s| !s.extraction.capture_complete) {
         summary["status"] = json!("partial");
     }
-    Some(summary)
+    Ok(Some(summary))
 }
 
+#[cfg(test)]
 fn count<'a>(
     records: impl IntoIterator<Item = &'a Record>,
     schema: &str,
     function: Option<&str>,
 ) -> Value {
-    let mut monitor_total = false;
-    let mut observed = 0u128;
-    let mut hits = 0u128;
-    let mut unresolved = 0u128;
-    let mut truncated = 0usize;
-    for row in records.into_iter().filter(|r| r.schema == schema) {
+    let mut c = Counter::default();
+    for r in records {
+        c.add(r, schema, function);
+    }
+    c.summary(schema, function)
+}
+
+#[derive(Default)]
+struct Counter {
+    monitor_total: bool,
+    observed: u128,
+    hits: u128,
+    unresolved: u128,
+    truncated: usize,
+}
+impl Counter {
+    fn add(&mut self, row: &Record, schema: &str, function: Option<&str>) {
+        if row.schema != schema {
+            return;
+        }
         let n = match schema {
             "wall.stack" => row.payload["count"].as_u64().unwrap_or_default(),
             "python.cprofile-function" | "php.monitor" => {
                 row.payload["calls"].as_u64().unwrap_or_default()
             }
-            "gecko.table-row" if row.payload["table"] != "samples" => continue,
+            "gecko.table-row" if row.payload["table"] != "samples" => return,
             "jfr.sample" if row.payload["truncated"] == true => {
-                truncated += 1;
+                self.truncated += 1;
                 1
             }
-            "ruby.event" if row.payload["event"] != "call" => continue,
+            "ruby.event" if row.payload["event"] != "call" => return,
             _ => 1,
         } as u128;
         if schema == "php.monitor" && row.function.as_deref() == function {
-            monitor_total = row.payload["calls"].is_u64();
+            self.monitor_total = row.payload["calls"].is_u64();
         }
-        observed += n;
+        self.observed += n;
         if row.function.as_deref().is_none_or(str::is_empty) {
-            unresolved += n;
+            self.unresolved += n;
         }
         if let Some(name) = function {
             // count a recursive name at most once per thread snapshot.
@@ -164,33 +203,41 @@ fn count<'a>(
                 row.function.as_deref() == Some(name)
             };
             if found {
-                hits += n;
+                self.hits += n;
             }
         }
     }
-    let status = if observed == 0 && !monitor_total {
-        "empty"
-    } else if function.is_none() {
-        "unassessed"
-    } else if hits == 0 {
-        "target_not_observed"
-    } else {
-        "target_observed"
-    };
-    // counts may exceed u64 for a malformed aggregate. never wrap or panic.
-    let number = |n: u128| u64::try_from(n).map_or_else(|_| json!(n.to_string()), |v| json!(v));
-    let mut result =
-        json!({"status":status,"observed":number(observed),"unnamed":number(unresolved)});
-    if schema == "jfr.sample" {
-        result["truncated"] = json!(truncated);
+    fn summary(self, schema: &str, function: Option<&str>) -> Value {
+        let Self {
+            monitor_total,
+            observed,
+            hits,
+            unresolved,
+            truncated,
+        } = self;
+        let status = if observed == 0 && !monitor_total {
+            "empty"
+        } else if function.is_none() {
+            "unassessed"
+        } else if hits == 0 {
+            "target_not_observed"
+        } else {
+            "target_observed"
+        };
+        // counts may exceed u64 for a malformed aggregate. never wrap or panic.
+        let number = |n: u128| u64::try_from(n).map_or_else(|_| json!(n.to_string()), |v| json!(v));
+        let mut result =
+            json!({"status":status,"observed":number(observed),"unnamed":number(unresolved)});
+        if schema == "jfr.sample" {
+            result["truncated"] = json!(truncated);
+        }
+        if let Some(function) = function {
+            result["function"] = json!(function);
+            result["matches"] = number(hits);
+        }
+        result
     }
-    if let Some(function) = function {
-        result["function"] = json!(function);
-        result["matches"] = number(hits);
-    }
-    result
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

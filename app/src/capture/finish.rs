@@ -25,19 +25,7 @@ impl Capture {
     }
 
     pub(crate) fn work_complete(&mut self) -> Result<bool, Error> {
-        if self.process.work_complete()? {
-            return Ok(true);
-        }
-        if !matches!(self.backend, Backend::Native(_))
-            && self.backend.profile_path().is_some_and(|path| {
-                std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 16 * 1024 * 1024)
-            })
-        {
-            return Err(Error::Invalid(
-                "runtime recording exceeds extraction input budget",
-            ));
-        }
-        Ok(false)
+        self.process.work_complete().map_err(Into::into)
     }
 
     fn finish_inner(
@@ -52,8 +40,8 @@ impl Capture {
             .checked_add(timeout)
             .ok_or(Error::Invalid("invalid capture deadline"))?;
         self.wait_for_work(until)?;
-        let (collection, execution) = self.extract(until)?;
-        let quality = evidence::summarize(&self.backend, &collection, function);
+        let (mut collection, execution) = self.extract(until)?;
+        let quality = evidence::summarize(&self.backend, &mut collection, function, &self.stop)?;
         let Retained {
             application_reference,
             application,
@@ -62,7 +50,7 @@ impl Capture {
             code_sources,
             custom,
             complete: capture_complete,
-        } = self.retain(collection, &execution, until)?;
+        } = self.retain(collection, &execution)?;
         let collection_complete = capture_complete
             && self.population_complete
             && self.resources.iter().all(|resource| resource.complete)

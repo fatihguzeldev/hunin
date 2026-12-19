@@ -1,10 +1,9 @@
-use super::{Capture, backend::Extracted, check_cancelled, publish};
+use super::{Capture, backend::Extracted, check_cancelled, delivery::ingest};
 use crate::Error;
 use hunin_core::{execution::ExecutionOutcome, query::RecordRef};
 use hunin_runtimes::browser::BrowserStream;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::Instant;
 
 pub(super) struct Retained {
     pub application: Value,
@@ -19,9 +18,8 @@ pub(super) struct Retained {
 impl Capture {
     pub(super) fn retain(
         &mut self,
-        collection: Extracted,
+        mut collection: Extracted,
         execution: &ExecutionOutcome,
-        until: Instant,
     ) -> Result<Retained, Error> {
         let application_record = collection
             .records
@@ -31,7 +29,13 @@ impl Capture {
         let application = application_record.payload.clone();
         let application_reference = self.code.record_ref(&application_record.id);
         check_cancelled(&self.stop)?;
-        let mut code_records = publish(&self.code, &collection.records, "extraction", until)?;
+        let mut code_records = ingest(
+            &self.code,
+            collection.spill.as_mut(),
+            &collection.records,
+            "extraction",
+            self.stop.as_deref(),
+        )?;
         let mut code_sources = Vec::new();
         let mut capture_complete = collection.capture_complete;
         self.warnings.extend(collection.warnings);
@@ -40,7 +44,7 @@ impl Capture {
         }
         for stream in collection.streams {
             capture_complete &= stream.extraction.capture_complete;
-            let (id, count) = self.retain_stream(stream, until)?;
+            let (id, count) = self.retain_stream(stream)?;
             code_sources.push(id);
             code_records += count;
         }
@@ -99,11 +103,7 @@ impl Capture {
         })
     }
 
-    fn retain_stream(
-        &mut self,
-        stream: BrowserStream,
-        until: Instant,
-    ) -> Result<(String, usize), Error> {
+    fn retain_stream(&mut self, mut stream: BrowserStream) -> Result<(String, usize), Error> {
         let target = stream.process_id.and_then(|pid| {
             self.resources
                 .iter()
@@ -142,7 +142,13 @@ impl Capture {
             "capture_readiness_source": self.code.id(),
             "schema_available": "at source stop; no synthetic start timestamp"
         }))?;
-        let count = publish(&source, &stream.extraction.records, "extraction", until)?;
+        let count = ingest(
+            &source,
+            stream.extraction.spill.as_mut(),
+            &stream.extraction.records,
+            "extraction",
+            self.stop.as_deref(),
+        )?;
         self.warnings.extend(stream.extraction.warnings.clone());
         source.close(json!({
             "supported_retention_complete": stream.extraction.capture_complete,
