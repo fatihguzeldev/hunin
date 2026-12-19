@@ -1,3 +1,4 @@
+mod receipts;
 use super::{execution::Execution, host::Config, *};
 use hunin_core::{
     knowledge::{Indexer, Store},
@@ -210,6 +211,7 @@ impl Server {
                 && let Some(mut r) = jobs::wait(&s, id, a["wait_ms"].as_u64().unwrap_or(0))?
             {
                 only(lookup, "request_id action")?;
+                r = self.resolve(&s, b, id, r)?;
                 if let Some(action) = lookup.get("action")
                     && r["receipt"]["action"] != *action
                 {
@@ -233,6 +235,18 @@ impl Server {
         let root = &c.data_root;
         let id = text(a, "request_id")?;
         let action = a["action"].as_str().unwrap_or("");
+        if name == "save"
+            && let Some(s) = State::reader(root, Some(b))?
+            && let Some(digest) = s.digest(name, id)?
+        {
+            if digest != state::request_digest(name, a)? {
+                return Err("conflict: request key already reserved".into());
+            }
+            let prior = s
+                .receipt(id)?
+                .ok_or("conflict: request reservation changed")?;
+            return self.resolve(&s, b, id, prior);
+        }
         let mut s = State::writer(root, Some(b))?;
         // a rejected group must never leave executable unstarted children.
         // existing submissions resolve before any current file inspection.
@@ -259,7 +273,7 @@ impl Server {
             if action == "stage_sdk" {
                 workspace::replay(&s, &mut prior)?
             }
-            return Ok(prior);
+            return self.resolve(&s, b, id, prior);
         }
         let result = (|| -> Result<Value> {
             if name == "maintain" {
@@ -290,7 +304,10 @@ impl Server {
                     workspace::stage(p, a, &s)
                 }
                 "configure" => binding::configure(c, &store, &s, a),
-                "save" => contribution::save(&store, a),
+                "save" => {
+                    let digest = s.digest(name, id)?.ok_or("missing request reservation")?;
+                    contribution::save(&store.for_submission(id, digest)?, a)
+                }
                 _ => Err("unknown tool".into()),
             }
         })();
@@ -312,8 +329,7 @@ impl Server {
         if !action.is_empty() {
             r["receipt"]["action"] = json!(action)
         }
-        s.record(id, &r)?;
-        Ok(r)
+        Ok(s.acknowledge(id, r))
     }
 }
 

@@ -2,7 +2,7 @@
 mod receipts;
 mod requests;
 
-pub(super) use requests::Admission;
+pub(super) use requests::{Admission, request_digest};
 
 use super::Result;
 use hunin_core::project::ProjectBinding;

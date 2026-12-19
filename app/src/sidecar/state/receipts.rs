@@ -3,6 +3,28 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 impl State {
+    pub fn digest(&self, kind: &str, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT digest FROM requests WHERE scope=? AND kind=? AND id=?",
+                params![self.scope, kind, id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    // losing the host acknowledgement cannot undo a completed operation.
+    // a later reader without proof still sees the original reservation.
+    pub fn acknowledge(&self, id: &str, answer: Value) -> Value {
+        if self.record(id, &answer).is_err() && answer["status"] != "error" {
+            let mut confirmed = answer;
+            confirmed["limits"]["host_receipt"] = json!("unconfirmed");
+            return confirmed;
+        }
+        answer
+    }
+
     pub fn receipt(&self, id: &str) -> Result<Option<Value>> {
         let row: Option<(String, Option<String>, Option<String>)> = self
             .db

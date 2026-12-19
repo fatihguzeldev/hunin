@@ -116,13 +116,11 @@ impl Config {
             Ok(p) => p,
             Err(e) => {
                 let error = super::error(e.into());
-                s.record(id, &error)?;
-                return Ok(error);
+                return Ok(s.acknowledge(id, error));
             }
         };
         let reply = json!({"status":"committed","project":p.binding(),"view":p.revision()?.to_string(),"receipt":{"request_id":id,"action":"create_project"}});
-        s.record(id, &reply)?;
-        Ok(reply)
+        Ok(s.acknowledge(id, reply))
     }
 }
 

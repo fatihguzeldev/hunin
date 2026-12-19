@@ -238,8 +238,7 @@ impl Server {
         flush(&mut batch)?;
         let close = send("close", json!({"outcome":"complete","schemas":statuses}))?;
         let reply = json!({"status":"committed","project":binding,"view":close["revision"],"receipt":{"request_id":key,"run":run.id,"source":"import","records":count,"deliveries":deliveries,"input":signature}});
-        state.record(key, &reply)?;
-        Ok(reply)
+        Ok(state.acknowledge(key, reply))
     }
 }
 
