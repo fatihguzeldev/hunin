@@ -4,13 +4,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { test } = require('node:test');
 const { chromiumEndpoint, launchOptions, watchWorkers } = require(
-  '../helpers/browser/chromium.cjs',
+  '../../helpers/browser/chromium.cjs',
 );
-const { firefox } = require('../helpers/browser/firefox.cjs');
-const { isWebDriverService, preparedScriptUrl } = require('../helpers/browser/safari.cjs');
-const { Rpc } = require('../helpers/browser/rpc.cjs');
-const tools = require('../helpers/browser/tools.cjs');
-const webdriver = require('../helpers/browser/webdriver.cjs');
+const { firefox } = require('../../helpers/browser/firefox.cjs');
+const { isWebDriverService, preparedScriptUrl } = require('../../helpers/browser/safari.cjs');
+const { Rpc } = require('../../helpers/browser/rpc.cjs');
+const tools = require('../../helpers/browser/tools.cjs');
+const webdriver = require('../../helpers/browser/webdriver.cjs');
 
 test('safari delivers only the verified script bytes without interpreting html delimiters', async (t) => {
   const bytes = Buffer.from('globalThis.title = "</script> π";');

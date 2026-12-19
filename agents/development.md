@@ -24,9 +24,9 @@ locally, the runner looks for installed tools on `PATH` and accepts explicit `HU
 for runtime helpers, run the checks for the languages you changed. `gofmt -l` should print no paths.
 
 ```sh
-deno fmt --no-config --single-quote --line-width 100 --check 'runtimes/helpers/**/*.cjs' 'runtimes/helpers/*.mjs' 'runtimes/tests/*.cjs' 'runtimes/tests/fixtures/control/*.cjs'
-deno lint --no-config runtimes/helpers runtimes/sdk 'runtimes/tests/*.cjs' runtimes/tests/fixtures/control
-node --test runtimes/tests/*.cjs
+deno fmt --no-config --single-quote --line-width 100 --check 'runtimes/helpers/**/*.cjs' 'runtimes/helpers/**/*.mjs' 'runtimes/tests/node/*.cjs' 'runtimes/tests/fixtures/control/*.cjs'
+deno lint --no-config runtimes/helpers runtimes/sdk 'runtimes/tests/node/*.cjs' runtimes/tests/fixtures/control
+node --test runtimes/tests/node/*.cjs
 gofmt -l $(git ls-files '*.go')
 ruff check --no-cache --isolated --select E4,E7,E9,F runtimes app/tests/fixtures scripts .github/scripts
 ruff format --no-cache --isolated --line-length 100 --check runtimes/helpers runtimes/tests/fixtures runtimes/sdk/python/sample.py app/tests/fixtures scripts .github/scripts

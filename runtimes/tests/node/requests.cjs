@@ -7,7 +7,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const observe = require('../helpers/requests.cjs');
+const observe = require('../../helpers/node/requests.cjs');
 
 function setup(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hunin-requests-'));

@@ -18,7 +18,7 @@ CHILDREN = {
     "hunin-core::control": {"recovery::crash_worker", "runs::capture_worker", "runs::workload"},
     "hunin-platforms::native": {"windows::etw_busy_child", "windows::etw_privilege_disabled_child"},
     "hunin-platforms::overhead": {"observer_worker"},
-    "hunin-platforms::process": {"windows_lifetimes::windows_lifetime_fixture"},
+    "hunin-platforms::process": {"windows::lifetimes::windows_lifetime_fixture"},
     "hunin-platforms::symbol_budget": {"symbol_budget_fixture"},
 }
 
@@ -155,7 +155,7 @@ def main(root):
             parser.error("--exact is for opt-in suites")
         subprocess.run(run, check=True)
         subprocess.run(["cargo", "test", "--workspace", "--locked", "--doc"], check=True)
-        scripts = sorted(Path("runtimes/tests").glob("*.cjs"))
+        scripts = sorted(Path("runtimes/tests/node").glob("*.cjs"))
         if not scripts:
             raise SystemExit("no node tests found")
         subprocess.run([os.environ.get("HUNIN_NODE", "node"), "--test", *scripts], check=True)

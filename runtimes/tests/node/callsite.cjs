@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { pathToFileURL } = require('node:url');
-const callsite = require('../helpers/callsite.cjs');
+const callsite = require('../../helpers/node/callsite.cjs');
 
 function fixture(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hunin-site-')));
@@ -54,8 +54,8 @@ test('reports the app caller through synchronous and awaited driver code', async
 });
 
 test('skips the observer itself when the workload directory contains the helper', () => {
-  const site = callsite(path.join(__dirname, '..', 'workload.cjs'));
-  assert.match(site(), /^tests\/callsite\.cjs:\d+:\d+$/);
+  const site = callsite(path.join(__dirname, '..', '..', 'workload.cjs'));
+  assert.match(site(), /^tests\/node\/callsite\.cjs:\d+:\d+$/);
 });
 
 test('file urls are relative and exclude query strings and fragments', async (t) => {
