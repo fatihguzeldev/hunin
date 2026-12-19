@@ -44,7 +44,7 @@ fn project_history_pins_membership_and_keeps_large_conditions_addressable() {
     assert!(serde_json::to_vec(&last).unwrap().len() <= ONE.max_bytes);
     assert_eq!(last.items[0].reference, second);
     assert_eq!(last.items[0].investigation, b);
-    assert_eq!(last.items[0].created_revision, Some(page.revision));
+    assert_eq!(last.items[0].created_revision, page.revision);
     assert!(last.items[0].conditions.value.is_none());
     let bytes = project
         .read_value(&last.items[0].conditions.reference, 0, 16384)
@@ -147,7 +147,7 @@ fn legacy_launches_remain_discoverable_across_recovery_without_mixing_live_statu
     assert_eq!(last.revision, page.revision);
     assert!(last.continuation.is_none());
     assert_eq!(last.items[0].request, b);
-    assert_eq!(last.items[0].created_revision, Some(page.revision));
+    assert_eq!(last.items[0].created_revision, page.revision);
     let encoded = serde_json::to_string(&last).unwrap();
     assert!(encoded.len() <= ONE.max_bytes);
     assert!(!encoded.contains("private"));

@@ -484,13 +484,13 @@ fn an_empty_client_can_find_both_identical_inputs_including_interrupted_work() {
         let info = reopened.run(&run.reference, Default::default()).unwrap();
         assert_eq!(info.label.as_deref(), Some("baseline"));
         assert_eq!(info.conditions.value, Some(new_run().conditions));
-        assert!(info.created_at_ms.is_some());
+        assert!(info.created_at_ms > 0);
         let keys = reopened
             .requests(&run.reference, Default::default(), None)
             .unwrap()
             .items;
         assert_eq!(keys.len(), 1);
-        assert!(keys[0].created_revision.is_some());
+        assert!(keys[0].created_revision > 0);
         assert_eq!(keys[0].created_revision, info.created_revision);
         let found = control.lookup(&keys[0].request).unwrap();
         assert_eq!(found.run, run.reference);

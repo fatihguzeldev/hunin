@@ -8,6 +8,49 @@ use rusqlite::Connection;
 use serde_json::json;
 
 #[test]
+fn incompatible_stores_are_never_selected_or_rewritten() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let project = Project::create(root, "p").unwrap();
+    let path = project.directory().join("project.sqlite");
+    let binding = project.binding();
+    drop(project);
+
+    let db = Connection::open(path).unwrap();
+    let version = || {
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let current = version();
+    for incompatible in [current - 1, current + 1] {
+        db.pragma_update(None, "user_version", incompatible)
+            .unwrap();
+        assert!(
+            Project::discover(root, None, 1, |_| true)
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(Project::open_read_only(root, &binding).is_err());
+        assert!(matches!(
+            Project::open_bound(root, &binding),
+            Err(Error::Invalid(_))
+        ));
+        assert!(Project::create(root, "p").is_err());
+        assert!(Project::retire(root, &binding, 0).is_err());
+        assert_eq!(version(), incompatible);
+    }
+    db.pragma_update(None, "user_version", current).unwrap();
+    assert_eq!(
+        Project::open_bound(root, &binding)
+            .unwrap()
+            .revision()
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn readers_require_the_project_lock_without_creating_it() {
     let data = tempfile::tempdir().unwrap();
     let binding = Project::create(data.path(), "p").unwrap().binding();
@@ -159,7 +202,7 @@ fn offline_restore_invalidates_old_bindings_and_preserves_records() {
 }
 
 #[test]
-fn discovery_and_stale_retries_do_not_migrate_or_recover_other_stores() {
+fn discovery_and_stale_retries_do_not_recover_other_stores() {
     let data = tempfile::tempdir().unwrap();
     let p = Project::create(data.path(), "p").unwrap();
     let inv = p.create_investigation("i", "pending", json!({})).unwrap();

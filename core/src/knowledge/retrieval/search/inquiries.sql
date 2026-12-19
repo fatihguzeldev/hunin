@@ -1,4 +1,4 @@
-SELECT coalesce(nullif(created_revision, 0), (SELECT migration FROM knowledge_meta)),
+SELECT created_revision,
        'investigation', '', '', '', id
 FROM investigations
 WHERE created_revision <= ?2

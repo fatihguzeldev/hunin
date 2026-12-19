@@ -38,14 +38,14 @@ impl ProjectBinding {
     }
 }
 
-/// run in the opening transaction so a stale request cannot migrate or recover a
-/// different store. only explicit creation and legacy migration assign an id.
+/// check the selected store in the opening transaction before owner recovery.
 pub(super) fn bind(
     transaction: &Transaction<'_>,
     directory: &Path,
     id: &str,
     expected: Option<&ProjectBinding>,
 ) -> Result<ProjectBinding> {
+    schema::verify(transaction, id)?;
     let store_id: String =
         transaction.query_row("SELECT store_id FROM project_info", [], |row| row.get(0))?;
     let binding = ProjectBinding::new(directory, id, &store_id)?;
@@ -155,16 +155,21 @@ impl Project {
     }
 }
 
-// a directory alone is not a project. listing must not initialize, migrate,
-// recover owners or create a missing database.
-pub(super) fn inspect(directory: &Path, id: &str) -> Result<Connection> {
+fn inspect(directory: &Path, id: &str) -> Result<Connection> {
+    let connection = open_reader(directory)?;
+    schema::verify(&connection, id)?;
+    Ok(connection)
+}
+
+pub(super) fn open_reader(directory: &Path) -> Result<Connection> {
     let database = directory.join("project.sqlite");
     if !fs::symlink_metadata(directory)?.is_dir() || !fs::symlink_metadata(&database)?.is_file() {
         return Err(Error::ForeignProject);
     }
-    let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    schema::verify(&connection, id)?;
-    Ok(connection)
+    Ok(Connection::open_with_flags(
+        &database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?)
 }
 
 #[cfg(test)]

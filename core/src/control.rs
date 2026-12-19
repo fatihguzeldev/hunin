@@ -4,7 +4,7 @@ mod recovery;
 mod request;
 mod scope;
 mod submission;
-pub(crate) use owner::{OwnerSession, migrate_owners, verify_stopped};
+pub(crate) use owner::{OwnerSession, SCHEMA as OWNER_SCHEMA};
 pub(crate) use submission::CALLER;
 pub use submission::{Investigation, NewRun, RunIntent, RunRequest, Submission};
 

@@ -1,30 +1,34 @@
-CREATE TABLE IF NOT EXISTS project_info (
+CREATE TABLE project_info (
     project_id TEXT PRIMARY KEY,
     revision INTEGER NOT NULL CHECK (revision >= 0),
-    metadata TEXT NOT NULL
+    metadata TEXT NOT NULL,
+    store_id TEXT NOT NULL
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS investigations (
+CREATE TABLE investigations (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     metadata TEXT NOT NULL,
     created_revision INTEGER NOT NULL
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS runs (
+CREATE TABLE runs (
     id TEXT PRIMARY KEY,
     investigation TEXT NOT NULL REFERENCES investigations(id),
     conditions TEXT NOT NULL,
-    created_revision INTEGER NOT NULL
+    created_revision INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    label TEXT
 ) STRICT;
+CREATE INDEX runs_by_investigation ON runs (investigation);
 
-CREATE TABLE IF NOT EXISTS control_scopes (
+CREATE TABLE control_scopes (
     run_id TEXT PRIMARY KEY REFERENCES runs(id),
     generation INTEGER NOT NULL,
     terminal TEXT
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS control_requests (
+CREATE TABLE control_requests (
     caller TEXT NOT NULL,
     id TEXT NOT NULL,
     run_id TEXT NOT NULL REFERENCES runs(id),
@@ -33,10 +37,12 @@ CREATE TABLE IF NOT EXISTS control_requests (
     generation INTEGER NOT NULL,
     state TEXT NOT NULL,
     result TEXT,
+    created_revision INTEGER NOT NULL,
+    intent_hash BLOB,
     PRIMARY KEY (caller, id)
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS targets (
+CREATE TABLE targets (
     run TEXT NOT NULL REFERENCES runs(id),
     id TEXT NOT NULL,
     identity TEXT NOT NULL,
@@ -45,7 +51,7 @@ CREATE TABLE IF NOT EXISTS targets (
     PRIMARY KEY (run, id)
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS sources (
+CREATE TABLE sources (
     run TEXT NOT NULL REFERENCES runs(id),
     id TEXT NOT NULL,
     definition TEXT NOT NULL,
@@ -56,7 +62,7 @@ CREATE TABLE IF NOT EXISTS sources (
     PRIMARY KEY (run, id)
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS source_schemas (
+CREATE TABLE source_schemas (
     run TEXT NOT NULL,
     source TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -66,7 +72,7 @@ CREATE TABLE IF NOT EXISTS source_schemas (
     FOREIGN KEY (run, source) REFERENCES sources(run, id)
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS source_events (
+CREATE TABLE source_events (
     seq INTEGER PRIMARY KEY,
     run TEXT NOT NULL,
     source TEXT NOT NULL,
@@ -77,9 +83,9 @@ CREATE TABLE IF NOT EXISTS source_events (
     UNIQUE (run, source, kind, id),
     FOREIGN KEY (run, source) REFERENCES sources(run, id)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS events_scope ON source_events (run, source, kind, revision, seq);
+CREATE INDEX events_scope ON source_events (run, source, kind, revision, seq);
 
-CREATE TABLE IF NOT EXISTS delivery_batches (
+CREATE TABLE delivery_batches (
     run TEXT NOT NULL,
     source TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -90,7 +96,7 @@ CREATE TABLE IF NOT EXISTS delivery_batches (
     FOREIGN KEY (run, source) REFERENCES sources(run, id)
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS records (
+CREATE TABLE records (
     seq INTEGER PRIMARY KEY,
     run TEXT NOT NULL,
     source TEXT NOT NULL,
@@ -111,22 +117,22 @@ CREATE TABLE IF NOT EXISTS records (
     UNIQUE (run, source, id),
     FOREIGN KEY (run, source) REFERENCES sources(run, id)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS records_run ON records (run, seq);
-CREATE INDEX IF NOT EXISTS records_source ON records (run, source, seq);
-CREATE INDEX IF NOT EXISTS records_function ON records (run, function, seq);
-CREATE INDEX IF NOT EXISTS records_operation ON records (run, operation, seq);
-CREATE INDEX IF NOT EXISTS records_location ON records (run, location, seq);
-CREATE INDEX IF NOT EXISTS records_time ON records (run, clock, start, seq);
+CREATE INDEX records_run ON records (run, seq);
+CREATE INDEX records_source ON records (run, source, seq);
+CREATE INDEX records_function ON records (run, function, seq);
+CREATE INDEX records_operation ON records (run, operation, seq);
+CREATE INDEX records_location ON records (run, location, seq);
+CREATE INDEX records_time ON records (run, clock, start, seq);
 
-CREATE TABLE IF NOT EXISTS record_fields (
+CREATE TABLE record_fields (
     record INTEGER NOT NULL REFERENCES records(seq),
     name TEXT NOT NULL,
     value TEXT NOT NULL,
     PRIMARY KEY (record, name)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS field_lookup ON record_fields (name, value, record);
+CREATE INDEX field_lookup ON record_fields (name, value, record);
 
-CREATE TABLE IF NOT EXISTS contexts (
+CREATE TABLE contexts (
     seq INTEGER PRIMARY KEY,
     run TEXT NOT NULL REFERENCES runs(id),
     id TEXT NOT NULL,
@@ -137,9 +143,9 @@ CREATE TABLE IF NOT EXISTS contexts (
     revision INTEGER NOT NULL,
     UNIQUE (run, id)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS context_corrections ON contexts (run, corrects, revision);
+CREATE INDEX context_corrections ON contexts (run, corrects, revision);
 
-CREATE TABLE IF NOT EXISTS relationships (
+CREATE TABLE relationships (
     seq INTEGER PRIMARY KEY,
     run TEXT NOT NULL REFERENCES runs(id),
     id TEXT NOT NULL,
@@ -156,6 +162,6 @@ CREATE TABLE IF NOT EXISTS relationships (
     revision INTEGER NOT NULL,
     UNIQUE (run, id)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS relations_forward ON relationships (from_run, from_source, from_id, revision, seq);
-CREATE INDEX IF NOT EXISTS relations_reverse ON relationships (to_run, to_source, to_id, revision, seq);
-CREATE INDEX IF NOT EXISTS relation_corrections ON relationships (run, corrects, revision);
+CREATE INDEX relations_forward ON relationships (from_run, from_source, from_id, revision, seq);
+CREATE INDEX relations_reverse ON relationships (to_run, to_source, to_id, revision, seq);
+CREATE INDEX relation_corrections ON relationships (run, corrects, revision);

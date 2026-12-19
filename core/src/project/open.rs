@@ -32,8 +32,8 @@ impl Project {
         )
     }
 
-    /// a projection worker may write derived data, never migrate a store,
-    /// recover owners, or borrow a foreground writer's control session.
+    /// a projection worker writes derived data without recovering owners
+    /// or borrowing a foreground writer's control session.
     pub(crate) fn open_for_index(directory: &Path, binding: &ProjectBinding) -> Result<Self> {
         let root = directory
             .parent()
@@ -47,8 +47,6 @@ impl Project {
         )?;
         connection.busy_timeout(Duration::from_secs(2))?;
         let tx = connection.transaction()?;
-        schema::verify(&tx, id)?;
-        schema::require_current(&tx)?;
         let selected = discovery::bind(&tx, &directory, id, Some(binding))?;
         tx.commit()?;
         schema::configure(&connection)?;
@@ -106,7 +104,7 @@ impl Project {
         Ok(project)
     }
 
-    /// resolve a host-authorized project id without migration, recovery or writes.
+    /// resolve a host-authorized project id without recovery or writes.
     /// a later operation must still present this binding to open_bound/open_read_only.
     pub fn discover_binding(root: impl AsRef<Path>, id: &str) -> Result<ProjectBinding> {
         Ok(Self::load_reader(root.as_ref(), id, None)?.binding())
@@ -125,10 +123,9 @@ impl Project {
         }
         let lease = maintenance::reader_lease(&projects, id)?;
         let directory = projects.join(id);
-        let mut connection = discovery::inspect(&directory, id)?;
+        let mut connection = discovery::open_reader(&directory)?;
         let directory = fs::canonicalize(directory)?;
         let tx = connection.transaction()?;
-        schema::require_current(&tx)?;
         let selected = discovery::bind(&tx, &directory, id, expected)?;
         tx.commit()?;
         Ok(Self::from_store(selected, directory, connection, lease))

@@ -1,7 +1,3 @@
-CREATE TABLE knowledge_meta (
-    migration INTEGER NOT NULL
-) STRICT;
-
 CREATE TABLE knowledge_entries (
     id TEXT PRIMARY KEY,
     revision INTEGER NOT NULL,

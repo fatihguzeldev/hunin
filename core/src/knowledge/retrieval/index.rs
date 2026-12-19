@@ -76,8 +76,7 @@ impl Store {
 // derived tables may be discarded independently of the authority. a read
 // cannot recreate them or treat their absence as evidence of no matches.
 pub(super) fn available(db: &Connection) -> Result<bool> {
-    // the declaration index also marks the first generation with schema postings.
-    let present:bool=db.query_row("SELECT count(*)=3 FROM sqlite_schema WHERE name IN ('search_state','search_postings','search_source_declarations_v2')",[],|r|r.get(0))?;
+    let present:bool=db.query_row("SELECT count(*)=3 FROM sqlite_schema WHERE name IN ('search_state','search_postings','search_source_declarations')",[],|r|r.get(0))?;
     Ok(present
         && db.query_row("SELECT EXISTS(SELECT 1 FROM search_state)", [], |r| {
             r.get::<_, bool>(0)
@@ -139,9 +138,8 @@ fn advance(tx: &Connection, rebuild: bool) -> Result<Progress> {
         ceiling = now;
         part = 0;
         rev = floor;
-        pos = if floor == 0 { -1 } else { i64::MAX };
+        pos = i64::MAX;
     }
-    let migration: u64 = tx.query_row("SELECT migration FROM knowledge_meta", [], |r| r.get(0))?;
     let mut slots = 4096usize;
     let mut room = 4 * 1024 * 1024usize;
     let mut remaining = 256usize;
@@ -153,8 +151,7 @@ fn advance(tx: &Connection, rebuild: bool) -> Result<Progress> {
         ))?;
         let mut rows = stmt.query(params![rev, pos, ceiling, remaining])?;
         while let Some(row) = rows.next()? {
-            let r: u64 = row.get(0)?;
-            let publication = if r == 0 { migration } else { r };
+            let publication: u64 = row.get(0)?;
             let cost = (2..=5).try_fold(16, |n, i| -> rusqlite::Result<usize> {
                 Ok(n + row.get::<_, String>(i)?.len())
             })?;
@@ -198,7 +195,7 @@ fn advance(tx: &Connection, rebuild: bool) -> Result<Progress> {
                 slots -= 1;
             }
             skip = 0;
-            rev = r;
+            rev = publication;
             pos = row.get(1)?;
             if remaining == 0 || slots == 0 {
                 break 'pass;
@@ -206,7 +203,7 @@ fn advance(tx: &Connection, rebuild: bool) -> Result<Progress> {
         }
         part += 1;
         rev = floor;
-        pos = if floor == 0 { -1 } else { i64::MAX };
+        pos = i64::MAX;
     }
     if part == PARTS.len() {
         generation = building;

@@ -35,7 +35,7 @@ CREATE INDEX IF NOT EXISTS search_entries ON knowledge_entries (revision);
 CREATE INDEX IF NOT EXISTS search_associations ON knowledge_entries (revision) WHERE kind = 'association';
 CREATE INDEX IF NOT EXISTS search_entry_names ON knowledge_entries (revision DESC, id);
 CREATE INDEX IF NOT EXISTS search_launches ON control_requests (created_revision);
-CREATE INDEX IF NOT EXISTS search_source_declarations_v2 ON sources (created_revision);
+CREATE INDEX IF NOT EXISTS search_source_declarations ON sources (created_revision);
 CREATE INDEX IF NOT EXISTS search_source_changes ON sources (cutoff);
 CREATE INDEX IF NOT EXISTS search_deliveries ON source_events (revision);
 CREATE INDEX IF NOT EXISTS search_relations ON relationships (revision);

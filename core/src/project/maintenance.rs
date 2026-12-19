@@ -70,13 +70,8 @@ impl Offline {
     }
 
     fn check(&self, dir: &Path, binding: &ProjectBinding, expected: u64) -> Result<()> {
-        let mut db = discovery::inspect(dir, binding.project_id())?;
+        let mut db = discovery::open_reader(dir)?;
         let tx = db.transaction()?;
-        if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?
-            != super::schema::DATABASE_VERSION
-        {
-            return Err(Error::Invalid("migrate before maintenance".into()));
-        }
         discovery::bind(&tx, &self.path, binding.project_id(), Some(binding))?;
         if revision(&tx)? != expected {
             return Err(Error::Conflict("storage review is stale".into()));

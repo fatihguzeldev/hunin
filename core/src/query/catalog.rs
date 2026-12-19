@@ -74,8 +74,8 @@ pub struct RunInfo {
     pub reference: Reference,
     pub investigation: Reference,
     pub label: Option<String>,
-    pub created_at_ms: Option<i64>,
-    pub created_revision: Option<u64>,
+    pub created_at_ms: i64,
+    pub created_revision: u64,
     pub conditions: StoredValue<Value>,
 }
 
@@ -86,7 +86,7 @@ pub struct RequestInfo {
     pub request: RequestId,
     pub run: Reference,
     pub action: String,
-    pub created_revision: Option<u64>,
+    pub created_revision: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -204,7 +204,7 @@ impl Project {
         extra: Vec<SqlValue>,
     ) -> Result<CatalogPage<RunInfo>> {
         let sql = format!(
-            "SELECT rowid,id,investigation,label,created_at_ms,NULLIF(created_revision,0),
+            "SELECT rowid,id,investigation,label,created_at_ms,created_revision,
                     length(CAST(conditions AS BLOB))
              FROM runs WHERE created_revision<=?1 AND rowid>?2 {predicate}
              ORDER BY rowid LIMIT ?3"
@@ -257,7 +257,7 @@ impl Project {
             },
             limits,
             cursor,
-            "SELECT rowid,caller,id,action,NULLIF(created_revision,0)
+            "SELECT rowid,caller,id,action,created_revision
              FROM control_requests WHERE created_revision<=?1 AND rowid>?2 AND run_id=?4
              ORDER BY rowid LIMIT ?3",
             vec![SqlValue::Text(run.id.clone())],

@@ -1,6 +1,6 @@
 use super::RequestId;
 use crate::lease::FileLease;
-use crate::project::{Error, Project, Result, bump_revision};
+use crate::project::{Error, Project, Result};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::{
     fs::{File, TryLockError},
@@ -211,18 +211,7 @@ impl super::Controller {
     }
 }
 
-pub(crate) fn migrate_owners(tx: &Transaction<'_>, upgrading: bool) -> Result<()> {
-    tx.execute_batch(include_str!("owner/schema.sql"))?;
-    if upgrading {
-        // an older writer may still be alive. its database carries no
-        // ownership witness that would justify closing a request or source.
-        let changed = tx.execute(include_str!("owner/legacy_requests.sql"), [])?;
-        if changed > 0 {
-            bump_revision(tx)?;
-        }
-    }
-    Ok(())
-}
+pub(crate) const SCHEMA: &str = include_str!("owner/schema.sql");
 
 #[test]
 fn a_duplicate_descriptor_does_not_extend_capture_ownership() {
@@ -244,18 +233,4 @@ fn a_duplicate_descriptor_does_not_extend_capture_ownership() {
     drop(live);
     assert!(lock_slot(&dir, slot).unwrap().is_some());
     drop(duplicate);
-}
-
-// the immediate migration transaction excludes new admissions. an existing
-// worker can still be outside sqlite operating on its target.
-pub(crate) fn verify_stopped(tx: &Transaction<'_>, directory: &Path) -> Result<()> {
-    let mut slots = tx.prepare("SELECT DISTINCT slot FROM control_owners")?;
-    for slot in slots.query_map([], |r| r.get(0))? {
-        if lock_slot(directory, slot?)?.is_none() {
-            return Err(Error::Conflict(
-                "stop execution owners before migration".into(),
-            ));
-        }
-    }
-    Ok(())
 }
