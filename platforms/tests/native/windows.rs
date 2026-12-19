@@ -344,6 +344,14 @@ fn suspended_main_stays_bound_after_exit() {
     assert!(!outcome.timed_out);
     let profile = outcome.profile.unwrap();
     assert_eq!(profile.metadata["direct_launch"]["timed_out"], false);
+    let launch = &profile.metadata["direct_launch"];
+    assert_eq!(launch["startup_boundary"], "windows_suspended");
+    assert!(launch.get("handshake_ns").is_none());
+    let ns = |key: &str| launch[key].as_str().unwrap().parse::<u128>().unwrap();
+    assert!(
+        ns("startup_ns") + ns("collector_arm_ns") <= ns("spawn_through_arm_ns"),
+        "{launch}"
+    );
     assert!(profile.metadata["etw_stop_ns"].is_u64());
     assert!(profile.metadata["etl_import_ns"].is_u64());
     let mut joined = 0;

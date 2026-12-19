@@ -120,12 +120,31 @@ fn native_launch_persists_hot_frames_and_never_replays_after_exit() {
     assert_eq!(result["application_success"], false);
     // the last scan may race process exit. check the report against the
     // stored scan count instead of requiring a particular exit schedule.
+    assert!(
+        result["source"].is_string(),
+        "missing native source: {measured}"
+    );
     let capture = open(
         &config,
         "records",
         json!({"run":result["run"],"source":result["source"],"schema":"native.capture"}),
     );
     let metadata = &capture["data"]["records"][0]["payload"]["metadata"];
+    assert_eq!(
+        capture["status"], "complete",
+        "{capture}, measurement: {measured}"
+    );
+    let launch = &metadata["direct_launch"];
+    assert_eq!(
+        launch["startup_boundary"], "macos_helper_hello",
+        "{capture}, measurement: {measured}"
+    );
+    let ns = |key: &str| launch[key].as_str().unwrap().parse::<u128>().unwrap();
+    assert!(
+        ns("startup_ns") + ns("handshake_ns") + ns("collector_arm_ns")
+            <= ns("spawn_through_arm_ns"),
+        "{launch}"
+    );
     let missed = metadata["incomplete_scans"].as_u64().unwrap();
     assert!(missed < metadata["scans"].as_u64().unwrap());
     assert_eq!(result["collection_complete"], missed == 0, "{result}");

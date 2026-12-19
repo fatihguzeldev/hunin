@@ -1,6 +1,9 @@
 use hunin_platforms::native::{Language, direct};
 use std::{fs, os::unix::process::ExitStatusExt, path::Path, process::Command, time::Duration};
 
+// include cold executable startup in the same command budget used by native probes.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn fixture(dir: &Path, flags: &[&str]) -> std::path::PathBuf {
     let source = dir.join("busy.c");
     fs::write(
@@ -56,14 +59,8 @@ fn unmodified_command_has_separate_status_and_build_matched_samples() {
     let out = tmp.path().join("out");
     let mut command = Command::new(&exe);
     command.arg("a b").stdout(fs::File::create(&out).unwrap());
-    let captured = direct::run(
-        &mut command,
-        Language::C,
-        Duration::from_secs(5),
-        tmp.path(),
-        None,
-    )
-    .unwrap();
+    let captured =
+        direct::run(&mut command, Language::C, COMMAND_TIMEOUT, tmp.path(), None).unwrap();
     assert_eq!(captured.status.code(), Some(17));
     assert!(!captured.timed_out);
     assert_eq!(fs::read_to_string(&out).unwrap(), "a b\n");
@@ -113,14 +110,7 @@ fn hardened_launch_does_not_replay_or_replace_exit() {
     let out = tmp.path().join("out");
     let mut command = Command::new(&exe);
     command.arg("once").stdout(fs::File::create(&out).unwrap());
-    let result = direct::run(
-        &mut command,
-        Language::C,
-        Duration::from_secs(5),
-        tmp.path(),
-        None,
-    )
-    .unwrap();
+    let result = direct::run(&mut command, Language::C, COMMAND_TIMEOUT, tmp.path(), None).unwrap();
     assert_eq!(result.status.code(), Some(17));
     // hardened runtime enforcement varies across hosts. if the helper was
     // admitted, the samples must still belong to the signed executable.
@@ -146,14 +136,7 @@ fn conflicting_helper_environment_does_not_replay_or_replace_exit() {
         .env("DYLD_HUNIN_LAUNCH", "caller")
         .arg("reserved")
         .stdout(fs::File::create(&out).unwrap());
-    let result = direct::run(
-        &mut command,
-        Language::C,
-        Duration::from_secs(5),
-        tmp.path(),
-        None,
-    )
-    .unwrap();
+    let result = direct::run(&mut command, Language::C, COMMAND_TIMEOUT, tmp.path(), None).unwrap();
     assert_eq!(result.status.code(), Some(17));
     assert!(
         matches!(result.profile, Err(e) if e.message.contains("existing launch helper environment"))
@@ -167,14 +150,7 @@ fn universal_executable_samples_the_running_slice() {
     let exe = fixture(tmp.path(), &["-arch", "x86_64", "-arch", "arm64"]);
     let mut command = Command::new(exe);
     command.arg("test").stdout(std::process::Stdio::null());
-    let result = direct::run(
-        &mut command,
-        Language::C,
-        Duration::from_secs(5),
-        tmp.path(),
-        None,
-    )
-    .unwrap();
+    let result = direct::run(&mut command, Language::C, COMMAND_TIMEOUT, tmp.path(), None).unwrap();
     assert_eq!(result.status.code(), Some(17));
     let profile = result.profile.unwrap_or_else(|error| {
         panic!(

@@ -314,6 +314,14 @@ int main(void) {
     assert_eq!(std::fs::read(&binary).unwrap(), bytes);
     let profile = result.profile.unwrap();
     let pid = result.instance.unwrap().pid;
+    let launch = &profile.metadata["direct_launch"];
+    assert_eq!(launch["startup_boundary"], "linux_post_spawn");
+    assert!(launch.get("handshake_ns").is_none());
+    let ns = |key: &str| launch[key].as_str().unwrap().parse::<u128>().unwrap();
+    assert!(
+        ns("startup_ns") + ns("collector_arm_ns") <= ns("spawn_through_arm_ns"),
+        "{launch}"
+    );
     assert_eq!(profile.metadata["lost_records"], 0);
     let mut frames = profile
         .samples
