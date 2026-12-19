@@ -258,3 +258,102 @@ impl Drop for Observation {
         }
     }
 }
+
+/// first and last snapshots of the same process. peak is among the observed
+/// samples only. never combine distinct memory definitions into one series.
+pub struct Observed {
+    pub samples: usize,
+    pub cpu_ns: Option<u64>,
+    pub resident: Option<Resident>,
+}
+
+pub struct Resident {
+    pub first: u64,
+    pub last: u64,
+    pub peak: u64,
+    pub approximate: bool,
+}
+
+pub fn summary(project: &Project, run: &str) -> Result<Observed, Error> {
+    use hunin_core::query::Query;
+    let run = project.reference(run);
+    let mut query = Query::new(run);
+    query.source = Some("resources".into());
+    query.schema = Some("platform.process_resources".into());
+    let mut cursor = None;
+    let mut first: Option<ResourceSnapshot> = None;
+    let mut last = None;
+    let mut resident: Option<Resident> = None;
+    let mut definition = None;
+    let mut samples = 0;
+    loop {
+        let page = project.query(&query, Default::default(), cursor.as_ref())?;
+        for row in page.records {
+            let record = match row.record {
+                Some(r) => r,
+                None => project.record(&row.reference, Some(page.revision))?,
+            };
+            let snapshot: ResourceSnapshot = serde_json::from_value(record.payload)?;
+            if first
+                .as_ref()
+                .is_some_and(|s| !s.instance.same_instance(&snapshot.instance))
+            {
+                return Err(Error::Invalid("mixed process identities"));
+            }
+            let reading = snapshot.memory.iter().find(|r| {
+                matches!(
+                    r.definition.as_str(),
+                    "macos.rusage_info_v4.resident_size"
+                        | "linux.proc.smaps_rollup.Rss"
+                        | "linux.proc.status.VmRSS"
+                        | "windows.PROCESS_MEMORY_COUNTERS_EX.WorkingSetSize"
+                )
+            });
+            if samples == 0 {
+                if let Some(r) = reading {
+                    definition = Some(r.definition.clone());
+                    resident = Some(Resident {
+                        first: r.bytes,
+                        last: r.bytes,
+                        peak: r.bytes,
+                        approximate: r.approximate,
+                    });
+                }
+                first = Some(snapshot.clone());
+            } else if let (Some(m), Some(r)) = (&mut resident, reading)
+                && Some(&r.definition) == definition.as_ref()
+            {
+                m.last = r.bytes;
+                m.peak = m.peak.max(r.bytes);
+                m.approximate |= r.approximate;
+            } else {
+                resident = None;
+            }
+            last = Some(snapshot);
+            samples += 1;
+        }
+        cursor = page.continuation;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let cpu_ns = match (first, last) {
+        (Some(a), Some(b)) if samples > 1 => {
+            let user = b
+                .user_cpu
+                .nanoseconds()?
+                .checked_sub(a.user_cpu.nanoseconds()?);
+            let system = b
+                .system_cpu
+                .nanoseconds()?
+                .checked_sub(a.system_cpu.nanoseconds()?);
+            user.zip(system).and_then(|(u, s)| u.checked_add(s))
+        }
+        _ => None,
+    };
+    Ok(Observed {
+        samples,
+        cpu_ns,
+        resident,
+    })
+}
