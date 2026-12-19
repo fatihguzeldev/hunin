@@ -1,4 +1,6 @@
 #[cfg(unix)]
+pub use unix::spawn_worker;
+#[cfg(unix)]
 mod unix;
 #[cfg(unix)]
 pub(crate) use unix::*;
@@ -13,9 +15,9 @@ pub(crate) use macos::*;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-pub use windows::isolate_stdio;
-#[cfg(target_os = "windows")]
 pub(crate) use windows::*;
+#[cfg(target_os = "windows")]
+pub use windows::{isolate_stdio, spawn_worker};
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 compile_error!("hunin-platforms currently implements linux, macos, and windows");

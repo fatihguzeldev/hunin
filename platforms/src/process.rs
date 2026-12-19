@@ -1,3 +1,4 @@
+pub use crate::os::spawn_worker;
 pub mod control;
 mod procfs;
 

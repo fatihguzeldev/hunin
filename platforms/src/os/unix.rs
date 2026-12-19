@@ -79,3 +79,49 @@ pub(crate) fn clock_identity(verified: &ProcessInstance) -> Result<String> {
         .ok_or_else(|| Error::invalid("missing boot identity"))?;
     Ok(format!("{}:{boot}", super::CLOCK))
 }
+
+/// a worker keeps only its admission pipe and its own process group.
+pub fn spawn_worker(
+    executable: &std::path::Path,
+    operation: &str,
+    settings: Option<&std::path::Path>,
+) -> io::Result<(u32, std::process::ChildStdin)> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    // rust-created descriptors are close-on-exec. an embedding client may
+    // have left additional inheritable ones open before starting hunin.
+    let descriptors = std::fs::read_dir("/dev/fd")?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().parse::<i32>().ok()))
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut command = Command::new(executable);
+    command
+        .arg(operation)
+        .args(settings)
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // safety: only async-signal-safe operations in the forked child.
+    // do not close the error reporting pipe used by Command::spawn.
+    unsafe {
+        command.pre_exec(move || {
+            for &fd in descriptors.iter().flatten().filter(|fd| **fd > 2) {
+                if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() != Some(libc::EBADF) {
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    let pipe = child.stdin.take().expect("worker stdin is piped");
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok((pid, pipe))
+}

@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use std::{
     io::Write,
     path::Path,
-    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -41,31 +40,11 @@ fn wait_for(s: &State, id: &str, ms: u64, exit: bool) -> Result<Option<Value>> {
 fn spawn(host: &super::Server, s: &State, a: &Value, admission: Admission<'_>) -> Result<()> {
     let id = text(a, "request_id")?;
     let token = Project::new_id()?;
-    let mut cmd = Command::new(&host.worker);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // a terminal interrupt abandons a wait, not an accepted measurement.
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
-    }
-    let mut child = cmd
-        .arg("__hunin_owner")
-        .args(&host.path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let pid = child.id();
-    let mut pipe = child.stdin.take().ok_or("owner pipe")?;
-    thread::spawn(move || {
-        let _ = child.wait();
-    });
+    let (pid, mut pipe) = hunin_platforms::process::spawn_worker(
+        &host.worker,
+        "__hunin_owner",
+        host.path.as_deref(),
+    )?;
     // the child cannot claim dispatch before the recorded identity and token agree.
     let worker = hunin_platforms::process::inspect_identity(pid)?;
     s.queue(
