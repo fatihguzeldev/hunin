@@ -36,10 +36,7 @@ fn both_protocol_modes_offer_the_same_guidance_without_a_project() {
             assert_eq!(guidance.get_or_insert(text.to_owned()), text);
         }
         assert!(replies[2]["result"].get("instructions").is_none());
-        assert_eq!(
-            replies[2]["result"]["tools"],
-            json!(hunin_app::sidecar::list())
-        );
+        assert_eq!(replies[2]["result"]["tools"], json!(hunin_mcp::list()));
     }
     assert!(dir.path().read_dir().unwrap().next().is_none());
 }

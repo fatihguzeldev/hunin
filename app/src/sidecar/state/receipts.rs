@@ -21,7 +21,7 @@ impl State {
             ));
         };
         let mut v: Value = serde_json::from_str(&body)?;
-        if kind == "hunin_measure"
+        if kind == "measure"
             && matches!(v["status"].as_str(), Some("accepted" | "pending"))
             && !matches!(v["phase"].as_str(), Some("stopped" | "unstarted"))
         {
@@ -109,8 +109,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut s = State::writer(tmp.path(), None).unwrap();
         let reader = s.peer().unwrap();
-        s.reserve("hunin_measure", &json!({"request_id":"x"}))
-            .unwrap();
+        s.reserve("measure", &json!({"request_id":"x"})).unwrap();
         s.record("x", &json!({"status":"accepted","phase":"queued"}))
             .unwrap();
         let worker = hunin_platforms::process::inspect_identity(std::process::id()).unwrap();
@@ -133,7 +132,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut s = State::writer(tmp.path(), None).unwrap();
         let request = json!({"request_id":"x"});
-        s.reserve("hunin_measure", &request).unwrap();
+        s.reserve("measure", &request).unwrap();
         s.record("x", &json!({"status":"accepted","phase":"queued"}))
             .unwrap();
         s.put("dispatch", "x", &json!({"token":"token"})).unwrap();
@@ -144,9 +143,6 @@ mod tests {
             .unwrap();
         let status = s.receipt("x").unwrap().unwrap();
         assert_eq!(status["phase"], "cancelled");
-        assert_eq!(
-            s.reserve("hunin_measure", &request).unwrap().unwrap(),
-            status
-        );
+        assert_eq!(s.reserve("measure", &request).unwrap().unwrap(), status);
     }
 }

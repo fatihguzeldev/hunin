@@ -168,7 +168,7 @@ impl Tools for hunin_app::sidecar::Server {
     );
 
     fn list(&self) -> Vec<Value> {
-        hunin_app::sidecar::list()
+        super::list()
     }
     fn supports(&self, name: &str) -> bool {
         hunin_app::sidecar::names().any(|tool| tool == name)

@@ -15,7 +15,7 @@ fn wait(state: &State, id: &str, phase: &str) -> Value {
 
 fn send(project: &Project, state: &mut State, job: &Value, action: &str) -> Value {
     let a = json!({"request_id":Project::new_id().unwrap(),"action":action,"run":job["receipt"]["run"],"launch":job["receipt"]["request_id"]});
-    assert!(state.reserve("hunin_control", &a).unwrap().is_none());
+    assert!(state.reserve("control", &a).unwrap().is_none());
     control(project, &a, state).unwrap()
 }
 
@@ -28,7 +28,7 @@ fn observe_detaches_without_signalling_the_target() {
     let instance = borrowed::inspect_process(std::process::id()).unwrap();
     let id = Project::new_id().unwrap();
     let a = json!({"request_id":id,"intent":{"kind":"observe","target":instance,"observations":[{"key":"rss","need":"snapshot","requirements":{"unit":"bytes"}}],"schedule":{"count":10,"interval_ms":500}}});
-    state.reserve("hunin_measure", &a).unwrap();
+    state.reserve("measure", &a).unwrap();
     let client = Project::open(dir.path(), "test").unwrap();
     let worker = thread::spawn(move || observe(&p, &a, &owner).unwrap());
     let job = wait(&state, &id, "observing");
@@ -59,7 +59,7 @@ fn gate_release_sample_finish_and_cancel_stay_with_the_worker() {
         let owner = state.peer().unwrap();
         let id = Project::new_id().unwrap();
         let a = json!({"request_id":id,"intent":{"kind":"one_off","release":"manual","run":run}});
-        state.reserve("hunin_measure", &a).unwrap();
+        state.reserve("measure", &a).unwrap();
         let client = Project::open(dir.path(), "test").unwrap();
         let workload = dir.path().join("work.py");
         std::fs::write(
@@ -178,9 +178,7 @@ fn losing_the_owner_requires_recovery_and_pinned_reconciliation() {
     let client = Project::open(dir.path(), "test").unwrap();
     let mut state = State::writer(dir.path(), Some(&owner.binding())).unwrap();
     let id = Project::new_id().unwrap();
-    state
-        .reserve("hunin_measure", &json!({"request_id":id}))
-        .unwrap();
+    state.reserve("measure", &json!({"request_id":id})).unwrap();
     let controller = Controller::new(owner.clone());
     let Submission::Accepted(a) = controller
         .submit(RunRequest {

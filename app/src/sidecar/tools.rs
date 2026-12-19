@@ -6,7 +6,7 @@ mod validate;
 use super::{Result, text};
 pub(super) use guide::guide;
 pub(super) use schema::MAX_WAIT_MS;
-use serde_json::{Value, json};
+use serde_json::Value;
 pub(super) use validate::validate;
 
 const MEASURE_KINDS: &str = "one_off method observe import ordered";
@@ -148,28 +148,26 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     TOOLS.iter().map(|tool| tool.name)
 }
 
-pub fn list() -> Vec<Value> {
-    TOOLS.iter().map(|tool| json!({
-        "name": tool.name,
-        "description": tool.purpose,
-        "inputSchema": tool.schema(),
-        "annotations": {
-            "readOnlyHint": tool.read,
-            "destructiveHint": matches!(tool.name, "hunin_maintain" | "hunin_control" | "hunin_configure")
-        }
-    })).collect()
+/// public input contracts, shared with clients that advertise operations.
+pub struct Operation {
+    pub name: &'static str,
+    pub purpose: &'static str,
+    pub schema: Value,
+    pub read: bool,
+}
+pub fn operations() -> impl Iterator<Item = Operation> {
+    TOOLS.iter().map(|tool| Operation {
+        name: tool.name,
+        purpose: tool.purpose,
+        schema: tool.schema(),
+        read: tool.read,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn listing() {
-        let list = super::list();
-        assert_eq!(list.len(), 11);
-        assert!(serde_json::to_vec(&list).unwrap().len() <= 16384);
-    }
-
+    use serde_json::json;
     #[test]
     fn each_action_has_a_closed_usable_guide() {
         for tool in TOOLS {

@@ -233,7 +233,7 @@ impl Server {
         }
         let files = request.identity()?;
         let a = json!({"project":binding,"request_id":key,"intent":{"kind":"record","record":request,"files":files}});
-        let mut reply = self.write(config, &binding, "hunin_measure", &a)?;
+        let mut reply = self.write(config, &binding, "measure", &a)?;
         reply["project"] = project;
         Ok(reply)
     }

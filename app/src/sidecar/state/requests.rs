@@ -40,7 +40,7 @@ impl State {
             "INSERT INTO requests(scope,id,kind,digest) VALUES(?,?,?,?)",
             params![self.scope, id, kind, digest],
         )?;
-        if kind == "hunin_measure" && a["intent"]["kind"] == "ordered" {
+        if kind == "measure" && a["intent"]["kind"] == "ordered" {
             tx.execute(
                 "INSERT INTO objects VALUES(?,?,?,?)",
                 params![self.scope, "group", id, a.to_string()],
@@ -139,7 +139,7 @@ mod tests {
         let other = state.peer().unwrap();
         state
             .reserve(
-                "hunin_measure",
+                "measure",
                 &json!({
                     "request_id":"g", "intent":{"kind":"ordered","trials":[{"request_id":"x"}]}
                 }),
@@ -177,12 +177,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut s = State::writer(tmp.path(), None).unwrap();
         let mut a = json!({"request_id":"group","intent":{"kind":"ordered","trials":[{"request_id":"x"},{"request_id":"x"}]}});
-        s.reserve("hunin_measure", &json!({"request_id":"old"}))
-            .unwrap();
+        s.reserve("measure", &json!({"request_id":"old"})).unwrap();
         s.record("old", &json!({"status":"terminal"})).unwrap();
         for collision in ["x", "group", "old"] {
             a["intent"]["trials"][1]["request_id"] = json!(collision);
-            let conflict = s.reserve("hunin_measure", &a).unwrap_err();
+            let conflict = s.reserve("measure", &a).unwrap_err();
             assert_eq!(crate::sidecar::error(conflict)["error"]["code"], "conflict");
             assert!(s.receipt("x").unwrap().is_none());
             assert!(s.receipt("group").unwrap().is_none());
@@ -190,15 +189,12 @@ mod tests {
             assert_eq!(s.receipt("old").unwrap().unwrap()["status"], "terminal");
         }
         a["intent"]["trials"][1]["request_id"] = json!("y");
-        assert!(s.reserve("hunin_measure", &a).unwrap().is_none());
-        assert!(
-            s.reserve("hunin_measure", &json!({"request_id":"y"}))
-                .is_err()
-        );
+        assert!(s.reserve("measure", &a).unwrap().is_none());
+        assert!(s.reserve("measure", &json!({"request_id":"y"})).is_err());
         s.record("group", &json!({"status":"pending"})).unwrap();
         a["wait_ms"] = json!(500);
         assert_eq!(
-            s.reserve("hunin_measure", &a).unwrap().unwrap()["status"],
+            s.reserve("measure", &a).unwrap().unwrap()["status"],
             "pending"
         );
     }

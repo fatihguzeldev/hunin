@@ -36,32 +36,31 @@ impl Server {
     }
 
     pub fn request(&self, operation: &str, mut a: Value) -> Value {
-        self.execute(&format!("hunin_{operation}"), &mut a)
-            .unwrap_or_else(error)
+        self.execute(operation, &mut a).unwrap_or_else(error)
     }
 
     fn execute(&self, name: &str, a: &mut Value) -> Result<Value> {
-        let prepared = prepare(name, a)?;
-        if name == "hunin_guide" {
+        let prepared = prepare(&format!("hunin_{name}"), a)?;
+        if name == "guide" {
             return prepared.ok_or("missing guide".into());
         }
         let c = &self.config;
         let root = &c.data_root;
         let action = a["action"].as_str().unwrap_or("");
-        if name == "hunin_find" {
+        if name == "find" {
             match a["catalog"].as_str() {
                 Some("roots") => return Ok(complete(json!({"roots":["local"]}))),
                 Some("projects") => return c.projects(a),
                 _ => (),
             }
         }
-        if name == "hunin_configure" && action == "create_project" {
+        if name == "configure" && action == "create_project" {
             return match prepared {
                 Some(r) => Ok(r),
                 None => c.create(a),
             };
         }
-        if name == "hunin_open" && a["lookup"]["action"] == "create_project" {
+        if name == "open" && a["lookup"]["action"] == "create_project" {
             let s = State::reader(root, None)?.ok_or("not found")?;
             let r = s
                 .receipt(text(&a["lookup"], "request_id")?)?
@@ -95,7 +94,7 @@ impl Server {
             return Ok(reply);
         }
         let mut reply = match name {
-            "hunin_find" if a["catalog"] == "groups" => {
+            "find" if a["catalog"] == "groups" => {
                 let mut groups = vec![];
                 if let Some(s) = State::reader(root, Some(&b))? {
                     for g in s.list("group")? {
@@ -105,10 +104,10 @@ impl Server {
                 }
                 complete(json!({"groups":groups}))
             }
-            "hunin_find" => crate::read::find(root, &b, a)?,
-            "hunin_open" => self.open(c, &b, a)?,
-            "hunin_compare" => evidence::compare(&Project::open_read_only(root, &b)?, a)?,
-            "hunin_plan" => {
+            "find" => crate::read::find(root, &b, a)?,
+            "open" => self.open(c, &b, a)?,
+            "compare" => evidence::compare(&Project::open_read_only(root, &b)?, a)?,
+            "plan" => {
                 let s = State::reader(root, Some(&b))?;
                 let store = Store::new(Project::open_read_only(root, &b)?);
                 let mut v = Execution {
@@ -120,7 +119,7 @@ impl Server {
                 v["view"] = json!(store.project().revision()?);
                 v
             }
-            "hunin_publish" => {
+            "publish" => {
                 let p = Project::open_bound(root, &b)?;
                 let r =
                     crate::publication::publish(&p, a, c.publisher.as_deref().unwrap_or("local"))?;
@@ -198,7 +197,7 @@ impl Server {
         let mut s = State::writer(root, Some(b))?;
         // a rejected group must never leave executable unstarted children.
         // existing submissions resolve before any current file inspection.
-        if name == "hunin_measure" && s.receipt(id)?.is_none() {
+        if name == "measure" && s.receipt(id)?.is_none() {
             let store = Store::new(Project::open_read_only(root, b)?);
             Execution {
                 config: c,
@@ -208,7 +207,7 @@ impl Server {
             .validate(&a["intent"], true)?;
         }
         if let Some(mut prior) = s.reserve(name, a)? {
-            if name == "hunin_measure"
+            if name == "measure"
                 && let Some(ms) = a["wait_ms"].as_u64().filter(|ms| *ms > 0)
                 && matches!(prior["status"].as_str(), Some("pending" | "accepted"))
             {
@@ -220,29 +219,29 @@ impl Server {
             return Ok(prior);
         }
         let result = (|| -> Result<Value> {
-            if name == "hunin_maintain" || action == "edit_project" {
+            if name == "maintain" || action == "edit_project" {
                 return admin::admin(root, b, a, &mut s);
             }
             let p = Project::open_bound(root, b)?;
             let store = Store::new(p.clone());
             match name {
-                "hunin_measure" => jobs::submit(self, &s, a),
-                "hunin_control" if matches!(action, "stop_admission" | "continue") => {
+                "measure" => jobs::submit(self, &s, a),
+                "control" if matches!(action, "stop_admission" | "continue") => {
                     jobs::control(self, &s, a)
                 }
-                "hunin_control" => control::control(&p, a, &s),
-                "hunin_configure" if matches!(action, "stage_sdk" | "release_sdk") => {
+                "control" => control::control(&p, a, &s),
+                "configure" if matches!(action, "stage_sdk" | "release_sdk") => {
                     workspace::stage(&p, a, &s)
                 }
-                "hunin_configure" => binding::configure(c, &store, &s, a),
-                "hunin_save" => contribution::save(&store, a),
+                "configure" => binding::configure(c, &store, &s, a),
+                "save" => contribution::save(&store, a),
                 _ => Err("unknown tool".into()),
             }
         })();
         let mut r = match result {
-            Ok(v) if name == "hunin_measure" => return Ok(v),
+            Ok(v) if name == "measure" => return Ok(v),
             Ok(v)
-                if name == "hunin_control"
+                if name == "control"
                     && matches!(v["status"].as_str(), Some("pending" | "uncertain")) =>
             {
                 return Ok(v);

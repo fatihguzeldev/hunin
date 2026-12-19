@@ -28,7 +28,7 @@ use state::State;
 pub use execution::{Program, Record};
 pub use jobs::{owner, success as trial_succeeded};
 pub use server::Server;
-pub use tools::{list, names};
+pub use tools::{Operation, names, operations};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

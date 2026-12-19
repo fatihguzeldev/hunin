@@ -111,7 +111,7 @@ impl Config {
         }
         directory.recursive(true).create(&self.data_root)?;
         let mut s = State::writer(&self.data_root, None)?;
-        if let Some(v) = s.reserve("hunin_configure", a)? {
+        if let Some(v) = s.reserve("configure", a)? {
             return Ok(v);
         }
         let id = text(a, "request_id")?;

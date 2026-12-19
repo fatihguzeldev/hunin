@@ -70,7 +70,7 @@ fn configured_capture_and_import_run_with_the_pinned_driver() {
         invocation["definition"] = reference;
         invocation["binding_revision"] = response["receipt"]["binding_revision"].clone();
         let a = json!({"intent":invocation,"request_id":id()});
-        state.reserve("hunin_measure", &a).unwrap();
+        state.reserve("measure", &a).unwrap();
         let execution = Execution {
             config: &config,
             store: &store,

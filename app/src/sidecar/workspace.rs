@@ -294,7 +294,7 @@ mod tests {
         let mut args = json!({"request_id":"stage","action":"stage_sdk","details":{"language":"python","runtime":"python","bundle":"stale"}});
         assert!(stage(&project, &args, &state).is_err());
         args["details"]["bundle"] = json!(sdk::bundle_digest("python").unwrap());
-        assert!(state.reserve("hunin_configure", &args).unwrap().is_none());
+        assert!(state.reserve("configure", &args).unwrap().is_none());
         let reply = stage(&project, &args, &state).unwrap();
         state.record("stage", &reply).unwrap();
         let p = &reply["data"]["producer"];
@@ -318,7 +318,7 @@ mod tests {
         fs::write(&file, "edited").unwrap();
         let import = root.join("local.py");
         fs::write(&import, "original").unwrap();
-        let mut recovered = state.reserve("hunin_configure", &args).unwrap().unwrap();
+        let mut recovered = state.reserve("configure", &args).unwrap().unwrap();
         replay(&state, &mut recovered).unwrap();
         assert_eq!(recovered, reply);
         assert_eq!(fs::read_to_string(&file).unwrap(), "edited");

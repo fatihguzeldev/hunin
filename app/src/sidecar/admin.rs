@@ -92,7 +92,7 @@ mod tests {
         let mut state = State::writer(root, Some(&b)).unwrap();
         let retire =
             json!({"request_id":"retire","action":"retire_project","details":{"revision":view}});
-        state.reserve("hunin_maintain", &retire).unwrap();
+        state.reserve("maintain", &retire).unwrap();
         let reply = admin(root, &b, &retire, &mut state).unwrap();
         state.record("retire", &reply).unwrap();
         let replacement = Project::create(root, "fixture").unwrap();
@@ -101,7 +101,7 @@ mod tests {
         let mut purge = json!({"request_id":"purge","action":"purge_retired","details":{"revision":view,"retirement":"wrong"}});
         assert!(admin(root, &b, &purge, &mut state).is_err());
         purge["details"]["retirement"] = json!("retire");
-        state.reserve("hunin_maintain", &purge).unwrap();
+        state.reserve("maintain", &purge).unwrap();
         let result = admin(root, &b, &purge, &mut state).unwrap();
         state.record("purge", &result).unwrap();
         assert!(state.receipt("retire").unwrap().is_none());

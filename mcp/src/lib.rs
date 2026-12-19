@@ -87,3 +87,22 @@ pub fn call(server: &hunin_app::sidecar::Server, name: &str, mut args: Value) ->
         .unwrap_or_else(hunin_app::sidecar::error);
     reply::render(result)
 }
+
+pub fn list() -> Vec<Value> {
+    hunin_app::sidecar::operations().map(|tool| serde_json::json!({
+        "name": tool.name,
+        "description": tool.purpose,
+        "inputSchema": tool.schema,
+        "annotations": {
+            "readOnlyHint": tool.read,
+            "destructiveHint": matches!(tool.name, "hunin_maintain" | "hunin_control" | "hunin_configure")
+        }
+    })).collect()
+}
+
+#[test]
+fn listing_fits_discovery_budget() {
+    let tools = list();
+    assert_eq!(tools.len(), 11);
+    assert!(serde_json::to_vec(&tools).unwrap().len() <= 16384);
+}
