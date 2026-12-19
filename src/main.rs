@@ -1,16 +1,14 @@
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, process::ExitCode};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
-    match args.next().as_deref().and_then(|a| a.to_str()) {
-        Some("mcp") => hunin_mcp::serve(&args.map(PathBuf::from).collect::<Vec<_>>()),
-        Some("__hunin_owner") => {
-            let config = args.next().map(PathBuf::from);
-            if args.next().is_some() {
-                return Err("unexpected worker arguments".into());
-            }
-            hunin_app::sidecar::owner(config.as_deref())
+    if args.next().is_some_and(|arg| arg == "__hunin_owner") {
+        let config = args.next().map(PathBuf::from);
+        if args.next().is_some() {
+            return Err("unexpected worker arguments".into());
         }
-        _ => std::process::exit(hunin_cli::main().into()),
+        hunin_app::sidecar::owner(config.as_deref())?;
+        return Ok(ExitCode::SUCCESS);
     }
+    Ok(ExitCode::from(hunin_cli::main(hunin_mcp::serve)))
 }

@@ -68,7 +68,17 @@ enum Command {
     Setup,
     /// start the stdio server for an agent
     #[command(after_help=include_str!("help.txt"))]
-    Mcp { config_file: Option<PathBuf> },
+    Mcp {
+        /// optional settings file, or a dedicated runtime's root, executable and workload
+        #[arg(value_name="CONFIG",num_args=0..=3)]
+        paths: Vec<PathBuf>,
+        #[arg(long, group = "runtime")]
+        cpython: bool,
+        #[arg(long, group = "runtime")]
+        go: bool,
+        #[arg(long, group = "runtime")]
+        java: bool,
+    },
     /// generate a shell completion script on stdout
     Completions {
         #[arg(value_enum)]
@@ -111,7 +121,8 @@ fn input(file: &Path) -> Result<Value> {
     Ok(hunin_core::knowledge::parse_envelope(&bytes)?)
 }
 
-fn dispatch(cli: Cli) -> Result<Output> {
+type Serve = fn(&[PathBuf]) -> Result<()>;
+fn dispatch(cli: Cli, serve: Serve) -> Result<Output> {
     let command = match cli.command {
         Command::Setup => {
             setup::setup()?;
@@ -148,7 +159,34 @@ fn dispatch(cli: Cli) -> Result<Output> {
             }
             return Ok(output);
         }
-        Command::Mcp { .. } => return Err("use hunin mcp [CONFIG]".into()),
+        Command::Mcp {
+            mut paths,
+            cpython,
+            go,
+            java,
+        } => {
+            if cli.json || cli.project.is_some() || cli.request_id.is_some() {
+                return Err("mcp uses stdio. select the project in its settings".into());
+            }
+            if let Some(flag) = [(cpython, "--cpython"), (go, "--go"), (java, "--java")]
+                .into_iter()
+                .find(|(enabled, _)| *enabled)
+                .map(|(_, flag)| flag)
+            {
+                if paths.len() != 3 {
+                    return Err("dedicated runtime requires DATA_ROOT EXECUTABLE WORKLOAD".into());
+                }
+                paths.insert(0, flag.into());
+            }
+            if let Some(config) = cli.config {
+                if !paths.is_empty() {
+                    return Err("supply one settings file".into());
+                }
+                paths.push(config);
+            }
+            serve(&paths)?;
+            return Ok(Output::new(Value::Null, ""));
+        }
         other => other,
     };
     let cx = Context::new(cli.project, cli.config, cli.request_id, cli.json, cli.quiet)?;
@@ -163,11 +201,25 @@ fn dispatch(cli: Cli) -> Result<Output> {
     }
 }
 
-pub fn main() -> u8 {
+pub fn main(serve: Serve) -> u8 {
     let mut command = Cli::command();
     let args: Vec<_> = std::env::args_os().collect();
-    if args.len() == 1 {
-        let _ = command.print_help();
+    if args.len() == 1 || (args.len() == 2 && args[1] == "-h") {
+        println!(
+            "hunin · measure programs and investigate performance
+
+  project create NAME         start a project outside your checkout
+  plan                        preview measurements without running them
+  record --language rust -- ./program
+  attach PID --duration 10s   observe cpu and resident memory
+  history                     browse retained runs
+  inspect RUN --hotspots      rank observed weights
+  compare A B --quantity capture_elapsed
+
+  hunin --help                all commands and global options
+  hunin <command> --help      arguments and examples
+  hunin setup                 prepare an agent connection"
+        );
         return 0;
     }
     let no_color = args
@@ -199,7 +251,7 @@ pub fn main() -> u8 {
         Err(e) => e.exit(),
     };
     let json = cli.json;
-    let (code, text) = match dispatch(cli) {
+    let (code, text) = match dispatch(cli, serve) {
         Ok(out) => (
             out.code,
             if json && !out.value.is_null() {
