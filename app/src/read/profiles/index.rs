@@ -25,7 +25,7 @@ impl Index {
         create table sources(id text primary key);
         create table scores(src text,unit text,k text,label text,weight numeric,inclusive integer,primary key(src,unit,k)) without rowid;
         create table pending(src text,kind text,body blob);
-        create index by_source on pending(src,kind);
+        create index by_source on pending(src);
         create table frames(src text,sample text,pos integer,body blob,primary key(src,sample,pos)) without rowid;
         create table parents(src text,child text,parent text,primary key(src,child)) without rowid;
         create table seen(src text,sample text,k text,primary key(src,sample,k)) without rowid;

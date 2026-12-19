@@ -197,74 +197,6 @@ pub fn sampled_path(
     resolve(&index, project, &source, reference, sample, view)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(id: &str, schema: &str, function: Option<&str>, payload: Value) -> Record {
-        Record {
-            id: id.into(),
-            schema: schema.into(),
-            schema_version: 1,
-            subject: "worker".into(),
-            time: None,
-            function: function.map(str::to_owned),
-            location: None,
-            operation: None,
-            payload,
-        }
-    }
-
-    #[test]
-    fn native_cost_is_weighted_once_per_sample_and_includes_unresolved_work() {
-        let samples = [
-            row(
-                "frame-1",
-                "native.frame",
-                Some("draw"),
-                json!({"position":0,"sample":"a"}),
-            ),
-            row(
-                "frame-2",
-                "native.frame",
-                Some("parent"),
-                json!({"position":1,"sample":"a"}),
-            ),
-            row(
-                "a",
-                "native.sample",
-                None,
-                json!({"weight":80,"weight_unit":"ns"}),
-            ),
-            row(
-                "b",
-                "native.sample",
-                None,
-                json!({"weight":20,"weight_unit":"ns"}),
-            ),
-            row(
-                "c",
-                "native.sample",
-                None,
-                json!({"weight":5,"weight_unit":"snapshot"}),
-            ),
-        ];
-        let dir = tempfile::tempdir().unwrap();
-        let project = Project::create(dir.path(), "p").unwrap();
-        let index = Index::open(&project).unwrap();
-        for row in &samples {
-            index.add("a", row, false).unwrap();
-        }
-        let ranking = index.rankings("a", 1).unwrap();
-        assert_eq!(ranking.len(), 2);
-        assert_eq!(ranking[0]["total"], 100.);
-        assert_eq!(ranking[0]["count"], 2);
-        assert_eq!(ranking[0]["rows"][0]["function"], "draw");
-        assert_eq!(ranking[0]["rows"][0]["value"], 80.);
-        assert_eq!(ranking[1]["total"], 5.);
-    }
-}
-
 /// exact page order without retaining all python edges or functions in memory.
 pub fn python_page(
     source: &hunin_core::records::SourceHandle,
@@ -334,4 +266,72 @@ pub fn python_page(
         result.push(serde_json::from_slice(row.get_ref(0)?.as_blob()?)?);
     }
     Ok((total, unresolved, result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, schema: &str, function: Option<&str>, payload: Value) -> Record {
+        Record {
+            id: id.into(),
+            schema: schema.into(),
+            schema_version: 1,
+            subject: "worker".into(),
+            time: None,
+            function: function.map(str::to_owned),
+            location: None,
+            operation: None,
+            payload,
+        }
+    }
+
+    #[test]
+    fn native_cost_is_weighted_once_per_sample_and_includes_unresolved_work() {
+        let samples = [
+            row(
+                "frame-1",
+                "native.frame",
+                Some("draw"),
+                json!({"position":0,"sample":"a"}),
+            ),
+            row(
+                "frame-2",
+                "native.frame",
+                Some("parent"),
+                json!({"position":1,"sample":"a"}),
+            ),
+            row(
+                "a",
+                "native.sample",
+                None,
+                json!({"weight":80,"weight_unit":"ns"}),
+            ),
+            row(
+                "b",
+                "native.sample",
+                None,
+                json!({"weight":20,"weight_unit":"ns"}),
+            ),
+            row(
+                "c",
+                "native.sample",
+                None,
+                json!({"weight":5,"weight_unit":"snapshot"}),
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::create(dir.path(), "p").unwrap();
+        let index = Index::open(&project).unwrap();
+        for row in &samples {
+            index.add("a", row, false).unwrap();
+        }
+        let ranking = index.rankings("a", 1).unwrap();
+        assert_eq!(ranking.len(), 2);
+        assert_eq!(ranking[0]["total"], 100.);
+        assert_eq!(ranking[0]["count"], 2);
+        assert_eq!(ranking[0]["rows"][0]["function"], "draw");
+        assert_eq!(ranking[0]["rows"][0]["value"], 80.);
+        assert_eq!(ranking[1]["total"], 5.);
+    }
 }

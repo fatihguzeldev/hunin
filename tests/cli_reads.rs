@@ -249,3 +249,63 @@ fn history_paging_keeps_process_local_tokens_out_of_output() {
     assert!(second.get("next_page").is_none());
     assert!(!call(root, &["history", "--page", "3"]).status.success());
 }
+
+#[test]
+#[ignore = "large profile, run with the scale suite"]
+fn large_profile_reopens_and_ranks_all_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let p = Project::create(root, "renderer").unwrap();
+    let investigation = p.create_investigation("i", "frame", json!({})).unwrap();
+    let id = Project::new_id().unwrap();
+    let run = p.create_run(&investigation, &id, json!({})).unwrap();
+    let node = |id, name: &str, children: &[u64]| json!({"id":id,"children":children,"callFrame":{"functionName":name,"scriptId":"1","url":"render.js","lineNumber":0,"columnNumber":0}});
+    let raw = json!({"nodes":[node(1,"render",&[2]),node(2,"draw",&[])],"samples":[2,2,1],"timeDeltas":[1,1,1],"startTime":0,"endTime":3});
+    let v8 = hunin_runtimes::v8::extract(raw.to_string().as_bytes(), "target", Default::default())
+        .unwrap();
+    let source = p
+        .register_source(
+            &run,
+            SourceDefinition {
+                id: "code".into(),
+                target: None,
+                schemas: v8.schemas,
+                clocks: v8.clocks,
+                interpretation: "fixture".into(),
+                metadata: json!({}),
+            },
+        )
+        .unwrap();
+    source.ready(json!({})).unwrap();
+    source.append_batch("batch", &v8.records).unwrap();
+    let pinned = p.revision().unwrap();
+    let sample = v8.records.iter().find(|r| r.id == "sample:2").unwrap();
+    for start in (0..100_001).step_by(256) {
+        let rows: Vec<_> = (start..(start + 256).min(100_001))
+            .map(|i| {
+                let mut row = sample.clone();
+                row.id = format!("sample:{}", i + 3);
+                row
+            })
+            .collect();
+        source
+            .append_batch(&format!("more-{start}"), &rows)
+            .unwrap();
+    }
+    source
+        .close(json!({"supported_retention_complete":true}))
+        .unwrap();
+    drop(source);
+    drop(p);
+    let old = read(root, &["inspect", &format!("{id}@{pinned}"), "--hotspots"]);
+    let old = &old["data"]["sources"][0];
+    assert_eq!(old["closed"], false);
+    assert_eq!(old["items"][0]["total"], 3.);
+    assert_eq!(old["items"][0]["rows"][0]["function"], "draw");
+    let latest = read(root, &["inspect", &id, "--hotspots"]);
+    let latest = &latest["data"]["sources"][0];
+    assert_eq!(latest["retention_complete"], true);
+    assert_eq!(latest["items"][0]["total"], 100_004.);
+    assert_eq!(latest["items"][0]["rows"][0]["function"], "render");
+    assert_eq!(latest["items"][0]["rows"][0]["value"], 100_002.);
+}
