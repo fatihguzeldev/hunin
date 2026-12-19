@@ -1,7 +1,5 @@
 use hunin_core::{
-    control::{
-        Action, Controller, Investigation, NewRun, RequestId, RunIntent, RunRequest, Submission,
-    },
+    control::{Controller, Investigation, NewRun, RunIntent, RunRequest, Submission},
     project::{Error, Project},
 };
 use serde_json::{Value, json};
@@ -103,7 +101,7 @@ fn invalid_input_leaves_the_key_unclaimed_and_rejects_id_overrides() {
 }
 
 #[test]
-fn mixed_clients_cannot_double_launch_or_cancel_unrelated_work() {
+fn one_capture_per_run_and_only_targeted_cancellation() {
     let dir = tempfile::tempdir().unwrap();
     let p = Project::create(dir.path(), "p").unwrap();
     let c = Controller::new(p.clone());
@@ -119,33 +117,55 @@ fn mixed_clients_cannot_double_launch_or_cancel_unrelated_work() {
         c.dispatch(&created.outcome.request),
         Err(Error::Conflict(_))
     ));
-    let managed = created.outcome.run;
-    let legacy_key = |id: &str| RequestId {
-        project: "p".into(),
-        caller: "legacy".into(),
-        id: id.into(),
+    let run = created.outcome.run;
+    let launch = RunIntent::Launch {
+        run: run.clone(),
+        arguments: Value::Null,
     };
-    c.accept(&legacy_key("first"), &managed, Action::Launch, Value::Null)
+    let request = c
+        .submit_known(&Project::new_id().unwrap(), launch.clone())
+        .unwrap()
+        .outcome
+        .request;
+    let other = p
+        .create_run(&p.reference("i"), "other", Value::Null)
+        .unwrap();
+    let before = p.revision().unwrap();
+    for intent in [
+        launch.clone(),
+        RunIntent::Finalize { run: run.clone() },
+        RunIntent::Cancel {
+            run: other.clone(),
+            launch: request.clone(),
+        },
+    ] {
+        assert!(matches!(
+            c.submit_known(&Project::new_id().unwrap(), intent),
+            Err(Error::Conflict(_))
+        ));
+    }
+    assert_eq!(p.revision().unwrap(), before);
+    let dispatched = c.dispatch(&request).unwrap();
+    c.complete(&request, dispatched.generation, true, json!({}))
         .unwrap();
     assert!(matches!(
-        c.accept(&legacy_key("second"), &managed, Action::Launch, Value::Null),
+        c.submit_known(&Project::new_id().unwrap(), launch),
         Err(Error::Conflict(_))
     ));
-    for (name, action) in [("multi", Action::Launch), ("attached", Action::Attach)] {
-        let r = p.create_run(&p.reference("i"), name, Value::Null).unwrap();
-        let target = legacy_key(name);
-        c.accept(&target, &r, Action::Launch, Value::Null).unwrap();
-        let other = legacy_key(&format!("{name}-other"));
-        c.accept(&other, &r, action, Value::Null).unwrap();
-        let mut cancel = request(&p);
-        cancel.intent = RunIntent::Cancel {
-            run: r,
-            launch: target.clone(),
-        };
-        assert!(matches!(c.submit(cancel), Err(Error::Conflict(_))));
-        assert_eq!(c.lookup(&target).unwrap().state, "accepted");
-        assert_eq!(c.lookup(&other).unwrap().state, "accepted");
-    }
+    let finalize = RunIntent::Finalize { run: other.clone() };
+    let id = Project::new_id().unwrap();
+    let effect = c.submit_known(&id, finalize.clone()).unwrap();
+    assert!(effect.newly_accepted);
+    assert!(!c.submit_known(&id, finalize).unwrap().newly_accepted);
+    let dispatched = c.dispatch(&effect.outcome.request).unwrap();
+    c.complete(
+        &effect.outcome.request,
+        dispatched.generation,
+        true,
+        json!({}),
+    )
+    .unwrap();
+    assert!(p.register_target(&other, "late", json!({}), true).is_err());
 }
 
 #[test]
@@ -174,15 +194,18 @@ fn only_the_attachment_owner_can_detach_and_replays_do_not_take_ownership() {
             arguments: Value::Null,
         },
     };
-    let legacy = RequestId {
-        project: p.id().into(),
-        caller: "legacy".into(),
-        id: "other".into(),
-    };
     let before = p.revision().unwrap();
-    for action in [Action::Launch, Action::Attach, Action::Cancel] {
+    for intent in [
+        RunIntent::Finalize {
+            run: target.run.clone(),
+        },
+        RunIntent::Cancel {
+            run: target.run.clone(),
+            launch: target.request.clone(),
+        },
+    ] {
         assert!(matches!(
-            c.accept(&legacy, &target.run, action, Value::Null),
+            c.submit_known(&Project::new_id().unwrap(), intent),
             Err(Error::Conflict(_))
         ));
     }
@@ -218,7 +241,7 @@ fn only_the_attachment_owner_can_detach_and_replays_do_not_take_ownership() {
 }
 
 #[test]
-fn a_peer_cannot_accept_cancellation_on_behalf_of_a_managed_worker() {
+fn a_peer_cannot_accept_cancellation_on_behalf_of_a_worker() {
     let dir = tempfile::tempdir().unwrap();
     let p = Project::create(dir.path(), "p").unwrap();
     let owner = Controller::new(p.clone());
@@ -236,15 +259,6 @@ fn a_peer_cannot_accept_cancellation_on_behalf_of_a_managed_worker() {
             launch: key.clone(),
         },
     };
-    let legacy = RequestId {
-        project: p.id().into(),
-        caller: "legacy".into(),
-        id: "other".into(),
-    };
-    assert!(matches!(
-        peer.accept(&legacy, &run, Action::Cancel, Value::Null),
-        Err(Error::Conflict(_))
-    ));
     assert!(matches!(
         peer.submit(cancel.clone()),
         Err(Error::Conflict(_))
@@ -266,7 +280,7 @@ fn a_peer_cannot_accept_cancellation_on_behalf_of_a_managed_worker() {
 }
 
 #[test]
-fn only_a_live_managed_owner_can_attest_completion_or_cleanup() {
+fn only_a_live_owner_can_attest_completion_or_cleanup() {
     let dir = tempfile::tempdir().unwrap();
     let p = Project::create(dir.path(), "p").unwrap();
     let owner = Controller::new(p.clone());

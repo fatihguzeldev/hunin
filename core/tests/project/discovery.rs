@@ -1,7 +1,7 @@
 use std::fs;
 
 use hunin_core::{
-    control::{Action, Controller, RequestId},
+    control::{Controller, RunIntent},
     project::{Error, Project, ProjectBinding},
 };
 use rusqlite::Connection;
@@ -170,14 +170,17 @@ fn offline_restore_invalidates_old_bindings_and_preserves_records() {
         Err(Error::Conflict(_))
     ));
     let controller = Controller::new(project.clone());
-    let request = RequestId {
-        project: "p".into(),
-        caller: "test".into(),
-        id: "one".into(),
-    };
-    controller
-        .accept(&request, &run, Action::Launch, json!({}))
-        .unwrap();
+    let request = controller
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({}),
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
     let second = Project::open(data.path(), "p").unwrap();
     assert!(matches!(
         second.invalidate_bindings(),
@@ -208,13 +211,14 @@ fn discovery_and_stale_retries_do_not_recover_other_stores() {
     let inv = p.create_investigation("i", "pending", json!({})).unwrap();
     let run = p.create_run(&inv, "r", json!({})).unwrap();
     let db = p.directory().join("project.sqlite");
-    let key = RequestId {
-        project: "p".into(),
-        caller: "test".into(),
-        id: "pending".into(),
-    };
     Controller::new(p)
-        .accept(&key, &run, Action::Launch, json!({}))
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run,
+                arguments: json!({}),
+            },
+        )
         .unwrap();
     let other = tempfile::tempdir().unwrap();
     let foreign = Project::create(other.path(), "p").unwrap().binding();

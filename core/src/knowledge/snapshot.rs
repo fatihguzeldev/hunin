@@ -1,7 +1,7 @@
 //! evidence collected at admission and completion belongs to the control transaction.
 use super::{entry, head, invalid, resolve, string};
 use crate::{
-    control::{CALLER, RequestOutcome},
+    control::RequestOutcome,
     project::{Error, Project, Reference, Result},
 };
 use rusqlite::Connection;
@@ -63,7 +63,7 @@ pub(crate) fn execution(
     revision: u64,
 ) -> Result<()> {
     let args = &launch.arguments;
-    if launch.action != "launch" || launch.request.caller != CALLER {
+    if launch.action != "launch" {
         return Ok(());
     }
     let m = &args["measurement"];

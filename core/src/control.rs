@@ -16,7 +16,7 @@ use crate::project::{Error, Project, Reference, Result, bump_revision, validate_
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Action {
+enum Action {
     Launch,
     Attach,
     Stop,
@@ -168,12 +168,11 @@ mod tests {
             .create_investigation("investigation", "preview", json!({}))
             .unwrap();
         let r = p.create_run(&i, "run", json!({"input":"assets"})).unwrap();
-        let key = RequestId {
-            project: project.into(),
-            caller: "agent".into(),
-            id: "launch-1".into(),
-        };
-        (p.clone(), Controller::new(p), r, key)
+        let controller = Controller::new(p.clone());
+        let key = controller
+            .request_key("0123456789abcdef0123456789abcdef")
+            .unwrap();
+        (p, controller, r, key)
     }
 
     #[test]
@@ -181,7 +180,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (p, c, run, key) = setup(root.path(), "a");
         let accepted = c
-            .accept(&key, &run, Action::Launch, json!({"program":"preview"}))
+            .submit_known(
+                &key.id,
+                RunIntent::Launch {
+                    run: run.clone(),
+                    arguments: json!({"program":"preview"}),
+                },
+            )
             .unwrap();
         assert!(accepted.newly_accepted);
         let dispatch = c.dispatch(&key).unwrap();
@@ -189,15 +194,27 @@ mod tests {
         drop(p);
         let c = Controller::new(Project::open(root.path(), "a").unwrap());
         assert!(
-            !c.accept(&key, &run, Action::Launch, json!({"program":"preview"}))
-                .unwrap()
-                .newly_accepted
+            !c.submit_known(
+                &key.id,
+                RunIntent::Launch {
+                    run: run.clone(),
+                    arguments: json!({"program":"preview"})
+                }
+            )
+            .unwrap()
+            .newly_accepted
         );
         assert!(c.dispatch(&key).is_err());
         assert_eq!(c.interrupted(&key).unwrap().state, "uncertain");
         assert!(
-            c.accept(&key, &run, Action::Launch, json!({"program":"other"}))
-                .is_err()
+            c.submit_known(
+                &key.id,
+                RunIntent::Launch {
+                    run: run.clone(),
+                    arguments: json!({"program":"other"})
+                }
+            )
+            .is_err()
         );
         let late = c
             .complete(&key, dispatch.generation, true, json!({"pid":123}))
@@ -210,13 +227,27 @@ mod tests {
     fn terminal_control_fences_late_launch_and_novel_registration() {
         let root = tempfile::tempdir().unwrap();
         let (p, c, run, key) = setup(root.path(), "a");
-        c.accept(&key, &run, Action::Launch, json!({})).unwrap();
+        c.submit_known(
+            &key.id,
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({}),
+            },
+        )
+        .unwrap();
         let dispatch = c.dispatch(&key).unwrap();
         let cancel = RequestId {
-            id: "cancel-1".into(),
+            id: Project::new_id().unwrap(),
             ..key.clone()
         };
-        c.accept(&cancel, &run, Action::Cancel, json!({})).unwrap();
+        c.submit_known(
+            &cancel.id,
+            RunIntent::Cancel {
+                run: run.clone(),
+                launch: key.clone(),
+            },
+        )
+        .unwrap();
         assert_eq!(
             c.complete(&key, dispatch.generation, true, json!({"pid":42}))
                 .unwrap()
@@ -236,10 +267,33 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (_, a, ra, ka) = setup(root.path(), "a");
         let (_, b, rb, kb) = setup(root.path(), "b");
-        a.accept(&ka, &ra, Action::Launch, json!({"a":1})).unwrap();
-        b.accept(&kb, &rb, Action::Launch, json!({"b":2})).unwrap();
+        a.submit_known(
+            &ka.id,
+            RunIntent::Launch {
+                run: ra.clone(),
+                arguments: json!({"a":1}),
+            },
+        )
+        .unwrap();
+        b.submit_known(
+            &kb.id,
+            RunIntent::Launch {
+                run: rb.clone(),
+                arguments: json!({"b":2}),
+            },
+        )
+        .unwrap();
         assert!(b.lookup(&ka).is_err());
-        assert!(a.accept(&ka, &rb, Action::Launch, json!({})).is_err());
+        assert!(
+            a.submit_known(
+                &ka.id,
+                RunIntent::Launch {
+                    run: rb.clone(),
+                    arguments: json!({})
+                }
+            )
+            .is_err()
+        );
         assert_eq!(b.lookup(&kb).unwrap().run.project, "b");
     }
 }

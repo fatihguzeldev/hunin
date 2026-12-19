@@ -1,6 +1,6 @@
 use hunin_core::records::{FieldSchema, FieldType};
 use hunin_core::{
-    control::{Action, Controller, RequestId},
+    control::{Controller, RunIntent},
     project::{Error, Project},
     records::{Record, RecordSchema, SourceDefinition},
 };
@@ -55,13 +55,18 @@ fn administrative_inventory_accounts_for_payloads_and_incomplete_work_without_re
     let area = p.directory().join("tmp/capture-test/a");
     fs::create_dir_all(&area).unwrap();
     fs::write(area.join("log"), [0; 128]).unwrap();
-    let key = RequestId {
-        project: "p".into(),
-        caller: "tester".into(),
-        id: "launch".into(),
-    };
     let c = Controller::new(p.clone());
-    c.accept(&key, &r, Action::Launch, json!({})).unwrap();
+    let key = c
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: r.clone(),
+                arguments: json!({}),
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
     c.dispatch(&key).unwrap();
     c.interrupted(&key).unwrap();
     let rev = p.revision().unwrap();
@@ -188,13 +193,18 @@ fn unresolved_dispatch_blocks_retirement_until_reconciled() {
     let binding = p.binding();
     let i = p.create_investigation("i", "test", json!({})).unwrap();
     let r = p.create_run(&i, "r", json!({})).unwrap();
-    let key = RequestId {
-        project: "p".into(),
-        caller: "tester".into(),
-        id: "launch".into(),
-    };
     let c = Controller::new(p.clone());
-    c.accept(&key, &r, Action::Launch, json!({})).unwrap();
+    let key = c
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: r.clone(),
+                arguments: json!({}),
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
     c.dispatch(&key).unwrap();
     let rev = p.revision().unwrap();
     drop((p, c));

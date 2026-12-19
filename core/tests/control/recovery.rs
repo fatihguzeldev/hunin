@@ -1,4 +1,4 @@
-use hunin_core::control::{Action, Controller, RequestId};
+use hunin_core::control::{Controller, RequestId, RunIntent};
 use hunin_core::project::Project;
 use serde_json::json;
 use std::io::Write;
@@ -16,12 +16,11 @@ fn prepare(
         .create_investigation("i", "crash recovery", json!({}))
         .unwrap();
     let r = p.create_run(&i, "r", json!({})).unwrap();
-    let key = RequestId {
-        project: p.id().into(),
-        caller: "agent".into(),
-        id: "known-before-launch".into(),
-    };
-    (p.clone(), Controller::new(p), r, key)
+    let controller = Controller::new(p.clone());
+    let key = controller
+        .request_key("0123456789abcdef0123456789abcdef")
+        .unwrap();
+    (p, controller, r, key)
 }
 
 #[test]
@@ -33,8 +32,14 @@ fn crash_worker() {
     if point == "before_intent" {
         std::process::exit(77)
     }
-    c.accept(&key, &r, Action::Launch, json!({"program":"fixture"}))
-        .unwrap();
+    c.submit_known(
+        &key.id,
+        RunIntent::Launch {
+            run: r.clone(),
+            arguments: json!({"program":"fixture"}),
+        },
+    )
+    .unwrap();
     if point == "after_intent" {
         std::process::exit(77)
     }
@@ -88,7 +93,13 @@ fn interruption_at_every_effect_barrier_never_redispatches_an_accepted_request()
         assert_eq!(status.code(), Some(77), "{point}");
         let (_p, c, r, key) = prepare(root.path());
         let accepted = c
-            .accept(&key, &r, Action::Launch, json!({"program":"fixture"}))
+            .submit_known(
+                &key.id,
+                RunIntent::Launch {
+                    run: r.clone(),
+                    arguments: json!({"program":"fixture"}),
+                },
+            )
             .unwrap();
         assert_eq!(accepted.newly_accepted, point == "before_intent", "{point}");
         assert_eq!(
@@ -123,14 +134,33 @@ fn reusing_a_dead_session_slot_preserves_live_owners_and_rejects_source_takeover
     let dir = tempfile::tempdir().unwrap();
     let (one, first, run, a) = prepare(dir.path());
     let second = Project::open(dir.path(), "crash-project").unwrap();
+    let other_run = second
+        .create_run(&second.reference("i"), "other", json!({}))
+        .unwrap();
     let b = RequestId {
-        id: "other".into(),
+        id: Project::new_id().unwrap(),
         ..a.clone()
     };
     let other = Controller::new(second.clone());
-    first.accept(&a, &run, Action::Launch, json!({})).unwrap();
+    first
+        .submit_known(
+            &a.id,
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({}),
+            },
+        )
+        .unwrap();
     first.dispatch(&a).unwrap();
-    other.accept(&b, &run, Action::Launch, json!({})).unwrap();
+    other
+        .submit_known(
+            &b.id,
+            RunIntent::Launch {
+                run: other_run.clone(),
+                arguments: json!({}),
+            },
+        )
+        .unwrap();
     other.dispatch(&b).unwrap();
     let definition = |id: &str| SourceDefinition {
         id: id.into(),
@@ -170,7 +200,7 @@ fn reusing_a_dead_session_slot_preserves_live_owners_and_rejects_source_takeover
             .is_err()
     );
     let live = second
-        .register_capture_source(&run, definition("two"), &b)
+        .register_capture_source(&other_run, definition("two"), &b)
         .unwrap();
     live.ready(json!({})).unwrap();
     assert_eq!(other.lookup(&a).unwrap().state, "dispatched");
@@ -186,12 +216,21 @@ fn reusing_a_dead_session_slot_preserves_live_owners_and_rejects_source_takeover
     ));
     let next = Project::open(dir.path(), "crash-project").unwrap();
     let next_control = Controller::new(next.clone());
+    let next_run = next
+        .create_run(&next.reference("i"), "next", json!({}))
+        .unwrap();
     let c = RequestId {
-        id: "next".into(),
+        id: Project::new_id().unwrap(),
         ..a.clone()
     };
     next_control
-        .accept(&c, &run, Action::Launch, json!({}))
+        .submit_known(
+            &c.id,
+            RunIntent::Launch {
+                run: next_run,
+                arguments: json!({}),
+            },
+        )
         .unwrap();
     next_control.dispatch(&c).unwrap();
     assert_eq!(other.lookup(&a).unwrap().state, "uncertain");
@@ -218,7 +257,13 @@ fn a_delayed_control_result_preserves_the_interruption_and_scratch_locator() {
     let dir = tempfile::tempdir().unwrap();
     let (project, control, run, key) = prepare(dir.path());
     control
-        .accept(&key, &run, Action::Launch, json!({}))
+        .submit_known(
+            &key.id,
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({}),
+            },
+        )
         .unwrap();
     let dispatched = control.dispatch(&key).unwrap();
     let scratch = tempfile::tempdir_in(project.directory().join("tmp")).unwrap();
@@ -265,7 +310,7 @@ fn a_delayed_control_result_preserves_the_interruption_and_scratch_locator() {
 }
 
 #[test]
-fn explicit_replay_uses_canonical_arguments_and_keeps_the_terminal_fence() {
+fn replay_uses_canonical_arguments_and_keeps_the_terminal_fence() {
     let dir = tempfile::tempdir().unwrap();
     let (project, control, run, key) = prepare(dir.path());
     assert_eq!(
@@ -275,30 +320,51 @@ fn explicit_replay_uses_canonical_arguments_and_keeps_the_terminal_fence() {
         })
     );
     let args = json!({"offset":-0.0, "threads":4});
-    control.accept(&key, &run, Action::Launch, args).unwrap();
+    control
+        .submit_known(
+            &key.id,
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: args,
+            },
+        )
+        .unwrap();
     let cancel = RequestId {
-        id: "cancel".into(),
+        id: Project::new_id().unwrap(),
         ..key.clone()
     };
     control
-        .accept(&cancel, &run, Action::Cancel, json!({}))
+        .submit_known(
+            &cancel.id,
+            RunIntent::Cancel {
+                run: run.clone(),
+                launch: key.clone(),
+            },
+        )
         .unwrap();
     let view = project.revision().unwrap();
 
     let retry = control
-        .accept(
-            &key,
-            &run,
-            Action::Launch,
-            json!({"threads":4,"offset":-0.0}),
+        .submit_known(
+            &key.id,
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({"threads":4,"offset":-0.0}),
+            },
         )
         .unwrap();
     assert!(!retry.newly_accepted);
     assert_eq!(retry.outcome.state, "cancelled");
     assert_eq!(retry.outcome.generation, 1);
-    for (action, offset) in [(Action::Attach, -0.0), (Action::Launch, 0.0)] {
+    for intent in [
+        RunIntent::Finalize { run: run.clone() },
+        RunIntent::Launch {
+            run: run.clone(),
+            arguments: json!({"offset":0.0,"threads":4}),
+        },
+    ] {
         assert!(matches!(
-            control.accept(&key, &run, action, json!({"offset":offset,"threads":4})),
+            control.submit_known(&key.id, intent),
             Err(hunin_core::project::Error::Conflict(_))
         ));
     }
@@ -316,7 +382,13 @@ fn readers_observe_the_last_dispatch_until_a_writer_recovers_it() {
     let dir = tempfile::tempdir().unwrap();
     let (project, controller, run, key) = prepare(dir.path());
     controller
-        .accept(&key, &run, Action::Launch, json!({}))
+        .submit_known(
+            &key.id,
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({}),
+            },
+        )
         .unwrap();
     controller.dispatch(&key).unwrap();
     let binding = project.binding();
