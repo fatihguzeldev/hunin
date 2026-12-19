@@ -15,4 +15,4 @@ profile = win32security.LookupPrivilegeValue(None, "SeSystemProfilePrivilege")
 win32security.AdjustTokenPrivileges(token, False, [(profile, win32con.SE_PRIVILEGE_ENABLED)])
 if win32api.GetLastError():
     raise SystemExit("this runner lacks the system profiling right required by etw")
-raise SystemExit(subprocess.call([sys.executable, "tools/test.py", sys.argv[1]]))
+raise SystemExit(subprocess.call([sys.executable, "scripts/test.py", sys.argv[1]]))
