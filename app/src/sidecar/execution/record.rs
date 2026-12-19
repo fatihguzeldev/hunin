@@ -38,7 +38,36 @@ pub enum Program {
 
 impl Record {
     // resolve and verify again inside the owner before allocating a run.
-    fn identity(&self, replay: Option<&Value>) -> Result<Value> {
+    fn identity(&mut self, replay: Option<&Value>) -> Result<Value> {
+        let mut identity = json!({});
+        let program = match &mut self.program {
+            Program::Native(cmd) => &mut cmd.executable,
+            Program::Runtime { executable, .. } => executable,
+        };
+        if program.is_relative() && program.components().count() == 1 {
+            // pin both search order and bytes. the owner independently
+            // resolves the same bare name before allocating a run.
+            let resolved = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| {
+                    let path = dir.join(&*program);
+                    #[cfg(windows)]
+                    if path.extension().is_none() {
+                        return path.with_extension("exe");
+                    }
+                    path
+                })
+                .find(|path| path.is_file());
+            if let Some(path) = resolved {
+                identity["resolved"] = json!(fingerprint(&json!(path)));
+                *program = path;
+            } else if let Some(files) = replay {
+                identity["resolved"] = files["resolved"].clone();
+                identity["executable"] = files["executable"].clone();
+            } else {
+                return Err(format!("executable not found on PATH: {}", program.display()).into());
+            }
+        }
         if self
             .input
             .as_ref()
@@ -88,7 +117,9 @@ impl Record {
         if !dir.is_absolute() || (replay.is_none() && !dir.is_dir()) || timeout == 0 {
             return Err("expected an absolute working directory and positive timeout".into());
         }
-        files.push(("executable", exe));
+        if identity.get("executable").is_none() {
+            files.push(("executable", exe));
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -96,7 +127,6 @@ impl Record {
                 return Err(format!("cannot execute {}", exe.display()).into());
             }
         }
-        let mut identity = json!({});
         for (key, path) in files {
             if let Some(frozen) = replay
                 && !path.try_exists()?
@@ -116,7 +146,12 @@ impl Record {
         Ok(serde_json::from_value(i["record"].clone())?)
     }
 
-    pub(super) fn run(self, project: &Project, state: &State, a: &Value) -> Result<RequestOutcome> {
+    pub(super) fn run(
+        mut self,
+        project: &Project,
+        state: &State,
+        a: &Value,
+    ) -> Result<RequestOutcome> {
         let intent = &a["intent"];
         let producer = intent["kind"] == "producer";
         let files = self.identity(None)?;
@@ -250,7 +285,7 @@ impl Server {
         import::parser()
     }
 
-    pub fn plan_record(&self, request: Record) -> Result<Value> {
+    pub fn plan_record(&self, mut request: Record) -> Result<Value> {
         let files = request.identity(None)?;
         let metrics = match &request.program {
             Program::Native(_) => json!(["capture_elapsed"]),
@@ -261,7 +296,7 @@ impl Server {
         )
     }
 
-    pub fn record(&self, project: Value, key: String, request: Record) -> Result<Value> {
+    pub fn record(&self, project: Value, key: String, mut request: Record) -> Result<Value> {
         if !hunin_core::control::is_sidecar_request_id(&key) {
             return Err("request_id must be 32 lowercase hexadecimal characters".into());
         }
@@ -301,7 +336,7 @@ mod tests {
         let project = Project::create(dir.path(), "test").unwrap();
         let state = State::writer(dir.path(), Some(&project.binding())).unwrap();
         let before = project.revision().unwrap();
-        let record = Record {
+        let mut record = Record {
             input: None,
             investigation: None,
             program: Program::Runtime {
@@ -314,7 +349,8 @@ mod tests {
                 timeout_ms: 100,
             },
         };
-        let intent = json!({"record":record,"files":record.identity(None).unwrap()});
+        let files = record.identity(None).unwrap();
+        let intent = json!({"record":record,"files":files});
         std::fs::write(script, "print(5)").unwrap();
         let error = record
             .run(

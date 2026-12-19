@@ -18,17 +18,20 @@ impl Workspace {
         }}}).to_string()).unwrap();
         Self(dir)
     }
-    fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_hunin"))
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hunin"));
+        command
             .current_dir(self.0.path())
             .args([
                 "--config",
                 self.0.path().join("host.json").to_str().unwrap(),
                 "--json",
             ])
-            .args(args)
-            .output()
-            .unwrap()
+            .args(args);
+        command
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
     fn ok(&self, args: &[&str]) -> Value {
         let out = self.run(args);
@@ -92,6 +95,41 @@ fn python_record_replays_across_cli_and_mcp_and_detects_changed_inputs() {
         "{conflict:?}"
     );
     assert_eq!(fs::read_to_string(starts).unwrap(), "started");
+}
+
+#[test]
+fn a_retained_bare_command_survives_path_loss_but_not_a_replacement() {
+    let w = Workspace::new();
+    let key = Project::new_id().unwrap();
+    let python = python::executable();
+    let name = python.file_name().unwrap().to_str().unwrap();
+    w.write("script.py", "with open('starts','a') as f: f.write('x')");
+    let args = [
+        "record",
+        "--request-id",
+        &key,
+        "--runtime",
+        "python",
+        "--",
+        name,
+        "script.py",
+    ];
+    let original = w
+        .command(&args)
+        .env("PATH", python.parent().unwrap())
+        .output()
+        .unwrap();
+    assert!(original.status.success(), "{original:?}");
+    let without_path = || w.command(&args).env_remove("PATH").output().unwrap();
+    let replay = without_path();
+    assert!(replay.status.success(), "{replay:?}");
+    assert_eq!(original.stdout, replay.stdout);
+    w.write(name, "replacement");
+    let changed = w.command(&args).env("PATH", w.0.path()).output().unwrap();
+    assert!(!changed.status.success());
+    w.write("script.py", "changed");
+    assert!(!without_path().status.success());
+    assert_eq!(fs::read_to_string(w.0.path().join("starts")).unwrap(), "x");
 }
 
 #[test]

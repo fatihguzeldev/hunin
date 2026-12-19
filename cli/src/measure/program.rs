@@ -37,22 +37,16 @@ pub(crate) struct Command {
 
 fn executable(name: &str) -> Result<PathBuf> {
     let path = Path::new(name);
-    let candidates = |dir: PathBuf| {
-        let program = dir.join(path);
-        #[cfg(windows)]
-        if program.extension().is_none() {
-            return program.with_extension("exe");
-        }
-        program
-    };
-    if path.components().count() > 1 || path.is_absolute() {
-        return Ok(candidates(env::current_dir()?));
+    if path.components().count() == 1 && path.is_relative() {
+        // keep a bare command as submitted until the journal has been checked.
+        return Ok(path.to_owned());
     }
-    env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|d| d.is_absolute())
-        .map(candidates)
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("executable not found on PATH: {name}").into())
+    let program = env::current_dir()?.join(path);
+    #[cfg(windows)]
+    if program.extension().is_none() {
+        return Ok(program.with_extension("exe"));
+    }
+    Ok(program)
 }
 
 impl Command {
