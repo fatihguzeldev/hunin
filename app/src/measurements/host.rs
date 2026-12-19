@@ -74,7 +74,6 @@ pub struct Host<'a> {
     pub store: &'a Store,
     pub project: &'a ProjectBinding,
     pub name: &'a str,
-    pub execute: bool,
     /// only this exact input is approved for a new decoder invocation.
     pub artifact: Option<&'a Value>,
     pub bindings: &'a [Binding],
@@ -132,24 +131,22 @@ impl Host<'_> {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let mut response = json!({"access":self.execute,"host":self.name,"observed_ms":now,"readiness":"unchecked"});
-        if self.execute {
-            match self.binding(definition, case) {
-                Ok(b) => {
-                    response["binding"] = json!("bound");
-                    response["binding_revision"] = json!(b.revision());
-                    response["effects"] = b.descriptor["effects"].clone();
-                    if check_files {
-                        response["readiness"] = json!(match b.verify() {
-                            Ok(()) => "verified",
-                            Err(Error::Io(_)) => "unavailable",
-                            Err(_) => "stale",
-                        });
-                    }
+        let mut response = json!({"host":self.name,"observed_ms":now,"readiness":"unchecked"});
+        match self.binding(definition, case) {
+            Ok(b) => {
+                response["binding"] = json!("bound");
+                response["binding_revision"] = json!(b.revision());
+                response["effects"] = b.descriptor["effects"].clone();
+                if check_files {
+                    response["readiness"] = json!(match b.verify() {
+                        Ok(()) => "verified",
+                        Err(Error::Io(_)) => "unavailable",
+                        Err(_) => "stale",
+                    });
                 }
-                Err(Error::Invalid(reason)) => response["binding"] = json!(reason),
-                Err(error) => return Err(error),
             }
+            Err(Error::Invalid(reason)) => response["binding"] = json!(reason),
+            Err(error) => return Err(error),
         }
         self.store.authorize(definition)?;
         Ok(response)

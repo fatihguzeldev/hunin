@@ -150,7 +150,6 @@ fn pin_workload_build_and_approval_and_recover_without_them() {
     let b = bound.invoke(&key, &req2).unwrap();
     let third = Host {
         name: "host-c",
-        execute: false,
         ..host(&store, &project, &[])
     };
     let denied = third.discover(&def, "canvas", true).unwrap();

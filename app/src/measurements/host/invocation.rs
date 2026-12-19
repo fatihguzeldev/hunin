@@ -71,7 +71,6 @@ impl Host<'_> {
             return Ok(prior);
         }
         let prepare = || -> Result<_> {
-            ensure(self.execute, "execution denied")?;
             let b = self.binding(&request.definition, &request.case)?;
             ensure(b.revision() == request.binding_revision, "stale binding")?;
             b.verify()?;

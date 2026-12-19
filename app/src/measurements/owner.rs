@@ -91,7 +91,6 @@ impl Host<'_> {
         let selected = self.store.clone();
         let root = root.to_owned();
         let name = self.name.to_owned();
-        let execute = self.execute;
         let bindings = self.bindings.to_vec();
         let artifact = self.artifact.cloned();
         let (tx, rx) = mpsc::channel();
@@ -114,7 +113,6 @@ impl Host<'_> {
                         store: &store,
                         project: &project,
                         name: &name,
-                        execute,
                         artifact: artifact.as_ref(),
                         bindings: &bindings,
                     };

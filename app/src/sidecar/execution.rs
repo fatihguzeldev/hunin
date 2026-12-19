@@ -55,7 +55,6 @@ impl Execution<'_> {
                     store: self.store,
                     project: &project.binding(),
                     name: "local",
-                    execute: true,
                     artifact: i.get("artifact"),
                     bindings: &[binding],
                 };

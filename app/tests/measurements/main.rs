@@ -148,7 +148,6 @@ fn host<'a>(store: &'a Store, project: &'a ProjectBinding, bindings: &'a [Bindin
         store,
         project,
         name: "host-a",
-        execute: true,
         artifact: None,
         bindings,
     }
