@@ -1,7 +1,7 @@
 use super::{
     Backend, Capture, ProcessResources, check_cancelled,
     cleanup::{CaptureFailure, abort_capture},
-    publish,
+    publish_spool,
 };
 use crate::{Error, inputs::file_digest};
 use hunin_core::{
@@ -138,12 +138,9 @@ pub(crate) fn prepare_capture(
             definition = definition.with_custom_schemas(custom_schemas.clone())?;
         }
         let code = preparation.register(&project, definition)?;
-        publish(
-            &code,
-            &initial_records,
-            "initial",
-            Instant::now() + Duration::from_secs(30),
-        )?;
+        if let Some(mut records) = initial_records {
+            publish_spool(&code, &mut records, &[], "initial", stop.as_deref())?;
+        }
         code.ready(json!({
             "basis": "collector armed before work release",
             "scope": "declared source population; child stream schemas can become available at stop"

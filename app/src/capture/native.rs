@@ -165,16 +165,13 @@ impl Native {
         id: &str,
         target: &TargetRef,
         _instance: &ProcessInstance,
-    ) -> Result<(SourceDefinition, Vec<Record>), Error> {
+    ) -> Result<(SourceDefinition, Option<hunin_core::records::Spool>), Error> {
         #[cfg(target_os = "macos")]
         let (mut definition, initial) = {
-            let before = self
+            let (before, spill) = self
                 .coverage
-                .export_owned_capture(&self.raw, "before", &self.area)?;
-            (
-                before.definition(id, target.clone()),
-                before.records(&target.id),
-            )
+                .stage_owned_capture(&self.raw, "before", &self.area, &target.id)?;
+            (before.definition(id, target.clone()), Some(spill))
         };
         #[cfg(target_os = "linux")]
         let (mut definition, initial) = {
@@ -187,7 +184,7 @@ impl Native {
             )?;
             let definition = collector.definition(id, target.clone());
             self.collector = Some(collector);
-            (definition, vec![])
+            (definition, None)
         };
         #[cfg(windows)]
         let (mut definition, initial) = {
@@ -196,7 +193,7 @@ impl Native {
             let definition = collector.definition(id, target.clone())?;
             self.etl = Some(collector.path.clone());
             self.collector = Some(collector);
-            (definition, vec![])
+            (definition, None)
         };
         definition.schemas.push(RecordSchema {
             name: "native.exit".into(),
@@ -228,10 +225,10 @@ impl Native {
     pub fn extract(&mut self, subject: &str) -> Result<Extracted, Error> {
         #[cfg(target_os = "macos")]
         let (records, spill, complete, warnings) = {
-            let after = self
+            let (_, spill) = self
                 .coverage
-                .export_owned_capture(&self.raw, "after", &self.area)?;
-            (after.records(subject), None, true, vec![])
+                .stage_owned_capture(&self.raw, "after", &self.area, subject)?;
+            (Vec::new(), Some(spill), true, vec![])
         };
         #[cfg(not(target_os = "macos"))]
         let (records, spill, complete, warnings) = {

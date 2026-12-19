@@ -183,14 +183,14 @@ impl Backend {
         id: &str,
         target: &TargetRef,
         instance: &ProcessInstance,
-    ) -> Result<(SourceDefinition, Vec<Record>), Error> {
+    ) -> Result<(SourceDefinition, Option<hunin_core::records::Spool>), Error> {
         let definition = match self {
             Self::Runtime(source) => source.definition(id, target),
             Self::Probe(source) => source.definition(id, target),
             Self::Browser(source) => source.definition(id, target),
             Self::Native(source) => return source.arm(id, target, instance),
         };
-        Ok((definition, vec![]))
+        Ok((definition, None))
     }
     pub fn extract(&mut self, subject: &str) -> Result<Extracted, Error> {
         Ok(match self {

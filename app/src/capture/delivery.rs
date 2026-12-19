@@ -1,6 +1,5 @@
 use crate::Error;
 use hunin_core::records::{MAX_BATCH_BYTES, MAX_BATCH_RECORDS, Record, SourceHandle};
-use std::time::Instant;
 
 use hunin_core::records::Spool;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,25 +49,6 @@ impl<'a> Delivery<'a> {
     }
 }
 
-pub(crate) fn publish(
-    source: &SourceHandle,
-    records: &[Record],
-    phase: &str,
-    deadline: Instant,
-) -> Result<usize, Error> {
-    let mut d = Delivery::new(source, phase);
-    for r in records {
-        if Instant::now() >= deadline {
-            return Err(Error::Invalid(
-                "source ingestion deadline exceeded; committed prefix remains durable",
-            ));
-        }
-        d.push(r.clone(), r.encoded_len()?)?;
-    }
-    d.flush()?;
-    Ok(d.total)
-}
-
 pub(crate) fn publish_spool(
     source: &SourceHandle,
     spool: &mut Spool,
@@ -114,7 +94,6 @@ pub(super) fn ingest(
 fn retry_reuses_the_same_row_and_byte_boundaries_after_a_failed_tail() {
     use hunin_core::{project::Project, records::SourceDefinition};
     use serde_json::json;
-    use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
     let project = Project::create(dir.path(), "delivery").unwrap();
@@ -151,15 +130,14 @@ fn retry_reuses_the_same_row_and_byte_boundaries_after_a_failed_tail() {
     for row in &mut rows[256..] {
         row.payload["extra"] = json!("x".repeat(900_000));
     }
-    let deadline = Instant::now() + Duration::from_secs(60);
     rows[260].schema = "missing".into();
     assert!(matches!(
-        publish(&source, &rows, "work", deadline),
+        ingest(&source, None, &rows, "work", None),
         Err(Error::Core(hunin_core::project::Error::Invalid(_)))
     ));
     let prefix = project.revision().unwrap();
     rows[260].schema = "sdk.event".into();
-    assert_eq!(publish(&source, &rows, "work", deadline).unwrap(), 261);
+    assert_eq!(ingest(&source, None, &rows, "work", None).unwrap(), 261);
     assert_eq!(project.revision().unwrap(), prefix + 1);
     let mut spool = Spool::new(dir.path()).unwrap();
     for row in &rows[..258] {
