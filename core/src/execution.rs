@@ -70,7 +70,9 @@ pub struct PreparedProcess {
     child: Option<Box<dyn ExecutionChild>>,
     input: Option<ChildStdin>,
     awaiting_start: bool,
-    ready: Receiver<Result<(), String>>,
+    ready: Receiver<Result<Instant, String>>,
+    startup_at: Option<Instant>,
+    ready_at: Option<Instant>,
     output: Pipe,
     errors: Pipe,
     terminal_outcome: Option<ExecutionOutcome>,
@@ -93,7 +95,8 @@ impl PreparedProcess {
     /// crossing it never authorizes workload release.
     pub fn await_start(&mut self, timeout: Duration) -> Result<(), ExecutionError> {
         if self.awaiting_start {
-            self.wait_for_marker(timeout, "runtime startup deadline exceeded")?;
+            self.startup_at =
+                Some(self.wait_for_marker(timeout, "runtime startup deadline exceeded")?);
             self.awaiting_start = false;
         }
         Ok(())
@@ -108,10 +111,10 @@ impl PreparedProcess {
         // direct callers still get one total deadline even with a two-stage helper.
         let start = Instant::now();
         self.await_start(timeout)?;
-        self.wait_for_marker(
+        self.ready_at = Some(self.wait_for_marker(
             timeout.saturating_sub(start.elapsed()),
             "source readiness deadline exceeded",
-        )?;
+        )?);
         self.phase = ExecutionPhase::Ready;
         Ok(())
     }
@@ -120,9 +123,9 @@ impl PreparedProcess {
         &mut self,
         timeout: Duration,
         expired: &'static str,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<Instant, ExecutionError> {
         match self.ready.recv_timeout(timeout) {
-            Ok(Ok(())) => Ok(()),
+            Ok(Ok(at)) => Ok(at),
             Ok(Err(e)) => {
                 let diagnostic = self.errors.diagnostic();
                 Err(ExecutionError::Readiness(format!("{e}; {diagnostic}")))
@@ -132,6 +135,18 @@ impl PreparedProcess {
                 Err(ExecutionError::Readiness("control channel closed".into()))
             }
         }
+    }
+
+    /// instants observed by the control reader, independent of polling latency.
+    /// a single-gate helper has no separately observed runtime start.
+    pub fn startup_at(&self) -> Option<Instant> {
+        self.startup_at
+    }
+    pub fn ready_at(&self) -> Option<Instant> {
+        self.ready_at
+    }
+    pub fn completed_at(&self) -> Option<Instant> {
+        self.completed_at
     }
 
     pub fn release(&mut self) -> Result<(), ExecutionError> {

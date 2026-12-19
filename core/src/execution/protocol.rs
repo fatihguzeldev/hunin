@@ -68,7 +68,7 @@ pub(super) fn read_stdout(
     stdout: impl Read,
     limit: usize,
     protocol: ControlProtocol,
-    ready: SyncSender<Result<(), String>>,
+    ready: SyncSender<Result<Instant, String>>,
     completion: SyncSender<Result<Instant, String>>,
     output: SyncSender<(Vec<u8>, bool)>,
 ) {
@@ -83,7 +83,7 @@ fn nonce_stdout(
     mut stdout: impl Read,
     limit: usize,
     protocol: ControlProtocol,
-    ready: SyncSender<Result<(), String>>,
+    ready: SyncSender<Result<Instant, String>>,
     completion: SyncSender<Result<Instant, String>>,
     output: SyncSender<(Vec<u8>, bool)>,
 ) {
@@ -148,12 +148,12 @@ fn nonce_stdout(
                     if markers.iter().any(|marker| marker == &pending) {
                         pending.clear();
                         if start_markers.take().is_some() {
-                            let _ = ready.send(Ok(()));
+                            let _ = ready.send(Ok(Instant::now()));
                         } else if acknowledged {
                             let _ = completion.send(Ok(Instant::now()));
                             completed = true;
                         } else {
-                            let _ = ready.send(Ok(()));
+                            let _ = ready.send(Ok(Instant::now()));
                             acknowledged = true;
                         }
                     }
@@ -187,7 +187,7 @@ fn nonce_stdout(
 fn legacy_stdout(
     mut stdout: impl Read,
     limit: usize,
-    ready: SyncSender<Result<(), String>>,
+    ready: SyncSender<Result<Instant, String>>,
     completion: SyncSender<Result<Instant, String>>,
     output: SyncSender<(Vec<u8>, bool)>,
 ) {
@@ -201,7 +201,7 @@ fn legacy_stdout(
                     first.pop();
                 }
                 break if first == b"HUNIN_READY" {
-                    Ok(())
+                    Ok(Instant::now())
                 } else {
                     Err("invalid readiness line".to_owned())
                 };
@@ -291,6 +291,31 @@ mod tests {
                 assert_eq!(truncated, limit < expected.len());
             }
         }
+    }
+
+    #[test]
+    fn startup_and_readiness_are_ordered_even_when_both_are_buffered() {
+        let (ready, markers) = sync_channel(2);
+        let (completion, _) = sync_channel(1);
+        let (output, captured) = sync_channel(1);
+        let stream = b"HUNIN_READY t\nHUNIN_STARTED x\nHUNIN_STARTED t\r\nHUNIN_READY t\n";
+        read_stdout(
+            &stream[..],
+            1024,
+            ControlProtocol {
+                token: Some("t".into()),
+                reports_start: true,
+            },
+            ready,
+            completion,
+            output,
+        );
+        let first = markers.try_recv().unwrap().unwrap();
+        assert!(first <= markers.try_recv().unwrap().unwrap());
+        assert_eq!(
+            captured.try_recv().unwrap().0,
+            b"HUNIN_READY t\nHUNIN_STARTED x\n"
+        );
     }
 
     #[test]

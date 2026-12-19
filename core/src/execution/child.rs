@@ -125,6 +125,8 @@ impl PreparedProcess {
             input,
             awaiting_start,
             ready,
+            startup_at: None,
+            ready_at: None,
             output: Pipe::Pending(output),
             errors,
             terminal_outcome: None,
