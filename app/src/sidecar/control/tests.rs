@@ -373,3 +373,45 @@ fn recovery_never_relabels_an_unrelated_host_reservation() {
         assert_eq!(state.reserve(kind, &reserved).unwrap().unwrap(), prior);
     }
 }
+
+#[test]
+fn a_failed_attachment_before_the_first_phase_survives_a_lost_host_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let p = Project::create(root, "test").unwrap();
+    let config = root.join("settings.json");
+    std::fs::write(&config, json!({"data_root":root}).to_string()).unwrap();
+    let mut state = State::writer(root, Some(&p.binding())).unwrap();
+    let id = Project::new_id().unwrap();
+    let mut target = borrowed::inspect_process(std::process::id()).unwrap();
+    target.start_identity.push_str("-stale");
+    let a = json!({"project":p.binding(),"request_id":id,"intent":{
+        "kind":"observe","target":target,"observations":[{"key":"rss","need":"snapshot","requirements":{"unit":"bytes"}}],
+        "schedule":{"count":1,"interval_ms":50}
+    }});
+    state.reserve("measure", &a).unwrap();
+    state
+        .record(
+            &id,
+            &json!({"status":"accepted","phase":"queued","receipt":{"request_id":id}}),
+        )
+        .unwrap();
+    let file = std::fs::File::create(state.owner_path(&id).unwrap()).unwrap();
+    file.lock().unwrap();
+    let failed = observe(&p, &a, &state).unwrap();
+    assert_eq!(failed["phase"], "failed", "{failed}");
+    assert!(state.get("phase", &id).unwrap().is_none());
+    // simulate losing the worker immediately before the final journal write.
+    drop(file);
+    let server = crate::sidecar::Server::new(Some(config), Default::default()).unwrap();
+    let lookup = json!({"project":p.binding(),"lookup":{"request_id":id}});
+    let found = server.request("open", lookup.clone());
+    assert_eq!(found["receipt"], failed["receipt"], "{found}");
+    assert_eq!(found["data"], failed["data"]);
+    assert_eq!(found["observations"]["rss"]["coverage"], "unknown");
+    assert_eq!(server.request("measure", a), found);
+    state
+        .put("submission", &id, &json!([0u8; 32].as_slice()))
+        .unwrap();
+    assert_eq!(server.request("open", lookup)["phase"], "owner_lost");
+}

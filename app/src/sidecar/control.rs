@@ -460,6 +460,7 @@ pub(super) fn observe(project: &Project, a: &Value, state: &State) -> Result<Val
     let mut run = new_run(project, intent)?;
     run.conditions = json!({"schedule":intent["schedule"],"observations":intent["observations"]});
     let digest = borrowed::intent(run.clone(), &instance).digest()?;
+    state.put("submission", id, &json!(digest))?;
     let started = match borrowed::begin(project, project.binding(), id.into(), run, instance) {
         Ok(started) => started,
         Err(e) => {

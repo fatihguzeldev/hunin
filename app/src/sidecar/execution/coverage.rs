@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 /// keep the outcome of each request separate from workload success. a
 /// delivery gap for one output cannot invalidate a complete peer stream.
-pub(super) fn coverage(answer: &mut Value, intent: &Value) {
+pub(in crate::sidecar) fn coverage(answer: &mut Value, intent: &Value) {
     let items = intent["observations"]
         .as_array()
         .map(Vec::as_slice)

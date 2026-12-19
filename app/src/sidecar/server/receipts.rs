@@ -30,17 +30,30 @@ impl Server {
             return Ok(reply);
         }
         if prior["status"] == "uncertain"
-            && prior["receipt"]["kind"] == "control"
             && let Some(proof) = s.get("submission", id)?
             && let Ok(digest) = serde_json::from_value(proof)
             && let Ok(project) = self.reader(b)
-            && let Ok(Some(outcome)) =
-                hunin_core::control::Controller::new(project).matching_submission(id, &digest)
-            && matches!(outcome.action.as_str(), "create_run" | "reconcile")
+            && let Ok(Some(outcome)) = hunin_core::control::Controller::new(project.clone())
+                .matching_submission(id, &digest)
         {
             let mut reply = control::response(&outcome);
-            reply["receipt"]["action"] = json!(outcome.action);
-            return Ok(reply);
+            if prior["receipt"]["kind"] == "control"
+                && matches!(outcome.action.as_str(), "create_run" | "reconcile")
+            {
+                reply["receipt"]["action"] = json!(outcome.action);
+                return Ok(reply);
+            }
+            // an observation can fail before its first phase records a run id.
+            if outcome.action == "attach"
+                && outcome.state == "failed"
+                && s.digest("measure", id)?.is_some()
+            {
+                let mut intent = project.run_conditions(&outcome.run)?;
+                intent["kind"] = json!("observe");
+                execution::coverage(&mut reply, &intent);
+                reply["view"] = json!(project.revision()?);
+                return Ok(reply);
+            }
         }
         Ok(prior)
     }

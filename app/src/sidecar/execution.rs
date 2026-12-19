@@ -11,7 +11,7 @@ use crate::{
     probe::ProbeInput,
     read,
 };
-use coverage::coverage;
+pub(super) use coverage::coverage;
 use hunin_core::{control::Investigation, knowledge::Store};
 use resolve::Resolved;
 use serde_json::{Value, json};
