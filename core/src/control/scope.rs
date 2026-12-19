@@ -12,39 +12,22 @@ pub(super) fn generation(tx: &Transaction<'_>, run: &str) -> Result<i64> {
     )?)
 }
 
-pub(super) fn admit(tx: &Transaction<'_>, run: &str, action: Action, managed: bool) -> Result<i64> {
+pub(super) fn admit(tx: &Transaction<'_>, run: &str, action: Action) -> Result<i64> {
     ensure_run_active(tx, run)?;
     tx.execute(
         "INSERT INTO control_scopes(run_id,generation,terminal) VALUES (?1,1,NULL) ON CONFLICT DO NOTHING",
         [run],
     )?;
-    // terminal controls fence the entire run. keep managed attachments
-    // exclusive and prevent legacy controls from bypassing a live worker.
-    if (!managed || action == Action::Launch)
+    // a capture owns its run. only its targeted cancel or detach may fence it.
+    if matches!(action, Action::Launch | Action::Attach | Action::Finalize)
         && tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1
-             AND (action='attach' OR (?2 AND action='launch')) AND intent_hash IS NOT NULL)",
-            params![run, action.terminal()],
+             AND action IN ('launch','attach'))",
+            [run],
             |row| row.get::<_, bool>(0),
         )?
     {
-        return Err(Error::Conflict(
-            "use the run's managed capture owner".into(),
-        ));
-    }
-    // legacy callers can have multiple launches. once a run uses the
-    // single-launch contract, enforce it across both entry points.
-    if action == Action::Launch {
-        let conflict: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1
-             AND action='launch') AND (?2 OR EXISTS(
-             SELECT 1 FROM control_requests WHERE run_id=?1 AND intent_hash IS NOT NULL))",
-            params![run, managed],
-            |row| row.get(0),
-        )?;
-        if conflict {
-            return Err(Error::Conflict("run already has a launch".into()));
-        }
+        return Err(Error::Conflict("run already has a capture".into()));
     }
 
     let current = generation(tx, run)?;

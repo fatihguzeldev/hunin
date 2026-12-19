@@ -105,17 +105,12 @@ impl Store {
     pub fn launch(&self, run: &Reference, view: u64) -> Result<Option<Value>> {
         self.project.check_reference(run)?;
         self.history(view, |db| {
-            let mut launches = many(
+            let Some(mut item) = one(
                 db,
                 include_str!("history/launch.sql"),
                 params![run.id, view],
-            )?;
-            if launches.len() > 1 {
-                return Err(Error::Conflict(
-                    "multiple launches require an explicit request".into(),
-                ));
-            }
-            let Some(mut item) = launches.pop() else {
+            )?
+            else {
                 return Ok(None);
             };
             item["request"] = json!({

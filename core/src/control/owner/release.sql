@@ -3,7 +3,7 @@ WHERE caller = ?1 AND id = ?2
   AND NOT EXISTS (
       SELECT 1 FROM control_requests
       WHERE caller = ?1 AND id = ?2
-        AND intent_hash IS NOT NULL AND state = 'uncertain'
+        AND state = 'uncertain'
   )
   AND NOT EXISTS (
       SELECT 1

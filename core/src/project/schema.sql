@@ -38,9 +38,12 @@ CREATE TABLE control_requests (
     state TEXT NOT NULL,
     result TEXT,
     created_revision INTEGER NOT NULL,
-    intent_hash BLOB,
+    intent_hash BLOB NOT NULL CHECK(length(intent_hash) = 32),
     PRIMARY KEY (caller, id)
 ) STRICT;
+
+CREATE UNIQUE INDEX capture_per_run ON control_requests(run_id)
+    WHERE action IN ('launch', 'attach');
 
 CREATE TABLE targets (
     run TEXT NOT NULL REFERENCES runs(id),

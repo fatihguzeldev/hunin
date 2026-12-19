@@ -242,7 +242,7 @@ impl Project {
         )
     }
 
-    /// enumerate all controls for a run, including multiple legacy launches.
+    /// enumerate all controls for a run.
     /// the catalog omits mutable outcomes and potentially large launch arguments.
     pub fn requests(
         &self,

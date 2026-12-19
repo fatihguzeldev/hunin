@@ -2,24 +2,11 @@
 use rusqlite::{Connection, Row, Transaction, params, types::ValueRef};
 use serde_json::{Value, json};
 
-use super::{AcceptedRequest, Action, Controller, RequestId, RequestOutcome};
+use super::{AcceptedRequest, Controller, RequestId, RequestOutcome};
 use crate::project::{Error, Reference, Result};
 
-pub(super) enum Replay<'a> {
-    Explicit {
-        run: &'a Reference,
-        action: Action,
-        arguments: &'a str,
-    },
-    Submitted(&'a [u8]),
-}
-
 impl RequestId {
-    fn read(
-        &self,
-        db: &Connection,
-        expected: Option<Replay<'_>>,
-    ) -> Result<Option<RequestOutcome>> {
+    fn read(&self, db: &Connection, expected: Option<&[u8]>) -> Result<Option<RequestOutcome>> {
         let mut stmt = db.prepare(
             "SELECT run_id,action,arguments,generation,state,result,intent_hash
              FROM control_requests WHERE caller=?1 AND id=?2",
@@ -28,20 +15,9 @@ impl RequestId {
         let Some(row) = rows.next()? else {
             return Ok(None);
         };
-        let matches = match expected {
-            None => true,
-            Some(Replay::Submitted(hash)) => row.get_ref("intent_hash")? == ValueRef::Blob(hash),
-            Some(Replay::Explicit {
-                run,
-                action,
-                arguments,
-            }) => {
-                row.get::<_, String>("run_id")? == run.id
-                    && row.get::<_, String>("action")? == action.name()
-                    && row.get_ref("arguments")? == ValueRef::Text(arguments.as_bytes())
-            }
-        };
-        if !matches {
+        if let Some(digest) = expected
+            && row.get_ref("intent_hash")? != ValueRef::Blob(digest)
+        {
             return Err(Error::Conflict(
                 "request identity reused with different intent".into(),
             ));
@@ -74,7 +50,7 @@ impl RequestId {
     pub(super) fn replay(
         &self,
         tx: &Transaction<'_>,
-        expected: Replay<'_>,
+        expected: &[u8],
     ) -> Result<Option<AcceptedRequest>> {
         Ok(self
             .read(tx, Some(expected))?
@@ -99,14 +75,13 @@ impl Controller {
         self.project.with_connection(|db| key.require(db))
     }
 
-    /// multiple launches have no single measurement population or interval.
     pub fn launch_for_run(&self, run: &Reference) -> Result<RequestOutcome> {
         self.project.check_reference(run)?;
         self.project.recover_interrupted()?;
         self.project.with_connection(|db| {
             let mut stmt = db.prepare(
                 "SELECT caller,id,run_id,action,arguments,generation,state,result
-                 FROM control_requests WHERE run_id=?1 AND action='launch' LIMIT 2",
+                 FROM control_requests WHERE run_id=?1 AND action='launch'",
             )?;
             let mut rows = stmt.query([&run.id])?;
             let row = rows
@@ -117,14 +92,7 @@ impl Controller {
                 caller: row.get("caller")?,
                 id: row.get("id")?,
             };
-            let launch = key.outcome(row)?;
-            if rows.next()?.is_some() {
-                return Err(Error::Conflict(format!(
-                    "multiple launches in run {}",
-                    run.id
-                )));
-            }
-            Ok(launch)
+            key.outcome(row)
         })
     }
 

@@ -4,9 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{
-    AcceptedRequest, Action, Admission, Controller, RequestId, RequestOutcome, request::Replay,
-};
+use super::{AcceptedRequest, Action, Admission, Controller, RequestId, RequestOutcome};
 use crate::project::{
     Error, Project, ProjectBinding, Reference, Result, allocate_investigation, allocate_run,
     bump_revision, encode_bounded, require_investigation, validate_id, validate_name,
@@ -44,6 +42,9 @@ pub enum RunIntent {
     Launch {
         run: Reference,
         arguments: Value,
+    },
+    Finalize {
+        run: Reference,
     },
     Cancel {
         run: Reference,
@@ -149,7 +150,7 @@ impl Controller {
         intent: &RunIntent,
         digest: &[u8],
     ) -> Result<AcceptedRequest> {
-        if let Some(prior) = key.replay(tx, Replay::Submitted(digest))? {
+        if let Some(prior) = key.replay(tx, digest)? {
             return Ok(prior);
         }
 
@@ -158,7 +159,7 @@ impl Controller {
         let admission = Admission {
             key,
             revision,
-            intent_hash: Some(digest),
+            intent_hash: digest,
         };
         match intent {
             RunIntent::Create { run } => {
@@ -242,6 +243,10 @@ impl Controller {
                 )?;
                 key.accepted(tx)
             }
+            RunIntent::Finalize { run } => {
+                self.project.check_reference(run)?;
+                self.accept_effect(tx, admission, run, Action::Finalize, "{}")
+            }
             RunIntent::Cancel { run, launch } => {
                 self.project.check_reference(run)?;
                 self.require_cancel_target(tx, run, launch)?;
@@ -283,20 +288,7 @@ impl Controller {
                 "launch no longer active, inspect its recorded outcome".into(),
             ));
         }
-        self.check_execution_owner(tx, launch)?;
-        // terminal control fences the whole run. never cancel a sibling
-        // launch or a concurrent attachment by naming only one launch.
-        let ambiguous: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM control_requests WHERE run_id=?1
-                 AND (action='launch' OR state IN ('accepted','dispatched'))
-                 AND (caller,id) != (?2,?3))",
-            params![run.id, launch.caller, launch.id],
-            |row| row.get(0),
-        )?;
-        if ambiguous {
-            return Err(Error::Conflict("ambiguous cancellation scope".into()));
-        }
-        Ok(())
+        self.check_execution_owner(tx, launch)
     }
 
     fn allocate_run(&self, tx: &Transaction<'_>, run: &NewRun, revision: u64) -> Result<Reference> {

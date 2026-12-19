@@ -122,7 +122,7 @@ impl RequestId {
 }
 
 pub(super) fn release_control_owner(tx: &Transaction<'_>, key: &RequestId) -> Result<()> {
-    // a late reply or partial cleanup cannot transfer a live managed owner's authority.
+    // a late reply or partial cleanup cannot transfer a live owner's authority.
     tx.execute(
         include_str!("owner/release.sql"),
         params![key.caller, key.id],
@@ -141,7 +141,7 @@ impl super::Controller {
         let active: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM control_requests r JOIN control_owners o USING(caller,id)
              WHERE r.run_id=?1 AND r.caller=?2 AND r.id=?3 AND o.slot=?4
-             AND r.action='attach' AND r.state='dispatched' AND r.intent_hash IS NOT NULL)",
+             AND r.action='attach' AND r.state='dispatched')",
             params![
                 run,
                 attachment.caller,
@@ -165,8 +165,7 @@ impl super::Controller {
     ) -> Result<()> {
         let owner: Option<i64> = tx
             .query_row(
-                "SELECT o.slot FROM control_requests r JOIN control_owners o USING(caller,id)
-                 WHERE r.caller=?1 AND r.id=?2 AND r.intent_hash IS NOT NULL",
+                "SELECT slot FROM control_owners WHERE caller=?1 AND id=?2",
                 params![key.caller, key.id],
                 |row| row.get(0),
             )

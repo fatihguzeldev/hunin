@@ -12,9 +12,7 @@ use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::project::{
-    Error, Project, Reference, Result, bump_revision, encode_bounded, validate_id,
-};
+use crate::project::{Error, Project, Reference, Result, bump_revision, validate_id};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,8 +46,7 @@ pub struct RequestId {
     pub id: String,
 }
 
-/// managed runs and knowledge receipts share the sidecar request namespace.
-/// explicit callers can still supply their own project-local identifiers.
+/// runs and knowledge receipts share the sidecar request namespace.
 pub fn is_sidecar_request_id(id: &str) -> bool {
     id.len() == 32
         && id
@@ -82,7 +79,7 @@ pub struct Controller {
 struct Admission<'a> {
     key: &'a RequestId,
     revision: u64,
-    intent_hash: Option<&'a [u8]>,
+    intent_hash: &'a [u8],
 }
 
 impl Controller {
@@ -98,39 +95,6 @@ impl Controller {
         validate_id(&key.id)
     }
 
-    // request identities are retained for the lifetime of their project, including uncertain effects.
-    pub fn accept(
-        &self,
-        key: &RequestId,
-        run: &Reference,
-        action: Action,
-        arguments: Value,
-    ) -> Result<AcceptedRequest> {
-        self.check(key)?;
-        if key.caller == submission::CALLER {
-            return Err(Error::Invalid("use submit for sidecar requests".into()));
-        }
-        self.project.check_run(run)?;
-        let arguments = encode_bounded(&arguments)?;
-        self.project.recover_interrupted()?;
-        self.project.transaction(|tx| {
-            let expected = request::Replay::Explicit {
-                run,
-                action,
-                arguments: &arguments,
-            };
-            if let Some(prior) = key.replay(tx, expected)? {
-                return Ok(prior);
-            }
-            let admission = Admission {
-                key,
-                revision: bump_revision(tx)?,
-                intent_hash: None,
-            };
-            self.accept_effect(tx, admission, run, action, &arguments)
-        })
-    }
-
     fn accept_effect(
         &self,
         tx: &Transaction<'_>,
@@ -144,7 +108,7 @@ impl Controller {
             revision,
             intent_hash,
         } = admission;
-        let generation = scope::admit(tx, &run.id, action, intent_hash.is_some())?;
+        let generation = scope::admit(tx, &run.id, action)?;
         tx.execute(
             "INSERT INTO control_requests(
                  caller,id,run_id,action,arguments,generation,state,created_revision,intent_hash
