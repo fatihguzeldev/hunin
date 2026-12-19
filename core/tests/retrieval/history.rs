@@ -103,7 +103,7 @@ fn resume_and_refresh_are_pinned_and_only_refresh_includes_late_deliveries() {
 #[test]
 fn failed_without_records_stays_visible_beside_older_measurements() {
     let _guard = timed_read();
-    use hunin_core::control::{Action, Controller, RequestId};
+    use hunin_core::control::{Controller, RunIntent};
     let (_dir, s, source) = setup();
     source.append(&[record(1, 10)]).unwrap();
     sync(&s);
@@ -119,12 +119,17 @@ fn failed_without_records_stays_visible_beside_older_measurements() {
         )
         .unwrap();
     let owner = Controller::new(p.clone());
-    let key = RequestId {
-        project: p.id().into(),
-        caller: "test".into(),
-        id: "bad".into(),
-    };
-    owner.accept(&key, &run, Action::Launch, json!({})).unwrap();
+    let key = owner
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({}),
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
     let launch = owner.dispatch(&key).unwrap();
     let grant = Grant::default();
     let reader = s.reader([0; 32], &grant);

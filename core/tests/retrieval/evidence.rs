@@ -82,18 +82,21 @@ fn effective_labels_and_shared_slices_are_not_collapsed() {
 
 #[test]
 fn run_details_and_export_keep_the_cleanup_state_at_the_cited_view() {
-    use hunin_core::control::{Action, Controller, RequestId};
+    use hunin_core::control::{Controller, RunIntent};
     let (_dir, store, _source) = setup();
     let project = store.project();
     let owner = Controller::new(project.clone());
-    let key = RequestId {
-        project: project.id().into(),
-        caller: "test".into(),
-        id: "interrupted".into(),
-    };
-    owner
-        .accept(&key, &project.reference("run"), Action::Launch, json!({}))
-        .unwrap();
+    let key = owner
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: project.reference("run"),
+                arguments: json!({}),
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
     owner.dispatch(&key).unwrap();
     let grant = Grant::default();
     let reader = store.reader([0; 32], &grant);

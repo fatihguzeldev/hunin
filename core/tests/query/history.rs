@@ -1,5 +1,5 @@
 use hunin_core::{
-    control::{Action, Controller, RequestId},
+    control::{Controller, RunIntent},
     project::{Error, Project},
     query::QueryLimits,
 };
@@ -105,40 +105,57 @@ fn project_history_pins_membership_and_keeps_large_conditions_addressable() {
 }
 
 #[test]
-fn legacy_launches_remain_discoverable_across_recovery_without_mixing_live_status_into_pages() {
+fn controls_remain_discoverable_across_recovery_without_mixing_live_status_into_pages() {
     let root = tempfile::tempdir().unwrap();
     let project = Project::create(root.path(), "p").unwrap();
     let inv = project
-        .create_investigation("i", "legacy", json!({}))
+        .create_investigation("i", "history", json!({}))
         .unwrap();
-    let run = project.create_run(&inv, "r", json!(null)).unwrap();
     let other = project.create_run(&inv, "s", json!(null)).unwrap();
     let controller = Controller::new(project.clone());
-    let launch = |caller: &str| {
-        let key = RequestId {
-            project: "p".into(),
-            caller: caller.into(),
-            id: "same".into(),
-        };
-        controller
-            .accept(
-                &key,
-                &run,
-                Action::Launch,
-                json!({"argument":"private".repeat(500)}),
-            )
-            .unwrap();
-        key
-    };
-    let a = launch("one");
-    let b = launch("two");
+    let created = controller
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Create {
+                run: hunin_core::control::NewRun {
+                    investigation: hunin_core::control::Investigation::Existing(inv),
+                    label: None,
+                    conditions: json!({}),
+                },
+            },
+        )
+        .unwrap()
+        .outcome;
+    let run = created.run;
+    let a = created.request;
+    let b = controller
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({"argument":"private".repeat(500)}),
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
     let page = project.requests(&run, ONE, None).unwrap();
     assert_eq!(page.items[0].request, a);
-    assert_eq!(page.items[0].action, "launch");
+    assert_eq!(page.items[0].action, "create_run");
     assert_eq!(page.items[0].run, run);
     let cursor = page.continuation.unwrap();
-    launch("later");
     controller.dispatch(&b).unwrap();
+    let cancel = controller
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Cancel {
+                run: run.clone(),
+                launch: b.clone(),
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
     drop(controller);
     drop(project);
 
@@ -161,11 +178,9 @@ fn legacy_launches_remain_discoverable_across_recovery_without_mixing_live_statu
         controller.lookup(&last.items[0].request).unwrap().state,
         "uncertain"
     );
-    assert_eq!(controller.lookup(&a).unwrap().state, "cancelled");
-    assert!(matches!(
-        controller.launch_for_run(&run),
-        Err(Error::Conflict(_))
-    ));
+    assert_eq!(controller.lookup(&a).unwrap().state, "succeeded");
+    assert_eq!(controller.lookup(&cancel).unwrap().state, "cancelled");
+    assert_eq!(controller.launch_for_run(&run).unwrap().request, b);
     assert!(matches!(
         project.requests(&other, ONE, Some(&cursor)),
         Err(Error::Conflict(_))

@@ -41,7 +41,8 @@ fn foreign_binding_and_access_changes_are_checked_before_delivery() {
 
 #[test]
 fn read_grants_apply_to_transitive_premises_and_launch_definitions() {
-    use hunin_core::control::{Action, Controller, RequestId};
+    use hunin_core::control::{Controller, RunIntent};
+    use hunin_core::project::Project;
     let _guard = timed_read();
     let (_dir, s, source) = setup();
     let receipt = contribute(
@@ -70,22 +71,20 @@ fn read_grants_apply_to_transitive_premises_and_launch_definitions() {
     assert!(reader.open(&entry(&receipt, 2)).is_err());
     assert!(reader.search(&query()).is_err());
     let c = Controller::new(s.project().clone());
-    let key = RequestId {
-        project: "project".into(),
-        caller: "testing".into(),
-        id: "request".into(),
+    let registered = s.publish(&s.project().binding(), &Project::new_id().unwrap(),
+        json!({"entries":[{"version":1,"kind":"capability","body":{"action":"register","previous":null,"definition":{"key":"preview","cases":{"fixed":{}}}}}]})).unwrap();
+    let definition = entry(&registered, 0);
+    let grant = Grant {
+        deny: definition["id"].clone(),
+        ..Grant::default()
     };
-    c.accept(
-        &key,
-        &source.run(),
-        Action::Launch,
-        json!({"measurement":{"definition":entry(&receipt,0)}}),
-    )
-    .unwrap();
-    assert!(
-        reader
-            .open(&json!({"kind":"request","caller":"testing","id":"request"}))
-            .is_err()
-    );
+    let reader = s.reader([1; 32], &grant);
+    let preparation = json!({"definition":definition,"case":"fixed","point":"preparation","facts":[],"missing":[]});
+    let key = c.submit_known(&Project::new_id().unwrap(), RunIntent::Launch {
+        run:source.run(),arguments:json!({"measurement":{"definition":definition,"case":"fixed","preparation":preparation}}),
+    }).unwrap().outcome.request;
+    let request = json!({"kind":"request","caller":key.caller,"id":key.id});
+    assert!(s.reader([1; 32], &Grant::default()).open(&request).is_ok());
+    assert!(reader.open(&request).is_err());
     assert!(reader.open(&json!({"kind":"run","id":"run"})).is_err());
 }

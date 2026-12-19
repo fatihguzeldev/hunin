@@ -255,23 +255,26 @@ fn includes_the_original_record_and_source_or_refuses_the_selection() {
 }
 
 #[test]
-fn same_request_id_from_another_caller_cannot_dispute_the_selected_request() {
-    use hunin_core::control::{Action, Controller, RequestId};
+fn disputing_one_request_does_not_dispute_another() {
+    use hunin_core::control::{Controller, RunIntent};
     let (_dir, store) = fresh();
     let p = store.project();
     let home = p.create_investigation("task", "why?", json!({})).unwrap();
     let controller = Controller::new(p.clone());
-    let request = |caller: &str| {
-        let run = p.create_run(&home, caller, json!({})).unwrap();
-        let key = RequestId {
-            project: p.id().into(),
-            caller: caller.into(),
-            id: "request".into(),
-        };
-        controller
-            .accept(&key, &run, Action::Launch, json!({}))
-            .unwrap();
-        json!({"kind":"request","caller":caller,"id":"request","view":p.revision().unwrap()})
+    let request = |name: &str| {
+        let run = p.create_run(&home, name, json!({})).unwrap();
+        let key = controller
+            .submit_known(
+                &Project::new_id().unwrap(),
+                RunIntent::Launch {
+                    run,
+                    arguments: json!({}),
+                },
+            )
+            .unwrap()
+            .outcome
+            .request;
+        json!({"kind":"request","caller":key.caller,"id":key.id,"view":p.revision().unwrap()})
     };
     let first = request("first");
     let second = request("second");
