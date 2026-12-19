@@ -2,7 +2,7 @@ mod cli;
 mod collectors;
 mod custom;
 mod profiles;
-#[path = "../support/python.rs"]
+#[path = "../../app/tests/support/python.rs"]
 mod python;
 #[path = "../support/stdio.rs"]
 mod stdio;

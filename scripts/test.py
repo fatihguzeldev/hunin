@@ -29,7 +29,7 @@ SUITES = {
         "hunin-app::sidecar::guide::browser_tests",
         "hunin-app::capture::stdout_control::browser_driver_stdout_cannot_rewrite_or_complete_the_control_channel",
         "hunin-app::investigation::browsers",
-        "hunin-app::probe::custom",
+        "hunin::probe::custom",
         "hunin-runtimes::browser",
     ),
     "safari": ("hunin-app::investigation::browsers::safari_asset_investigation",),
@@ -43,8 +43,8 @@ SUITES = {
         "hunin-app::investigation::assets",
         "hunin-app::investigation::preview",
         "hunin-app::lifecycle",
-        "hunin-app::mcp",
-        "hunin-app::probe",
+        "hunin::mcp",
+        "hunin::probe",
         "hunin-runtimes::assets",
         "hunin-runtimes::control",
         "hunin-runtimes::extraction",
@@ -53,7 +53,7 @@ SUITES = {
         "hunin-runtimes::prepared",
     ),
     "scale": ("hunin-core::query::scale", "hunin-core::retrieval::index"),
-    "benchmark": ("hunin-app::observer_cost", "hunin-platforms::overhead"),
+    "benchmark": ("hunin::observer_cost", "hunin-platforms::overhead"),
 }
 
 

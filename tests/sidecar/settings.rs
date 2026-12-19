@@ -37,13 +37,13 @@ fn explicit_settings_override_environment_then_user_defaults() {
         }
         assert_eq!(projects(cmd), json!([project.binding()]));
     }
-    let mut legacy = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"));
-    legacy
+    let mut default_host = super::stdio::cli();
+    default_host
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env_remove("HUNIN_CONFIG");
     fs::remove_file(default).unwrap();
-    assert_eq!(projects(legacy), json!([]));
+    assert_eq!(projects(default_host), json!([]));
     assert!(!home.join(".hunin").exists());
 }
 

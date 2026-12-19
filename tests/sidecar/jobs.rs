@@ -8,7 +8,7 @@ use std::{
     fs,
     io::Write,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, Instant},
 };
 
@@ -16,7 +16,7 @@ fn key() -> String {
     Project::new_id().unwrap()
 }
 fn invoke(config: &Path, name: &str, args: &Value) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"))
+    let mut child = super::stdio::cli()
         .arg(config)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

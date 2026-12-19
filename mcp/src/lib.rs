@@ -15,9 +15,9 @@ struct Server {
     workload: PathBuf,
 }
 
-#[path = "../common/mod.rs"]
-mod common;
-impl common::Tools for Server {
+mod probe;
+mod stdio;
+impl stdio::Tools for Server {
     fn list(&self) -> Vec<Value> {
         tools::list(self.runtime)
     }
@@ -26,15 +26,10 @@ impl common::Tools for Server {
     }
 }
 
-fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let (runtime, project, root, executable, workload) = match args.as_slice() {
-        [] => return common::serve(hunin_app::sidecar::Server::new(common::config()?)?),
-        [flag] if flag.as_os_str() == "__hunin_owner" => return hunin_app::sidecar::owner(None),
-        [path] => return common::serve(hunin_app::sidecar::Server::new(Some(path.clone()))?),
-        [flag, path] if flag.as_os_str() == "__hunin_owner" => {
-            return hunin_app::sidecar::owner(Some(path));
-        }
+pub fn serve(args: &[PathBuf]) -> Result<()> {
+    let (runtime, project, root, executable, workload) = match args {
+        [] => return project_server(hunin_app::sidecar::config()?),
+        [path] => return project_server(Some(path.clone())),
         [root, node, workload] => (RuntimeKind::Node, "node-mcp", root, node, workload),
         [flag, root, python, workload] if flag.as_os_str() == "--cpython" => {
             (RuntimeKind::CPython, "cpython-mcp", root, python, workload)
@@ -47,7 +42,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "usage: hunin-mcp [--cpython|--go|--java] DATA_ROOT EXECUTABLE WORKLOAD".into(),
+                "usage: hunin mcp [--cpython|--go|--java] DATA_ROOT EXECUTABLE WORKLOAD".into(),
             );
         }
     };
@@ -66,5 +61,14 @@ fn main() -> Result<()> {
         workload: workload.canonicalize()?,
         project: Project::create(root, project)?,
     };
-    common::serve(server)
+    stdio::serve(server)
+}
+
+fn project_server(path: Option<PathBuf>) -> Result<()> {
+    if let Some(path) = &path
+        && let Some(server) = hunin_app::configured::Server::configured(path)?
+    {
+        return stdio::serve(server);
+    }
+    stdio::serve(hunin_app::sidecar::Server::new(path)?)
 }

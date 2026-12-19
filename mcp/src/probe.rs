@@ -1,54 +1,9 @@
-use super::{Plan, Server};
-use crate::common;
-use hunin_app::probe::Collector;
-use hunin_core::{
-    project::ProjectBinding,
-    query::{CatalogCursor, Continuation},
+use hunin_app::{
+    configured::{Plan, Server},
+    probe::Collector,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "name",
-    content = "args",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-pub(super) enum Tool {
-    Prepare {},
-    Measure {
-        project: ProjectBinding,
-        request_id: String,
-        input: String,
-        wait_for_profile: Option<bool>,
-        collector: Option<Collector>,
-        function: Option<String>,
-    },
-    Request {
-        project: ProjectBinding,
-        request_id: String,
-    },
-    Measurements {
-        run: String,
-        name: Option<String>,
-        cursor: Option<Box<Continuation>>,
-    },
-    Sources {
-        run: String,
-        cursor: Option<CatalogCursor>,
-    },
-    Records {
-        run: String,
-        source: String,
-        schema: Option<String>,
-        cursor: Option<Box<Continuation>>,
-    },
-    Runs {
-        cursor: Option<CatalogCursor>,
-    },
-}
-impl common::Tools for Server {
+impl crate::stdio::Tools for Server {
     fn list(&self) -> Vec<Value> {
         let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
             json!({
@@ -63,10 +18,10 @@ impl common::Tools for Server {
         let key = json!({"project":{"type":"object"},"request_id":{"type":"string","pattern":"^[0-9a-f]{32}$"}});
         let mut start = key.clone();
         start["input"] = json!({"type":"string","minLength":1,"maxLength":256});
-        if matches!(self.plan, Plan::Native(_)) {
+        if matches!(self.plan(), Plan::Native(_)) {
             start["wait_for_profile"] = json!({"type":"boolean","default":true,"description":"false returns application status before import. recover the finished profile with request."});
         }
-        if let Plan::Sdk(plan) = &self.plan {
+        if let Plan::Sdk(plan) = self.plan() {
             start["collector"] = json!({"type":"string","enum":plan.collectors(),"description":"Optional. Use prepare for scope and costs. Keep timing controls on metrics."});
             if plan.collectors().iter().any(|c| *c != Collector::Metrics) {
                 start["function"] = json!({"type":"string","minLength":1,"maxLength":256,"description":"Exact observed name to check for presence. Required for monitor."});

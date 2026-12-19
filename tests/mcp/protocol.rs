@@ -2,10 +2,11 @@ use super::stdio::{exchange, init, request};
 use super::*;
 
 #[test]
-fn both_sidecar_entry_points_offer_the_same_guidance_without_a_project() {
+fn both_protocol_modes_offer_the_same_guidance_without_a_project() {
     let dir = tempfile::tempdir().unwrap();
     let mut guidance = None;
-    for mut cmd in [stdio::cli(), Command::new(env!("CARGO_BIN_EXE_hunin-mcp"))] {
+    {
+        let mut cmd = stdio::cli();
         cmd.env("HOME", dir.path())
             .env("USERPROFILE", dir.path())
             .env_remove("HUNIN_CONFIG");
@@ -94,7 +95,7 @@ fn non_node_protocol_only_offers_runtime_tools() {
         let dir = tempfile::tempdir().unwrap();
         let workload = dir.path().join("workload.py");
         std::fs::write(&workload, "").unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"));
+        let mut cmd = stdio::cli();
         cmd.arg(flag)
             .arg(dir.path())
             .arg(std::env::current_exe().unwrap())

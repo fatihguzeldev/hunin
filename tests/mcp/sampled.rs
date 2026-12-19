@@ -5,7 +5,7 @@ fn sampled_capture(flag: &str, env: &str, file: &str, source: &str) {
     let workload = dir.path().join(file);
     std::fs::write(&workload, source).unwrap();
     let call = |name: &str, args: Value| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"));
+        let mut cmd = stdio::cli();
         cmd.arg(flag)
             .arg(dir.path())
             .arg(std::env::var_os(env).unwrap())

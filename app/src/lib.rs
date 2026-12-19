@@ -1,6 +1,7 @@
 pub mod borrowed;
 mod capture;
 mod comparison;
+pub mod configured;
 pub mod direct;
 mod inputs;
 pub mod knowledge;

@@ -1,8 +1,7 @@
-#[path = "../common/mod.rs"]
-mod common;
-mod probe;
-
-use std::{env, path::PathBuf};
+use hunin_app::configured::Server;
+use serde_json::json;
+use std::env;
+use std::{fs, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const USAGE: &str = "hunin setup
@@ -47,30 +46,31 @@ fn setup() -> Result<()> {
     Ok(())
 }
 
-fn serve(path: Option<PathBuf>) -> Result<()> {
-    if let Some(path) = &path
-        && let Some(server) = probe::Server::configured(path)?
-    {
-        return common::serve(server);
+fn run(path: &Path, input: &str) -> Result<()> {
+    let server = Server::open(&fs::read(path)?)?;
+    let prepared = server.execute("prepare", json!({}))?;
+    let args = json!({
+        "project": prepared["project"],
+        "request_id": prepared["request_id"],
+        "input": input
+    });
+    eprintln!("{args}");
+    let result = server.execute("measure", args)?;
+    println!("{result}");
+    if result["state"] != "succeeded" {
+        return Err("probe failed or collection incomplete".into());
     }
-    common::serve(hunin_app::sidecar::Server::new(path)?)
+    Ok(())
 }
-
-fn main() -> Result<()> {
+pub fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         [command] if command == "setup" => setup()?,
         [command, language, dir] if command == "sdk" => {
             hunin_runtimes::sdk::scaffold(language.to_str().ok_or(USAGE)?, dir.as_ref())?
         }
-        [command] if command == "__hunin_owner" => hunin_app::sidecar::owner(None)?,
-        [command, path] if command == "__hunin_owner" => {
-            hunin_app::sidecar::owner(Some(path.as_ref()))?
-        }
-        [command] if command == "mcp" => serve(common::config()?)?,
-        [command, path] if command == "mcp" => serve(Some(path.into()))?,
         [command, path, input] if command == "run" => {
-            probe::run(path.as_ref(), input.to_str().ok_or(USAGE)?)?
+            run(path.as_ref(), input.to_str().ok_or(USAGE)?)?
         }
         [] => help(),
         [flag] if flag == "--help" => help(),

@@ -1,7 +1,7 @@
 use super::*;
 
 fn python(dir: &TempDir, exe: &std::path::Path, name: &str, args: Value) -> Value {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hunin-mcp"));
+    let mut cmd = stdio::cli();
     cmd.arg("--cpython")
         .arg(dir.path())
         .arg(exe)

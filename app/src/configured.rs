@@ -1,14 +1,14 @@
-mod tools;
+//! a single probe configured locally, shared by terminal and stdio clients.
 
-use super::Result;
-use hunin_app::{
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+use crate::{
     direct::NativeCommand,
-    probe::{ProbePlan, read},
+    probe::{Collector, ProbePlan, read},
 };
 use hunin_core::{
     control::Controller,
     project::{Project, ProjectBinding},
-    query::{Query, QueryLimits},
+    query::{CatalogCursor, Continuation, Query, QueryLimits},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,7 +19,46 @@ use std::{
     sync::mpsc,
     thread,
 };
-use tools::Tool;
+#[derive(Deserialize)]
+#[serde(
+    tag = "name",
+    content = "args",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+enum Tool {
+    Prepare {},
+    Measure {
+        project: ProjectBinding,
+        request_id: String,
+        input: String,
+        wait_for_profile: Option<bool>,
+        collector: Option<Collector>,
+        function: Option<String>,
+    },
+    Request {
+        project: ProjectBinding,
+        request_id: String,
+    },
+    Measurements {
+        run: String,
+        name: Option<String>,
+        cursor: Option<Box<Continuation>>,
+    },
+    Sources {
+        run: String,
+        cursor: Option<CatalogCursor>,
+    },
+    Records {
+        run: String,
+        source: String,
+        schema: Option<String>,
+        cursor: Option<Box<Continuation>>,
+    },
+    Runs {
+        cursor: Option<CatalogCursor>,
+    },
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,12 +69,12 @@ struct Config {
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum Plan {
+pub enum Plan {
     Sdk(Box<ProbePlan>),
     Native(NativeCommand),
 }
 
-pub(super) struct Server {
+pub struct Server {
     project: Project,
     plan: Plan,
     finalizer: RefCell<Option<thread::JoinHandle<()>>>,
@@ -50,7 +89,10 @@ impl Drop for Server {
 }
 
 impl Server {
-    pub(super) fn configured(path: &Path) -> Result<Option<Self>> {
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+    pub fn configured(path: &Path) -> Result<Option<Self>> {
         let Ok(bytes) = fs::read(path) else {
             return Ok(None);
         };
@@ -60,7 +102,7 @@ impl Server {
         Self::open(&bytes).map(Some)
     }
 
-    fn open(bytes: &[u8]) -> Result<Self> {
+    pub fn open(bytes: &[u8]) -> Result<Self> {
         let config: Config = serde_json::from_slice(bytes)?;
         if !config.data_root.is_absolute() {
             return Err("expected an absolute data_root".into());
@@ -100,7 +142,7 @@ impl Server {
         Ok(receive.recv()??)
     }
 
-    fn execute(&self, name: &str, args: Value) -> Result<Value> {
+    pub fn execute(&self, name: &str, args: Value) -> Result<Value> {
         let tool: Tool = serde_json::from_value(json!({"name":name,"args":args}))?;
         let project = &self.project;
         Ok(match tool {
@@ -202,21 +244,4 @@ impl Server {
             )?),
         })
     }
-}
-
-pub(super) fn run(path: &Path, input: &str) -> Result<()> {
-    let server = Server::open(&fs::read(path)?)?;
-    let prepared = server.execute("prepare", json!({}))?;
-    let args = json!({
-        "project": prepared["project"],
-        "request_id": prepared["request_id"],
-        "input": input
-    });
-    eprintln!("{args}");
-    let result = server.execute("measure", args)?;
-    println!("{result}");
-    if result["state"] != "succeeded" {
-        return Err("probe failed or collection incomplete".into());
-    }
-    Ok(())
 }
