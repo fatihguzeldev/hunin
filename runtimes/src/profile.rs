@@ -251,3 +251,80 @@ impl<T: Serialize + DeserializeOwned> Index<T> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ruby, v8};
+
+    #[test]
+    fn unordered_tables_replay_with_bounded_tail() {
+        replay_v8(1025);
+    }
+
+    #[test]
+    #[ignore = "large profile scale suite"]
+    fn large_v8_profile() {
+        for count in [1_000_000, 10_000_000] {
+            replay_v8(count);
+        }
+    }
+
+    fn replay_v8(n: usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = BufWriter::new(tempfile::tempfile_in(dir.path()).unwrap());
+        write!(f, "{{\"endTime\":{n},\"timeDeltas\":[").unwrap();
+        for i in 0..n {
+            f.write_all(if i == 0 { b"1" } else { b",1" }).unwrap();
+        }
+        f.write_all(b"],\"samples\":[").unwrap();
+        for i in 0..n {
+            f.write_all(if i == 0 { b"7" } else { b",7" }).unwrap();
+        }
+        f.write_all(br#"],"startTime":0,"nodes":[{"id":7,"callFrame":{"functionName":"hot","scriptId":"1","url":"f","lineNumber":3,"columnNumber":1}}]}"#).unwrap();
+        let mut f = f.into_inner().unwrap();
+        f.rewind().unwrap();
+        let doc = Document::file(f, dir.path(), &["nodes", "samples", "timeDeltas"]).unwrap();
+        let mut result = v8::extract_doc(doc, "v8", Limits::profile()).unwrap();
+        assert!(result.records.len() <= hunin_core::records::MAX_BATCH_RECORDS);
+        assert_eq!(result.record_count(), n + 2);
+        result.flush_spill().unwrap();
+        let mut seen = 0;
+        result
+            .spill
+            .as_mut()
+            .unwrap()
+            .visit(|r| {
+                if r.schema == "v8.sample" {
+                    assert_eq!(r.function.as_deref(), Some("hot"));
+                    assert_eq!(r.id, format!("sample:{seen}"));
+                    seen += 1;
+                    assert_eq!(r.time.unwrap().start, seen as i64);
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(seen, n);
+    }
+
+    #[test]
+    fn reject_duplicate_truncated_and_oversize_rows() {
+        let d = tempfile::tempdir().unwrap();
+        let parse = |bytes: &[u8]| {
+            let mut f = tempfile::tempfile_in(d.path()).unwrap();
+            f.write_all(bytes).unwrap();
+            f.rewind().unwrap();
+            Document::file(f, d.path(), &["events"])
+        };
+        assert!(parse(br#"{"events":[],"events":[]}"#).is_err());
+        assert!(parse(br#"{"events":[0,{"foo":"unfinished"#).is_err());
+        assert!(
+            parse(format!(r#"{{"events":["{}"]}}"#, "a".repeat(MAX_FIELD)).as_bytes()).is_err()
+        );
+        let doc =
+            parse(br#"{"runtime":"ruby","version":"4","events":[],"lost_events":1}"#).unwrap();
+        assert_eq!(doc.fields["version"], "4");
+        let result = ruby::extract_doc(doc, "ruby", Limits::profile()).unwrap();
+        assert!(!result.capture_complete);
+    }
+}

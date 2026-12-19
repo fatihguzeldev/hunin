@@ -69,13 +69,20 @@ pub(crate) fn extract_doc(
     let uncertainty = u64::from(root["startTime"].as_i64().is_none());
     if let (Some(samples), Some(deltas)) = (&mut samples, &mut deltas) {
         let mut mapped_clock = true;
+        let mut last = None;
         for (ordinal, (node, delta)) in samples.iter()?.zip(deltas.iter()?).enumerate() {
             let node = node?
                 .as_u64()
                 .ok_or_else(|| Error("invalid sample node".into()))?;
-            let (function, location) = frames
-                .get(node)?
-                .ok_or_else(|| Error("unresolved sample node".into()))?;
+            if last.as_ref().map(|(id, _)| *id) != Some(node) {
+                last = Some((
+                    node,
+                    frames
+                        .get(node)?
+                        .ok_or_else(|| Error("unresolved sample node".into()))?,
+                ));
+            }
+            let (_, (function, location)) = last.as_ref().expect("frame resolved above");
             let delta = delta?
                 .as_i64()
                 .ok_or_else(|| Error("invalid sample delta".into()))?;
@@ -98,8 +105,8 @@ pub(crate) fn extract_doc(
                     uncertainty,
                 });
             }
-            sample.function = function;
-            sample.location = location;
+            sample.function.clone_from(function);
+            sample.location.clone_from(location);
             extracted.push(sample)?;
         }
         if !mapped_clock {
