@@ -1,3 +1,4 @@
+pub mod capacity;
 pub mod native;
 pub mod process;
 pub mod recording;
