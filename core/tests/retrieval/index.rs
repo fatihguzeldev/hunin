@@ -84,9 +84,21 @@ fn million_unrelated_records_do_not_require_a_read_side_scan() {
     assert_eq!(version(), before);
 }
 
+fn observe_index(store: &Store) -> rusqlite::Connection {
+    rusqlite::Connection::open_with_flags(
+        store.project().directory().join("project.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+}
+
+fn cutoff(db: &rusqlite::Connection) -> u64 {
+    db.query_row("SELECT cutoff FROM search_state", [], |row| row.get(0))
+        .unwrap()
+}
+
 #[test]
 fn a_host_indexer_wakes_for_commits_from_reopened_execution_owners() {
-    let _guard = timed_read();
     let (root, store, _source) = setup();
     let store = store.with_indexer().unwrap();
     let owner = store
@@ -96,19 +108,22 @@ fn a_host_indexer_wakes_for_commits_from_reopened_execution_owners() {
     let source = owner.project().source(&run, "source").unwrap();
     let access = Grant::default();
     let reader = store.reader([5; 32], &access);
+    let db = observe_index(&store);
+    let mut browse = query();
+    browse["mode"] = json!("browse");
     for id in 0..2 {
         source.append(&[record(id, 10 * id as i64)]).unwrap();
         let view = owner.project().revision().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let result = reader.search(&query()).unwrap();
-            if result["cutoff"] == view && result["search"] == "complete" {
-                assert_eq!(result["items"].as_array().unwrap().len(), id + 1);
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "{result}");
+        while cutoff(&db) < view {
+            assert!(std::time::Instant::now() < deadline, "index behind {view}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        let result = reader.search(&browse).unwrap();
+        assert_eq!(result["cutoff"], view, "{result}");
+        assert_eq!(result["search"], "complete", "{result}");
+        assert_eq!(result["items"].as_array().unwrap().len(), id + 1);
+        assert_eq!(result["items"][0]["ref"]["id"], format!("event-{id:04}"));
         assert_eq!(store.project().revision().unwrap(), view);
     }
 }
