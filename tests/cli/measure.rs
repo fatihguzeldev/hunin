@@ -1,8 +1,4 @@
-#[path = "../app/tests/support/python.rs"]
-mod python;
-#[path = "support/stdio.rs"]
-mod stdio;
-
+use super::{python, stdio};
 use hunin_core::project::Project;
 use serde_json::{Value, json};
 use std::{

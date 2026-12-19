@@ -1,6 +1,5 @@
 //! read through the installed interface, with no active application or writer.
-#[path = "support/stdio.rs"]
-mod stdio;
+use super::stdio;
 
 use hunin_core::{
     control::{Action, Controller, RequestId},

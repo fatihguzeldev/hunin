@@ -53,7 +53,7 @@ SUITES = {
         "hunin-runtimes::prepared",
     ),
     "scale": (
-        "hunin::cli_reads::large_profile_reopens_and_ranks_all_rows",
+        "hunin::cli::reads::large_profile_reopens_and_ranks_all_rows",
         "hunin-core::query::scale",
         "hunin-core::retrieval::index",
         "hunin-runtimes::browser::profiles::gecko_large_profile",
