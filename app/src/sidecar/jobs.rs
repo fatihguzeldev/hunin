@@ -156,15 +156,18 @@ pub fn owner(path: Option<&Path>) -> Result<()> {
     }
     s.remove("dispatch", id)?;
     let is_profile = a["intent"]["kind"] == "profile";
+    // publish the terminal receipt and release ownership before draining the index.
+    let mut writer = None;
     let r = (|| -> Result<Value> {
         if is_profile {
             return profile::run(&Project::open_read_only(&config.data_root, &b)?, &s, a);
         }
-        let store = Store::new(Project::open_bound(&config.data_root, &b)?);
+        let store =
+            writer.insert(Store::new(Project::open_bound(&config.data_root, &b)?).with_indexer()?);
         if a["intent"]["kind"] == "ordered" {
-            ordered::run(path, &s, &store, a)
+            ordered::run(path, &s, store, a)
         } else {
-            single(path, &s, &store, a)
+            single(path, &s, store, a)
         }
     })();
     let mut answer = r.unwrap_or_else(super::error);
