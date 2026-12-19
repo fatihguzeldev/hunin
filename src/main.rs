@@ -11,6 +11,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             hunin_app::sidecar::owner(config.as_deref())
         }
-        _ => hunin_cli::main(),
+        _ => std::process::exit(hunin_cli::main().into()),
     }
 }

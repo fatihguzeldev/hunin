@@ -1,81 +1,228 @@
-use hunin_app::configured::Server;
-use serde_json::json;
-use std::env;
-use std::{fs, path::Path};
+//! terminal presentation and parsing. all durable effects go through the application.
+mod context;
+mod discover;
+mod manage;
+mod measure;
+mod reads;
+mod requests;
+mod sdk;
+mod setup;
 
+use clap::{CommandFactory, Parser, Subcommand};
+use context::Context;
+use serde_json::{Value, json};
+use std::{
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const USAGE: &str = "hunin setup
-hunin mcp [CONFIG.json]
-hunin sdk LANGUAGE NEW_DIRECTORY
-hunin run PROBE.json INPUT";
 
-fn help() {
-    let languages = hunin_runtimes::sdk::languages()
-        .collect::<Vec<_>>()
-        .join(", ");
-    println!("{USAGE}\n\nsdk languages\n{languages}\n");
-    print!("{}", include_str!("help.txt"));
+#[derive(Parser)]
+#[command(
+    name = "hunin",
+    version,
+    about = "measure programs and investigate performance",
+    disable_help_subcommand = true,
+    after_help = "start here:\n  hunin project create renderer\n  hunin record --language rust -- ./renderer scene.obj\n  hunin history\n  hunin inspect <run>\n\nuse hunin <command> --help for details."
+)]
+struct Cli {
+    /// project id (required when selection is ambiguous)
+    #[arg(long, short = 'p', global = true)]
+    project: Option<String>,
+    /// local settings file, overriding HUNIN_CONFIG
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    /// supply a stable key for one write, 32 lowercase hex digits
+    #[arg(long, global = true)]
+    request_id: Option<String>,
+    /// emit one machine-readable result on stdout
+    #[arg(long, global = true)]
+    json: bool,
+    /// suppress progress on stderr
+    #[arg(long, short = 'q', global = true)]
+    quiet: bool,
+    /// disable color
+    #[arg(long, global = true)]
+    no_color: bool,
+    #[command(subcommand)]
+    command: Command,
 }
 
-fn setup() -> Result<()> {
-    use std::io::{self, Write};
-
-    eprintln!(
-        "hunin can run local programs and profiling scripts, observe processes and change stored data with your account's permissions."
-    );
-    eprintln!(
-        "your client's shell sandbox may not apply. hunin will not ask again for each tool call."
-    );
-    eprint!("prepare an MCP entry for a trusted client? [y/N] ");
-    io::stderr().flush()?;
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-        eprintln!("skipped. no settings changed.");
-        return Ok(());
-    }
-    let command = env::current_exe()?;
-    let command = command
-        .to_str()
-        .ok_or("MCP registration requires a UTF-8 path")?;
-    eprintln!("add this entry to your client's MCP settings. no files have been changed.");
-    println!(
-        "{}",
-        serde_json::json!({"mcpServers":{"hunin":{"command":command,"args":["mcp"]}}})
-    );
-    Ok(())
+#[derive(Subcommand)]
+enum Command {
+    #[command(flatten)]
+    Requests(requests::Requests),
+    /// scaffold a probe, read a guide or manage private sdk workspaces
+    Sdk(sdk::Sdk),
+    #[command(flatten)]
+    Discover(discover::Discover),
+    #[command(flatten)]
+    Measure(measure::Measure),
+    #[command(flatten)]
+    Reads(reads::Reads),
+    #[command(flatten)]
+    Manage(manage::Manage),
+    /// run a configured probe once with an input label
+    Run { probe: PathBuf, input: String },
+    /// prepare a local mcp registration after confirmation
+    Setup,
+    /// start the stdio server for an agent
+    #[command(after_help=include_str!("help.txt"))]
+    Mcp { config_file: Option<PathBuf> },
+    /// generate a shell completion script on stdout
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+    /// print the installed version
+    Version,
 }
 
-fn run(path: &Path, input: &str) -> Result<()> {
-    let server = Server::open(&fs::read(path)?)?;
-    let prepared = server.execute("prepare", json!({}))?;
-    let args = json!({
-        "project": prepared["project"],
-        "request_id": prepared["request_id"],
-        "input": input
-    });
-    eprintln!("{args}");
-    let result = server.execute("measure", args)?;
-    println!("{result}");
-    if result["state"] != "succeeded" {
-        return Err("probe failed or collection incomplete".into());
-    }
-    Ok(())
+struct Output {
+    value: Value,
+    text: String,
+    code: u8,
 }
-pub fn main() -> Result<()> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    match args.as_slice() {
-        [command] if command == "setup" => setup()?,
-        [command, language, dir] if command == "sdk" => {
-            hunin_runtimes::sdk::scaffold(language.to_str().ok_or(USAGE)?, dir.as_ref())?
+impl Output {
+    fn new(value: Value, text: impl Into<String>) -> Self {
+        Self {
+            value,
+            text: text.into(),
+            code: 0,
         }
-        [command, path, input] if command == "run" => {
-            run(path.as_ref(), input.to_str().ok_or(USAGE)?)?
-        }
-        [] => help(),
-        [flag] if flag == "--help" => help(),
-        [flag] if flag == "--version" => println!("hunin {}", env!("CARGO_PKG_VERSION")),
-        _ => return Err(USAGE.into()),
     }
-    Ok(())
+}
+impl From<Value> for Output {
+    fn from(value: Value) -> Self {
+        let text = serde_json::to_string_pretty(&value).expect("json value");
+        Self::new(value, text)
+    }
+}
+fn input(file: &Path) -> Result<Value> {
+    let reader: Box<dyn Read> = if file == Path::new("-") {
+        Box::new(io::stdin().lock())
+    } else {
+        Box::new(std::fs::File::open(file)?)
+    };
+    let mut bytes = Vec::new();
+    reader
+        .take(hunin_core::knowledge::MAX_ENVELOPE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(hunin_core::knowledge::parse_envelope(&bytes)?)
+}
+
+fn dispatch(cli: Cli) -> Result<Output> {
+    let command = match cli.command {
+        Command::Setup => {
+            setup::setup()?;
+            return Ok(Output::new(Value::Null, ""));
+        }
+        Command::Completions { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "hunin", &mut io::stdout());
+            return Ok(Output::new(Value::Null, ""));
+        }
+        Command::Version => {
+            return Ok(Output::new(
+                json!({"version":env!("CARGO_PKG_VERSION")}),
+                concat!("hunin ", env!("CARGO_PKG_VERSION")),
+            ));
+        }
+        Command::Run { probe, input } => {
+            let server = hunin_app::configured::Server::open(&std::fs::read(probe)?)?;
+            let prepared = server.execute("prepare", json!({}))?;
+            let key = cli
+                .request_id
+                .map(Value::String)
+                .unwrap_or_else(|| prepared["request_id"].clone());
+            let args = json!({"project":prepared["project"],"request_id":key,"input":input});
+            if !cli.quiet {
+                eprintln!("{args}");
+            }
+            let value = server.execute("measure", args)?;
+            let mut output = Output::from(value);
+            if output.value["state"] != "succeeded"
+                || output.value["collection_complete"] == false
+                || output.value["application_success"] == false
+            {
+                output.code = 1;
+            }
+            return Ok(output);
+        }
+        Command::Mcp { .. } => return Err("use hunin mcp [CONFIG]".into()),
+        other => other,
+    };
+    let cx = Context::new(cli.project, cli.config, cli.request_id, cli.json, cli.quiet)?;
+    match command {
+        Command::Sdk(c) => c.run(&cx),
+        Command::Discover(c) => c.run(&cx),
+        Command::Requests(c) => c.run(&cx),
+        Command::Manage(c) => c.run(&cx),
+        Command::Reads(c) => c.run(&cx),
+        Command::Measure(c) => c.run(&cx),
+        _ => unreachable!(),
+    }
+}
+
+pub fn main() -> u8 {
+    let mut command = Cli::command();
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.len() == 1 {
+        let _ = command.print_help();
+        return 0;
+    }
+    let no_color = args
+        .iter()
+        .take_while(|s| *s != "--")
+        .any(|s| s == "--no-color");
+    if no_color {
+        command = command.color(clap::ColorChoice::Never);
+    }
+    use clap::FromArgMatches;
+    let cli = match command
+        .try_get_matches_from(&args)
+        .and_then(|mut m| Cli::from_arg_matches_mut(&mut m))
+    {
+        Ok(c) => c,
+        Err(e)
+            if e.use_stderr()
+                && args
+                    .iter()
+                    .take_while(|s| *s != "--")
+                    .any(|s| s == "--json") =>
+        {
+            println!(
+                "{}",
+                json!({"status":"error","error":{"message":e.to_string()}})
+            );
+            return 2;
+        }
+        Err(e) => e.exit(),
+    };
+    let json = cli.json;
+    let (code, text) = match dispatch(cli) {
+        Ok(out) => (
+            out.code,
+            if json && !out.value.is_null() {
+                out.value.to_string()
+            } else {
+                out.text
+            },
+        ),
+        Err(err) if json => (
+            1,
+            json!({"status":"error","error":{"message":err.to_string()}}).to_string(),
+        ),
+        Err(err) => {
+            eprintln!("hunin: {err}");
+            return 1;
+        }
+    };
+    if !text.is_empty() && writeln!(io::stdout().lock(), "{text}").is_err() {
+        return 1;
+    }
+    code
+}
+#[test]
+fn command_names_and_arguments_are_consistent() {
+    Cli::command().debug_assert();
 }
