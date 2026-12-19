@@ -31,6 +31,16 @@ pub struct Observation {
     ended: bool,
 }
 
+pub(crate) fn intent(run: NewRun, instance: &ProcessInstance) -> RunIntent {
+    RunIntent::Attach {
+        run,
+        arguments: json!({
+            "borrowed_resources":1, "instance":instance, "ownership":"borrowed",
+            "scope":SCOPE, "code_profile":CODE,
+        }),
+    }
+}
+
 /// supply the exact discovered instance and the original key on retry. the first
 /// acquisition is committed before the caller receives a live observation.
 pub fn begin(
@@ -44,13 +54,7 @@ pub fn begin(
     let submission = controller.submit(RunRequest {
         project: binding,
         request_id: Some(request_id),
-        intent: RunIntent::Attach {
-            run,
-            arguments: json!({
-                "borrowed_resources":1, "instance":serde_json::to_value(&instance)?,
-                "ownership":"borrowed", "scope":SCOPE, "code_profile":CODE,
-            }),
-        },
+        intent: intent(run, &instance),
     })?;
     let Submission::Accepted(accepted) = submission else {
         unreachable!("request id supplied")
@@ -62,6 +66,7 @@ pub fn begin(
     let attachment = controller.dispatch(&accepted.outcome.request)?;
     let run = &attachment.run;
     let mut source = None;
+    let mut prefix = json!({"series_count":0});
     let prepared = (|| -> Result<_, Error> {
         let process = BorrowedProcess::attach(instance)?;
         let first = process.snapshot()?;
@@ -77,13 +82,15 @@ pub fn begin(
         let handle =
             source.insert(project.register_capture_source(run, definition, &attachment.request)?);
         handle.append(&[first.to_record("0", &target.id)?])?;
+        prefix = json!({"series_count":1,"first_acquisition":first.acquired,
+            "last_acquisition":first.acquired,"target":target});
         handle.ready(json!({"first_acquisition":first.acquired,"scope":SCOPE}))?;
         Ok((process, target, first.acquired))
     })();
     let (process, target, first) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
-            fail(&controller, &attachment, source.as_ref(), &error)?;
+            fail(&controller, &attachment, source.as_ref(), &error, prefix)?;
             return Err(error);
         }
     };
@@ -105,16 +112,20 @@ fn fail(
     attachment: &RequestOutcome,
     source: Option<&SourceHandle>,
     error: &Error,
+    mut result: serde_json::Value,
 ) -> Result<RequestOutcome, Error> {
     let reason = match error {
         Error::Platform(error) => json!(error),
         _ => json!({"message":error.to_string()}),
     };
-    let mut result = json!({
-        "error":reason, "complete":false, "collection_complete":false,
-        "application_outcome":"unknown","cleanup_pending":false,
-        "scope":SCOPE, "code_profile":CODE,
-    });
+    result["error"] = reason;
+    result["complete"] = json!(false);
+    result["collection_complete"] = json!(false);
+    result["application_outcome"] = json!("unknown");
+    result["cleanup_pending"] = json!(false);
+    result["scope"] = json!(SCOPE);
+    result["code_profile"] = json!(CODE);
+    result["ownership"] = json!("borrowed");
     if let Some(source) = source {
         result["source"] = json!(source.id());
         if let Err(error) = source.close(result.clone()) {
@@ -245,6 +256,8 @@ impl Observation {
             &self.attachment,
             Some(&self.source),
             error,
+            json!({"series_count":self.count,"first_acquisition":self.first,
+                "last_acquisition":self.last,"target":self.target}),
         )?;
         self.ended = true;
         Ok(outcome)

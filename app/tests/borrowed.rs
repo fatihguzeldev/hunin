@@ -210,6 +210,13 @@ fn target_exit_closes_the_series_with_a_gap_and_no_fabricated_zero() {
     assert_eq!(status.outcome.unwrap()["complete"], false);
     let result = Controller::new(p.clone()).lookup_request(&id).unwrap();
     assert_eq!(result.state, "failed");
+    let report = result.result.unwrap();
+    assert_eq!(report["ownership"], "borrowed");
+    assert_eq!(report["series_count"], 1);
+    assert_eq!(report["collection_complete"], false);
+    assert_eq!(report["cleanup_pending"], false);
+    assert!(report["first_acquisition"].is_object());
+    assert_eq!(report["first_acquisition"], report["last_acquisition"]);
     assert_eq!(
         p.query(&Query::new(result.run), Default::default(), None)
             .unwrap()
