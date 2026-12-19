@@ -91,13 +91,18 @@ fn validate(q: &Value) -> Result<bool> {
 impl Reader<'_> {
     pub fn search(&self, request: &Value) -> Result<Value> {
         let short = validate(request)?;
-        self.read(short, |f| {
-            f.authorize(request)?;
+        self.with_frame(short, |f| {
+            if let Some(selector) = request.get("selector") {
+                f.permit_input(selector)?;
+            }
+            if let Some(id) = request.get("investigation") {
+                f.permit_input(&json!({"kind":"investigation","id":id}))?;
+            }
             let mut normalized = request.clone();
             if let Some(schema) = request.get("schema") {
                 let run = request["run"].as_str().ok_or_else(invalid)?;
                 let source = request["source"].as_str().ok_or_else(invalid)?;
-                f.permit(&json!({"kind":"source","run":run,"id":source}))?;
+                f.permit_input(&json!({"kind":"source","run":run,"id":source}))?;
                 let name = schema
                     .as_str()
                     .or_else(|| schema["name"].as_str())
@@ -114,23 +119,25 @@ impl Reader<'_> {
             let request = &normalized;
             let mut page = f.page(request)?;
             let mut reply = page.envelope(f, request)?;
-            if page.cutoff.is_some() {
-                match f.find(request, &mut page, &mut reply) {
-                    Err(Error::Limit(reason)) => {
-                        partial(&mut reply, &reason);
-                        reply["more"] = json!("unknown");
-                    }
-                    Err(Error::Sqlite(rusqlite::Error::SqliteFailure(e, _)))
-                        if e.code == rusqlite::ErrorCode::OperationInterrupted =>
-                    {
-                        if let Err(Error::Interrupted(s)) = f.check() {
-                            return Err(Error::Interrupted(s));
-                        }
-                        partial(&mut reply, "deadline");
-                        reply["more"] = json!("unknown");
-                    }
-                    other => other?,
+            let result = f.begin_queries().and_then(|_| {
+                f.authorize(&request["target"])?;
+                if page.cutoff.is_some() {
+                    f.find(request, &mut page, &mut reply)?;
                 }
+                if short {
+                    f.check()?;
+                }
+                Ok(())
+            });
+            match f.query_result(result) {
+                Err(Error::Limit(reason)) => {
+                    partial(&mut reply, &reason);
+                    reply["more"] = json!("unknown");
+                }
+                other => other?,
+            }
+            if !short && reply["more"] != "no" && reply.get("continuation").is_none() {
+                reply["next"] = json!("retry or refine search");
             }
             // names are the public identity of custom contracts. keep the
             // storage projection version out of exact lookup suggestions.
@@ -292,16 +299,17 @@ impl Frame<'_> {
         let mut items = Vec::new();
         let mut last = Vec::new();
         let mut consumed = 0;
+        let mut limited = false;
         for k in candidates.drain(..) {
             if items.len() == if self.summary && catalog { 3 } else { 64 } {
                 reply["more"] = json!("yes");
                 break;
             }
-            let item = match self.inspect(&k, q, p) {
+            let item = match self.query_result(self.inspect(&k, q, p)) {
                 Ok(v) => v,
                 Err(Error::Limit(reason)) => {
                     partial(reply, &reason);
-                    reply["more"] = json!("unknown");
+                    limited = true;
                     break;
                 }
                 Err(Error::NotFound(_)) => {
@@ -324,9 +332,12 @@ impl Frame<'_> {
             partial(reply, "candidates");
         }
         if self.summary && !catalog {
-            if q.get("selector").is_some() {
-                match self.expand(q, p, &mut items) {
-                    Err(Error::Limit(reason)) => partial(reply, &reason),
+            if !limited && q.get("selector").is_some() {
+                match self.query_result(self.expand(q, p, &mut items)) {
+                    Err(Error::Limit(reason)) => {
+                        partial(reply, &reason);
+                        limited = true;
+                    }
                     result => result?,
                 }
             }
@@ -340,7 +351,10 @@ impl Frame<'_> {
                 p.after = n.checked_sub(1).map(|i| last[i].clone());
             }
         }
-        if !self.summary && reply["more"] != "no" && consumed > 0 {
+        if limited {
+            reply["more"] = json!("unknown");
+        }
+        if !self.summary && reply["more"] != "no" && consumed > 0 && p.after.is_some() {
             reply["continuation"] = json!(self.encode(q, p)?);
         }
         Ok(())

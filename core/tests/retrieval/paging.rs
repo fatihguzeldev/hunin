@@ -136,3 +136,116 @@ fn pre_cancelled_reads_do_no_maintenance() {
             .is_null()
     );
 }
+
+#[test]
+fn deadline_before_search_can_browse_the_original_view_and_still_checks_access() {
+    let _guard = timed_read();
+    use std::{cell::Cell, thread::sleep, time::Duration};
+    struct SlowGrant(Cell<bool>, bool);
+    impl Access for SlowGrant {
+        fn generation(&self, _: &ProjectBinding) -> Option<u64> {
+            if !self.0.replace(true) {
+                sleep(Duration::from_millis(60));
+            }
+            Some(1)
+        }
+        fn permits(&self, value: &Value) -> bool {
+            self.1 || value["kind"] != "symbol"
+        }
+    }
+
+    let (_dir, s, source) = setup();
+    source.append(&[record(0, 10)]).unwrap();
+    sync(&s);
+    let access = SlowGrant(Cell::new(false), true);
+    let reader = s.reader([8; 32], &access);
+    let view = s.project().revision().unwrap();
+    let summary = reader.search(&query()).unwrap();
+    assert_eq!(summary["search"], "partial", "{summary}");
+    assert_eq!(summary["more"], "unknown");
+    assert_eq!(summary["reasons"], json!(["deadline"]));
+    assert_eq!(summary["view"], view);
+    assert_eq!(summary["cutoff"], view);
+    assert_eq!(summary["items"], json!([]));
+    assert!(summary["browse"].is_string());
+    assert!(summary.to_string().len() <= 4096);
+
+    source.append(&[record(1, 20)]).unwrap();
+    sync(&s);
+    let mut q = query();
+    q["continuation"] = summary["browse"].clone();
+    let page = reader.search(&q).unwrap();
+    assert_eq!(page["view"], view);
+    assert_eq!(page["cutoff"], view);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["search"], "complete");
+
+    let denied = SlowGrant(Cell::new(false), false);
+    assert!(matches!(
+        s.reader([8; 32], &denied).search(&query()),
+        Err(hunin_core::project::Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn interrupted_assessment_resumes_only_after_delivered_records() {
+    let _guard = timed_read();
+    use hunin_core::{
+        knowledge::retrieval::CalculationBudget,
+        project::{Error, Result},
+    };
+    use std::cell::Cell;
+    struct StopAt(Cell<usize>);
+    impl Access for StopAt {
+        fn generation(&self, _: &ProjectBinding) -> Option<u64> {
+            Some(1)
+        }
+        fn permits(&self, _: &Value) -> bool {
+            true
+        }
+        fn evaluate(
+            &self,
+            _: &Value,
+            _: &Value,
+            _: &[&str],
+            _: u64,
+            _: &mut CalculationBudget,
+        ) -> Result<Value> {
+            if self.0.get() == 0 {
+                return Err(Error::Limit("deadline".into()));
+            }
+            self.0.set(self.0.get() - 1);
+            Ok(json!({"state":"unknown"}))
+        }
+    }
+
+    let (_dir, s, source) = setup();
+    source.append(&[record(0, 10), record(1, 20)]).unwrap();
+    sync(&s);
+    let access = StopAt(Cell::new(0));
+    let reader = s.reader([1; 32], &access);
+    let mut q = query();
+    q["use"] = json!("cost");
+    q["target"] = json!({});
+    let summary = reader.search(&q).unwrap();
+    assert_eq!(summary["more"], "unknown");
+    assert_eq!(summary["reasons"], json!(["deadline"]));
+    q["continuation"] = summary["browse"].clone();
+    let stalled = reader.search(&q).unwrap();
+    assert_eq!(stalled["search"], "partial");
+    assert_eq!(stalled["more"], "unknown");
+    assert!(stalled.get("continuation").is_none());
+    assert_eq!(stalled["next"], "retry or refine search");
+
+    access.0.set(1);
+    let first = reader.search(&q).unwrap();
+    assert_eq!(first["more"], "unknown");
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["ref"]["id"], "event-0000");
+    q["continuation"] = first["continuation"].clone();
+    access.0.set(1);
+    let last = reader.search(&q).unwrap();
+    assert_eq!(last["more"], "no");
+    assert_eq!(last["items"].as_array().unwrap().len(), 1);
+    assert_eq!(last["items"][0]["ref"]["id"], "event-0001");
+}

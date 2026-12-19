@@ -70,6 +70,7 @@ pub(super) struct Frame<'a> {
     pub view: u64,
     pub summary: bool,
     deadline: Instant,
+    querying: Arc<AtomicBool>,
     cancel: Option<Arc<AtomicBool>>,
     rows: Cell<usize>,
     checked: RefCell<BTreeSet<String>>,
@@ -83,8 +84,26 @@ pub(super) fn invalid() -> Error {
     Error::Invalid("invalid knowledge read".into())
 }
 
+fn check_cancelled(cancel: &Option<Arc<AtomicBool>>) -> Result<()> {
+    if cancel.as_ref().is_some_and(|x| x.load(Ordering::Relaxed)) {
+        return Err(Error::Interrupted("read cancelled".into()));
+    }
+    Ok(())
+}
+
 impl Reader<'_> {
     pub(super) fn read(
+        &self,
+        summary: bool,
+        action: impl FnOnce(&Frame<'_>) -> Result<Value>,
+    ) -> Result<Value> {
+        self.with_frame(summary, |frame| {
+            frame.begin_queries()?;
+            action(frame)
+        })
+    }
+
+    pub(super) fn with_frame(
         &self,
         summary: bool,
         action: impl FnOnce(&Frame<'_>) -> Result<Value>,
@@ -94,7 +113,10 @@ impl Reader<'_> {
         let binding = project.binding();
         let grant = self.access.generation(&binding).ok_or_else(denied)?;
         let cancel = self.access.cancellation();
+        check_cancelled(&cancel)?;
         let flag = cancel.clone();
+        let querying = Arc::new(AtomicBool::new(false));
+        let active = querying.clone();
         let mut db = Connection::open_with_flags(
             project.directory().join("project.sqlite"),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -103,7 +125,7 @@ impl Reader<'_> {
         db.progress_handler(
             1000,
             Some(move || {
-                Instant::now() >= deadline
+                active.load(Ordering::Relaxed) && Instant::now() >= deadline
                     || flag.as_ref().is_some_and(|x| x.load(Ordering::Relaxed))
             }),
         )?;
@@ -119,21 +141,14 @@ impl Reader<'_> {
             view,
             summary,
             deadline,
-            cancel,
+            querying,
+            cancel: cancel.clone(),
             checked: RefCell::default(),
             rows: Cell::new(if summary { 256 } else { 2048 }),
             bytes: Cell::new(if summary { 256 * 1024 } else { 4 * 1024 * 1024 }),
         };
-        frame.check()?;
-        let mut answer = match action(&frame) {
-            Err(Error::Sqlite(rusqlite::Error::SqliteFailure(e, _)))
-                if e.code == rusqlite::ErrorCode::OperationInterrupted =>
-            {
-                frame.check()?;
-                return Err(Error::Interrupted("query interrupted".into()));
-            }
-            other => other?,
-        };
+        check_cancelled(&cancel)?;
+        let mut answer = frame.query_result(action(&frame))?;
         drop(tx);
         answer["binding"] = json!(binding);
         if answer.get("view").is_none() {
@@ -144,6 +159,7 @@ impl Reader<'_> {
         if self.access.generation(&binding) != Some(grant) {
             return Err(denied());
         }
+        check_cancelled(&cancel)?;
         if bytes > if summary { 4096 } else { 65536 } {
             return Err(Error::Limit(format!(
                 "open a narrower selection or browse at view {view}"
@@ -161,14 +177,25 @@ impl Frame<'_> {
     pub fn access(&self) -> &dyn Access {
         self.reader.access
     }
-    pub fn check(&self) -> Result<()> {
-        if self
-            .cancel
-            .as_ref()
-            .is_some_and(|x| x.load(Ordering::Relaxed))
-        {
-            return Err(Error::Interrupted("read cancelled".into()));
+    // keep the original deadline across setup. a search needs its authenticated
+    // page before sqlite can interrupt work and leave a usable restart.
+    pub(super) fn begin_queries(&self) -> Result<()> {
+        self.querying.store(true, Ordering::Relaxed);
+        self.check()
+    }
+    pub(super) fn query_result<T>(&self, result: Result<T>) -> Result<T> {
+        match result {
+            Err(Error::Sqlite(rusqlite::Error::SqliteFailure(e, _)))
+                if e.code == rusqlite::ErrorCode::OperationInterrupted =>
+            {
+                self.check()?;
+                Err(Error::Interrupted("query interrupted".into()))
+            }
+            other => other,
         }
+    }
+    pub fn check(&self) -> Result<()> {
+        check_cancelled(&self.cancel)?;
         if Instant::now() >= self.deadline {
             return Err(Error::Limit("deadline".into()));
         }
@@ -176,6 +203,13 @@ impl Frame<'_> {
     }
     pub fn permit(&self, item: &Value) -> Result<()> {
         self.check()?;
+        self.check_permit(item)
+    }
+    pub(super) fn permit_input(&self, item: &Value) -> Result<()> {
+        check_cancelled(&self.cancel)?;
+        self.check_permit(item)
+    }
+    fn check_permit(&self, item: &Value) -> Result<()> {
         if !self.access().permits(item) {
             return Err(denied());
         }
