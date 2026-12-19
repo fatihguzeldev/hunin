@@ -140,7 +140,14 @@ pub(super) fn extract(
             if matches!(name.as_str(), "threads" | "processes") {
                 continue;
             }
-            store_metadata(&mut extraction, &process_subject, "process", name, value)?;
+            store_metadata(
+                &mut extraction,
+                &process_subject,
+                "process",
+                name,
+                value,
+                tables,
+            )?;
         }
         for (thread_index, thread) in threads.iter().enumerate() {
             if thread["pid"].as_u64() != pid.map(u64::from) {
@@ -361,10 +368,18 @@ pub(super) fn extract(
                             &owner,
                             &format!("{name}:extra"),
                             &Value::Object(extra),
+                            None,
                         )?;
                     }
                 } else {
-                    store_metadata(&mut extraction, &thread_subject, &owner, name, value)?;
+                    store_metadata(
+                        &mut extraction,
+                        &thread_subject,
+                        &owner,
+                        name,
+                        value,
+                        tables,
+                    )?;
                 }
             }
         }
@@ -420,9 +435,12 @@ fn store_metadata(
     owner: &str,
     field: &str,
     value: &Value,
+    tables: Option<&Tables<'_>>,
 ) -> Result<()> {
-    if let Some(values) = value.as_array() {
-        for (index, value) in values.iter().enumerate() {
+    if value.is_array() {
+        let values = Rows::new(value, tables)?;
+        for index in 0..values.len() {
+            let value = values.get(index)?;
             out.push(record(
                 format!("{owner}:metadata:{field}:{index}"),
                 "gecko.metadata",

@@ -228,7 +228,9 @@ fn indexed_gecko_matches_inline_evidence_and_rejects_incomplete_exports() {
     let path = area.path().join("gecko.json");
     let mut body = synthetic_gecko();
     body["profile"]["processes"] = json!([body["profile"].clone()]);
-    body["profile"]["custom"] = json!({"raw":u64::MAX});
+    body["profile"]["custom"] = json!({"raw":u64::MAX, "data":[1,2]});
+    body["profile"]["pages"] = json!([{"url":"a"},{"url":"b"}]);
+    body["profile"]["threads"][0]["custom"] = json!([1, 2, 3]);
     let bytes = serde_json::to_vec(&body["profile"]).unwrap();
     std::fs::write(&path, &bytes).unwrap();
     gecko_manifest(&prepared);

@@ -5,10 +5,7 @@ use crate::{
     Error, Result,
     profile::{Bounded, Index, MAX_FIELD},
 };
-use serde::{
-    Deserialize,
-    de::{DeserializeSeed, Deserializer, Error as _, MapAccess, SeqAccess, Visitor},
-};
+use serde::de::{DeserializeSeed, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
@@ -59,6 +56,7 @@ enum Mode {
     Threads,
     Thread,
     Field,
+    Metadata,
     Rows,
 }
 struct Part<'a, 'b>(&'a mut Parser<'b>, Mode);
@@ -68,7 +66,7 @@ impl<'de> DeserializeSeed<'de> for Part<'_, '_> {
         match self.1 {
             Mode::Rows | Mode::Processes | Mode::Threads => d.deserialize_seq(self),
             Mode::Process | Mode::Thread => d.deserialize_map(self),
-            Mode::Field => d.deserialize_any(self),
+            Mode::Field | Mode::Metadata => d.deserialize_any(self),
         }
     }
 }
@@ -105,6 +103,7 @@ impl<'de> Visitor<'de> for Part<'_, '_> {
             let mode = match (self.1, k.as_str()) {
                 (Mode::Process, "threads") => Some(Mode::Threads),
                 (Mode::Process, "processes") => Some(Mode::Processes),
+                (Mode::Process, _) => Some(Mode::Metadata),
                 (Mode::Thread, "stringTable") | (Mode::Field, "data") => Some(Mode::Rows),
                 (Mode::Thread, _) => Some(Mode::Field),
                 _ => None,
@@ -126,7 +125,7 @@ impl<'de> Visitor<'de> for Part<'_, '_> {
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Value, A::Error> {
         let mode = match self.1 {
-            Mode::Rows => {
+            Mode::Rows | Mode::Field | Mode::Metadata => {
                 let first = self.0.next;
                 let header_left = self.0.left.get();
                 loop {
@@ -145,7 +144,7 @@ impl<'de> Visitor<'de> for Part<'_, '_> {
             }
             Mode::Processes => Mode::Process,
             Mode::Threads => Mode::Thread,
-            _ => return Value::deserialize(serde::de::value::SeqAccessDeserializer::new(seq)),
+            _ => return Err(A::Error::custom("invalid process or thread")),
         };
         let mut entries = Vec::new();
         while let Some(item) = seq.next_element_seed(Part(self.0, mode))? {
