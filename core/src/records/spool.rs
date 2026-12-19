@@ -29,7 +29,7 @@ impl Spool {
     }
     pub fn push(&mut self, record: &Record) -> io::Result<()> {
         self.buffer.clear();
-        serde_json::to_writer(&mut self.buffer, record)?;
+        crate::project::write_bounded(record, &mut self.buffer).map_err(io::Error::other)?;
         if self.buffer.len() > MAX_RECORD_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -72,5 +72,64 @@ impl Spool {
         })();
         file.seek(io::SeekFrom::End(0))?;
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn exercise(n: usize) {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut spool = Spool::new(tmp.path()).unwrap();
+        let mut row = Record {
+            id: String::new(),
+            schema: "events".into(),
+            schema_version: 1,
+            subject: "sample".into(),
+            time: None,
+            function: None,
+            location: None,
+            operation: None,
+            payload: json!({"weight":1}),
+        };
+        for i in 0..n {
+            row.id = i.to_string();
+            spool.push(&row).unwrap();
+        }
+        assert_eq!(spool.len(), n);
+        let mut count = 0;
+        spool
+            .visit(|r| {
+                assert_eq!(r.id, count.to_string());
+                count += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(count, n);
+        assert!(spool.buffer.capacity() <= 1024);
+        assert!(spool.out.capacity() <= 128 * 1024);
+        spool.out.get_mut().set_len(2).unwrap();
+        assert_eq!(
+            spool.visit(|_| Ok(())).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn truncation_is_not_a_valid_end() {
+        exercise(512);
+    }
+
+    #[test]
+    #[ignore = "writes one million staged rows"]
+    fn scale_million() {
+        exercise(1_000_000);
+    }
+    #[test]
+    #[ignore = "writes ten million staged rows"]
+    fn scale_ten_million() {
+        exercise(10_000_000);
     }
 }

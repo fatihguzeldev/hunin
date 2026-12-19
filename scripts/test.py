@@ -52,7 +52,12 @@ SUITES = {
         "hunin-runtimes::mapping",
         "hunin-runtimes::prepared",
     ),
-    "scale": ("hunin-core::query::scale", "hunin-core::retrieval::index"),
+    "scale": (
+        "hunin-core::query::scale",
+        "hunin-core::retrieval::index",
+        "hunin-runtimes::browser::profiles::gecko_large_profile",
+        "hunin-core::records::spool::tests",
+    ),
     "benchmark": ("hunin::observer_cost", "hunin-platforms::overhead"),
 }
 
