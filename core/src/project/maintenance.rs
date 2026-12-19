@@ -138,12 +138,28 @@ impl Offline {
     }
 }
 
-fn check_contents(directory: &Path) -> Result<()> {
+impl ProjectBinding {
+    fn build_cache_name(&self) -> String {
+        format!("build-cache-{}", self.store_id())
+    }
+}
+
+impl Project {
+    /// private compiler outputs follow the store through retirement and purge.
+    /// keep a project lease while using the directory.
+    pub fn build_cache_directory(&self) -> PathBuf {
+        self.directory().join(self.binding().build_cache_name())
+    }
+}
+
+fn check_contents(directory: &Path, binding: &ProjectBinding) -> Result<()> {
+    let cache = binding.build_cache_name();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name();
         let kind = entry.file_type()?;
         let known = match name.to_str() {
+            Some(n) if n == cache && kind.is_dir() => true,
             Some("tmp") if kind.is_dir() => fs::read_dir(entry.path())?.next().is_none(),
             Some("project.sqlite" | "project.sqlite-wal" | "project.sqlite-shm") => kind.is_file(),
             Some(n) if kind.is_file() => n
@@ -171,7 +187,7 @@ impl Project {
             return offline.check(&retired, binding, expected);
         }
         offline.check(&offline.path, binding, expected)?;
-        check_contents(&offline.path)?;
+        check_contents(&offline.path, binding)?;
         fs::rename(&offline.path, retired)?;
         Ok(())
     }
@@ -193,7 +209,7 @@ impl Project {
             _ => return Err(Error::ForeignProject),
         }
         offline.check(&retired, binding, expected)?;
-        check_contents(&retired)?;
+        check_contents(&retired, binding)?;
         fs::remove_dir_all(retired)?;
         Ok(())
     }
@@ -230,4 +246,31 @@ fn a_refused_creation_does_not_reserve_a_retired_name() {
     drop(maintenance);
     let fresh = Project::create_new(root.path(), "p").unwrap();
     assert_ne!(fresh.binding(), binding);
+}
+
+#[test]
+fn compiler_outputs_retire_with_their_store_only() {
+    let root = tempfile::tempdir().unwrap();
+    let p = Project::create(root.path(), "app").unwrap();
+    let binding = p.binding();
+    let dir = p.build_cache_directory();
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("helper"), "abc").unwrap();
+    let report = p.storage_report().unwrap();
+    assert_eq!(report.build_cache_bytes, Some(3));
+    assert!(report.scratch.is_empty());
+    let unknown = p.directory().join("build-cache-unknown");
+    fs::create_dir(&unknown).unwrap();
+    drop(p);
+    assert!(Project::retire(root.path(), &binding, 0).is_err());
+    fs::remove_dir(&unknown).unwrap();
+    Project::retire(root.path(), &binding, 0).unwrap();
+    let replacement = Project::create(root.path(), "app").unwrap();
+    assert_ne!(replacement.build_cache_directory(), dir);
+    assert_eq!(
+        replacement.storage_report().unwrap().build_cache_bytes,
+        Some(0)
+    );
+    drop(replacement);
+    Project::purge_retired(root.path(), &binding, 0).unwrap();
 }
