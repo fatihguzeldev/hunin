@@ -13,14 +13,7 @@ impl SourceStatus {
     ) -> Result<Self> {
         let (definition, cutoff, outcome, ready, gap_count, closed) = db
             .query_row(
-                "SELECT definition, CASE WHEN cutoff<=?3 THEN cutoff END,
-                    CASE WHEN cutoff<=?3 THEN outcome END,
-                    EXISTS(SELECT 1 FROM source_events WHERE run=?1 AND source=?2
-                        AND kind='ready' AND revision<=?3),
-                    (SELECT count(*) FROM source_events WHERE run=?1 AND source=?2
-                        AND kind='gap' AND revision<=?3),
-                    closed AND cutoff<=?3
-                 FROM sources WHERE run=?1 AND id=?2 AND created_revision<=?3",
+                include_str!("source_at_view.sql"),
                 params![run, source, view.unwrap_or(i64::MAX as u64)],
                 |r| {
                     Ok((

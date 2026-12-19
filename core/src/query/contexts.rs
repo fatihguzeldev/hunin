@@ -171,13 +171,7 @@ impl Project {
             continuation: Some(token.clone()),
         };
         let mut used = encoded_size(&page)?;
-        let mut statement = transaction.prepare(
-            "SELECT c.seq,c.id,length(CAST(c.body AS BLOB)) FROM contexts c
-             WHERE c.run=?1 AND c.revision<=?2 AND c.seq>?3
-               AND NOT EXISTS(SELECT 1 FROM contexts n
-                              WHERE n.run=c.run AND n.corrects=c.id AND n.revision<=?2)
-             ORDER BY c.seq LIMIT ?4",
-        )?;
+        let mut statement = transaction.prepare(include_str!("contexts.sql"))?;
         let mut rows = statement.query(params![run.id, revision, after, limits.max_rows + 1])?;
         let mut more = false;
         while let Some(row) = rows.next()? {

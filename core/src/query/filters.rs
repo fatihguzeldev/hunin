@@ -98,12 +98,7 @@ fn validate_field_filters(
         return Ok(());
     }
     let mut found = vec![false; query.fields.len()];
-    let mut statement = connection.prepare(
-        "SELECT ss.body FROM source_schemas ss
-         JOIN sources s ON s.run=ss.run AND s.id=ss.source
-         WHERE ss.run=?1 AND (?2 IS NULL OR ss.source=?2) AND (?3 IS NULL OR ss.name=?3)
-           AND s.created_revision<=?4 AND (?5 IS NULL OR ss.version=?5)",
-    )?;
+    let mut statement = connection.prepare(include_str!("field_schemas.sql"))?;
     let mut rows = statement.query(params![
         query.run.id,
         query.source,
@@ -146,14 +141,7 @@ fn validate_time_scope(
     let Some(time) = &query.time else {
         return Ok(());
     };
-    let mut statement = connection.prepare(
-        "SELECT s.definition FROM sources s
-         WHERE s.run=?1 AND s.created_revision<=?2 AND (?3 IS NULL OR s.id=?3)
-           AND (?4 IS NULL OR EXISTS(
-               SELECT 1 FROM source_schemas ss
-               WHERE ss.run=s.run AND ss.source=s.id AND ss.name=?4
-           ))",
-    )?;
+    let mut statement = connection.prepare(include_str!("time_sources.sql"))?;
     let mut rows = statement.query(params![query.run.id, revision, query.source, query.schema])?;
     let mut found = false;
     while let Some(row) = rows.next()? {

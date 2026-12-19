@@ -137,13 +137,12 @@ impl SourceHandle {
     /// default profile summaries select a completed import instead of its
     /// original prefix. explicit source reads retain both histories.
     pub fn selected_import(&self, view: u64) -> Result<bool> {
-        self.project.with_connection(|db| Ok(!db.query_row(
-            "select exists(
-               select 1 from source_events e join sources s
-                on s.run=e.run and s.id='replay-'||json_extract(e.body,'$.id')
-               where e.run=?1 and e.kind='seal' and e.id='profile' and e.revision<=?3
-                 and ((e.source=?2 and s.cutoff<=?3 and json_extract(s.outcome,'$.profile_import_complete')=1)
-                  or (s.id=?2 and (s.cutoff is null or s.cutoff>?3)))
-             )", params![self.run,self.id,view],|r|r.get::<_,bool>(0))?))
+        self.project.with_connection(|db| {
+            Ok(!db.query_row(
+                include_str!("superseded_import.sql"),
+                params![self.run, self.id, view],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })
     }
 }
