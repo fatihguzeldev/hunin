@@ -107,8 +107,7 @@ impl Execution<'_> {
         let mut exhausted = true;
         if let Some(method) = p.get("method") {
             methods.extend(read::active_method(self.store, view, method)?);
-        } else if p["details"].get("producer").is_none() && p.get("trials").is_none() {
-            let selected = needs::selector(&p)?;
+        } else if let Some(selected) = needs::selector(&p)? {
             exhausted = self.store.visit_capabilities(view, |entry| {
                 let method = read::method_at(entry, view);
                 if selected(&method) {

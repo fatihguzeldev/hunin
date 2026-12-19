@@ -50,12 +50,21 @@ fn selected(m: &Value, p: &Value, o: &Value) -> bool {
     matches("metric", key)
         || matches("test", &p["target"]["test"])
         || matches("operation", &p["target"]["operation"])
-        || p["target"]["operation"] == d["operation"]
+        || (p["target"]["operation"].is_string() && p["target"]["operation"] == d["operation"])
 }
 
-pub(crate) fn selector(p: &Value) -> Result<impl Fn(&Value) -> bool> {
+pub(crate) fn selector(p: &Value) -> Result<Option<impl Fn(&Value) -> bool>> {
     let observations = items(p)?;
-    Ok(move |m: &Value| observations.iter().any(|(_, o)| selected(m, p, o)))
+    if p["details"].get("producer").is_some()
+        || (!p["target"]["test"].is_string()
+            && !p["target"]["operation"].is_string()
+            && !observations.iter().any(|(_, o)| o["quantity"].is_string()))
+    {
+        return Ok(None);
+    }
+    Ok(Some(move |m: &Value| {
+        observations.iter().any(|(_, o)| selected(m, p, o))
+    }))
 }
 
 fn wrong_mode(p: &Value, import: bool) -> bool {
