@@ -63,3 +63,48 @@ pub(super) fn run(project: &Project, s: &State, a: &Value) -> Result<Value> {
     }
     Ok(result)
 }
+
+#[test]
+fn cancellation_is_scoped_and_cannot_be_overwritten_by_a_late_result() {
+    use crate::sidecar::Server;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    let project = Project::create(&root, "demo").unwrap();
+    let binding = project.binding();
+    let config = dir.path().join("config");
+    std::fs::write(&config, json!({"data_root":root}).to_string()).unwrap();
+    let host = Server::new(Some(config), Default::default()).unwrap();
+    let mut state = State::writer(&root, Some(&binding)).unwrap();
+    let id = Project::new_id().unwrap();
+    let intent = json!({"kind":"profile","mode":"stacks","ref":{"kind":"run","id":"r","view":1}});
+    let args = json!({"project":binding,"request_id":id,"intent":intent});
+    state.reserve("measure", &args).unwrap();
+    let pending = json!({"receipt":receipt(&args),"status":"pending","phase":"ranking"});
+    state.record(&id, &pending).unwrap();
+    let cancel = |run| {
+        host.request(
+            "control",
+            json!({
+                "project":binding,"request_id":Project::new_id().unwrap(),
+                "action":"cancel","launch":id,"run":run
+            }),
+        )
+    };
+    assert_eq!(cancel("different")["status"], "error");
+    assert!(state.profile_step(&id, &pending).unwrap());
+    let stopped = cancel("r");
+    assert_eq!(stopped["phase"], "cancel_requested", "{stopped}");
+    assert!(
+        !state
+            .profile_step(&id, &json!({"status":"terminal","phase":"succeeded"}))
+            .unwrap()
+    );
+    assert_eq!(
+        run(&project, &state, &args).unwrap_err().to_string(),
+        "cancelled"
+    );
+    assert_eq!(
+        state.receipt(&id).unwrap().unwrap()["cancel_requested"],
+        true
+    );
+}
