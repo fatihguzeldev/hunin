@@ -1,7 +1,7 @@
 mod code;
 mod events;
 mod process;
-#[path = "../support/toolchain.rs"]
+#[path = "../../../tests/support/native/toolchain.rs"]
 mod toolchain;
 
 use events::{expected, ingest_events, instrumentation};

@@ -1,6 +1,6 @@
-#[path = "../../../platforms/tests/support/output.rs"]
+#[path = "../../../tests/support/native/output.rs"]
 mod output;
-#[path = "../../../platforms/tests/support/mod.rs"]
+#[path = "../../../tests/support/native/mod.rs"]
 mod support;
 use hunin_app::{BeginCapture, CaptureMetric, NativeCapturePlan, begin_native, compare_runs};
 use hunin_core::{

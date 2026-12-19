@@ -1,5 +1,6 @@
-#[path = "support/output.rs"]
+#[path = "../../tests/support/native/output.rs"]
 mod output;
+#[path = "../../tests/support/native/mod.rs"]
 mod support;
 use hunin_core::{
     control::{Action, Controller, RequestId},
