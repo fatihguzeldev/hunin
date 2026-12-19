@@ -36,6 +36,9 @@ impl<'a> Delivery<'a> {
     }
     fn flush(&mut self) -> Result<(), Error> {
         if !self.batch.is_empty() {
+            if self.index > 0 && self.index.is_multiple_of(64) {
+                crate::capacity::check_space(self.source.project().directory())?;
+            }
             self.source
                 .append_batch(&format!("{}-{}", self.phase, self.index), &self.batch)?;
             self.total += self.batch.len();

@@ -56,6 +56,7 @@ pub struct CaptureReport {
 }
 
 pub struct Capture {
+    grant: crate::capacity::Grant,
     stop: Option<Arc<AtomicBool>>,
     project: Project,
     controller: Controller,

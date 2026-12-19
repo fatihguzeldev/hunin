@@ -1,3 +1,4 @@
+mod capacity;
 pub mod borrowed;
 mod capture;
 mod comparison;

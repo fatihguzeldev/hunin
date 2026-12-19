@@ -94,6 +94,7 @@ impl Capture {
             )
         };
         let mut result = json!({
+            "memory_grant_mib": self.grant.mib(),
             "application_success": application_success,
             "application_report": application_reference,
             "collection_complete": collection_complete,

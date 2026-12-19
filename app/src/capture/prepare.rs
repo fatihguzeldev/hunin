@@ -81,6 +81,7 @@ pub(crate) fn prepare_capture(
         for (name, path) in artifacts {
             hashes.insert(name, file_digest(&path)?);
         }
+        let grant = crate::capacity::Grant::acquire()?;
         let mut backend = prepare(&path)?;
         let custom_schemas = dispatched
             .arguments
@@ -149,6 +150,7 @@ pub(crate) fn prepare_capture(
         }))?;
         preparation.published = true;
         Ok(Capture {
+            grant,
             stop,
             project,
             controller: controller.clone(),
