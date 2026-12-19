@@ -89,13 +89,25 @@ fn observer_effect() {
         "node" | "deno" | "bun" => (
             "javascript",
             "mjs",
-            include_str!("work.mjs"),
+            include_str!("fixtures/work.mjs"),
             "//",
             2_000_000_u32,
         ),
-        "python" => ("python", "py", include_str!("work.py"), "#", 200_000),
-        "php" => ("php", "php", include_str!("work.php"), "//", 200_000),
-        "ruby" => ("ruby", "rb", include_str!("work.rb"), "#", 200_000),
+        "python" => (
+            "python",
+            "py",
+            include_str!("fixtures/work.py"),
+            "#",
+            200_000,
+        ),
+        "php" => (
+            "php",
+            "php",
+            include_str!("fixtures/work.php"),
+            "//",
+            200_000,
+        ),
+        "ruby" => ("ruby", "rb", include_str!("fixtures/work.rb"), "#", 200_000),
         _ => panic!("unsupported benchmark runtime"),
     };
     let version = execute(Command::new(&exe).arg("--version"), root);
