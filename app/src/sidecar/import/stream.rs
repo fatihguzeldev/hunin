@@ -103,6 +103,28 @@ impl Server {
         }
         let project = self.reader(binding)?;
         let schemas = CustomSchemas::parse(schemas)?;
+        let publisher = self.config.publisher.as_deref().unwrap_or("local");
+        let root = &self.config.data_root;
+        let mut frozen = json!({
+            "request_id":key, "schemas":schemas.declarations(), "path":std::path::absolute(path)?,
+            "investigation":investigation, "producer":publisher,
+        });
+        if let Some(state) = State::reader(root, Some(binding))?
+            && let Some(prior) = state.replay_input("import_file", &mut frozen)?
+            && prior["status"] == "committed"
+        {
+            // no scratch space, decoding or deliveries on a completed retry.
+            // a supplied replacement must still agree with the original bytes.
+            if path.try_exists()? {
+                let mut file = Export::new(hunin_runtimes::open_regular(path)?);
+                io::copy(&mut file, &mut io::sink())?;
+                let (_, digest) = file.finish()?;
+                if frozen["signature"]["sha256"] != digest {
+                    return Err("conflict: import inputs changed".into());
+                }
+            }
+            return Ok(prior);
+        }
         check_space(project.directory())?;
         let scratch = Scratch::open(&project)?;
         scratch.db.execute_batch(include_str!("input.sql"))?;
@@ -139,10 +161,7 @@ impl Server {
             "parser": super::parser(), "bytes": bytes, "records": count,
             "sha256": sha256
         });
-        let schemas = schemas.declarations();
-        let publisher = self.config.publisher.as_deref().unwrap_or("local");
-        let frozen = json!({"request_id":key,"schemas":schemas,"signature":signature,"investigation":investigation,"producer":publisher});
-        let root = &self.config.data_root;
+        frozen["signature"] = signature.clone();
         let writer = self.writer(binding)?;
         let project = writer.project();
         let mut state = State::writer(root, Some(binding))?;
@@ -181,7 +200,7 @@ impl Server {
         };
         send(
             "source",
-            json!({"role":"file","interpretation":super::FORMAT,"schemas":schemas,"metadata":signature}),
+            json!({"role":"file","interpretation":super::FORMAT,"schemas":frozen["schemas"],"metadata":signature}),
         )?;
         let source = project.source(&run, "import")?;
         if !source.status()?.ready {
@@ -250,6 +269,14 @@ fn lost_acknowledgement_replays_deliveries_against_the_closed_source() {
         .unwrap()
         .record(&key, &json!({"status":"uncertain"}))
         .unwrap();
+    let moved = dir.path().join("moved.json");
+    std::fs::rename(&path, &moved).unwrap();
+    assert!(
+        server
+            .import_file(&binding, &key, &path, &schemas, None)
+            .is_err()
+    );
+    std::fs::rename(moved, &path).unwrap();
     assert_eq!(import(), reply);
     assert_eq!(
         server.reader(&binding).unwrap().revision().unwrap(),

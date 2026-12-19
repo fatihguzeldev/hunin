@@ -43,11 +43,14 @@ impl FileImport {
     }
     fn import(&self, content: &str, success: bool) -> Value {
         fs::write(self.dir.path().join("input.json"), content).unwrap();
+        self.replay("input.json", success)
+    }
+    fn replay(&self, path: &str, success: bool) -> Value {
         self.invoke(
             &[
                 "import",
                 "--file",
-                "input.json",
+                path,
                 "--schemas",
                 "schemas.json",
                 "--request-id",
@@ -78,6 +81,13 @@ fn file_import_splits_by_count_and_replays_committed_request() {
     assert_eq!(w.import(&content, true), result);
     assert_eq!(w.invoke(&["status", &w.key], true), result);
     w.import(&Value::Array(rows(512)).to_string(), false);
+    fs::remove_file(w.dir.path().join("input.json")).unwrap();
+    assert_eq!(w.replay("input.json", true), result);
+    assert!(
+        w.replay("other.json", false)
+            .to_string()
+            .contains("conflict")
+    );
     assert_eq!(w.project().revision().unwrap(), revision);
 }
 
