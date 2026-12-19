@@ -95,7 +95,7 @@ fn run_investigation(kind: RuntimeKind, variable: &str, fixture: &str) {
                 ((((i & 255) * 3 + 7) ^ (i & 255)) & 255) as u64
             );
         }
-        project.add_context(&run,Context{id:"output-check".into(),subject:"preview-operation".into(),origin:Origin::Contributed,value:json!({"scope":"every output pixel","outcome":"passed","pixels":pixels.len()}),corrects:None}).unwrap();
+        project.add_context(&run,Context{id:"output-check".into(),subject:"hunin.output-check".into(),origin:Origin::Contributed,value:json!({"scope":"every output pixel","outcome":"passed","pixels":pixels.len()}),corrects:None}).unwrap();
         assert!(report.cpu_ns.parse::<u64>().unwrap() > 0);
         assert!(report.resource_observations >= 2);
         let mut query = Query::new(run.clone());

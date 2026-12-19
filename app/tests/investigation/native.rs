@@ -232,7 +232,7 @@ fn investigation(language: Language) {
                     &run,
                     Context {
                         id: "output-check".into(),
-                        subject: "preview-batch".into(),
+                        subject: "hunin.output-check".into(),
                         origin: Origin::Contributed,
                         value: checks,
                         corrects: None,

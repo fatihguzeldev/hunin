@@ -235,7 +235,14 @@ fn asset_investigation(kind: RuntimeKind, variable: &str, fixture: &str, repetit
                 hunin_app::begin(project.clone(), plan()).unwrap(),
                 BeginCapture::Existing(_)
             ));
-            project.add_context(&run,Context{id:"output-check".into(),subject:"preview-operation".into(),origin:Origin::Contributed,value:json!({"outcome":"passed","scope":"every produced byte and manifest field"}),corrects:None}).unwrap();
+            project
+                .record_output_check(
+                    &run,
+                    "output-check",
+                    "every produced byte and manifest field",
+                    CheckOutcome::Passed,
+                )
+                .unwrap();
             retained.push(evidence);
             trials.push(run);
         }
