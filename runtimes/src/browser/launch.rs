@@ -155,6 +155,7 @@ impl PreparedBrowser {
         source: &Path,
         compiler_node: &Path,
         babel_root: &Path,
+        stop: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<()> {
         use std::{fs::OpenOptions, io::Write};
 
@@ -168,7 +169,15 @@ impl PreparedBrowser {
         let area = &self.launch.directory;
         let output = area.join(format!("safari-script-{index}.js"));
         let binding = area.join(format!("safari-script-{index}.json"));
-        super::safari::instrument(compiler_node, babel_root, &source, &output, &binding, area)?;
+        super::safari::instrument_cancellable(
+            compiler_node,
+            babel_root,
+            &source,
+            &output,
+            &binding,
+            area,
+            stop,
+        )?;
         self.safari_scripts
             .push(serde_json::json!({"original":source,"instrumented":output,"binding":binding}));
         let config = area.join("safari-scripts.json");

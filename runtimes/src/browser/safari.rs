@@ -15,6 +15,19 @@ pub fn instrument(
     binding: &Path,
     area: &Path,
 ) -> Result<Value> {
+    instrument_cancellable(node, babel_root, source, output, binding, area, None)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn instrument_cancellable(
+    node: &Path,
+    babel_root: &Path,
+    source: &Path,
+    output: &Path,
+    binding: &Path,
+    area: &Path,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Value> {
     if ![node, babel_root, source, output, binding, area]
         .iter()
         .all(|path| path.is_absolute())
@@ -67,9 +80,14 @@ pub fn instrument(
     }
     let mut command = Command::new(node);
     command.args([helper.as_path(), source, output, binding, babel_root]);
-    let result =
-        hunin_platforms::tools::run(&mut command, &area, Duration::from_secs(30), 64 * 1024)
-            .map_err(|e| Error(e.to_string()))?;
+    let result = hunin_platforms::tools::run_cancellable(
+        &mut command,
+        &area,
+        Duration::from_secs(30),
+        64 * 1024,
+        stop,
+    )
+    .map_err(|e| Error(e.to_string()))?;
     hunin_platforms::tools::require_success(result).map_err(|e| Error(e.to_string()))?;
     let bytes = crate::artifact::bounded_file(binding, 4 * 1024 * 1024)?;
     if bytes.len() > 4 * 1024 * 1024 {

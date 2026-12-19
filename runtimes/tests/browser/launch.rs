@@ -60,3 +60,31 @@ fn only_supported_browsers_can_be_selected_and_only_their_helper_is_staged() {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cancelled_safari_preparation_never_starts_the_compiler_or_publishes_scripts() {
+    let binary = std::env::current_exe().unwrap();
+    let area = tempfile::tempdir().unwrap();
+    let mut prepared = browser::prepare(
+        browser::BrowserKind::Safari,
+        &binary,
+        &binary,
+        Some(&binary),
+        &binary,
+        area.path(),
+    )
+    .unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let error = prepared
+        .instrument_safari_script(
+            &binary,
+            &area.path().join("unused-compiler"),
+            area.path(),
+            Some(&stop),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("cancelled preparation"));
+    assert!(!area.path().join("safari-scripts.json").exists());
+    assert!(!area.path().join("safari-script-0.js").exists());
+}
