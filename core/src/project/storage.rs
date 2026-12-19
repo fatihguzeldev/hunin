@@ -131,13 +131,13 @@ impl Project {
         let dir = self.directory();
         let scratch = scratch(dir)?;
         // compiler files may be evicted while the inventory is being read.
-        let cache = self.build_cache_directory();
-        let build_cache_bytes = match cache.try_exists() {
-            Ok(false) => Some(0),
-            Ok(true) => usage(&cache, String::new(), &mut 100_000)
+        let cache = self.build_cache_root();
+        let build_cache_bytes = match fs::symlink_metadata(&cache) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+            Ok(m) if m.is_dir() => usage(&cache, String::new(), &mut 100_000)
                 .ok()
                 .map(|u| u.bytes),
-            Err(_) => None,
+            _ => None,
         };
         self.with_connection(|db| self.inventory(db, scratch, build_cache_bytes))
     }

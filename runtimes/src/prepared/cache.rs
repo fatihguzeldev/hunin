@@ -56,6 +56,7 @@ impl BuildCache {
     pub(super) fn root(&self) -> Option<PathBuf> {
         if let Some(project) = &self.project {
             let path = project.build_cache_directory();
+            directory(path.parent()?).ok()?;
             directory(&path).ok()?;
             Some(path)
         } else {
@@ -335,9 +336,14 @@ mod tests {
         let project = Project::create(root.path(), "p").unwrap();
         let cache = BuildCache::for_project(&project);
         let outside = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(outside.path(), project.build_cache_directory()).unwrap();
-        assert!(cache.go_cache().is_none());
-        assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
+        let path = project.build_cache_directory();
+        for link in [path.parent().unwrap(), path.as_path()] {
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(outside.path(), link).unwrap();
+            assert!(cache.go_cache().is_none());
+            assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
+            fs::remove_file(link).unwrap();
+        }
     }
 
     #[test]

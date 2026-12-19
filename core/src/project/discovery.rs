@@ -25,7 +25,7 @@ impl ProjectBinding {
     }
 
     fn new(directory: &Path, project: &str, store_id: &str) -> Result<Self> {
-        if store_id.len() != 32 || !store_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !super::valid_store_id(store_id) {
             return Err(Error::Invalid("invalid project store identity".into()));
         }
         // a database copied to another data root must require a new selection.
