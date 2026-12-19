@@ -1,5 +1,5 @@
 use super::*;
-use hunin_core::control::{Action, RequestId};
+use hunin_core::control::RunIntent;
 use std::sync::atomic::Ordering;
 
 #[test]
@@ -26,12 +26,17 @@ fn overdue_decoder_stays_owned_until_return_and_never_publishes() {
         .create_investigation("test", "decode", json!({}))
         .unwrap();
     let run = project.create_run(&home, "trial", json!({})).unwrap();
-    let key = RequestId {
-        project: project.id().into(),
-        caller: "test".into(),
-        id: "import".into(),
-    };
-    owner.accept(&key, &run, Action::Launch, json!({})).unwrap();
+    let key = owner
+        .submit_known(
+            &hunin_core::project::Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({}),
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
     let launch = owner.dispatch(&key).unwrap();
     thread::scope(|scope| {
         let task = scope.spawn(|| {

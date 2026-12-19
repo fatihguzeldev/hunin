@@ -369,7 +369,7 @@ pub(super) fn open(project: &Project, a: &Value) -> Result<Value> {
 mod tests {
     use super::*;
     use hunin_core::{
-        control::{Action, Controller, RequestId},
+        control::{Controller, RunIntent},
         records::SourceDefinition,
     };
 
@@ -382,14 +382,17 @@ mod tests {
             .unwrap();
         let run = project.create_run(&inv, "r", json!({})).unwrap();
         let controller = Controller::new(project.clone());
-        let key = RequestId {
-            project: "p".into(),
-            caller: "test".into(),
-            id: "r".into(),
-        };
-        controller
-            .accept(&key, &run, Action::Launch, json!({"runtime":"Node"}))
-            .unwrap();
+        let key = controller
+            .submit_known(
+                &hunin_core::project::Project::new_id().unwrap(),
+                RunIntent::Launch {
+                    run: run.clone(),
+                    arguments: json!({"runtime":"Node"}),
+                },
+            )
+            .unwrap()
+            .outcome
+            .request;
         let effect = controller.dispatch(&key).unwrap();
         let node = |id: u64, name: &str, line: u64, children: &[u64]| {
             json!({

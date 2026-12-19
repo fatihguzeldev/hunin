@@ -1,7 +1,7 @@
 use hunin_app::{CaptureMetric, DeclaredInputs, compare_runs};
 use hunin_core::{
     compare::{CheckOutcome, ComparisonStatus},
-    control::{Action, Controller, RequestId},
+    control::{Controller, RunIntent},
     project::{Project, Reference},
     records::SourceDefinition,
 };
@@ -25,14 +25,17 @@ fn capture(
 ) -> Reference {
     let run = project.create_run(investigation, id, input).unwrap();
     let controller = Controller::new(project.clone());
-    let key = RequestId {
-        project: project.id().into(),
-        caller: "test".into(),
-        id: id.into(),
-    };
-    controller
-        .accept(&key, &run, Action::Launch, arguments)
-        .unwrap();
+    let key = controller
+        .submit_known(
+            &hunin_core::project::Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments,
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
     let effect = controller.dispatch(&key).unwrap();
     for (id, metadata) in [
         (
