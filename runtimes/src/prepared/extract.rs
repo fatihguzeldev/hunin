@@ -13,13 +13,12 @@ impl PreparedRuntime {
             .parent()
             .ok_or_else(|| Error("missing profile area".into()))?;
         let streaming = limits.max_input_bytes == usize::MAX;
-        let document = |keys: &[&str]| {
-            if streaming {
-                crate::profile::Document::file(
-                    crate::artifact::open_regular(&self.profile_path)?,
-                    area,
-                    keys,
-                )
+        let mut export = streaming
+            .then(|| crate::open_regular(&self.profile_path).map(crate::Export::new))
+            .transpose()?;
+        let mut document = |keys: &[&str]| {
+            if let Some(reader) = &mut export {
+                crate::profile::Document::file(reader, area, keys)
             } else {
                 crate::profile::Document::bytes(
                     &bounded_file(&self.profile_path, limits.max_input_bytes)?,
@@ -76,7 +75,7 @@ impl PreparedRuntime {
             RuntimeKind::CRuby => ruby::extract_doc(document(&["events"])?, subject, limits)?,
             RuntimeKind::HotSpot => jfr::extract_doc(document(&["samples"])?, subject, limits)?,
             RuntimeKind::Go if streaming => pprof::extract_reader(
-                std::io::BufReader::new(crate::artifact::open_regular(&self.profile_path)?),
+                std::io::BufReader::new(export.as_mut().expect("streaming export")),
                 subject,
                 limits,
                 Some(area),
@@ -87,7 +86,7 @@ impl PreparedRuntime {
                 limits,
             )?,
             RuntimeKind::PHP if streaming => php::extract_reader(
-                std::io::BufReader::new(crate::artifact::open_regular(&self.profile_path)?),
+                std::io::BufReader::new(export.as_mut().expect("streaming export")),
                 subject,
                 limits,
                 Some(area),
@@ -101,6 +100,10 @@ impl PreparedRuntime {
                 clr::extract_doc(document(&["frames", "stacks", "events"])?, subject, limits)?
             }
         };
+        if let Some(file) = export {
+            let (bytes, sha256) = file.finish()?;
+            extraction.metadata["profile_export"] = json!({"bytes": bytes,"sha256":sha256});
+        }
         extraction.schemas = self.schemas();
         if self.kind == RuntimeKind::Node
             && self.observes_requests()

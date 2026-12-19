@@ -53,3 +53,59 @@ fn an_individual_retained_record_cannot_exceed_the_core_record_boundary() {
         v8::extract(&serde_json::to_vec(&input).unwrap(), "p", Limits::default()).unwrap_err();
     assert!(error.to_string().contains("1 MiB"));
 }
+
+#[test]
+fn prepared_profile_digest_covers_exact_bytes_and_keeps_the_last_report_visible() {
+    use hunin_core::execution::PreparedLaunch;
+    use hunin_runtimes::{PreparedRuntime, RuntimeKind};
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let p = PreparedRuntime {
+        launch: PreparedLaunch {
+            program: "node".into(),
+            directory: dir.path().into(),
+            args: vec![],
+            environment: Default::default(),
+            stdout_limit: 0,
+        },
+        profile_path: dir.path().join("profile"),
+        report_path: dir.path().join("report"),
+        kind: RuntimeKind::Node,
+    };
+    let raw = format!(
+        "{}\n   ",
+        json!({
+            "startTime":0, "endTime":512,
+            "nodes":[{"id":1,"callFrame":{"functionName":"f","scriptId":"1","url":"f.js","lineNumber":0,"columnNumber":0}}],
+            "samples":vec![1;512], "timeDeltas":vec![1;512]
+        })
+    );
+    std::fs::write(&p.profile_path, &raw).unwrap();
+    std::fs::write(
+        &p.report_path,
+        r#"{"runtime":{"node":"24"},"outcome":"completed"}"#,
+    )
+    .unwrap();
+    let expected = p.extract("node", Limits::default()).unwrap();
+    let mut observed = p.extract("node", Limits::profile()).unwrap();
+    assert_eq!(
+        observed.metadata["profile_export"],
+        json!({
+            "sha256":format!("{:x}", Sha256::digest(raw.as_bytes())),
+            "bytes":raw.len()
+        })
+    );
+    assert_eq!(observed.records.last().unwrap().schema, "prepared.report");
+    let mut records = vec![];
+    observed
+        .spill
+        .as_mut()
+        .unwrap()
+        .visit(|r| {
+            records.push(r);
+            Ok(())
+        })
+        .unwrap();
+    records.extend(observed.records);
+    assert_eq!(records, expected.records);
+}
