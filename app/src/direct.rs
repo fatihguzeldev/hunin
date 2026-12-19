@@ -64,26 +64,13 @@ impl NativeCommand {
         request_id: String,
         input: String,
     ) -> Result<RequestOutcome, Error> {
-        self.measure_with_exit(project, binding, request_id, input, |_| {})
-    }
-
-    /// notify a connected client of application exit before finalization. replays
-    /// return the stored outcome and never emit a second application exit.
-    pub fn measure_with_exit(
-        &self,
-        project: &Project,
-        binding: ProjectBinding,
-        request_id: String,
-        input: String,
-        on_exit: impl FnOnce(serde_json::Value),
-    ) -> Result<RequestOutcome, Error> {
         let controller = Controller::new(project.clone());
         let accepted = self.submit(&controller, binding, request_id, input)?;
         if !accepted.newly_accepted {
             return Ok(accepted.outcome);
         }
         let dispatched = controller.dispatch(&accepted.outcome.request)?;
-        self.execute(project, &controller, &dispatched, None, on_exit)
+        self.execute(project, &controller, &dispatched, None, |_| {})
     }
 
     pub(crate) fn submit(

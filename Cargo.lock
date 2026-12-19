@@ -523,11 +523,7 @@ version = "0.1.0"
 dependencies = [
  "hunin-app",
  "hunin-core",
- "hunin-runtimes",
- "serde",
  "serde_json",
- "sha2",
- "tempfile",
 ]
 
 [[package]]

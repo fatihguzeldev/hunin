@@ -2,15 +2,11 @@ use super::Result;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 
-pub trait Tools {
-    const INSTRUCTIONS: Option<&'static str> = None;
-
-    fn list(&self) -> Vec<Value>;
-    fn supports(&self, name: &str) -> bool {
-        self.list().iter().any(|tool| tool["name"] == name)
-    }
-    fn call(&self, name: &str, args: Value) -> Value;
-}
+use hunin_app::sidecar::Server;
+const INSTRUCTIONS: &str = "hunin is your project's performance engineering workspace. \
+         use prior evidence to inform designs, edits and reviews. \
+         choose built-in or custom measurements for unresolved questions. \
+         keep decisions with their evidence so another agent can continue.";
 
 const VERSION: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
@@ -28,7 +24,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-fn respond<T: Tools>(server: &T, phase: &mut Phase, mut msg: Value) -> Option<Value> {
+fn respond(server: &Server, phase: &mut Phase, mut msg: Value) -> Option<Value> {
     let arguments = msg
         .get_mut("params")
         .and_then(|params| params.get_mut("arguments"))
@@ -97,22 +93,20 @@ fn respond<T: Tools>(server: &T, phase: &mut Phase, mut msg: Value) -> Option<Va
         _ if !modern && *phase != Phase::Ready => {
             return Some(error(id, -32600, "complete initialization first"));
         }
-        "tools/list" => json!({"tools":server.list()}),
+        "tools/list" => json!({"tools":super::list()}),
         "tools/call" => {
             let Some(name) = params["name"].as_str() else {
                 return Some(error(id, -32602, "missing tool name"));
             };
-            if !server.supports(name) {
+            if !hunin_app::sidecar::names().any(|tool| tool == name) {
                 return Some(error(id, -32602, "unknown tool"));
             }
-            server.call(name, arguments.unwrap_or_else(|| json!({})))
+            super::call(server, name, arguments.unwrap_or_else(|| json!({})))
         }
         _ => return Some(error(id, -32601, "method not found")),
     };
-    if matches!(method, "initialize" | "server/discover")
-        && let Some(instructions) = T::INSTRUCTIONS
-    {
-        result["instructions"] = json!(instructions);
+    if matches!(method, "initialize" | "server/discover") {
+        result["instructions"] = json!(INSTRUCTIONS);
     }
     if modern {
         result["resultType"] = json!("complete");
@@ -123,7 +117,7 @@ fn respond<T: Tools>(server: &T, phase: &mut Phase, mut msg: Value) -> Option<Va
     Some(reply)
 }
 
-pub fn serve(server: impl Tools) -> Result<()> {
+pub fn serve(server: Server) -> Result<()> {
     let mut phase = Phase::New;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
@@ -155,23 +149,4 @@ pub fn serve(server: impl Tools) -> Result<()> {
         }
     }
     Ok(())
-}
-
-impl Tools for hunin_app::sidecar::Server {
-    const INSTRUCTIONS: Option<&'static str> = Some(
-        "hunin is your project's performance engineering workspace. \
-         use prior evidence to inform designs, edits and reviews. \
-         choose built-in or custom measurements for unresolved questions. \
-         keep decisions with their evidence so another agent can continue.",
-    );
-
-    fn list(&self) -> Vec<Value> {
-        super::list()
-    }
-    fn supports(&self, name: &str) -> bool {
-        hunin_app::sidecar::names().any(|tool| tool == name)
-    }
-    fn call(&self, name: &str, args: Value) -> Value {
-        super::call(self, name, args)
-    }
 }

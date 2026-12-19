@@ -1,0 +1,72 @@
+only run trusted code. it executes with your permissions. create the probe
+in a new directory outside the application tree. the sdk ships with hunin.
+
+  hunin sdk typescript /tmp/export-probe
+  hunin run /path/to/probe.json image-set-1
+
+{
+  "data_root": "/path/to/hunin-data",
+  "project": "exporter",
+  "probe": {
+    "runtime": "node",
+    "executable": "/path/to/node",
+    "workload": "/tmp/export-probe/probe.mts",
+    "profile": false
+  }
+}
+
+runtime         executable                  workload
+node, bun, deno selected runtime            probe.mjs or probe.mts
+python          cpython                     probe.py
+pypy            pypy                        probe.py (use hunin sdk python)
+ruby, php       selected runtime            probe.rb or probe.php
+executable      compiled c/c++/rust/go      same path as executable
+java            java                        Probe.class
+dotnet          dotnet                      Probe.dll
+
+use a runtime that supports the selected file. node runs .mts with type
+stripping. build the compiled probes in the generated directory, for example
+with "go build -o probe probe.go hunin.go", "rustc --edition=2024 probe.rs",
+"cc probe.c -o probe", "c++ probe.cpp -o probe", "javac Hunin.java Probe.java"
+or "dotnet build -c Release". regenerate and rebuild after sdk changes.
+
+profile defaults to false (metrics only). true selects cpu for node, calls
+for cpython or pypy, events for ruby or costs for php. for php profiling
+set xdebug_extension inside probe to the absolute path of a matching xdebug
+extension. hunin runs php with -n for these collectors, ignoring php.ini.
+existing python probes using pypy can still collect metrics. select pypy
+for code attribution.
+
+for a browser use node, profile=true, probe.html and a browser field inside
+probe, e.g. {"kind":"chromium","executable":"/path/to/chrome"}.
+
+one probe invocation owns its recorder. use a single writer. measure records
+a number and unit. counter aggregates by name. mark reports an offset from
+probe start. span reports duration. both times use nanoseconds. keep labels
+short, counters integral and output small and json-compatible. at most 1024
+entries are retained. overflow is reported as incomplete. data is exported
+after work, so a crash can lose the in-memory batch.
+
+INPUT identifies the dataset. the probe supplies the actual input.
+
+check evidence_quality alongside application_success and collection_complete.
+a missing name can mean a missed sample. check the reported scope and unit.
+use a separate matched metrics run for timing when safe to repeat.
+
+to sample an existing native executable, replace the probe object with
+  {
+    "language": "rust",
+    "executable": "/path/to/exporter",
+    "arguments": ["--input", "image-set-1"],
+    "directory": "/path/to/work",
+    "timeout_ms": 60000
+  }
+
+choose c, cpp, rust or go. arguments are fixed by this file. INPUT is a label.
+the command runs with empty stdin and discarded stdout and stderr. check
+application_success and exit_code separately from collection_complete and
+warnings. hunin never repeats a command to recover a missing profile.
+
+macos uses a bundled launch library for compatible executables. linux needs
+perf access and windows needs etw access. on windows add an absolute "pdb"
+path for function names.

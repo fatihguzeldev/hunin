@@ -156,3 +156,36 @@ fn per_request_negotiation_does_not_establish_ambient_authority() {
     assert_eq!(r[3]["error"]["code"], -32602);
     assert_eq!(r[4]["error"]["code"], -32022);
 }
+
+#[test]
+fn obsolete_launches_never_start_a_different_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    let file = dir.path().join("probe.json");
+    std::fs::write(
+        &file,
+        json!({"data_root":root,"project":"example","probe":{
+            "runtime":"python","executable":std::env::current_exe().unwrap(),"workload":file
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    for flag in [None, Some("--cpython"), Some("--go"), Some("--java")] {
+        let out = stdio::cli()
+            .args(flag)
+            .arg(&root)
+            .arg(std::env::current_exe().unwrap())
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+    }
+    let out = stdio::cli().arg(&file).output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("producers"),
+        "{out:?}"
+    );
+    assert!(!root.exists());
+}

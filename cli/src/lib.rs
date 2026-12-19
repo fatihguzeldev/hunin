@@ -5,6 +5,7 @@ mod manage;
 mod measure;
 mod reads;
 mod requests;
+mod run;
 mod sdk;
 mod setup;
 
@@ -63,21 +64,16 @@ enum Command {
     #[command(flatten)]
     Manage(manage::Manage),
     /// run a configured probe once with an input label
+    #[command(after_help=include_str!("run.txt"))]
     Run { probe: PathBuf, input: String },
     /// prepare a local mcp registration after confirmation
     Setup,
     /// start the stdio server for an agent
     #[command(after_help=include_str!("help.txt"))]
     Mcp {
-        /// optional settings file, or a dedicated runtime's root, executable and workload
-        #[arg(value_name="CONFIG",num_args=0..=3)]
-        paths: Vec<PathBuf>,
-        #[arg(long, group = "runtime")]
-        cpython: bool,
-        #[arg(long, group = "runtime")]
-        go: bool,
-        #[arg(long, group = "runtime")]
-        java: bool,
+        /// optional settings file
+        #[arg(value_name = "CONFIG")]
+        settings: Option<PathBuf>,
     },
     /// generate a shell completion script on stdout
     Completions {
@@ -121,7 +117,7 @@ fn input(file: &Path) -> Result<Value> {
     Ok(hunin_core::knowledge::parse_envelope(&bytes)?)
 }
 
-type Serve = fn(&[PathBuf]) -> Result<()>;
+type Serve = fn(Option<PathBuf>) -> Result<()>;
 fn dispatch(cli: Cli, serve: Serve) -> Result<Output> {
     let command = match cli.command {
         Command::Setup => {
@@ -139,17 +135,7 @@ fn dispatch(cli: Cli, serve: Serve) -> Result<Output> {
             ));
         }
         Command::Run { probe, input } => {
-            let server = hunin_app::configured::Server::open(&std::fs::read(probe)?)?;
-            let prepared = server.execute("prepare", json!({}))?;
-            let key = cli
-                .request_id
-                .map(Value::String)
-                .unwrap_or_else(|| prepared["request_id"].clone());
-            let args = json!({"project":prepared["project"],"request_id":key,"input":input});
-            if !cli.quiet {
-                eprintln!("{args}");
-            }
-            let value = server.execute("measure", args)?;
+            let value = run::execute(&probe, input, cli.request_id, cli.quiet)?;
             let mut output = Output::from(value);
             if output.value["state"] != "succeeded"
                 || output.value["collection_complete"] == false
@@ -159,32 +145,14 @@ fn dispatch(cli: Cli, serve: Serve) -> Result<Output> {
             }
             return Ok(output);
         }
-        Command::Mcp {
-            mut paths,
-            cpython,
-            go,
-            java,
-        } => {
+        Command::Mcp { settings } => {
             if cli.json || cli.project.is_some() || cli.request_id.is_some() {
                 return Err("mcp uses stdio. select the project in its settings".into());
             }
-            if let Some(flag) = [(cpython, "--cpython"), (go, "--go"), (java, "--java")]
-                .into_iter()
-                .find(|(enabled, _)| *enabled)
-                .map(|(_, flag)| flag)
-            {
-                if paths.len() != 3 {
-                    return Err("dedicated runtime requires DATA_ROOT EXECUTABLE WORKLOAD".into());
-                }
-                paths.insert(0, flag.into());
+            if cli.config.is_some() && settings.is_some() {
+                return Err("supply one settings file".into());
             }
-            if let Some(config) = cli.config {
-                if !paths.is_empty() {
-                    return Err("supply one settings file".into());
-                }
-                paths.push(config);
-            }
-            serve(&paths)?;
+            serve(cli.config.or(settings))?;
             return Ok(Output::new(Value::Null, ""));
         }
         other => other,

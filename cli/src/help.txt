@@ -1,5 +1,3 @@
-project sidecar
-
 hunin setup prints a JSON registration example after confirmation.
 for other client formats, set the command to hunin and the argument to mcp.
 
@@ -11,103 +9,27 @@ second hunin prompt. leave it unregistered if you do not want this access.
 
 no settings file is required. history lives in ~/.hunin. for overrides use
 an explicit file, HUNIN_CONFIG or ~/.config/hunin/config.json, in that order.
-use absolute paths. this example selects one project and a different root.
-
-{
-  "data_root": "/path/to/hunin-data",
-  "project": "exporter"
-}
+use absolute paths.
 
 call hunin_guide with {} for the tool directory or {"topic":"host"} for
 runtime discovery and named producers. hunin_find with {"catalog":"projects"}
 lists project bindings. pass the selected binding as project.
 
-single probe
-
-a top-level probe selects the dedicated probe tools in hunin mcp. hunin run
-uses the same configuration for one invocation. only run trusted code. it
-executes with your permissions. create the probe in a new directory outside
-the application tree. the sdk ships with hunin.
-
-  hunin sdk typescript /tmp/export-probe
-  hunin run /path/to/probe.json image-set-1
-  hunin mcp /path/to/probe.json
+to run a configured probe, put its definition under producers in settings.
+select an existing project or create it with hunin_configure create_project.
 
 {
   "data_root": "/path/to/hunin-data",
   "project": "exporter",
-  "probe": {
-    "runtime": "node",
-    "executable": "/path/to/node",
-    "workload": "/tmp/export-probe/probe.mts",
-    "profile": false
+  "producers": {
+    "export": {
+      "runtime": "node",
+      "executable": "/path/to/node",
+      "workload": "/tmp/export-probe/probe.mts"
+    }
   }
 }
 
-runtime         executable                  workload
-node, bun, deno selected runtime            probe.mjs or probe.mts
-python          cpython                     probe.py
-pypy            pypy                        probe.py (use hunin sdk python)
-ruby, php       selected runtime            probe.rb or probe.php
-executable      compiled c/c++/rust/go      same path as executable
-java            java                        Probe.class
-dotnet          dotnet                      Probe.dll
-
-use a runtime that supports the selected file. node runs .mts with type
-stripping. build the compiled probes in the generated directory, for example
-with "go build -o probe probe.go hunin.go", "rustc --edition=2024 probe.rs",
-"cc probe.c -o probe", "c++ probe.cpp -o probe", "javac Hunin.java Probe.java"
-or "dotnet build -c Release". regenerate and rebuild after sdk changes.
-
-profile defaults to false (metrics only). true selects cpu for node, calls
-for cpython or pypy, events for ruby or costs for php. for php profiling
-set xdebug_extension inside probe to the absolute path of a matching xdebug
-extension. hunin runs php with -n for these collectors, ignoring php.ini.
-existing python probes using pypy can still collect metrics. select pypy
-for code attribution.
-
-for a browser use node, profile=true, probe.html and a browser field inside
-probe, e.g. {"kind":"chromium","executable":"/path/to/chrome"}.
-
-one probe invocation owns its recorder. use a single writer. measure records
-a number and unit. counter aggregates by name. mark reports an offset from
-probe start. span reports duration. both times use nanoseconds. keep labels
-short, counters integral and output small and json-compatible. at most 1024
-entries are retained. overflow is reported as incomplete. data is exported
-after work, so a crash can lose the in-memory batch.
-
-INPUT identifies the dataset. the probe supplies the actual input. over mcp,
-call prepare, then measure with its project and request_id plus input. retry
-with those same arguments or recover with request. use runs, measurements,
-sources and records to read retained evidence.
-
-prepare lists collectors and their limits. measure can override the default
-with collector and check an exact reported function name with function.
-for example, add "collector":"wall","function":"fold" for python or ruby.
-wall requests snapshots every 10 ms, including waiting threads. short runs
-can yield none. php monitor requires one case-sensitive function name and
-buffers every match. use an sdk counter for frequent calls.
-
-check evidence_quality alongside application_success and collection_complete.
-a missing name can mean a missed sample. check the reported scope and unit.
-use a separate matched metrics run for timing when safe to repeat.
-
-to sample an existing native executable, replace the probe object with
-  {
-    "language": "rust",
-    "executable": "/path/to/exporter",
-    "arguments": ["--input", "image-set-1"],
-    "directory": "/path/to/work",
-    "timeout_ms": 60000
-  }
-
-choose c, cpp, rust or go. arguments are fixed by this file. INPUT is a label.
-the command runs with empty stdin and discarded stdout and stderr. check
-application_success and exit_code separately from collection_complete and
-warnings. hunin never repeats a command to recover a missing profile.
-
-macos uses a bundled launch library for compatible executables. linux needs
-perf access and windows needs etw access. on windows add an absolute "pdb"
-path for function names. with mcp, pass wait_for_profile=false to measure to
-get the exit status early. call request with the same project and request_id
-until profile_pending is false. the next measure waits for finalization.
+use hunin_find with {"catalog":"producers","filters":{"producer":"export"}}
+for the digest and collector options. use hunin_guide for the producer
+intent of hunin_measure and the measurements action of hunin_open.
