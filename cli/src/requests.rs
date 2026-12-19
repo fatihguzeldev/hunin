@@ -18,7 +18,7 @@ pub(crate) enum Requests {
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u32>,
     },
-    /// cancel a launch managed by hunin
+    /// cancel a launch or a background profile query managed by hunin
     Cancel { request: String },
     /// finish observing a process without terminating it
     Detach { request: String },
@@ -204,6 +204,14 @@ impl Context {
         );
         if let Some(id) = r["request_id"].as_str() {
             let _ = write!(text, "\nrequest {id}");
+        }
+        if r["kind"] == "profile" {
+            if let Some(n) = v["progress"]["scanned"].as_u64() {
+                let _ = write!(text, "\nscanned {n} records");
+            }
+            if d["sources"].is_array() {
+                let _ = write!(text, "\n{}", crate::reads::format_profiles(v));
+            }
         }
         for (key, label) in [
             ("application_success", "application"),

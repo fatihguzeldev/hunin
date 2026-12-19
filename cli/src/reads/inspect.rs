@@ -72,6 +72,9 @@ pub(crate) struct Inspect {
     /// file with a json object of schema field filters
     #[arg(long, requires = "schema")]
     filter: Option<PathBuf>,
+    /// rank hotspots or stacks in a background worker and return a request id
+    #[arg(long)]
+    detach: bool,
     /// number of hotspots or stacks per source
     #[arg(long,value_parser=clap::value_parser!(u8).range(1..=100))]
     limit: Option<u8>,
@@ -90,6 +93,13 @@ impl Inspect {
             if r["kind"] != "run" {
                 return Err("profiles require a run".into());
             }
+            if self.detach {
+                let mut intent = json!({"kind":"profile","ref":r,"mode":if v.stacks {"stacks"} else {"hotspots"},"limit":self.limit.unwrap_or(10)});
+                if let Some(source) = self.source {
+                    intent["source"] = json!(source);
+                }
+                return cx.finish(cx.call("measure", json!({"intent":intent}))?, true);
+            }
             let p = cx.project()?;
             let run = p.reference(r["id"].as_str().ok_or("missing run")?);
             let value = hunin_app::read::profiles::profiles(
@@ -102,6 +112,9 @@ impl Inspect {
             )?;
             let text = super::format_profiles(&value);
             return Ok(Output::new(value, text));
+        }
+        if self.detach {
+            return Err("--detach requires --hotspots or --stacks".into());
         }
         if self.limit.is_some() {
             return Err("--limit requires --hotspots or --stacks".into());

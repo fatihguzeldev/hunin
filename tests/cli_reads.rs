@@ -1,4 +1,7 @@
 //! read through the installed interface, with no active application or writer.
+#[path = "support/stdio.rs"]
+mod stdio;
+
 use hunin_core::{
     control::{Action, Controller, RequestId},
     project::Project,
@@ -158,6 +161,58 @@ fn retained_profiles_survive_client_exit_and_preserve_citations() {
         .status
         .success()
     );
+    let key = Project::new_id().unwrap();
+    let pin = format!("{prefix}@{live}");
+    let args = [
+        "inspect",
+        &pin,
+        "--hotspots",
+        "--detach",
+        "--request-id",
+        &key,
+    ];
+    let queued = read(root, &args);
+    assert_eq!(queued["receipt"]["request_id"], key);
+    let done = read(root, &["wait", &key, "--timeout", "30"]);
+    assert_eq!(done["view"], live);
+    assert_eq!(done["data"], at["data"]);
+    assert_eq!(read(root, &args), done);
+    assert!(
+        !call(
+            root,
+            &[
+                "inspect",
+                prefix,
+                "--stacks",
+                "--detach",
+                "--request-id",
+                &key
+            ]
+        )
+        .status
+        .success()
+    );
+    let mcp = |name, args: Value| {
+        let mut cmd = stdio::cli();
+        cmd.arg(root.join("test-config.json"));
+        let reply = stdio::call(cmd, name, &args);
+        assert_eq!(reply["isError"], false, "{reply}");
+        serde_json::from_str::<Value>(reply["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let second = Project::new_id().unwrap();
+    let request = json!({"project":p.binding(),"request_id":second,"intent":{
+        "kind":"profile","ref":{"kind":"run","id":id,"view":revision.to_string()},"mode":"stacks"
+    }});
+    let submit = mcp("hunin_measure", request);
+    assert_eq!(submit["receipt"]["request_id"], second);
+    let finished = read(root, &["wait", &second, "--timeout", "30"]);
+    assert_eq!(finished["data"], stack["data"]);
+    let fetched = mcp(
+        "hunin_open",
+        json!({"project":p.binding(),"lookup":{"request_id":second}}),
+    );
+    assert_eq!(fetched["view"], revision.to_string());
+    assert_eq!(fetched["data"]["sources"][0]["items"][0]["frames"], *frames);
     assert_eq!(p.revision().unwrap(), revision);
 }
 
