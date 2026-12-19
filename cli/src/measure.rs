@@ -322,8 +322,9 @@ impl Measure {
                         cx.selection()?,
                         &cx.key()?,
                         &path,
-                        &input(&schemas)?,
+                        &schemas,
                         options.investigation(cx)?,
+                        input,
                     )?;
                     let summary = serde_json::to_string_pretty(&reply["receipt"])?;
                     return Ok(Output::new(reply, summary));

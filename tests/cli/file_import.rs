@@ -83,6 +83,15 @@ fn file_import_splits_by_count_and_replays_committed_request() {
     w.import(&Value::Array(rows(512)).to_string(), false);
     fs::remove_file(w.dir.path().join("input.json")).unwrap();
     assert_eq!(w.replay("input.json", true), result);
+    let schemas = w.dir.path().join("schemas.json");
+    fs::write(&schemas, r#"{"hits":{"$many":{"n":"string"}}}"#).unwrap();
+    assert!(
+        w.replay("input.json", false)
+            .to_string()
+            .contains("conflict")
+    );
+    fs::remove_file(schemas).unwrap();
+    assert_eq!(w.replay("input.json", true), result);
     assert!(
         w.replay("other.json", false)
             .to_string()

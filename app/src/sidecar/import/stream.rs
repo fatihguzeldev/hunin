@@ -131,18 +131,18 @@ impl Server {
         binding: &ProjectBinding,
         key: &str,
         path: &Path,
-        schemas: &Value,
+        schema_path: &Path,
         investigation: Option<String>,
+        read_schemas: impl FnOnce(&Path) -> Result<Value>,
     ) -> Result<Value> {
         if !hunin_core::control::is_sidecar_request_id(key) {
             return Err("invalid request id".into());
         }
         let project = self.reader(binding)?;
-        let schemas = CustomSchemas::parse(schemas)?;
         let publisher = self.config.publisher.as_deref().unwrap_or("local");
         let root = &self.config.data_root;
         let mut frozen = json!({
-            "request_id":key, "schemas":schemas.declarations(), "path":std::path::absolute(path)?,
+            "request_id":key, "schema_path":std::path::absolute(schema_path)?, "path":std::path::absolute(path)?,
             "investigation":investigation, "producer":publisher,
         });
         if let Some(state) = State::reader(root, Some(binding))?
@@ -155,6 +155,12 @@ impl Server {
         {
             // no scratch space, decoding or deliveries on a completed retry.
             // a supplied replacement must still agree with the original bytes.
+            if schema_path == Path::new("-") || schema_path.try_exists()? {
+                let schemas = CustomSchemas::parse(&read_schemas(schema_path)?)?;
+                if frozen["signature"]["schemas_sha256"] != fingerprint(&schemas.declarations()) {
+                    return Err("conflict: import schemas changed".into());
+                }
+            }
             if path.try_exists()? {
                 let mut file = Export::new(hunin_runtimes::open_regular(path)?);
                 io::copy(&mut file, &mut io::sink())?;
@@ -165,6 +171,7 @@ impl Server {
             }
             return Ok(prior);
         }
+        let schemas = CustomSchemas::parse(&read_schemas(schema_path)?)?;
         check_space(project.directory())?;
         let scratch = Scratch::open(&project)?;
         scratch.db.execute_batch(include_str!("input.sql"))?;
@@ -197,9 +204,10 @@ impl Server {
             }
             statuses[name] = json!({"retained":n,"dropped":0,"complete":true});
         }
+        let declarations = schemas.declarations();
         let signature = json!({
             "parser": super::parser(), "bytes": bytes, "records": count,
-            "sha256": sha256
+            "sha256": sha256, "schemas_sha256":fingerprint(&declarations)
         });
         frozen["signature"] = signature.clone();
         let writer = self.writer(binding)?;
@@ -236,7 +244,7 @@ impl Server {
         };
         send(
             "source",
-            json!({"role":"file","interpretation":super::FORMAT,"schemas":frozen["schemas"],"metadata":signature}),
+            json!({"role":"file","interpretation":super::FORMAT,"schemas":declarations,"metadata":signature}),
         )?;
         let source = project.source(&run, "import")?;
         if !source.status()?.ready {
@@ -302,12 +310,18 @@ fn lost_acknowledgement_replays_deliveries_against_the_closed_source() {
         .map(|id| json!({"id":id.to_string(),"schema":"hits","subject":"demo","payload":{"n":id}}))
         .collect();
     std::fs::write(&path, Value::Array(rows).to_string()).unwrap();
-    let schemas = json!({"hits":{"$many":{"n":"unsigned"}}});
-    let import = || {
-        server
-            .import_file(&binding, &key, &path, &schemas, None)
-            .unwrap()
+    let schemas = dir.path().join("schemas.json");
+    std::fs::write(
+        &schemas,
+        json!({"hits":{"$many":{"n":"unsigned"}}}).to_string(),
+    )
+    .unwrap();
+    let submit = || {
+        server.import_file(&binding, &key, &path, &schemas, None, |path| {
+            Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+        })
     };
+    let import = || submit().unwrap();
     let reply = import();
     assert_eq!(reply["receipt"]["deliveries"], 2);
     let state = State::writer(&root, Some(&binding)).unwrap();
@@ -328,11 +342,7 @@ fn lost_acknowledgement_replays_deliveries_against_the_closed_source() {
         reply
     );
     state.remove("closing", &key).unwrap();
-    assert!(
-        server
-            .import_file(&binding, &key, &path, &schemas, None)
-            .is_err()
-    );
+    assert!(submit().is_err());
     std::fs::rename(moved, &path).unwrap();
     assert_eq!(import(), reply);
     assert_eq!(
