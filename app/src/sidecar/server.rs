@@ -4,13 +4,18 @@ use std::path::PathBuf;
 
 pub struct Server {
     pub(super) path: Option<PathBuf>,
+    pub(super) worker: PathBuf,
     pub(super) config: Config,
 }
 
 impl Server {
-    pub fn new(path: Option<PathBuf>) -> Result<Self> {
+    pub fn new(path: Option<PathBuf>, worker: PathBuf) -> Result<Self> {
         let config = Config::load(path.as_deref())?;
-        Ok(Self { path, config })
+        Ok(Self {
+            path,
+            config,
+            worker,
+        })
     }
 
     pub fn select(&self, name: Option<&str>) -> Result<ProjectBinding> {
@@ -30,8 +35,9 @@ impl Server {
         Ok(Project::open_read_only(&self.config.data_root, binding)?)
     }
 
-    pub fn call(&self, name: &str, mut a: Value) -> Value {
-        render(self.execute(name, &mut a).unwrap_or_else(error))
+    pub fn request(&self, operation: &str, mut a: Value) -> Value {
+        self.execute(&format!("hunin_{operation}"), &mut a)
+            .unwrap_or_else(error)
     }
 
     fn execute(&self, name: &str, a: &mut Value) -> Result<Value> {
@@ -220,9 +226,9 @@ impl Server {
             let p = Project::open_bound(root, b)?;
             let store = Store::new(p.clone());
             match name {
-                "hunin_measure" => jobs::submit(self.path.as_deref(), &s, a),
+                "hunin_measure" => jobs::submit(self, &s, a),
                 "hunin_control" if matches!(action, "stop_admission" | "continue") => {
-                    jobs::control(self.path.as_deref(), &s, a)
+                    jobs::control(self, &s, a)
                 }
                 "hunin_control" => control::control(&p, a, &s),
                 "hunin_configure" if matches!(action, "stage_sdk" | "release_sdk") => {

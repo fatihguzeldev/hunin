@@ -1,4 +1,4 @@
-//! mcp argument and result boundary. local integration settings select the project store and drivers.
+//! shared project operations, bindings and durable worker coordination.
 mod admin;
 mod binding;
 mod contribution;
@@ -9,7 +9,7 @@ mod guide;
 mod host;
 mod import;
 mod jobs;
-mod numbers;
+
 #[cfg(test)]
 #[path = "../../tests/support/python.rs"]
 mod python;
@@ -20,12 +20,13 @@ mod tools;
 mod workspace;
 
 use hunin_core::project::Project;
-use reply::{complete, error, render, tool_error};
+use reply::complete;
+pub use reply::{MAX_BYTES, error, tool_error};
 use serde_json::{Value, json};
 use state::State;
 
-pub use jobs::owner;
 pub use execution::{Program, Record};
+pub use jobs::owner;
 pub use server::Server;
 pub use tools::{list, names};
 
@@ -46,7 +47,6 @@ fn only(a: &Value, fields: &str) -> Result<()> {
 }
 
 fn prepare(name: &str, args: &mut Value) -> Result<Option<Value>> {
-    numbers::decode(args)?;
     let read = tools::validate(name, args)?;
     if name == "hunin_guide" {
         return Ok(Some(complete(guide::guide(args)?)));
@@ -111,7 +111,6 @@ mod tests {
                 .unwrap();
             assert_eq!(r["data"]["bundle"].as_str().unwrap().len(), 64);
             assert!(r.to_string().len() <= 4096);
-            assert!(render(r).get("structuredContent").is_none());
         }
     }
 }

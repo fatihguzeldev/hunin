@@ -127,8 +127,8 @@ fn server_rechecks_source_ownership_even_on_replay() {
             settings["publisher"] = json!(publisher);
         }
         std::fs::write(&config, settings.to_string()).unwrap();
-        let server = Server::new(Some(config.clone())).unwrap();
-        let reply = server.call(tool, args);
+        let server = Server::new(Some(config.clone()), std::env::current_exe().unwrap()).unwrap();
+        let reply = hunin_mcp::call(&server, tool, args);
         serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap()
     };
     let publish = |action: &str, details: Value, expected: &str| {

@@ -15,7 +15,9 @@ struct Server {
     workload: PathBuf,
 }
 
+mod numbers;
 mod probe;
+mod reply;
 mod stdio;
 impl stdio::Tools for Server {
     fn list(&self) -> Vec<Value> {
@@ -70,5 +72,18 @@ fn project_server(path: Option<PathBuf>) -> Result<()> {
     {
         return stdio::serve(server);
     }
-    stdio::serve(hunin_app::sidecar::Server::new(path)?)
+    stdio::serve(hunin_app::sidecar::Server::new(
+        path,
+        std::env::current_exe()?,
+    )?)
+}
+
+pub fn call(server: &hunin_app::sidecar::Server, name: &str, mut args: Value) -> Value {
+    let result = numbers::decode(&mut args)
+        .and_then(|()| {
+            let op = name.strip_prefix("hunin_").ok_or("unknown tool")?;
+            Ok(server.request(op, args))
+        })
+        .unwrap_or_else(hunin_app::sidecar::error);
+    reply::render(result)
 }

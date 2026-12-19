@@ -174,6 +174,6 @@ impl Tools for hunin_app::sidecar::Server {
         hunin_app::sidecar::names().any(|tool| tool == name)
     }
     fn call(&self, name: &str, args: Value) -> Value {
-        self.call(name, args)
+        super::call(self, name, args)
     }
 }

@@ -31,10 +31,10 @@ pub fn wait(s: &State, id: &str, ms: u64) -> Result<Option<Value>> {
         thread::sleep(Duration::from_millis(10))
     }
 }
-fn spawn(path: Option<&Path>, s: &State, a: &Value, admission: Admission<'_>) -> Result<()> {
+fn spawn(host: &super::Server, s: &State, a: &Value, admission: Admission<'_>) -> Result<()> {
     let id = text(a, "request_id")?;
     let token = Project::new_id()?;
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let mut cmd = Command::new(&host.worker);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -49,7 +49,7 @@ fn spawn(path: Option<&Path>, s: &State, a: &Value, admission: Admission<'_>) ->
     }
     let mut child = cmd
         .arg("__hunin_owner")
-        .args(path)
+        .args(&host.path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -74,7 +74,7 @@ fn spawn(path: Option<&Path>, s: &State, a: &Value, admission: Admission<'_>) ->
     Ok(())
 }
 
-pub fn submit(path: Option<&Path>, s: &State, a: &Value) -> Result<Value> {
+pub fn submit(host: &super::Server, s: &State, a: &Value) -> Result<Value> {
     let id = text(a, "request_id")?;
     let mut answer = json!({"status":"accepted","receipt":{"request_id":id},"phase":"queued"});
     if let Some(trials) = a["intent"]["trials"].as_array() {
@@ -87,7 +87,7 @@ pub fn submit(path: Option<&Path>, s: &State, a: &Value) -> Result<Value> {
         answer["receipt"]["coordination"] = json!(id);
         answer["data"] = json!({"trials":keys});
     }
-    if spawn(path, s, a, Admission::Start(&answer)).is_err() {
+    if spawn(host, s, a, Admission::Start(&answer)).is_err() {
         answer["status"] = json!("uncertain");
         answer["phase"] = json!("owner_unconfirmed");
         s.record(id, &answer)?;
