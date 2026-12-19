@@ -247,6 +247,7 @@ pub(super) fn extract(
         metadata.insert("version".into(), body["version"].clone());
         remaining_limits = super::remaining_after(&extracted)?;
         streams.push(BrowserStream {
+            scratch: area.map(Into::into),
             key: format!("target-{target}"),
             process_id: None,
             extraction: extracted,

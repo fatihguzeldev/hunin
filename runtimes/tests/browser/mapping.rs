@@ -81,14 +81,14 @@ fn gecko_source_mapping_cannot_upgrade_an_unsupported_raw_window_identity() {
         json!(-1),
         json!(11.0),
     ] {
-        let body = json!({"kind":"firefox","scopeBindings":{"realms":{"realms":[]}},"scripts":[{"scriptId":"file:///generated.js","url":"file:///generated.js","context":"page","page_url":"file:///main.html","source":std::str::from_utf8(generated).unwrap(),"sha256":digest(generated)}],"profile":{"meta":{"version":36,"sampleUnits":{"time":"ms"}},"pages":[{"innerWindowID":window,"url":"file:///main.html"}],"threads":[{"pid":7,"tid":7,"name":"GeckoMain","stringTable":["resize (file:///generated.js:1:1)"],"frameTable":{"schema":{"location":0,"innerWindowID":1},"data":[[0,window]]},"stackTable":{"schema":{"prefix":0,"frame":1},"data":[[null,0]]},"samples":{"schema":{"stack":0,"time":1},"data":[[0,1]]}}],"processes":[]}});
-        let mut extracted = browser::extract(&body, "collection", Limits::default(), None).unwrap();
+        let mut body = json!({"kind":"firefox","scopeBindings":{"realms":{"realms":[]}},"scripts":[{"scriptId":"file:///generated.js","url":"file:///generated.js","context":"page","page_url":"file:///main.html","source":std::str::from_utf8(generated).unwrap(),"sha256":digest(generated)}],"profile":{"meta":{"version":36,"sampleUnits":{"time":"ms"}},"pages":[{"innerWindowID":window,"url":"file:///main.html"}],"threads":[{"pid":7,"tid":7,"name":"GeckoMain","stringTable":["resize (file:///generated.js:1:1)"],"frameTable":{"schema":{"location":0,"innerWindowID":1},"data":[[0,window]]},"stackTable":{"schema":{"prefix":0,"frame":1},"data":[[null,0]]},"samples":{"schema":{"stack":0,"time":1},"data":[[0,1]]}}],"processes":[]}});
         let area = tempfile::tempdir().unwrap();
-        extracted.streams[0]
-            .extraction
-            .enable_spill(area.path())
-            .unwrap();
-        extracted.streams[0].extraction.flush_spill().unwrap();
+        let prepared = super::profiles::gecko_files(area.path());
+        let doc = body.as_object_mut().unwrap().remove("profile").unwrap();
+        std::fs::write(area.path().join("gecko.json"), doc.to_string()).unwrap();
+        super::seal(&mut body, area.path(), "gecko.json");
+        std::fs::write(&prepared.profile_path, body.to_string()).unwrap();
+        let mut extracted = prepared.extract("collection", Limits::profile()).unwrap();
         let mapped = browser::maps::project_gecko(
             &map,
             &mut extracted,
@@ -97,6 +97,10 @@ fn gecko_source_mapping_cannot_upgrade_an_unsupported_raw_window_identity() {
             Limits::default(),
         );
         assert_eq!(mapped.is_ok(), window == json!(11), "{window}");
+        if let Ok(result) = mapped {
+            assert!(result.records.is_empty());
+            assert_eq!(result.spill.unwrap().len(), 1);
+        }
     }
 }
 

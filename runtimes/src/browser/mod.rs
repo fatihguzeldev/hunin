@@ -30,6 +30,7 @@ pub struct BrowserStream {
     pub process_id: Option<u32>,
     pub extraction: Extraction,
     interpretation: &'static str,
+    scratch: Option<std::path::PathBuf>,
 }
 pub struct BrowserExtraction {
     pub collection: Extraction,
@@ -155,6 +156,7 @@ fn extract_streams(
         )?,
         "safari" => vec![BrowserStream {
             key: "instrumented-calls".into(),
+            scratch: area.map(Into::into),
             process_id: None,
             interpretation: "browser-safari-instrument-v1",
             extraction: if body.get("profileFile").is_some() {

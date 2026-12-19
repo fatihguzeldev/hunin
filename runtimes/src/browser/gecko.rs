@@ -386,6 +386,7 @@ pub(super) fn extract(
         extraction.flush_spill()?;
         remaining_limits = super::remaining_after(&extraction)?;
         streams.push(BrowserStream {
+            scratch: tables.map(|t| t.area.into()),
             key,
             process_id: pid,
             extraction,

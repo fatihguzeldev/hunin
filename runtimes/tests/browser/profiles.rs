@@ -196,7 +196,7 @@ fn sdk_reports_and_browser_streams_share_record_and_byte_limits() {
     );
 }
 
-fn gecko_files(area: &std::path::Path) -> browser::PreparedBrowser {
+pub(super) fn gecko_files(area: &std::path::Path) -> browser::PreparedBrowser {
     let binary = std::env::current_exe().unwrap();
     let prepared = browser::prepare(
         browser::BrowserKind::Firefox,

@@ -38,6 +38,9 @@ pub fn project_chromium(
         .as_str()
         .ok_or_else(|| Error("chromium script id missing".into()))?;
     let mut result = map.frame_projection(limits);
+    if let Some(area) = &stream.scratch {
+        result.enable_spill(area)?;
+    }
     super::visit(&mut stream.extraction, |node| {
         if let Some(mut row) = map.project_frame(id, node, None) {
             row.payload["generated_source"] = json!(stream.key);
@@ -60,6 +63,7 @@ pub fn project_chromium(
             },
         );
     }
+    result.flush_spill()?;
     Ok(result)
 }
 
@@ -93,6 +97,9 @@ pub fn project_safari(
         limits,
         json!({"interpretation":"safari-instrumented-declaration-source-map-v1","generated_source":stream.key,"generated_sha256":map.binding().generated_sha256,"map_sha256":map.binding().map_sha256,"position_meaning":"compiler-observed original JS declaration; only functions with observed body events are projected"}),
     );
+    if let Some(area) = &stream.scratch {
+        out.enable_spill(area)?;
+    }
     out.schemas = vec![schema(
         "browser.sourcemap-location",
         "original source location derived from the instrumented script's bound pre-transform source",
@@ -164,6 +171,7 @@ pub fn project_safari(
         ));
         out.push(projected)
     })?;
+    out.flush_spill()?;
     Ok(out)
 }
 
@@ -196,7 +204,7 @@ pub fn project_gecko(
     let page = descriptor.payload["metadata"]["page_url"]
         .as_str()
         .ok_or_else(|| Error("debugger page binding missing".into()))?;
-    let mut windows = Vec::new();
+    let mut matching_window = None;
     for (stream_i, stream) in browser.streams.iter_mut().enumerate() {
         if stream.extraction.metadata["format"] != "gecko-36" {
             return Err(Error(
@@ -214,20 +222,23 @@ pub fn project_gecko(
                         .ok_or_else(|| {
                             Error("profile window identity is missing or nonexact".into())
                         })?;
-                    windows.push((stream_i, window));
+                    if matching_window.replace((stream_i, window)).is_some() {
+                        return Err(Error(
+                            "debugger page URL identifies multiple windows".into(),
+                        ));
+                    }
                 }
             }
             Ok(())
         })?;
     }
-    if windows.len() != 1 {
+    let Some((stream_i, window)) = matching_window else {
         return Err(Error(
             "debugger page URL does not identify one profile window; mapping withheld".into(),
         ));
-    }
-    let (stream_i, window) = windows[0];
+    };
     let stream = &mut browser.streams[stream_i];
-    // Firefox160 registers GeckoMain as its native page main-thread name.
+    // firefox 160 registers GeckoMain as its native page main-thread name.
     // a worker's creator window does not bind that worker's executed script bytes.
     let mut main_threads = Vec::new();
     let mut window_columns = std::collections::BTreeMap::new();
@@ -263,6 +274,9 @@ pub fn project_gecko(
         limits,
         json!({"interpretation":"gecko36-declaration-source-map-v2","generated_sha256":map.binding().generated_sha256,"map_sha256":map.binding().map_sha256,"process_stream":stream.key,"inner_window_id":window,"profile_thread":main_thread,"thread_binding":"provider-defined GeckoMain page thread; worker frames withheld even when creator window id matches","context":descriptor.payload["metadata"]["context"],"position_meaning":"function declaration in gecko36 location string, not sampled instruction"}),
     );
+    if let Some(area) = &stream.scratch {
+        result.enable_spill(area)?;
+    }
     result.schemas = vec![schema(
         "browser.sourcemap-location",
         "original function declaration derived from debugger-bound script and process-local frame",
@@ -350,5 +364,6 @@ pub fn project_gecko(
         ));
         result.push(projection)
     })?;
+    result.flush_spill()?;
     Ok(result)
 }
