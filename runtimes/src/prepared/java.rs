@@ -17,7 +17,7 @@ pub(super) fn prepare(
     profile_path: &Path,
     report_path: &Path,
     cache: Option<&BuildCache>,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, &'static str, String)> {
     if area.to_string_lossy().contains(',') {
         return Err(Error("JFR repository path cannot contain a comma".into()));
     }
@@ -39,15 +39,23 @@ pub(super) fn prepare(
         .write_all(&source_bytes)
         .map_err(|e| Error(e.to_string()))?;
     source.sync_all().map_err(|e| Error(e.to_string()))?;
-    compile_java(&compiler, helper_path, &snapshot, area, cache)?;
+    let digest = format!("{:x}", Sha256::digest(&source_bytes));
+    let status = compile_java(
+        &compiler,
+        helper_path,
+        &snapshot,
+        area,
+        cache,
+        workload,
+        &digest,
+    )?;
     let manifest = area.join("class-bindings.txt");
     let mut bindings = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&manifest)
         .map_err(|e| Error(e.to_string()))?;
-    writeln!(bindings, "source {:x}", Sha256::digest(&source_bytes))
-        .map_err(|e| Error(e.to_string()))?;
+    writeln!(bindings, "source {digest}").map_err(|e| Error(e.to_string()))?;
     for entry in fs::read_dir(area).map_err(|e| Error(e.to_string()))? {
         let path = entry.map_err(|e| Error(e.to_string()))?.path();
         if path.extension().is_some_and(|ext| ext == "class") {
@@ -78,23 +86,27 @@ pub(super) fn prepare(
     }
     let repository = area.join("jfr-repository");
     fs::create_dir(&repository).map_err(|e| Error(e.to_string()))?;
-    Ok(vec![
-        "-XX:-UsePerfData".into(),
-        format!("-Djava.io.tmpdir={}", area.display()),
-        format!(
-            "-XX:FlightRecorderOptions=repository={}",
-            repository.display()
-        ),
-        "-cp".into(),
-        area.to_string_lossy().into_owned(),
-        "HuninJfr".into(),
-        class.into(),
-        workload.to_string_lossy().into_owned(),
-        area.join("recording.jfr").to_string_lossy().into_owned(),
-        profile_path.to_string_lossy().into_owned(),
-        report_path.to_string_lossy().into_owned(),
-        manifest.to_string_lossy().into_owned(),
-    ])
+    Ok((
+        vec![
+            "-XX:-UsePerfData".into(),
+            format!("-Djava.io.tmpdir={}", area.display()),
+            format!(
+                "-XX:FlightRecorderOptions=repository={}",
+                repository.display()
+            ),
+            "-cp".into(),
+            area.to_string_lossy().into_owned(),
+            "HuninJfr".into(),
+            class.into(),
+            workload.to_string_lossy().into_owned(),
+            area.join("recording.jfr").to_string_lossy().into_owned(),
+            profile_path.to_string_lossy().into_owned(),
+            report_path.to_string_lossy().into_owned(),
+            manifest.to_string_lossy().into_owned(),
+        ],
+        status,
+        digest,
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -148,8 +160,13 @@ fn compile_java(
     workload: &Path,
     area: &Path,
     cache: Option<&BuildCache>,
-) -> Result<()> {
-    let one_shot = || javac(compiler, &[helper, workload], area);
+    original: &Path,
+    digest: &str,
+) -> Result<&'static str> {
+    let one_shot = || {
+        javac(compiler, &[helper, workload], area, None, cache)?;
+        Ok("bypass")
+    };
     let Some(cache) = cache else {
         return one_shot();
     };
@@ -163,9 +180,10 @@ fn compile_java(
     for option in JAVAC_FLAGS {
         hash.update(option);
     }
-    super::cache::helper(Some(cache), "jfr", hash.finalize().into(), &output, || {
+    let helper_key = hash.finalize().into();
+    super::cache::helper(Some(cache), "jfr", helper_key, &output, || {
         fs::create_dir(&output).map_err(|e| Error(e.to_string()))?;
-        javac(compiler, &[helper], &output)?;
+        javac(compiler, &[helper], &output, None, Some(cache))?;
         if Jdk::identify(compiler).as_ref() != Some(&jdk)
             || !output.join("HuninJfr.class").is_file()
         {
@@ -184,37 +202,93 @@ fn compile_java(
             classes.insert(name, bounded_file(&file.path(), 1024 * 1024)?);
         }
     }
+    let mut hash = Sha256::new();
+    hash.update(helper_key);
     for (name, bytes) in &classes {
-        fs::File::create_new(area.join(name))
-            .and_then(|mut file| file.write_all(bytes))
-            .map_err(|e| Error(e.to_string()))?;
+        hash.update(Sha256::digest(name.as_os_str().as_encoded_bytes()));
+        hash.update(Sha256::digest(bytes));
+        install_class(area, name, bytes)?;
     }
-    javac(compiler, &[workload], area)?;
-    if Jdk::identify(compiler).as_ref() != Some(&jdk) {
-        return Err(Error("JDK changed during workload preparation".into()));
-    }
-    for (name, bytes) in classes {
-        if bounded_file(&area.join(name), 1024 * 1024)? != bytes {
-            return Err(Error("workload replaced a JFR helper class".into()));
+    hash.update(original.as_os_str().as_encoded_bytes());
+    hash.update(digest);
+    let compiled = area.join("jfr-workload");
+    let status = super::cache::workload(
+        Some(cache),
+        "java",
+        hash.finalize().into(),
+        &compiled,
+        || {
+            fs::create_dir(&compiled).map_err(|e| Error(e.to_string()))?;
+            javac(compiler, &[workload], &compiled, Some(&output), Some(cache))?;
+            if Jdk::identify(compiler).as_ref() != Some(&jdk)
+                || format!(
+                    "{:x}",
+                    Sha256::digest(bounded_file(workload, 4 * 1024 * 1024)?)
+                ) != digest
+            {
+                return Err(Error(
+                    "Java inputs changed during workload preparation".into(),
+                ));
+            }
+            // reject shadowing before publishing any of the emitted classes.
+            for name in classes.keys() {
+                if compiled.join(name).exists() {
+                    return Err(Error("workload replaced a JFR helper class".into()));
+                }
+            }
+            if !compiled
+                .join(workload.with_extension("class").file_name().unwrap())
+                .is_file()
+            {
+                return Err(Error("missing prepared Java entry class".into()));
+            }
+            Ok(())
+        },
+    )?;
+    for entry in fs::read_dir(&compiled).map_err(|e| Error(e.to_string()))? {
+        let path = entry.map_err(|e| Error(e.to_string()))?.path();
+        if path.extension().is_none_or(|ext| ext != "class") {
+            return Err(Error("unexpected Java workload output".into()));
         }
+        install_class(
+            area,
+            Path::new(path.file_name().unwrap()),
+            &bounded_file(&path, 1024 * 1024)?,
+        )?;
     }
-    Ok(())
+    Ok(status)
 }
 
-const JAVAC_FLAGS: [&str; 3] = ["-g", "-proc:none", "-d"];
+fn install_class(area: &Path, name: &Path, bytes: &[u8]) -> Result<()> {
+    fs::File::create_new(area.join(name))
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|e| Error(e.to_string()))
+}
 
-fn javac(compiler: &Path, sources: &[&Path], area: &Path) -> Result<()> {
+const JAVAC_FLAGS: [&str; 5] = ["-g", "-proc:none", "-encoding", "UTF-8", "-d"];
+
+fn javac(
+    compiler: &Path,
+    sources: &[&Path],
+    area: &Path,
+    classpath: Option<&Path>,
+    cache: Option<&BuildCache>,
+) -> Result<()> {
     let mut command = std::process::Command::new(compiler);
+    if let Some(classpath) = classpath {
+        command.arg("-classpath").arg(classpath);
+    }
     command
         .args(JAVAC_FLAGS)
         .arg(area)
         .args(sources)
         .current_dir(area);
-    let output = hunin_platforms::tools::run(
+    let output = hunin_platforms::tools::run_cancellable(
         &mut command,
         area,
         std::time::Duration::from_secs(30),
         64 * 1024,
+        cache.and_then(BuildCache::stop),
     )
     .map_err(|e| Error(e.to_string()))?;
     hunin_platforms::tools::require_success(output)
