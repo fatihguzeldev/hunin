@@ -157,6 +157,12 @@ impl Server {
     }
     fn open(&self, c: &Config, b: &ProjectBinding, a: &Value) -> Result<Value> {
         let root = &c.data_root;
+        if matches!(
+            a["action"].as_str(),
+            Some("http" | "functions" | "callers" | "measurements" | "hotspots" | "evidence")
+        ) {
+            return profile::open(&Project::open_read_only(root, b)?, a);
+        }
         if matches!(a["action"].as_str(), Some("select" | "ratio" | "series")) {
             return evidence::calculate(&Project::open_read_only(root, b)?, a);
         }

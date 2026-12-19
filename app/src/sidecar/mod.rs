@@ -10,6 +10,7 @@ mod host;
 mod import;
 mod jobs;
 
+mod profile;
 #[cfg(test)]
 #[path = "../../tests/support/python.rs"]
 mod python;

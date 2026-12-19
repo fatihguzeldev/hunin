@@ -47,6 +47,42 @@ pub(super) fn branch(tool: &str, action: &str) -> Result<Action> {
 
 fn open(action: &str) -> Result<Fields> {
     Ok(match action {
+        "measurements" => (
+            "",
+            "name cursor",
+            empty,
+            "application output, checks, sdk events or native result. use next as details.cursor for the next sdk page",
+        ),
+        "functions" => (
+            "",
+            "offset limit",
+            empty,
+            "retained cpython self time or go and java sample weights. continue with next_offset",
+        ),
+        "callers" => (
+            "function_id",
+            "offset limit",
+            |_| Ok(json!({"function_id":1})),
+            "retained cpython caller edges for a function id",
+        ),
+        "http" => (
+            "",
+            "request offset start",
+            empty,
+            "node request summaries with next_start or calls for request with next_offset. capture with http enabled",
+        ),
+        "hotspots" => (
+            "",
+            "limit",
+            empty,
+            "node leaf sample ranking with sample identifiers",
+        ),
+        "evidence" => (
+            "sample",
+            "",
+            |_| Ok(json!({"sample":"sample:0"})),
+            "one observed node stack, leaf first",
+        ),
         "detail" => (
             "",
             "",

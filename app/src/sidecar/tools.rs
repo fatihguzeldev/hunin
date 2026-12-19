@@ -32,7 +32,7 @@ const TOOLS: &[Tool] = &[
         name: "hunin_open",
         purpose: "open a citation by ref, resume an investigation or check a request by lookup.request_id. waiting never starts work.",
         keys: "action ref lookup cursor use target wait_ms details",
-        choices: "detail resume refresh assess targets sources events records value links stack mapping select series ratio checks delivery storage export",
+        choices: "detail resume refresh assess targets sources events records value links stack mapping select series ratio checks delivery storage export measurements http functions callers hotspots evidence",
         required: "",
         read: true,
     },

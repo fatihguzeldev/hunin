@@ -87,6 +87,12 @@ pub(super) fn nested_field(name: &str, action: &str, key: &str) -> Value {
         "records" if action == "deliver" => {
             json!({"type":"array","minItems":1,"maxItems":256,"items":{"type":"object","required":["id","schema","subject","payload"],"properties":{"id":{"type":"string"},"schema":{"type":"string"},"subject":{"type":"string"},"payload":{"type":"object"},"function":{"type":"string"},"operation":{"type":"string"},"location":{"type":"string"},"time":{"type":"object"}},"additionalProperties":false}})
         }
+        "function_id" | "start" => json!({"type":"integer","minimum":0}),
+        "request" if action == "http" => json!({"type":"integer","minimum":1}),
+        "limit" if matches!(action, "functions" | "callers" | "hotspots") => {
+            json!({"type":"integer","minimum":1,"maximum":30})
+        }
+        "cursor" if action == "measurements" => json!({"type":"object"}),
         "offset" | "line" | "column" | "generation" => json!({"type":"integer","minimum":0}),
         "length" if action == "value" => json!({"type":"integer","minimum":1,"maximum":45000}),
         "version" | "length" => json!({"type":"integer","minimum":1}),
