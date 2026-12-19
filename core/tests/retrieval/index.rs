@@ -56,19 +56,7 @@ fn million_unrelated_records_do_not_require_a_read_side_scan() {
     let db = rusqlite::Connection::open(s.project().directory().join("project.sqlite")).unwrap();
     // seed independent publication batches directly so the stress test measures
     // projection and reads, without the cost of a million producer calls.
-    db.execute_batch(
-        "
-    BEGIN;
-    WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<1000000),
-    data AS (SELECT n,json_object('id','other-'||n,'schema','counter','schema_version',1,
-        'subject','background','payload',json_object('count',n)) body FROM ids)
-    INSERT INTO records(run,source,id,schema_name,schema_version,subject,body,body_bytes,revision)
-    SELECT 'run','source','other-'||n,'counter',1,'background',body,length(body),
-        (SELECT revision FROM project_info)+1+(n-1)/256 FROM data;
-    UPDATE project_info SET revision=revision+3907;
-    COMMIT;",
-    )
-    .unwrap();
+    db.execute_batch(include_str!("seed_records.sql")).unwrap();
     sync(&s);
     let binding = s.project().binding();
     drop(source);

@@ -3,32 +3,13 @@ use crate::project::revision;
 use serde_json::json;
 
 fn remove_v5(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "DROP INDEX search_launches; DROP INDEX search_runs; DROP INDEX search_run_names;
-         DROP INDEX search_inquiries; DROP INDEX search_source_declarations_v2;
-         DROP TABLE search_postings; DROP TABLE search_state;
-         DROP TRIGGER request_insert; DROP TRIGGER request_update;
-         DROP TABLE changed_requests; DROP TABLE knowledge_controls;
-         DROP TABLE knowledge_meta; DROP TABLE knowledge_edges;
-         DROP TABLE knowledge_heads; DROP TABLE knowledge_receipts;
-         DROP TABLE knowledge_entries;
-         PRAGMA user_version=4;",
-    )?;
+    db.execute_batch(include_str!("tests/remove_v5.sql"))?;
     Ok(())
 }
 
 fn remove_v4(db: &Connection) -> Result<()> {
     remove_v5(db)?;
-    db.execute_batch(
-        "DROP INDEX runs_by_investigation;
-         DROP INDEX requests_in_run;
-         ALTER TABLE project_info DROP COLUMN store_id;
-         ALTER TABLE runs DROP COLUMN created_at_ms;
-         ALTER TABLE runs DROP COLUMN label;
-         ALTER TABLE control_requests DROP COLUMN created_revision;
-         ALTER TABLE control_requests DROP COLUMN intent_hash;
-         PRAGMA user_version=3;",
-    )?;
+    db.execute_batch(include_str!("tests/remove_v4.sql"))?;
     Ok(())
 }
 
@@ -93,12 +74,7 @@ fn legacy_dispatch_without_an_owner_witness_remains_explicitly_unknown() {
     project
         .with_connection(|db| {
             remove_v4(db)?;
-            db.execute_batch(
-                "DROP TABLE owned_sources;
-                 DROP TABLE control_owners;
-                 DROP INDEX control_requests_by_run;
-                 PRAGMA user_version=2",
-            )?;
+            db.execute_batch(include_str!("tests/legacy_owners.sql"))?;
             Ok(())
         })
         .unwrap();
@@ -123,14 +99,7 @@ fn prior_catalog_schema_migrates_atomically_and_preserves_identity() {
     project
         .with_connection(|connection| {
             remove_v4(connection)?;
-            connection.execute_batch(
-                "DROP INDEX records_run;
-                 ALTER TABLE investigations DROP COLUMN created_revision;
-                 ALTER TABLE runs DROP COLUMN created_revision;
-                 ALTER TABLE targets DROP COLUMN created_revision;
-                 ALTER TABLE sources DROP COLUMN created_revision;
-                 PRAGMA user_version=1;",
-            )?;
+            connection.execute_batch(include_str!("tests/legacy_catalog.sql"))?;
             Ok(())
         })
         .unwrap();
@@ -219,10 +188,7 @@ fn interrupted_upgrade_preserves_legacy_evidence_without_backdating_outcomes() {
     let path = p.directory().join("project.sqlite");
     p.with_connection(|db| {
         remove_v5(db)?;
-        db.execute_batch(
-            "CREATE TRIGGER interrupt BEFORE UPDATE ON project_info
-             BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
-        )?;
+        db.execute_batch(include_str!("tests/interrupt_upgrade.sql"))?;
         Ok(())
     })
     .unwrap();

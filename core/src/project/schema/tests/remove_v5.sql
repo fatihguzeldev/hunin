@@ -1,0 +1,17 @@
+DROP INDEX search_launches;
+DROP INDEX search_runs;
+DROP INDEX search_run_names;
+DROP INDEX search_inquiries;
+DROP INDEX search_source_declarations_v2;
+DROP TABLE search_postings;
+DROP TABLE search_state;
+DROP TRIGGER request_insert;
+DROP TRIGGER request_update;
+DROP TABLE changed_requests;
+DROP TABLE knowledge_controls;
+DROP TABLE knowledge_meta;
+DROP TABLE knowledge_edges;
+DROP TABLE knowledge_heads;
+DROP TABLE knowledge_receipts;
+DROP TABLE knowledge_entries;
+PRAGMA user_version = 4;

@@ -35,12 +35,7 @@ fn fixture() -> tempfile::TempDir {
     let root = dir.path();
     Project::create(root, "p").unwrap();
     database(root)
-        .execute_batch(
-            "CREATE TABLE dispatch_log (id TEXT);
-             CREATE TRIGGER track_dispatch AFTER UPDATE OF state ON control_requests
-             WHEN NEW.state = 'dispatched'
-             BEGIN INSERT INTO dispatch_log VALUES (NEW.id); END;",
-        )
+        .execute_batch(include_str!("runs/dispatch_log.sql"))
         .unwrap();
     // each fixture may unlink its program while other workers are starting.
     fs::copy(env::current_exe().unwrap(), executable(root)).unwrap();
@@ -249,10 +244,7 @@ fn interrupting_the_owner_write_rolls_back_the_entire_submission() {
     let root = dir.path();
     let request = capture(root);
     database(root)
-        .execute_batch(
-            "CREATE TRIGGER interrupt_submission AFTER INSERT ON control_owners
-             BEGIN SELECT RAISE(ABORT, 'interrupted during acceptance'); END;",
-        )
+        .execute_batch(include_str!("runs/interrupt_submission.sql"))
         .unwrap();
     let before = project(root).revision().unwrap();
     let error = accept(&Controller::new(project(root)), request.clone()).unwrap_err();
@@ -274,15 +266,7 @@ fn killing_the_writer_during_acceptance_leaves_no_orphan_run() {
     let marker = project(root).directory().join("control-owner-0.lock");
     assert!(!marker.exists());
     database(root)
-        .execute_batch(
-            "CREATE TRIGGER interrupt_submission AFTER INSERT ON control_owners
-             BEGIN
-               SELECT sum(n) FROM (WITH RECURSIVE delay(n) AS (
-                 VALUES(1) UNION ALL SELECT n+1 FROM delay WHERE n<100000000
-               ) SELECT n FROM delay);
-               SELECT RAISE(ABORT, 'worker was not killed');
-             END;",
-        )
+        .execute_batch(include_str!("runs/delay_submission.sql"))
         .unwrap();
     let before = project(root).revision().unwrap();
     kill_worker_at(
