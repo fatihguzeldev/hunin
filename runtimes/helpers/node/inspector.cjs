@@ -89,9 +89,9 @@ async function main() {
   const controlToken = process.env.HUNIN_CONTROL_TOKEN;
   const finalizeGate = process.env.HUNIN_FINALIZE_GATE === '1';
   const writeControl = process.stdout.write.bind(process.stdout);
-  const controlLine = (name) =>
-    writeControl(name + (controlToken === undefined ? '' : ' ' + controlToken) + '\n');
-  if (controlToken !== undefined && process.env.HUNIN_CONTROL_PROTOCOL === 'nonce-start-lines') {
+  if (!controlToken) throw new Error('missing launch token');
+  const controlLine = (name) => writeControl(name + ' ' + controlToken + '\n');
+  if (process.env.HUNIN_CONTROL_PROTOCOL === 'nonce-start-lines') {
     controlLine('HUNIN_STARTED');
   }
   const [workloadPath, profilePath, reportPath] = process.argv.slice(2);

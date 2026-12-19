@@ -48,7 +48,7 @@ public class HuninJfr {
         Map<String,Object> result=new LinkedHashMap<>();for(int i=0;i<fields.length;i+=2)result.put((String)fields[i],fields[i+1]);return result;
     }
     static void controlLine(PrintStream output,String label,String token) {
-        output.print(label+(token==null?"":" "+token)+"\n");output.flush();
+        output.print(label+" "+token+"\n");output.flush();
     }
     static void skipAttributes(DataInputStream in) throws Exception {
         int n=in.readUnsignedShort();for(int i=0;i<n;i++){in.readUnsignedShort();in.skipNBytes(Integer.toUnsignedLong(in.readInt()));}
@@ -105,10 +105,10 @@ public class HuninJfr {
         return result;
     }
     public static void main(String[] args) throws Exception {
-        String controlToken=System.getenv("HUNIN_CONTROL_TOKEN");
+        String controlToken=java.util.Objects.requireNonNull(System.getenv("HUNIN_CONTROL_TOKEN"));
         boolean finalizeGate="1".equals(System.getenv("HUNIN_FINALIZE_GATE"));
         PrintStream controlOutput=System.out;
-        if(controlToken!=null&&"nonce-start-lines".equals(System.getenv("HUNIN_CONTROL_PROTOCOL")))
+        if("nonce-start-lines".equals(System.getenv("HUNIN_CONTROL_PROTOCOL")))
             controlLine(controlOutput,"HUNIN_STARTED",controlToken);
         String workload=args[0];Path source=Path.of(args[1]),raw=Path.of(args[2]),profile=Path.of(args[3]),report=Path.of(args[4]);
         String sourceHash=null;

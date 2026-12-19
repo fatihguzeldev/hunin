@@ -44,17 +44,18 @@ func huninCommand(input *bufio.Reader) (string, error) {
 // the helper is the first source passed to go build. report entry into the
 // main package before the workload's initializers, without releasing work.
 var huninControlLine = func() func(string) {
-	controlToken, hasControlToken := os.LookupEnv("HUNIN_CONTROL_TOKEN")
+	controlToken := os.Getenv("HUNIN_CONTROL_TOKEN")
+	if controlToken == "" {
+		panic("missing launch token")
+	}
 	controlOutput := os.Stdout
 	controlLine := func(label string) {
-		if hasControlToken {
-			label += " " + controlToken
-		}
+		label += " " + controlToken
 		if _, err := fmt.Fprint(controlOutput, label+"\n"); err != nil {
 			panic(err)
 		}
 	}
-	if hasControlToken && os.Getenv("HUNIN_CONTROL_PROTOCOL") == "nonce-start-lines" {
+	if os.Getenv("HUNIN_CONTROL_PROTOCOL") == "nonce-start-lines" {
 		controlLine("HUNIN_STARTED")
 	}
 	return controlLine

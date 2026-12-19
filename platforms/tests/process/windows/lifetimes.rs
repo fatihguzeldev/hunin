@@ -149,7 +149,6 @@ fn prepared_windows_job_reaps_descendant_after_its_leader_finishes() {
         .into(),
         directory: directory.path().into(),
         environment: BTreeMap::from([
-            ("HUNIN_CONTROL_PROTOCOL".into(), "nonce-lines-v1".into()),
             ("HUNIN_LIFETIME_ROLE".into(), "parent".into()),
             (
                 "HUNIN_LIFETIME_PID".into(),

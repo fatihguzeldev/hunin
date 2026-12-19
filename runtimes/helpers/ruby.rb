@@ -1,15 +1,15 @@
 require 'json'
 require 'fiber'
 
-control_token = ENV['HUNIN_CONTROL_TOKEN']
+control_token = ENV.fetch('HUNIN_CONTROL_TOKEN')
 finalize_gate = ENV['HUNIN_FINALIZE_GATE'] == '1'
 control_write, control_flush, control_read = STDOUT.method(:write), STDOUT.method(:flush), STDIN.method(:gets)
 control_line = ->(name) do
-  control_write.call(name + (control_token.nil? ? '' : " #{control_token}") + "\n")
+  control_write.call(name + " " + control_token + "\n")
   control_flush.call
 end
 
-control_line.call('HUNIN_STARTED') if control_token && ENV['HUNIN_CONTROL_PROTOCOL'] == 'nonce-start-lines'
+control_line.call('HUNIN_STARTED') if ENV['HUNIN_CONTROL_PROTOCOL'] == 'nonce-start-lines'
 workload, profile_path, report_path = ARGV
 raise 'expected CRuby' unless RUBY_ENGINE == 'ruby'
 sdk_probe = ARGV[3] == '--sdk-v1'

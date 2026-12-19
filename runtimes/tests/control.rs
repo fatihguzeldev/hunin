@@ -195,43 +195,6 @@ fn check_control(kind: RuntimeKind, variable: &str, filename: &str, source: &str
         outcome.stdout, expected,
         "{name}: application bytes changed"
     );
-
-    let legacy_area = directory.join("legacy");
-    fs::create_dir(&legacy_area).unwrap();
-    fs::write(&workload, legacy_workload(kind)).unwrap();
-    let mut legacy = prepare_in(&legacy_area);
-    legacy.launch.environment.remove("HUNIN_CONTROL_PROTOCOL");
-    let mut process = PreparedProcess::spawn(&legacy.launch).unwrap();
-    process.await_ready(Duration::from_secs(15)).unwrap();
-    process.release().unwrap();
-    assert!(
-        process.wait_for_work(Duration::from_secs(30)).unwrap(),
-        "{name}: completion deadline"
-    );
-    assert!(legacy.report_path.exists());
-    process.finish().unwrap();
-    let outcome = process.wait(Duration::from_secs(10)).unwrap();
-    assert!(outcome.success, "{name}: legacy {outcome:?}");
-    assert!(
-        outcome.stdout == b"HUNIN_WORK_COMPLETE\n" || outcome.stdout == b"HUNIN_WORK_COMPLETE\r\n",
-        "{name}: legacy stdout convention changed: {outcome:?}"
-    );
-}
-
-fn legacy_workload(kind: RuntimeKind) -> &'static str {
-    match kind {
-        RuntimeKind::Node | RuntimeKind::Deno | RuntimeKind::Bun => "exports.run=()=> 'done';",
-        RuntimeKind::CPython | RuntimeKind::PyPy => "def run(): return 'done'\n",
-        RuntimeKind::CRuby => "module HuninWorkload;def self.run;'done';end;end\n",
-        RuntimeKind::HotSpot => {
-            "public class ControlWorkload {public static Object run(){return \"done\";}}\n"
-        }
-        RuntimeKind::Go => "package main\nfunc run()any{return \"done\"}\n",
-        RuntimeKind::PHP => "<?php function run(){return 'done';}\n",
-        RuntimeKind::CoreCLR => {
-            "public static class ControlWorkload{public static object Run(){return \"done\";}}\n"
-        }
-    }
 }
 
 #[test]
@@ -261,6 +224,7 @@ fn go_only_releases_work_for_an_exact_gate_command() {
     {
         let report = area.join(format!("report-{i}"));
         let mut child = Command::new(&runtime.launch.program)
+            .env("HUNIN_CONTROL_TOKEN", "gate-test")
             .current_dir(&area)
             .arg(area.join(format!("profile-{i}")))
             .arg(&report)

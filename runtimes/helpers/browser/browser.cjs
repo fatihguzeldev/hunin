@@ -3,8 +3,8 @@
 const controlWrite = process.stdout.write.bind(process.stdout);
 const controlToken = process.env.HUNIN_CONTROL_TOKEN;
 const finalizeGate = process.env.HUNIN_FINALIZE_GATE === '1';
-const emitControl = (marker) =>
-  controlWrite(`${marker}${controlToken ? ` ${controlToken}` : ''}\n`);
+if (!controlToken) throw new Error('missing launch token');
+const emitControl = (marker) => controlWrite(`${marker} ${controlToken}\n`);
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -67,7 +67,7 @@ async function main() {
   const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   const commands = input[Symbol.asyncIterator]();
   const started = () => {
-    if (controlToken && process.env.HUNIN_CONTROL_PROTOCOL === 'nonce-start-lines') {
+    if (process.env.HUNIN_CONTROL_PROTOCOL === 'nonce-start-lines') {
       emitControl('HUNIN_STARTED');
     }
   };

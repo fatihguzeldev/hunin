@@ -35,11 +35,7 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
         args: vec![],
         directory: area.to_owned(),
         stdout_limit: 64 * 1024,
-        environment: [
-            ("HUNIN_CONTROL_PROTOCOL".into(), "nonce-lines-v1".into()),
-            ("HUNIN_SDK_REPORT".into(), script_path(&report)?),
-        ]
-        .into(),
+        environment: [("HUNIN_SDK_REPORT".into(), script_path(&report)?)].into(),
     };
     if matches!(runtime, Runtime::Python | Runtime::Pypy | Runtime::Ruby) {
         launch

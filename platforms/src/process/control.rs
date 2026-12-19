@@ -335,10 +335,6 @@ pub fn spawn_prepared_with_environment(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = OwnedProcess::spawn(&mut command, scope)?;
-    hunin_core::execution::PreparedProcess::from_child_with_protocol(
-        Box::new(child),
-        spec.stdout_limit,
-        protocol,
-    )
-    .map_err(|e| Error::new(ErrorKind::CollectorFailure, e.to_string()))
+    hunin_core::execution::PreparedProcess::from_child(Box::new(child), spec.stdout_limit, protocol)
+        .map_err(|e| Error::new(ErrorKind::CollectorFailure, e.to_string()))
 }

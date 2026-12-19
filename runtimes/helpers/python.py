@@ -91,19 +91,16 @@ def main():
     expected = os.environ.get("HUNIN_PYTHON_IMPLEMENTATION")
     if expected and sys.implementation.name != expected:
         raise RuntimeError(f"expected {expected}, got {sys.implementation.name}")
-    control_token = os.environ.get("HUNIN_CONTROL_TOKEN")
+    control_token = os.environ["HUNIN_CONTROL_TOKEN"]
     finalize_gate = os.environ.get("HUNIN_FINALIZE_GATE") == "1"
     control_write, control_flush = sys.stdout.write, sys.stdout.flush
     control_read = sys.stdin.readline
 
     def control_line(name):
-        control_write(name + ("" if control_token is None else " " + control_token) + "\n")
+        control_write(name + " " + control_token + "\n")
         control_flush()
 
-    if (
-        control_token is not None
-        and os.environ.get("HUNIN_CONTROL_PROTOCOL") == "nonce-start-lines"
-    ):
+    if os.environ.get("HUNIN_CONTROL_PROTOCOL") == "nonce-start-lines":
         control_line("HUNIN_STARTED")
     workload, profile_path, report_path = [Path(p) for p in sys.argv[1:4]]
     if not all(p.is_absolute() for p in [workload, profile_path, report_path]):

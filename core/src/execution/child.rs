@@ -80,25 +80,14 @@ impl PreparedProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let mut process = Self::from_child_with_protocol(
-            Box::new(DirectChild(child)),
-            spec.stdout_limit,
-            protocol,
-        )?;
+        let mut process =
+            Self::from_child(Box::new(DirectChild(child)), spec.stdout_limit, protocol)?;
         process.started = started;
         Ok(process)
     }
 
-    /// adopts a child using the legacy first-line readiness and plain completion protocol.
-    pub fn from_child(
-        child: Box<dyn ExecutionChild>,
-        limit: usize,
-    ) -> Result<Self, ExecutionError> {
-        Self::from_child_with_protocol(child, limit, ControlProtocol::legacy())
-    }
-
     /// the protocol must be prepared before starting the child with its resulting environment.
-    pub fn from_child_with_protocol(
+    pub fn from_child(
         mut child: Box<dyn ExecutionChild>,
         limit: usize,
         protocol: ControlProtocol,

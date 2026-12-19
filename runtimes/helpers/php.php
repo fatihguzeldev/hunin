@@ -22,16 +22,17 @@ function huninWriteReport(string $path, array $data): void
 
 // keep helper state prefixed. the workload needs file scope for its own globals.
 $_huninControlToken = getenv('HUNIN_CONTROL_TOKEN');
+if (!$_huninControlToken) throw new RuntimeException('missing launch token');
 $_huninFinalizeGate = getenv('HUNIN_FINALIZE_GATE') === '1';
 $_huninControlOutput = STDOUT;
 $_huninControlLine = static function (string $label) use ($_huninControlToken, $_huninControlOutput): void {
-    $line = $label . ($_huninControlToken === false ? '' : ' ' . $_huninControlToken) . "\n";
+    $line = $label . ' ' . $_huninControlToken . "\n";
     if (fwrite($_huninControlOutput, $line) !== strlen($line) || !fflush($_huninControlOutput)) {
         throw new RuntimeException('cannot write prepared control marker');
     }
 };
 
-if ($_huninControlToken !== false && getenv('HUNIN_CONTROL_PROTOCOL') === 'nonce-start-lines') {
+if (getenv('HUNIN_CONTROL_PROTOCOL') === 'nonce-start-lines') {
     $_huninControlLine('HUNIN_STARTED');
 }
 [, $_huninWorkload, $_huninProfile, $_huninReport] = $argv;

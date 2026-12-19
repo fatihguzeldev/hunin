@@ -102,7 +102,7 @@ fn prepared_factory_uses_the_owned_group_for_core_cleanup() {
         program: "/bin/sh".into(),
         args: vec![
             "-c".into(),
-            "printf 'HUNIN_READY\\n'; read gate; sleep 30 & printf '%s\\n' $!; exit 0".into(),
+            "printf 'HUNIN_READY %s\\n' \"$HUNIN_CONTROL_TOKEN\"; read gate; sleep 30 & printf '%s\\n' $!; exit 0".into(),
         ],
         directory: directory.path().into(),
         environment: Default::default(),
@@ -148,7 +148,7 @@ fn prepared_owned_factory_uses_nonce_control_and_preserves_partial_stdout() {
         program: "/bin/sh".into(),
         args: vec!["-c".into(), "printf 'preload'; printf 'HUNIN_READY %s\\r\\n' \"$HUNIN_CONTROL_TOKEN\"; read gate; test \"$gate\" = HUNIN_GO || exit 17; printf 'HUNIN_WORK_COMPLETE\\npartial'; sleep 0.12; printf 'HUNIN_WORK_COMPLETE %s\\n' \"$HUNIN_CONTROL_TOKEN\"; read gate; test \"$gate\" = HUNIN_EXIT".into()],
         directory: "/".into(),
-        environment: BTreeMap::from([("HUNIN_CONTROL_PROTOCOL".into(), "nonce-lines-v1".into())]),
+        environment: BTreeMap::new(),
         stdout_limit: 1024,
     };
     let mut process = spawn_prepared(&launch, OwnedScope::ProcessGroup).unwrap();

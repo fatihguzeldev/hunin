@@ -14,6 +14,7 @@ FIXTURES = Path("runtimes/tests/fixtures/browser").resolve()
 def capture(area, page, driver=None, **extra):
     area.mkdir()
     env = os.environ.copy()
+    env["HUNIN_CONTROL_TOKEN"] = "browser-fixture"
     for key in ("HUNIN_BROWSER_DRIVER", "HUNIN_BROWSER_DRIVER_SHA256", "HUNIN_FINALIZE_GATE"):
         env.pop(key, None)
     if driver:
@@ -37,7 +38,7 @@ def capture(area, page, driver=None, **extra):
         check=True,
     )
     report = json.loads((area / "browser-report.json").read_bytes())
-    if b"HUNIN_READY" not in result.stdout or report["outcome"] != "completed":
+    if b"HUNIN_READY browser-fixture" not in result.stdout.splitlines() or report["outcome"] != "completed":
         raise RuntimeError(f"browser fixture did not complete: {page.name}")
     return str(area / "browser-profile.json")
 

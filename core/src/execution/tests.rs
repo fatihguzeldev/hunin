@@ -15,7 +15,7 @@ fn fixture(script: &str, limit: usize) -> PreparedProcess {
 #[test]
 fn gate_prevents_work_before_source_readiness_and_bounds_output() {
     let mut p = fixture(
-        "printf 'HUNIN_READY\\n'; read gate; test \"$gate\" = HUNIN_GO || exit 17; printf '123456789'",
+        "printf 'HUNIN_READY %s\\n' \"$HUNIN_CONTROL_TOKEN\"; read gate; test \"$gate\" = HUNIN_GO || exit 17; printf '123456789'",
         4,
     );
     assert!(p.release().is_err());
@@ -32,7 +32,7 @@ fn gate_prevents_work_before_source_readiness_and_bounds_output() {
 #[test]
 fn terminal_cancel_fences_release_and_kills_only_owned_child() {
     let mut p = fixture(
-        "printf 'HUNIN_READY\\n'; read gate; test \"$gate\" = HUNIN_STOP",
+        "printf 'HUNIN_READY %s\\n' \"$HUNIN_CONTROL_TOKEN\"; read gate; test \"$gate\" = HUNIN_STOP",
         16,
     );
     p.await_ready(Duration::from_secs(2)).unwrap();
@@ -46,17 +46,17 @@ fn terminal_cancel_fences_release_and_kills_only_owned_child() {
 }
 
 #[test]
-fn readiness_requires_actual_ack_and_excessive_lines_fail() {
-    let mut p = fixture("printf 'other\\n'; read gate", 16);
+fn output_without_a_matching_marker_never_acknowledges_readiness() {
+    let mut p = fixture("printf 'other\\n'", 16);
     assert!(matches!(
-        p.await_ready(Duration::from_secs(1)),
+        p.await_ready(Duration::from_secs(2)),
         Err(ExecutionError::Readiness(_))
     ));
     p.cancel(Duration::ZERO, Duration::from_secs(1)).unwrap();
     let mut p = fixture("while :; do printf x; done", 16);
     assert!(matches!(
-        p.await_ready(Duration::from_secs(1)),
-        Err(ExecutionError::Readiness(_))
+        p.await_ready(Duration::from_millis(100)),
+        Err(ExecutionError::Deadline(_))
     ));
     p.cancel(Duration::ZERO, Duration::from_secs(1)).unwrap();
 }
@@ -64,7 +64,7 @@ fn readiness_requires_actual_ack_and_excessive_lines_fail() {
 #[test]
 fn final_gate_keeps_target_alive_until_observer_finishes_snapshot() {
     let mut p = fixture(
-        "printf 'HUNIN_READY\\n'; read gate; test \"$gate\" = HUNIN_GO || exit 17; printf 'HUNIN_WORK_COMPLETE\\n'; read gate; test \"$gate\" = HUNIN_EXIT",
+        "printf 'HUNIN_READY %s\\n' \"$HUNIN_CONTROL_TOKEN\"; read gate; test \"$gate\" = HUNIN_GO || exit 17; printf 'HUNIN_WORK_COMPLETE %s\\n' \"$HUNIN_CONTROL_TOKEN\"; read gate; test \"$gate\" = HUNIN_EXIT",
         128,
     );
     p.await_ready(Duration::from_secs(2)).unwrap();
@@ -97,7 +97,7 @@ fn prerequisite_diagnostics_survive_readiness_failure_and_stderr_is_bounded() {
             .contains("missing profiler permission")
     );
     let mut p = fixture(
-        "printf 'HUNIN_READY\\n'; read gate; printf '123456789' >&2",
+        "printf 'HUNIN_READY %s\\n' \"$HUNIN_CONTROL_TOKEN\"; read gate; printf '123456789' >&2",
         4,
     );
     p.await_ready(Duration::from_secs(2)).unwrap();
@@ -111,7 +111,7 @@ fn prerequisite_diagnostics_survive_readiness_failure_and_stderr_is_bounded() {
 #[test]
 fn late_descriptor_cleanup_is_bounded_and_can_be_confirmed_without_redispatch() {
     let mut p = fixture(
-        "printf 'HUNIN_READY\\n'; read gate; (sleep 0.6; printf late; printf warning >&2) & exit 0",
+        "printf 'HUNIN_READY %s\\n' \"$HUNIN_CONTROL_TOKEN\"; read gate; (sleep 0.6; printf late; printf warning >&2) & exit 0",
         64,
     );
     assert!(p.confirm_cleanup(Duration::ZERO).is_err());
@@ -143,7 +143,7 @@ fn nonce_control_keeps_startup_logs_and_ignores_plain_workload_completion() {
         program: "/bin/sh".into(),
         args: vec!["-c".into(), "printf 'preload log\\nHUNIN_READY\\npartial preload'; printf 'HUNIN_READY %s\\n' \"$HUNIN_CONTROL_TOKEN\"; read gate; test \"$gate\" = HUNIN_GO || exit 17; printf 'progressHUNIN_WORK_COMPLETE\\nHUNIN_WORK_COMPLETE wrong-token\\npartial work'; sleep 0.16; printf 'HUNIN_WORK_COMPLETE %s\\r\\n' \"$HUNIN_CONTROL_TOKEN\"; read gate; test \"$gate\" = HUNIN_EXIT".into()],
         directory: "/".into(),
-        environment: BTreeMap::from([("HUNIN_CONTROL_PROTOCOL".into(), "nonce-lines-v1".into())]),
+        environment: BTreeMap::new(),
         stdout_limit: 1024,
     }).unwrap();
     p.await_ready(Duration::from_secs(2)).unwrap();
@@ -167,10 +167,7 @@ fn nonce_readiness_has_bounded_output_diagnostics_and_a_deadline() {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), script.into()],
             directory: "/".into(),
-            environment: BTreeMap::from([(
-                "HUNIN_CONTROL_PROTOCOL".into(),
-                "nonce-lines-v1".into(),
-            )]),
+            environment: BTreeMap::new(),
             stdout_limit: 16,
         })
         .unwrap()

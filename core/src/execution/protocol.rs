@@ -6,19 +6,12 @@ use std::time::Instant;
 use super::{ExecutionError, output::retain_output};
 
 pub struct ControlProtocol {
-    token: Option<String>,
+    token: String,
     pub(super) reports_start: bool,
 }
 
 impl ControlProtocol {
-    pub(super) fn legacy() -> Self {
-        Self {
-            token: None,
-            reports_start: false,
-        }
-    }
-
-    /// built-in helpers opt in; an unmarked launch explicitly keeps the legacy line protocol.
+    /// only helpers with a distinct runtime startup phase report it before readiness.
     pub fn prepare(environment: &mut BTreeMap<String, String>) -> Result<Self, ExecutionError> {
         for key in environment.keys() {
             if key.eq_ignore_ascii_case("HUNIN_CONTROL_TOKEN") {
@@ -33,53 +26,35 @@ impl ControlProtocol {
                 ));
             }
         }
-        match environment
+        let reports_start = match environment
             .get("HUNIN_CONTROL_PROTOCOL")
             .map(String::as_str)
         {
-            None => Ok(Self::legacy()),
-            Some(mode @ ("nonce-lines-v1" | "nonce-start-lines")) => {
-                let reports_start = mode == "nonce-start-lines";
-                let mut bytes = [0; 16];
-                getrandom::fill(&mut bytes)
-                    .map_err(|error| ExecutionError::Io(io::Error::other(error.to_string())))?;
-                let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-                environment.insert("HUNIN_CONTROL_TOKEN".into(), token.clone());
-                Ok(Self {
-                    token: Some(token),
-                    reports_start,
-                })
+            None => false,
+            Some("nonce-start-lines") => true,
+            Some(_) => {
+                return Err(ExecutionError::Invalid(
+                    "unsupported prepared control protocol",
+                ));
             }
-            Some(_) => Err(ExecutionError::Invalid(
-                "unsupported prepared control protocol",
-            )),
-        }
+        };
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes)
+            .map_err(|error| ExecutionError::Io(io::Error::other(error.to_string())))?;
+        let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        environment.insert("HUNIN_CONTROL_TOKEN".into(), token.clone());
+        Ok(Self {
+            token,
+            reports_start,
+        })
     }
 
     fn marker(&self, name: &str) -> Vec<u8> {
-        match &self.token {
-            Some(token) => format!("{name} {token}").into_bytes(),
-            None => name.as_bytes().to_vec(),
-        }
+        format!("{name} {}", self.token).into_bytes()
     }
 }
 
 pub(super) fn read_stdout(
-    stdout: impl Read,
-    limit: usize,
-    protocol: ControlProtocol,
-    ready: SyncSender<Result<Instant, String>>,
-    completion: SyncSender<Result<Instant, String>>,
-    output: SyncSender<(Vec<u8>, bool)>,
-) {
-    if protocol.token.is_some() {
-        nonce_stdout(stdout, limit, protocol, ready, completion, output);
-    } else {
-        legacy_stdout(stdout, limit, ready, completion, output);
-    }
-}
-
-fn nonce_stdout(
     mut stdout: impl Read,
     limit: usize,
     protocol: ControlProtocol,
@@ -184,81 +159,6 @@ fn nonce_stdout(
     let _ = output.send((bytes, truncated));
 }
 
-fn legacy_stdout(
-    mut stdout: impl Read,
-    limit: usize,
-    ready: SyncSender<Result<Instant, String>>,
-    completion: SyncSender<Result<Instant, String>>,
-    output: SyncSender<(Vec<u8>, bool)>,
-) {
-    let mut first = Vec::with_capacity(32);
-    let mut byte = [0];
-    let readiness = loop {
-        match stdout.read(&mut byte) {
-            Ok(0) => break Err("stdout closed before readiness".to_owned()),
-            Ok(_) if byte[0] == b'\n' => {
-                if first.last() == Some(&b'\r') {
-                    first.pop();
-                }
-                break if first == b"HUNIN_READY" {
-                    Ok(Instant::now())
-                } else {
-                    Err("invalid readiness line".to_owned())
-                };
-            }
-            Ok(_) if first.len() < 1024 => first.push(byte[0]),
-            Ok(_) => break Err("readiness line exceeds 1024 bytes".to_owned()),
-            Err(e) => break Err(e.to_string()),
-        }
-    };
-    let accepted = readiness.is_ok();
-    let _ = ready.send(readiness);
-    if !accepted {
-        return;
-    }
-    let mut bytes = Vec::new();
-    let mut truncated = false;
-    let mut buffer = [0; 8192];
-    let mut line = Vec::new();
-    let mut long_line = false;
-    let mut completed = false;
-    loop {
-        match stdout.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => {
-                for byte in &buffer[..n] {
-                    if *byte == b'\n' {
-                        if line.last() == Some(&b'\r') {
-                            line.pop();
-                        }
-                        if !long_line && !completed && line == b"HUNIN_WORK_COMPLETE" {
-                            let _ = completion.send(Ok(Instant::now()));
-                            completed = true;
-                        }
-                        line.clear();
-                        long_line = false;
-                    } else if line.len() < 1024 {
-                        line.push(*byte);
-                    } else {
-                        long_line = true;
-                    }
-                }
-                retain_output(&mut bytes, &mut truncated, &buffer[..n], limit);
-            }
-            Err(_) => {
-                truncated = true;
-                break;
-            }
-        }
-    }
-    if !completed {
-        let _ = completion.send(Err(
-            "stdout closed before work completion acknowledgment".into()
-        ));
-    }
-    let _ = output.send((bytes, truncated));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,7 +182,7 @@ mod tests {
         for offset in 0..=input.len() {
             for limit in [0, 1, expected.len()] {
                 let protocol = ControlProtocol {
-                    token: Some("t".into()),
+                    token: "t".into(),
                     reports_start: false,
                 };
                 let stream = input[..offset].chain(&input[offset..]);
@@ -303,7 +203,7 @@ mod tests {
             &stream[..],
             1024,
             ControlProtocol {
-                token: Some("t".into()),
+                token: "t".into(),
                 reports_start: true,
             },
             ready,
@@ -319,19 +219,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_completion_and_ordinary_lines_remain_in_output() {
-        let input = b"HUNIN_READY\r\npartial HUNIN_WORK_COMPLETE\nHUNIN_WORK_COMPLETE\r\n";
-        let payload = &input[b"HUNIN_READY\r\n".len()..];
-        let (output, truncated) = capture(&input[..], payload.len(), ControlProtocol::legacy());
-        assert_eq!(output, payload);
-        assert!(!truncated);
-    }
-
-    #[test]
     fn launch_factories_create_fresh_tokens_and_reject_reserved_environment_aliases() {
         let prepare = || {
-            let mut environment =
-                BTreeMap::from([("HUNIN_CONTROL_PROTOCOL".into(), "nonce-lines-v1".into())]);
+            let mut environment = BTreeMap::new();
             ControlProtocol::prepare(&mut environment).unwrap();
             environment.remove("HUNIN_CONTROL_TOKEN").unwrap()
         };
@@ -360,13 +250,5 @@ mod tests {
             )]))
             .is_err()
         );
-        let mut legacy = BTreeMap::new();
-        assert!(
-            ControlProtocol::prepare(&mut legacy)
-                .unwrap()
-                .token
-                .is_none()
-        );
-        assert!(!legacy.contains_key("HUNIN_CONTROL_TOKEN"));
     }
 }

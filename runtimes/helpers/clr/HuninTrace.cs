@@ -21,16 +21,16 @@ internal static class HuninTrace
 
     static async Task<int> Main(string[] args)
     {
-        var controlToken = Environment.GetEnvironmentVariable("HUNIN_CONTROL_TOKEN");
+        var controlToken = Environment.GetEnvironmentVariable("HUNIN_CONTROL_TOKEN") ?? throw new InvalidOperationException("missing launch token");
         var finalizeGate = Environment.GetEnvironmentVariable("HUNIN_FINALIZE_GATE") == "1";
         var controlOutput = Console.Out;
         var controlInput = Console.In;
         void ControlLine(string label)
         {
-            controlOutput.Write(label + (controlToken == null ? "" : " " + controlToken) + "\n");
+            controlOutput.Write(label + " " + controlToken + "\n");
             controlOutput.Flush();
         }
-        if (controlToken != null && Environment.GetEnvironmentVariable("HUNIN_CONTROL_PROTOCOL") == "nonce-start-lines")
+        if (Environment.GetEnvironmentVariable("HUNIN_CONTROL_PROTOCOL") == "nonce-start-lines")
             ControlLine("HUNIN_STARTED");
         if (args.Length != 3) throw new ArgumentException("expected original workload, profile and report paths");
         var workload = Path.GetFullPath(args[0]);

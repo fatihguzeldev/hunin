@@ -38,9 +38,7 @@ pub struct NativeCapturePlan {
 
 /// capture a prepared native application with the platform's code and resource collectors.
 /// the application signals readiness on stdout, waits for `HUNIN_GO` on stdin,
-/// signals completion and waits for `HUNIN_EXIT`. trusted drivers may use the
-/// legacy `HUNIN_READY` and `HUNIN_WORK_COMPLETE` lines. nonce-aware drivers
-/// select `nonce-lines-v1` using `HUNIN_CONTROL_PROTOCOL` on their launch.
+/// signals completion and waits for HUNIN_EXIT. both markers include the launch token.
 pub fn begin_native(project: Project, plan: NativeCapturePlan) -> Result<BeginCapture, Error> {
     if !plan.launch.program.is_absolute() || !plan.launch.directory.is_absolute() {
         return Err(Error::Invalid(

@@ -54,7 +54,8 @@ fn main() {
     files.sort();
     assert!(!files.is_empty());
     snapshot();
-    println!("HUNIN_READY");
+    let token = std::env::var("HUNIN_CONTROL_TOKEN").unwrap();
+    println!("HUNIN_READY {token}");
     std::io::stdout().flush().unwrap();
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
@@ -115,7 +116,7 @@ fn main() {
         fs::write(path,format!("{{\"start\":0,\"end\":{work_elapsed},\"ticks_per_second\":1000000000,\"scope\":\"asset decode/resize/output batch excluding profile snapshots; input names prepared before ready\"}}")).unwrap();
     }
     snapshot();
-    println!("HUNIN_WORK_COMPLETE");
+    println!("HUNIN_WORK_COMPLETE {token}");
     std::io::stdout().flush().unwrap();
     gate.clear();
     reader.read_line(&mut gate).unwrap();

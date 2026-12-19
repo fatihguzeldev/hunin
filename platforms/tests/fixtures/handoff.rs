@@ -153,7 +153,8 @@ fn main() {
         );
     });
     snapshot();
-    println!("HUNIN_READY");
+    let token = std::env::var("HUNIN_CONTROL_TOKEN").unwrap();
+    println!("HUNIN_READY {token}");
     std::io::stdout().flush().unwrap();
     assert_eq!(line(&mut input), "HUNIN_GO\n");
     let start = origin.elapsed().as_nanos();
@@ -174,7 +175,7 @@ fn main() {
     emit(&log, line(&mut child_output).trim_end());
     assert_eq!(line(&mut child_output), "child-complete\n");
     snapshot();
-    println!("HUNIN_WORK_COMPLETE");
+    println!("HUNIN_WORK_COMPLETE {token}");
     std::io::stdout().flush().unwrap();
     assert_eq!(line(&mut input), "HUNIN_EXIT\n");
     child
