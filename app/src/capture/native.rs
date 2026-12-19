@@ -178,12 +178,12 @@ impl Native {
         };
         #[cfg(target_os = "linux")]
         let (mut definition, initial) = {
-            let collector = hunin_platforms::native::perf::PerfCollector::start(
+            let collector = hunin_platforms::native::perf::PerfCollector::stream(
                 _instance,
                 self.language,
                 99,
-                100000,
                 128,
+                &self.area,
             )?;
             let definition = collector.definition(id, target.clone());
             self.collector = Some(collector);
@@ -227,14 +227,14 @@ impl Native {
     }
     pub fn extract(&mut self, subject: &str) -> Result<Extracted, Error> {
         #[cfg(target_os = "macos")]
-        let (records, complete, warnings) = {
+        let (records, spill, complete, warnings) = {
             let after = self
                 .coverage
                 .export_owned_capture(&self.raw, "after", &self.area)?;
-            (after.records(subject), true, vec![])
+            (after.records(subject), None, true, vec![])
         };
         #[cfg(not(target_os = "macos"))]
-        let (records, complete, warnings) = {
+        let (records, spill, complete, warnings) = {
             let collector = self
                 .collector
                 .take()
@@ -242,57 +242,52 @@ impl Native {
             #[cfg(target_os = "linux")]
             let pid = collector.target().pid;
             #[cfg(target_os = "linux")]
-            let mut profile = collector.stop()?;
+            let mut recording = collector.stop_streamed()?;
             #[cfg(windows)]
             let pid = collector.target.pid;
             #[cfg(windows)]
-            let mut profile = collector.stop(self.language)?;
-            let observed_target = profile
-                .samples
-                .iter()
-                .any(|sample| sample.process_id == pid);
+            let mut recording = collector.stop_streamed(self.language)?;
+            recording.resolve(&self.area, |profile| {
+                #[cfg(target_os = "linux")]
+                {
+                    hunin_platforms::native::symbols::resolve_elf_profile(
+                        profile,
+                        &self.launch.program,
+                        &self.area,
+                    )
+                }
+                #[cfg(windows)]
+                {
+                    hunin_platforms::native::windows::resolve_pdb_profile(
+                        profile,
+                        &self.launch.program,
+                        &self.pdb,
+                    )
+                }
+            })?;
+            let (spool, observed_target) = recording.stage(&self.area, subject, pid, None)?;
+            let profile = recording.profile;
             #[cfg(target_os = "linux")]
-            let loss_free = profile.metadata["lifetime_events"]
-                .as_array()
-                .is_some_and(|events| {
-                    events
-                        .iter()
-                        .all(|e| e["properties"]["lost"].as_u64().unwrap_or(0) == 0)
-                });
+            let loss_free =
+                profile.metadata["lost_records"] == 0 && profile.metadata["sample_loss"] == false;
             #[cfg(windows)]
             let loss_free = profile.metadata["etl_header"]["finalized"] == true
                 && profile.metadata["etl_header"]["events_lost"] == 0
                 && profile.metadata["etl_header"]["buffers_lost"] == 0
                 && profile.metadata["etw_events_lost"] == 0
                 && profile.metadata["etw_log_buffers_lost"] == 0;
-            let mut complete = observed_target && loss_free;
-            #[cfg(target_os = "linux")]
-            let resolution = hunin_platforms::native::symbols::resolve_elf_profile(
-                &mut profile,
-                &self.launch.program,
-                &self.area,
-            );
-            #[cfg(windows)]
-            let resolution = hunin_platforms::native::windows::resolve_pdb_profile(
-                &mut profile,
-                &self.launch.program,
-                &self.pdb,
-            );
-            if let Err(error) = resolution {
-                complete = false;
-                profile
-                    .issues
-                    .push(format!("native symbol resolution: {error}"));
-            }
-            let records = profile.records(subject)?;
+            let complete = observed_target
+                && loss_free
+                && profile.metadata["symbol_resolution_incomplete"] != true
+                && profile.metadata["dropped_samples"].is_null();
             let mut warnings = profile.issues;
             if !observed_target {
                 warnings.push("no native code samples for the selected process".into());
             }
-            (records, complete, warnings)
+            (Vec::new(), Some(spool), complete, warnings)
         };
         Ok(Extracted {
-            spill: None,
+            spill,
             custom: None,
             records,
             capture_complete: complete,
