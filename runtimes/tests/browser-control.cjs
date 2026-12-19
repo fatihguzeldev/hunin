@@ -195,3 +195,18 @@ test('partial worker setup releases the worker and preserves the failure', async
   assert.deepEqual(failures, ['target: Error: no worker']);
   assert.equal(sessions[0].ready, undefined);
 });
+
+test('cdp identity events share one byte budget across sessions', async () => {
+  const socket = new EventTarget();
+  let closed = false;
+  socket.close = () => closed = true;
+  const rpc = new Rpc(socket);
+  const data = JSON.stringify({
+    method: 'Debugger.scriptParsed',
+    params: { sourceMapURL: 'a'.repeat(1024 * 1024) },
+  });
+  for (let i = 0; i < 16; i++) socket.dispatchEvent(new MessageEvent('message', { data }));
+  assert.equal(closed, true);
+  assert.equal(rpc.scripts.length, 15);
+  await assert.rejects(rpc.call('Profiler.stop'), /identity metadata/);
+});
