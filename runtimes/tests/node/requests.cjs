@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -8,6 +9,26 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const observe = require('../../helpers/node/requests.cjs');
+
+test('an inherited http setting cannot enable an unstaged observer', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hunin-inspector-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const helper = path.join(dir, 'inspector.cjs');
+  const workload = path.join(dir, 'workload.cjs');
+  const report = path.join(dir, 'report.json');
+  fs.copyFileSync(require.resolve('../../helpers/node/inspector.cjs'), helper);
+  fs.writeFileSync(workload, 'exports.run = () => 42;');
+  const args = [helper, workload, path.join(dir, 'profile.json'), report];
+  const result = spawnSync(process.execPath, args, {
+    env: { ...process.env, HUNIN_CONTROL_TOKEN: 'test', HUNIN_HTTP_REQUESTS: '1' },
+    input: 'HUNIN_GO\nHUNIN_EXIT\n',
+    timeout: 10000,
+  });
+  const outcome = JSON.parse(fs.readFileSync(report, 'utf8'));
+  assert.equal(result.status, 0, outcome.applicationError);
+  assert.equal(outcome.output, 42);
+  assert.equal(outcome.http, undefined);
+});
 
 function setup(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hunin-requests-'));

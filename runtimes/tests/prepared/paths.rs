@@ -177,8 +177,10 @@ fn a_request_helper_collision_preserves_existing_files_and_allows_retry() {
     let callsite = area.path().join("callsite.cjs");
     std::fs::write(&callsite, "existing").unwrap();
     let before = runtime.launch.environment.clone();
+    let arguments = runtime.launch.args.clone();
     assert!(runtime.configure(&environment, &[], &[]).is_err());
     assert_eq!(runtime.launch.environment, before);
+    assert_eq!(runtime.launch.args, arguments);
     assert_eq!(std::fs::read(&callsite).unwrap(), b"existing");
     assert!(!requests.exists());
 
@@ -186,4 +188,11 @@ fn a_request_helper_collision_preserves_existing_files_and_allows_retry() {
     runtime.configure(&environment, &[], &[]).unwrap();
     runtime.configure(&environment, &[], &[]).unwrap();
     assert!(requests.is_file() && callsite.is_file());
+    assert_eq!(&runtime.launch.args[arguments.len()..], ["--http"]);
+    assert!(
+        runtime
+            .schemas()
+            .iter()
+            .any(|s| s.name == "node.http.request")
+    );
 }

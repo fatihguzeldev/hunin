@@ -3,7 +3,18 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 use super::{PreparedRuntime, RuntimeKind};
 use crate::{Error, Result};
 
+const HTTP_OBSERVER: &str = "--http";
+
 impl PreparedRuntime {
+    pub(super) fn observes_requests(&self) -> bool {
+        self.kind == RuntimeKind::Node
+            && self
+                .launch
+                .args
+                .last()
+                .is_some_and(|arg| arg == HTTP_OBSERVER)
+    }
+
     /// grants only the caller's explicit target environment and filesystem paths.
     pub fn configure(
         &mut self,
@@ -128,6 +139,7 @@ impl PreparedRuntime {
                 ],
             )
             .map_err(|e| Error(e.to_string()))?;
+            self.launch.args.push(HTTP_OBSERVER.into());
         }
         self.launch.environment.extend(environment.clone());
         Ok(())

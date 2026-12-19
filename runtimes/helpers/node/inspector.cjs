@@ -94,7 +94,7 @@ async function main() {
   if (process.env.HUNIN_CONTROL_PROTOCOL === 'nonce-start-lines') {
     controlLine('HUNIN_STARTED');
   }
-  const [workloadPath, profilePath, reportPath] = process.argv.slice(2);
+  const [workloadPath, profilePath, reportPath, observer] = process.argv.slice(2);
   for (const value of [workloadPath, profilePath, reportPath]) {
     if (!value || !path.isAbsolute(value)) throw new Error('helper paths must be absolute');
   }
@@ -165,9 +165,7 @@ async function main() {
   try {
     if (command === 'HUNIN_GO') {
       workStartNs = process.hrtime.bigint().toString();
-      if (
-        !process.versions.deno && !process.versions.bun && process.env.HUNIN_HTTP_REQUESTS === '1'
-      ) {
+      if (!process.versions.deno && !process.versions.bun && observer === '--http') {
         finishRequests = require('./requests.cjs')(workload);
       }
       const module = require(workload);

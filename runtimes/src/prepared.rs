@@ -76,13 +76,6 @@ impl PreparedRuntime {
         }
     }
 
-    fn observes_requests(&self) -> bool {
-        self.launch
-            .environment
-            .get("HUNIN_HTTP_REQUESTS")
-            .is_some_and(|v| v == "1")
-    }
-
     pub fn schemas(&self) -> Vec<RecordSchema> {
         self.kind.schemas(self.observes_requests(), self.sdk_output)
     }
