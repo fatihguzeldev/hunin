@@ -65,6 +65,55 @@ fn chromium_retries_match_the_original_launch_without_a_browser() {
     ));
 }
 
+fn check_firefox_export(
+    project: &Project,
+    run: &hunin_core::project::Reference,
+    report: &hunin_app::CaptureReport,
+    passes: u32,
+) {
+    let view = project.revision().unwrap();
+    let mut counts = BTreeMap::<String, BTreeMap<String, usize>>::new();
+    let mut raw_bytes = 0;
+    let mut stored = 0;
+    project
+        .scan_profile::<hunin_core::project::Error>(run, None, None, view, |source, row| {
+            if source == report.collection_source {
+                stored += 1;
+                if row.schema == "browser.collection" {
+                    raw_bytes = row.payload["metadata"]["profileBytes"].as_u64().unwrap();
+                }
+            } else if report.code_sources.iter().any(|id| id == source) {
+                stored += 1;
+                let key = if row.schema == "gecko.table-row" {
+                    format!("table.{}", row.payload["table"].as_str().unwrap())
+                } else {
+                    row.schema
+                };
+                *counts
+                    .entry(source.into())
+                    .or_default()
+                    .entry(key)
+                    .or_default() += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(stored, report.code_records);
+    assert_eq!(counts.len(), report.code_sources.len());
+    assert!(raw_bytes > 0);
+    eprintln!(
+        "firefox-export passes={passes} raw_bytes={raw_bytes} rows={stored} elapsed_ns={}",
+        report.elapsed_ns
+    );
+    for (source, rows) in counts {
+        let definition = project.source(run, &source).unwrap().definition().unwrap();
+        eprintln!(
+            "firefox-process pid={} rows={rows:?}",
+            definition.metadata["process_id"]
+        );
+    }
+}
+
 fn asset_investigation(kind: BrowserKind, variable: &str) {
     let browser = PathBuf::from(std::env::var_os(variable).expect("set selected browser"));
     let node = PathBuf::from(std::env::var_os("HUNIN_NODE").expect("set selected Node observer"));
@@ -116,10 +165,7 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
     for variant in 0..2 {
         for repetition in 0..2 {
             let (base, minimum_targets) = match kind {
-                BrowserKind::Chromium => (10000, 2),
-                // firefox samples all browser processes. keep both variants
-                // within the normal extraction budget on slower hosts.
-                BrowserKind::Firefox => (2500, 2),
+                BrowserKind::Chromium | BrowserKind::Firefox => (10000, 2),
                 #[cfg(target_os = "macos")]
                 BrowserKind::Safari => (100, 1),
             };
@@ -214,6 +260,9 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
             assert_eq!(summary["function"], "resizePreview");
             assert!(report.application_success, "{}", report.application);
             assert!(!report.code_sources.is_empty());
+            if kind == BrowserKind::Firefox {
+                check_firefox_export(&project, &run, &report, passes);
+            }
             assert!(report.targets.len() >= minimum_targets);
             #[cfg(target_os = "macos")]
             if kind == BrowserKind::Safari {
