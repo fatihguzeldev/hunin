@@ -105,7 +105,7 @@ pub fn prepare_with_cache(
         args.extend([
             "run".into(),
             "--allow-sys=inspector".into(),
-            "--allow-env=HUNIN_FINALIZE_GATE,HUNIN_SCRIPT_SOURCES,HUNIN_CONTROL_TOKEN".into(),
+            "--allow-env=HUNIN_FINALIZE_GATE,HUNIN_SCRIPT_SOURCES,HUNIN_CONTROL_TOKEN,HUNIN_CONTROL_PROTOCOL".into(),
             format!(
                 "--allow-read={},{}",
                 area.display(),
@@ -114,9 +114,16 @@ pub fn prepare_with_cache(
             format!("--allow-write={}", area.display()),
         ]);
     }
+    let mut artifact_lease = None;
+    let mut cache_status = None;
+    let mut compiled_source_sha256 = None;
     let program = match kind {
         RuntimeKind::Go => {
-            let output = go::prepare(&executable, &helper_path, &workload, &area, cache)?;
+            let (output, lease, status, digest) =
+                go::prepare(&executable, &helper_path, &workload, &area, cache)?;
+            artifact_lease = lease;
+            cache_status = Some(status);
+            compiled_source_sha256 = Some(digest);
             args.extend([
                 profile_path.to_string_lossy().into_owned(),
                 report_path.to_string_lossy().into_owned(),
@@ -124,7 +131,7 @@ pub fn prepare_with_cache(
             output
         }
         RuntimeKind::HotSpot => {
-            args = java::prepare(
+            let (java_args, status, digest) = java::prepare(
                 &executable,
                 &helper_path,
                 &workload,
@@ -133,6 +140,9 @@ pub fn prepare_with_cache(
                 &report_path,
                 cache,
             )?;
+            args = java_args;
+            cache_status = Some(status);
+            compiled_source_sha256 = Some(digest);
             executable
         }
         _ => {
@@ -143,13 +153,8 @@ pub fn prepare_with_cache(
             executable
         }
     };
-    let protocol = if kind == RuntimeKind::Go {
-        "nonce-start-lines"
-    } else {
-        "nonce-lines-v1"
-    };
     let mut environment = BTreeMap::from([
-        ("HUNIN_CONTROL_PROTOCOL".into(), protocol.into()),
+        ("HUNIN_CONTROL_PROTOCOL".into(), "nonce-start-lines".into()),
         ("TMPDIR".into(), area.to_string_lossy().into_owned()),
         ("TEMP".into(), area.to_string_lossy().into_owned()),
         ("TMP".into(), area.to_string_lossy().into_owned()),
@@ -178,6 +183,9 @@ pub fn prepare_with_cache(
         _ => {}
     }
     Ok(PreparedRuntime {
+        artifact_lease,
+        cache_status,
+        compiled_source_sha256,
         launch: PreparedLaunch {
             program,
             args,

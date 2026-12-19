@@ -61,6 +61,9 @@ fn prepared_profile_digest_covers_exact_bytes_and_keeps_the_last_report_visible(
     use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir().unwrap();
     let p = PreparedRuntime {
+        artifact_lease: None,
+        cache_status: None,
+        compiled_source_sha256: None,
         launch: PreparedLaunch {
             program: "node".into(),
             directory: dir.path().into(),

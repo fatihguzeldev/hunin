@@ -40,6 +40,10 @@ pub enum RuntimeKind {
 
 #[derive(Debug)]
 pub struct PreparedRuntime {
+    /// keep the selected executable generation pinned until the owner is done.
+    pub artifact_lease: Option<std::fs::File>,
+    pub cache_status: Option<&'static str>,
+    pub compiled_source_sha256: Option<String>,
     pub launch: PreparedLaunch,
     pub profile_path: PathBuf,
     pub report_path: PathBuf,
