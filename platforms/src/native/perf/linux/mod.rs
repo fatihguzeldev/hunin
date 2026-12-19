@@ -236,12 +236,12 @@ impl PerfCollector {
                         } else if sample.timestamp < self.images_valid_after {
                             issue_once(&mut self.profile, "samples precede armed image snapshot; retained addresses have no image attribution");
                         }
-                        if let Some(writer)=&mut self.writer {
-                            writer.push(&mut self.profile,sample,true)?;
-                        }else{
+                        if let Some(writer) = &mut self.writer {
+                            writer.push(&mut self.profile, sample, true)?;
+                        } else {
                             self.profile.samples.push(sample);
                         }
-                        decoded+=1;
+                        decoded += 1;
                     }
                     1 | 2 | 3 | 4 | 7 | 10 | 13 => {
                         let event = decode_lifetime(kind, data)?;
@@ -257,14 +257,18 @@ impl PerfCollector {
                             issue_once(&mut self.profile, "mapping changed; overlapping initial mappings remain unresolved because event timestamps were not requested");
                         }
                         if kind == 2 || kind == 13 {
-                            let lost=event["properties"]["lost"].as_u64().ok_or_else(||Error::invalid("missing perf loss count"))?;
-                            self.sample_loss |= lost>0;
-                            if kind==2 && self.writer.is_some(){
-                                self.inline_lost=self.inline_lost.checked_add(lost).ok_or_else(||Error::invalid("perf loss count overflow"))?;
+                            let lost = event["properties"]["lost"]
+                                .as_u64()
+                                .ok_or_else(|| Error::invalid("missing perf loss count"))?;
+                            self.sample_loss |= lost > 0;
+                            if kind == 2 && self.writer.is_some() {
+                                self.inline_lost = self.inline_lost
+                                    .checked_add(lost)
+                                    .ok_or_else(|| Error::invalid("perf loss count overflow"))?;
                             }
-                            issue_once(&mut self.profile,"perf sample or record loss");
+                            issue_once(&mut self.profile, "perf sample or record loss");
                         }
-                        if let Some(writer)=&mut self.writer {
+                        if let Some(writer) = &mut self.writer {
                             writer.event(event)?;
                             return Ok(());
                         }
@@ -317,19 +321,25 @@ impl PerfCollector {
         let mut coverage = callchain_coverage(&[], limit);
         // loss and remapping can arrive in a later ring or after a chunk has
         // already spilled. revoke stale bindings before resolving any address.
-        recording.transform(&area,|chunk|{
+        recording.transform(&area, |chunk| {
             crate::native::check_cancelled(stop)?;
-            for frame in chunk.samples.iter_mut().flat_map(|s|&mut s.frames){
-                if frame.image.is_some_and(|id|self.invalid_images.contains(&id)){
-                    frame.image=None;
-                    frame.resolution="mapping lifetime ambiguous; retained address without stale image attribution".into();
-                } else if chunk.metadata["lost_records"]!=0 && frame.image.take().is_some(){
-                    frame.resolution="perf record loss prevents verifying mapping lifetime".into();
+            let lost = chunk.metadata["lost_records"] != 0;
+            for frame in chunk.samples.iter_mut().flat_map(|s| &mut s.frames) {
+                if frame.image.is_some_and(|id| self.invalid_images.contains(&id)) {
+                    frame.image = None;
+                    frame.resolution = "mapping lifetime ambiguous; retained address without stale image attribution".into();
+                } else if lost && frame.image.take().is_some() {
+                    frame.resolution = "perf record loss prevents verifying mapping lifetime".into();
                 }
             }
-            let counts=callchain_coverage(&chunk.samples,limit);
-            for field in ["samples_without_addresses","samples_with_one_address","samples_at_stack_limit"] {
-                coverage[field]=(coverage[field].as_u64().unwrap()+counts[field].as_u64().unwrap()).into();
+            let counts = callchain_coverage(&chunk.samples, limit);
+            for field in [
+                "samples_without_addresses",
+                "samples_with_one_address",
+                "samples_at_stack_limit",
+            ] {
+                let previous = coverage[field].as_u64().unwrap();
+                coverage[field] = (previous + counts[field].as_u64().unwrap()).into();
             }
             Ok(())
         })?;

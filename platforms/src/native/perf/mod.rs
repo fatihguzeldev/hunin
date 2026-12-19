@@ -293,8 +293,15 @@ mod tests {
             let mut metadata = serde_json::json!({"lifetime_events":[inline,samples]});
             assert_eq!(reconcile_loss(&mut metadata, counter, 0).unwrap(), missing);
             assert_eq!(metadata["lost_records"], 5 + missing);
+            // a streamed collector has already drained both lifetime events.
+            // its tail must agree with the in-memory collector and never add
+            // the separate lost-samples event to the lost-record counter.
+            let mut staged = serde_json::json!({"lifetime_events":[]});
+            assert_eq!(reconcile_loss(&mut staged, counter, 5).unwrap(), missing);
+            assert_eq!(staged["lost_records"], metadata["lost_records"]);
             let events = metadata["lifetime_events"].as_array().unwrap();
             assert_eq!(events.len(), 2 + usize::from(missing > 0));
+            assert_eq!(staged["lifetime_events"].as_array().unwrap(), &events[2..]);
             assert_eq!(
                 events
                     .iter()
