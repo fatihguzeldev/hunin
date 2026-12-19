@@ -37,3 +37,56 @@ impl Project {
         Ok(status)
     }
 }
+
+impl Project {
+    /// walk a pinned revision without keeping a database snapshot across the full
+    /// scan. each callback owns a single record. a concurrent append always has a
+    /// later revision, so the sequence cursor has no moving tail.
+    pub fn scan_profile<E: From<Error>>(
+        &self,
+        run: &Reference,
+        source: Option<&str>,
+        schema: Option<&str>,
+        view: u64,
+        mut visit: impl FnMut(&str, Record) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        self.check_reference(run)?;
+        let mut after = 0i64;
+        loop {
+            let mut page = Vec::new();
+            let mut bytes = 0;
+            let mut exhausted = false;
+            {
+                let budget = QueryControl::default().budget()?;
+                let mut reader = self.reader(&budget)?;
+                let tx = reader.transaction()?;
+                checked_view(&tx, Some(view))?;
+                let sql = if source.is_some() {
+                    "SELECT seq,source,body FROM records INDEXED BY records_source WHERE run=?1 AND source=?2 AND seq>?3 AND revision<=?4 AND (?5 IS NULL OR schema_name=?5) ORDER BY seq"
+                } else {
+                    "SELECT seq,source,body FROM records INDEXED BY records_run WHERE run=?1 AND ?2 IS NULL AND seq>?3 AND revision<=?4 AND (?5 IS NULL OR schema_name=?5) ORDER BY seq"
+                };
+                let mut st = tx.prepare(sql).map_err(Error::from)?;
+                let mut rows = st
+                    .query(params![run.id, source, after, view, schema])
+                    .map_err(Error::from)?;
+                while bytes < 4 * 1024 * 1024 && page.len() < 4096 {
+                    let Some(row) = rows.next().map_err(|e| query_error(e.into()))? else {
+                        exhausted = true;
+                        break;
+                    };
+                    after = row.get(0).map_err(Error::from)?;
+                    let body: String = row.get(2).map_err(Error::from)?;
+                    bytes += body.len();
+                    page.push((row.get::<_, String>(1).map_err(Error::from)?, body));
+                }
+            }
+            for (id, body) in page {
+                visit(&id, serde_json::from_str(&body).map_err(Error::from)?)?;
+            }
+            if exhausted {
+                return Ok(());
+            }
+        }
+    }
+}
