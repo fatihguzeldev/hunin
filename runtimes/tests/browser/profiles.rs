@@ -344,9 +344,12 @@ fn gecko_large_profile() {
     body["profile"]["threads"][0]["samples"]["data"] = json!("insert");
     let body = body["profile"].to_string();
     let (head, tail) = body.split_once("\"insert\"").unwrap();
-    let count = 100_001;
+    let count = std::env::var("HUNIN_GECKO_SCALE_ROWS")
+        .map(|n| n.parse::<usize>().expect("positive gecko sample count"))
+        .unwrap_or(100_001);
+    assert!(count >= 100_001);
     write!(&mut out, "{head}[").unwrap();
-    let padding = "x".repeat(200);
+    let padding = "x".repeat(if count >= 1_000_000 { 10 } else { 200 });
     for i in 0..count {
         if i > 0 {
             out.write_all(b",").unwrap();
