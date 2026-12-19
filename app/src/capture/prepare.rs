@@ -58,6 +58,7 @@ pub(crate) fn prepare_capture(
     artifacts: Vec<(&str, PathBuf)>,
     prepare: impl FnOnce(&Path) -> Result<Backend, Error>,
 ) -> Result<Capture, Error> {
+    let preparing = Instant::now();
     let request = &dispatched.request;
     let generation = dispatched.generation;
     let mut preparation = Preparation {
@@ -78,12 +79,30 @@ pub(crate) fn prepare_capture(
         controller.bind_capture_directory(request, &path)?;
         preparation.area = Some(area);
         let mut hashes = BTreeMap::new();
-        for (name, path) in artifacts {
-            hashes.insert(name, file_digest(&path)?);
+        for (name, path) in &artifacts {
+            check_cancelled(&stop)?;
+            hashes.insert(*name, file_digest(path)?);
         }
         let grant = crate::capacity::Grant::acquire()?;
         crate::capacity::check_space(&path)?;
+        check_cancelled(&stop)?;
         let mut backend = prepare(&path)?;
+        check_cancelled(&stop)?;
+        let mut timing = json!({});
+        if let Backend::Runtime(runtime) = &backend
+            && let Some(snapshot) = &runtime.compiled_source_sha256
+        {
+            if hashes.get("workload") != Some(snapshot) {
+                return Err(Error::Invalid("workload changed before compilation"));
+            }
+            for (name, input) in &artifacts {
+                if hashes[name] != file_digest(input)? {
+                    return Err(Error::Invalid("capture inputs changed during compilation"));
+                }
+            }
+            timing["cache"] = json!(runtime.cache_status);
+            timing["compiled_source_sha256"] = json!(snapshot);
+        }
         if let Backend::Native(native) = &mut backend {
             native.stop = stop.clone();
         }
@@ -96,6 +115,8 @@ pub(crate) fn prepare_capture(
             .unwrap_or_default();
         backend.configure_custom(&custom_schemas)?;
         check_cancelled(&stop)?;
+        let spawning = Instant::now();
+        timing["preparation_ms"] = json!((spawning - preparing).as_millis());
         preparation.process = Some(
             hunin_platforms::process::control::spawn_prepared_with_environment(
                 backend.launch(),
@@ -104,7 +125,13 @@ pub(crate) fn prepare_capture(
             )?,
         );
         let process = preparation.process.as_mut().expect("launched process");
-        await_readiness(process, &stop)?;
+        let gate = await_readiness(process, &stop, spawning)?;
+        timing["startup_ms"] = json!(gate.startup.saturating_duration_since(spawning).as_millis());
+        if let Some(start) = process.startup_at() {
+            timing["collector_setup_ms"] =
+                json!(gate.ready.saturating_duration_since(start).as_millis());
+        }
+        check_cancelled(&stop)?;
         let (instances, mut warnings, population) = backend.instances(process.id())?;
         let prefix = format!(
             "{:x}",
@@ -124,6 +151,7 @@ pub(crate) fn prepare_capture(
             .ok_or(Error::Invalid("capture has no readable primary target"))?
             .target
             .clone();
+        check_cancelled(&stop)?;
         let (mut definition, initial_records) =
             backend.arm(&format!("code-{prefix}"), &target, &resources[0].instance)?;
         let metadata = definition
@@ -137,6 +165,7 @@ pub(crate) fn prepare_capture(
                 "meaning": "input snapshots before preparation and target launch"
             }),
         );
+        metadata.insert("preparation".into(), timing.clone());
         metadata.insert("resource_population".into(), population);
         if !custom_schemas.is_empty() {
             definition = definition.with_custom_schemas(custom_schemas.clone())?;
@@ -145,12 +174,24 @@ pub(crate) fn prepare_capture(
         if let Some(mut records) = initial_records {
             publish_spool(&code, &mut records, &[], "initial", stop.as_deref())?;
         }
+        check_cancelled(&stop)?;
+        gate.check_registration(Instant::now())?;
+        timing["registration_ms"] = json!(gate.ready.elapsed().as_millis());
+        let basis = match backend {
+            Backend::Probe(_) => {
+                "sdk helper waiting for release; workload instrumentation starts inside the run"
+            }
+            Backend::Native(_) => "target held and native collector armed before work release",
+            _ => "helper acknowledged setup and sources registered before work release",
+        };
         code.ready(json!({
-            "basis": "collector armed before work release",
+            "basis": basis, "preparation": timing,
             "scope": "declared source population; child stream schemas can become available at stop"
         }))?;
+        check_cancelled(&stop)?;
         preparation.published = true;
         Ok(Capture {
+            timing,
             grant,
             stop,
             project,
@@ -247,26 +288,68 @@ impl Preparation<'_> {
     }
 }
 
+const STARTUP: Duration = Duration::from_secs(60);
+const READINESS: Duration = Duration::from_secs(10);
+
+struct Gate {
+    startup: Instant,
+    ready: Instant,
+}
+impl Gate {
+    fn validate(spawning: Instant, start: Option<Instant>, ready: Instant) -> Result<Self, Error> {
+        // a single marker is a release gate, not evidence of a profiler.
+        let startup = start.unwrap_or(ready);
+        if startup > spawning + STARTUP {
+            return Err(Error::Invalid("runtime startup deadline exceeded"));
+        }
+        if ready > startup + READINESS {
+            return Err(Error::Invalid("source readiness deadline exceeded"));
+        }
+        Ok(Self { startup, ready })
+    }
+
+    fn check_registration(&self, now: Instant) -> Result<(), Error> {
+        if now > self.ready + READINESS {
+            return Err(Error::Invalid("source registration deadline exceeded"));
+        }
+        Ok(())
+    }
+}
+
 fn await_readiness(
     process: &mut PreparedProcess,
     stop: &Option<Arc<AtomicBool>>,
-) -> Result<(), Error> {
-    // a fresh go binary may wait for host approval before the runtime can run.
-    // only helpers that report startup get this gate. never retry a launch.
-    wait_for_gate(stop, Duration::from_secs(60), |wait| {
-        process.await_start(wait)
-    })?;
-    wait_for_gate(stop, Duration::from_secs(10), |wait| {
-        process.await_ready(wait)
-    })
+    spawning: Instant,
+) -> Result<Gate, Error> {
+    let startup_deadline = spawning + STARTUP;
+    wait_for_gate(stop, startup_deadline, |wait| process.await_start(wait))?;
+    let deadline = process
+        .startup_at()
+        .map_or(startup_deadline, |at| at + READINESS);
+    let result = wait_for_gate(stop, deadline, |wait| process.await_ready(wait));
+    if process.startup_at().is_none()
+        && matches!(
+            result,
+            Err(Error::Execution(
+                hunin_core::execution::ExecutionError::Deadline(_)
+            ))
+        )
+    {
+        return Err(Error::Invalid("runtime startup deadline exceeded"));
+    }
+    result?;
+    Gate::validate(
+        spawning,
+        process.startup_at(),
+        process.ready_at().expect("acknowledged release gate"),
+    )
 }
 
 fn wait_for_gate(
     stop: &Option<Arc<AtomicBool>>,
-    budget: Duration,
+    ready_by: Instant,
     mut wait_for: impl FnMut(Duration) -> Result<(), hunin_core::execution::ExecutionError>,
 ) -> Result<(), Error> {
-    let ready_by = Instant::now() + budget;
     loop {
         check_cancelled(stop)?;
         let remaining = ready_by.saturating_duration_since(Instant::now());
@@ -293,10 +376,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_and_profiler_have_independent_absolute_deadlines() {
+        let t = Instant::now();
+        let cold = t + Duration::from_millis(34700);
+        let ready = cold + READINESS;
+        let gate = Gate::validate(t, Some(cold), ready).unwrap();
+        assert!(gate.check_registration(ready + READINESS).is_ok());
+        assert!(
+            gate.check_registration(ready + READINESS + Duration::from_millis(1))
+                .is_err()
+        );
+        assert!(Gate::validate(t, Some(cold), ready + Duration::from_millis(1)).is_err());
+        assert!(Gate::validate(t, None, cold).is_ok());
+        let late = t + STARTUP + Duration::from_millis(1);
+        assert!(Gate::validate(t, None, late).is_err());
+        assert!(Gate::validate(t, Some(late), late).is_err());
+    }
+
+    #[test]
     fn cancellation_interrupts_the_startup_wait_without_retrying() {
         let cancelled = Arc::new(AtomicBool::new(false));
         let mut polls = 0;
-        let result = wait_for_gate(&Some(cancelled.clone()), Duration::from_secs(60), |wait| {
+        let result = wait_for_gate(&Some(cancelled.clone()), Instant::now() + STARTUP, |wait| {
             polls += 1;
             assert!(wait <= Duration::from_millis(50));
             cancelled.store(true, std::sync::atomic::Ordering::Release);

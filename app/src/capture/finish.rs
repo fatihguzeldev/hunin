@@ -40,7 +40,9 @@ impl Capture {
             .checked_add(timeout)
             .ok_or(Error::Invalid("invalid capture deadline"))?;
         self.wait_for_work(until)?;
-        let (mut collection, execution) = self.extract(until)?;
+        let finalizing = Instant::now();
+        let (mut collection, execution) = self.extract(finalizing + Duration::from_secs(60))?;
+        check_cancelled(&self.stop)?;
         let quality = evidence::summarize(&self.backend, &mut collection, function, &self.stop)?;
         let Retained {
             application_reference,
@@ -94,6 +96,8 @@ impl Capture {
             )
         };
         let mut result = json!({
+            "preparation":self.timing,
+            "finalization_ms":finalizing.elapsed().as_millis(),
             "memory_grant_mib": self.grant.mib(),
             "application_success": application_success,
             "application_report": application_reference,
@@ -161,6 +165,9 @@ impl Capture {
             )? {
                 break;
             }
+        }
+        if self.process.completed_at().is_some_and(|at| at > until) {
+            return Err(Error::Invalid("work completion deadline exceeded"));
         }
         self.sample()
     }

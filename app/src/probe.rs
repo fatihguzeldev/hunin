@@ -470,6 +470,8 @@ pub fn read(
     response["input"] = launch.arguments["input"].clone();
     response["source"] = json!(source);
     response["cpu_ns"] = result["cpu_ns"].clone();
+    response["preparation"] = result["preparation"].clone();
+    response["finalization_ms"] = result["finalization_ms"].clone();
     response["capture_elapsed_ns"] = result["elapsed_ns"].clone();
     response["collection_complete"] = result["collection_complete"].clone();
     response["application_success"] = result["application_success"].clone();

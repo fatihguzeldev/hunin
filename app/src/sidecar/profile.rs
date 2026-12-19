@@ -347,6 +347,7 @@ pub(super) fn open(project: &Project, a: &Value) -> Result<Value> {
                         .iter()
                         .find_map(|k| report.get(*k));
                     json!({"run":run,"state":launch.state,"cpu_ns":result["cpu_ns"],"capture_elapsed_ns":result["elapsed_ns"],
+                    "preparation":result["preparation"],"finalization_ms":result["finalization_ms"],
                     "output":report["output"],"output_present":report.get("output").is_some(),"output_check":check,
                     "application_success":result["application_success"],"application_error":error,"collection_complete":result["collection_complete"],
                     "http":report["http"],"warnings":result["warnings"],"evidence_quality":result["evidence_quality"],"application_report":result["application_report"]})
