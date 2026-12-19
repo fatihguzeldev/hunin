@@ -54,7 +54,9 @@ impl Server {
         }
         let indexer = Indexer::new(&project)?;
         let store = indexer.attach(project)?;
-        *slot = Some(indexer);
+        let previous = slot.replace(indexer);
+        drop(slot);
+        drop(previous);
         Ok(store)
     }
 
@@ -134,14 +136,12 @@ impl Server {
             "plan" => {
                 let s = State::reader(root, Some(&b))?;
                 let store = Store::new(Project::open_read_only(root, &b)?);
-                let mut v = Execution {
+                Execution {
                     config: c,
                     store: &store,
                     state: s.as_ref(),
                 }
-                .plan(a)?;
-                v["view"] = json!(store.project().revision()?);
-                v
+                .plan(a)?
             }
             "publish" => {
                 let store = self.writer(&b)?;
