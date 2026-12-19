@@ -57,6 +57,7 @@ SUITES = {
         "hunin-core::retrieval::index",
         "hunin-runtimes::browser::profiles::gecko_large_profile",
         "hunin-core::records::spool::tests",
+        "hunin-runtimes::profile::tests::large_v8_profile",
     ),
     "benchmark": ("hunin::observer_cost", "hunin-platforms::overhead"),
 }
