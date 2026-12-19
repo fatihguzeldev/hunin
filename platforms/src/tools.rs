@@ -5,7 +5,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -82,12 +82,32 @@ pub fn run(
     timeout: Duration,
     output_limit: u64,
 ) -> Result<Output> {
+    run_cancellable(command, directory, timeout, output_limit, None)
+}
+
+pub fn run_cancellable(
+    command: &mut Command,
+    directory: &Path,
+    timeout: Duration,
+    output_limit: u64,
+    stop: Option<&AtomicBool>,
+) -> Result<Output> {
+    let check = |_| {
+        if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(Error::new(
+                ErrorKind::CollectorFailure,
+                "owner cancelled preparation",
+            ));
+        }
+        Ok(())
+    };
+    check(0)?;
     run_file(
         command,
         directory,
         timeout,
         output_limit,
-        |_| Ok(()),
+        check,
         |status, out, err| {
             let mut stdout = String::new();
             let mut stderr = String::new();
@@ -206,5 +226,24 @@ pub fn require_success(output: Output) -> Result<Output> {
                 output.status, output.stdout, output.stderr
             ),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_tool_never_starts_or_creates_scratch() {
+        let root = tempfile::tempdir().unwrap();
+        let result = run_cancellable(
+            &mut Command::new("no-such-compiler"),
+            root.path(),
+            Duration::from_secs(5),
+            1024,
+            Some(&AtomicBool::new(true)),
+        );
+        assert_eq!(result.unwrap_err().message, "owner cancelled preparation");
+        assert!(root.path().read_dir().unwrap().next().is_none());
     }
 }
