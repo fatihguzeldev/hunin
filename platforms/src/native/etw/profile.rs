@@ -32,6 +32,7 @@ pub(in crate::native) fn finish(
     snapshot: Snapshot,
     loss: bool,
     mut writer: Writer,
+    stop: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Recording> {
     profile.metadata["image_binding"] = if loss {
         "unbound after session-wide loss or incomplete recording"
@@ -42,6 +43,7 @@ pub(in crate::native) fn finish(
     let mut kernel_only = 0;
     let mut joined = 0;
     let counts = join.visit(snapshot.process_end, |mut sample, unique, mut stacks| {
+        crate::native::check_cancelled(stop)?;
         let key = (sample.timestamp, sample.thread_id as u32);
         let allow_split = unique && !loss && sample.producer_fields["pointer_width"] == 8;
         let walk = stacks
@@ -151,10 +153,17 @@ mod tests {
             )
             .unwrap();
         }
-        finish(profile, join, snapshot, loss, Writer::new(area.path()))
-            .unwrap()
-            .into_profile()
-            .unwrap()
+        finish(
+            profile,
+            join,
+            snapshot,
+            loss,
+            Writer::new(area.path()),
+            None,
+        )
+        .unwrap()
+        .into_profile()
+        .unwrap()
     }
 
     #[test]

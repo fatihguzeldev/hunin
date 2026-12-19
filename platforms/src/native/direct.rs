@@ -200,21 +200,21 @@ pub fn run_controlled(
     #[cfg(target_os = "macos")]
     let profile = collector.and_then(|c| c.stop());
     #[cfg(target_os = "linux")]
-    let profile = collector.and_then(|c| c.stop_streamed());
+    let profile = collector.and_then(|c| c.stop_streamed(stop));
     #[cfg(windows)]
     let profile = collector.and_then(|mut c| {
         if cancelled() {
             c.stop_session()?;
             return Err(Error::invalid("cancelled before ETW import"));
         }
-        c.stop_streamed(language)
+        c.stop_streamed(language, stop)
     });
     let profile = profile.and_then(|mut recording| {
         if cancelled() {
             return Ok(recording);
         }
         let export = after.elapsed();
-        recording.resolve(area, |profile| {
+        recording.resolve(area, stop, |profile| {
             #[cfg(target_os = "macos")]
             {
                 super::macos::resolve_mach_profile(profile, &executable, area)

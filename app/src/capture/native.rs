@@ -85,6 +85,7 @@ pub fn begin_native(project: Project, plan: NativeCapturePlan) -> Result<BeginCa
 
 pub(crate) struct Native {
     pub launch: PreparedLaunch,
+    pub(super) stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     area: PathBuf,
     #[cfg(not(target_os = "macos"))]
     language: Language,
@@ -131,6 +132,7 @@ impl Native {
         let launch = plan.launch;
         Ok(Self {
             launch,
+            stop: None,
             area: area.to_owned(),
             #[cfg(not(target_os = "macos"))]
             language: plan.language,
@@ -168,9 +170,13 @@ impl Native {
     ) -> Result<(SourceDefinition, Option<hunin_core::records::Spool>), Error> {
         #[cfg(target_os = "macos")]
         let (mut definition, initial) = {
-            let (before, spill) = self
-                .coverage
-                .stage_owned_capture(&self.raw, "before", &self.area, &target.id)?;
+            let (before, spill) = self.coverage.stage_owned_capture(
+                &self.raw,
+                "before",
+                &self.area,
+                &target.id,
+                self.stop.as_deref(),
+            )?;
             (before.definition(id, target.clone()), Some(spill))
         };
         #[cfg(target_os = "linux")]
@@ -225,9 +231,13 @@ impl Native {
     pub fn extract(&mut self, subject: &str) -> Result<Extracted, Error> {
         #[cfg(target_os = "macos")]
         let (records, spill, complete, warnings) = {
-            let (_, spill) = self
-                .coverage
-                .stage_owned_capture(&self.raw, "after", &self.area, subject)?;
+            let (_, spill) = self.coverage.stage_owned_capture(
+                &self.raw,
+                "after",
+                &self.area,
+                subject,
+                self.stop.as_deref(),
+            )?;
             (Vec::new(), Some(spill), true, vec![])
         };
         #[cfg(not(target_os = "macos"))]
@@ -239,12 +249,12 @@ impl Native {
             #[cfg(target_os = "linux")]
             let pid = collector.target().pid;
             #[cfg(target_os = "linux")]
-            let mut recording = collector.stop_streamed()?;
+            let mut recording = collector.stop_streamed(self.stop.as_deref())?;
             #[cfg(windows)]
             let pid = collector.target.pid;
             #[cfg(windows)]
-            let mut recording = collector.stop_streamed(self.language)?;
-            recording.resolve(&self.area, |profile| {
+            let mut recording = collector.stop_streamed(self.language, self.stop.as_deref())?;
+            recording.resolve(&self.area, self.stop.as_deref(), |profile| {
                 #[cfg(target_os = "linux")]
                 {
                     hunin_platforms::native::symbols::resolve_elf_profile(
@@ -262,7 +272,8 @@ impl Native {
                     )
                 }
             })?;
-            let (spool, observed_target) = recording.stage(&self.area, subject, pid, None)?;
+            let (spool, observed_target) =
+                recording.stage(&self.area, subject, pid, self.stop.as_deref())?;
             let profile = recording.profile;
             #[cfg(target_os = "linux")]
             let loss_free =

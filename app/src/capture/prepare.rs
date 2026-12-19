@@ -82,7 +82,11 @@ pub(crate) fn prepare_capture(
             hashes.insert(name, file_digest(&path)?);
         }
         let grant = crate::capacity::Grant::acquire()?;
+        crate::capacity::check_space(&path)?;
         let mut backend = prepare(&path)?;
+        if let Backend::Native(native) = &mut backend {
+            native.stop = stop.clone();
+        }
         let custom_schemas = dispatched
             .arguments
             .get("schemas")

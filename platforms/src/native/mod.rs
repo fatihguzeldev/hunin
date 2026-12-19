@@ -99,3 +99,10 @@ pub struct Profile {
     pub issues: Vec<String>,
     pub metadata: serde_json::Value,
 }
+
+fn check_cancelled(stop: Option<&std::sync::atomic::AtomicBool>) -> crate::process::Result<()> {
+    if stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err(crate::process::Error::invalid("native import cancelled"));
+    }
+    Ok(())
+}

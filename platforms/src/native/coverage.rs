@@ -135,9 +135,12 @@ impl CoverageBuild {
         phase: &str,
         temporary: &Path,
         subject: &str,
+        stop: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<(CoverageSnapshot, Spool)> {
+        super::check_cancelled(stop)?;
         let mut rows = Spool::checked(temporary, crate::capacity::check_space)?;
         let snapshot = self.export(raw, phase, temporary, &mut |mut row| {
+            super::check_cancelled(stop)?;
             row.subject = subject.to_owned();
             rows.push(&row)?;
             Ok(())

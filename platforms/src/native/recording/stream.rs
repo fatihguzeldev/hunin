@@ -10,7 +10,7 @@ use std::{
     io::{BufReader, BufWriter, Seek, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::AtomicBool,
         mpsc::{SyncSender, sync_channel},
     },
     thread::{self, JoinHandle},
@@ -190,7 +190,7 @@ pub struct Recording {
 impl Recording {
     // apply symbol updates only in bounded windows. no partially rewritten file
     // becomes visible to a reader if a temporary write fails.
-    pub fn transform(
+    pub(in crate::native) fn transform(
         &mut self,
         area: &Path,
         mut update: impl FnMut(&mut Profile) -> Result<()>,
@@ -220,11 +220,13 @@ impl Recording {
     pub fn resolve(
         &mut self,
         area: &Path,
+        stop: Option<&AtomicBool>,
         mut resolve: impl FnMut(&mut Profile) -> Result<()>,
     ) -> Result<()> {
         let multiple = self.file.is_some();
         let mut failed = false;
         self.transform(area, |chunk| {
+            crate::native::check_cancelled(stop)?;
             if failed {
                 return Ok(());
             }
@@ -273,9 +275,7 @@ impl Recording {
         let mut observed = false;
         let mut index = 0;
         let mut push = |row| {
-            if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                return Err(Error::invalid("native import cancelled"));
-            }
+            crate::native::check_cancelled(stop)?;
             out.push(&row)?;
             Ok(())
         };
@@ -367,7 +367,7 @@ mod tests {
         assert!(recording.file.is_some());
         let mut batches = 0;
         recording
-            .resolve(area.path(), |p| {
+            .resolve(area.path(), None, |p| {
                 batches += 1;
                 for s in &mut p.samples {
                     s.frames[0].function = Some("render".into());

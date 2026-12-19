@@ -213,9 +213,13 @@ impl EtwRecording {
         Ok(())
     }
     pub fn stop(self, language: Language) -> Result<Profile> {
-        self.stop_streamed(language)?.into_profile()
+        self.stop_streamed(language, None)?.into_profile()
     }
-    pub fn stop_streamed(mut self, language: Language) -> Result<crate::native::Recording> {
+    pub fn stop_streamed(
+        mut self,
+        language: Language,
+        stop: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<crate::native::Recording> {
         let stopping = Instant::now();
         self.stop_session()?;
         let stopped = Instant::now();
@@ -228,6 +232,7 @@ impl EtwRecording {
             mem::take(&mut self.modules),
             Duration::from_secs(30),
             properties.EventsLost > 0 || properties.LogBuffersLost > 0,
+            stop,
         )?;
         let profile = &mut recording.profile;
         profile.metadata["etw_stop_ns"] =

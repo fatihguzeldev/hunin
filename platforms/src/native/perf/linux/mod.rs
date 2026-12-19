@@ -281,9 +281,12 @@ impl PerfCollector {
         Ok(decoded)
     }
     pub fn stop(self) -> Result<Profile> {
-        self.stop_streamed()?.into_profile()
+        self.stop_streamed(None)?.into_profile()
     }
-    pub fn stop_streamed(mut self) -> Result<Recording> {
+    pub fn stop_streamed(
+        mut self,
+        stop: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Recording> {
         self.events.disable()?;
         self.drain()?;
         self.profile.end = Some(crate::os::monotonic_ns()?);
@@ -315,6 +318,7 @@ impl PerfCollector {
         // loss and remapping can arrive in a later ring or after a chunk has
         // already spilled. revoke stale bindings before resolving any address.
         recording.transform(&area,|chunk|{
+            crate::native::check_cancelled(stop)?;
             for frame in chunk.samples.iter_mut().flat_map(|s|&mut s.frames){
                 if frame.image.is_some_and(|id|self.invalid_images.contains(&id)){
                     frame.image=None;

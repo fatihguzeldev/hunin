@@ -19,7 +19,8 @@ fn equal(a: GUID, b: GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
 }
 
-struct Consumer {
+struct Consumer<'a> {
+    stop: Option<&'a std::sync::atomic::AtomicBool>,
     target: u32,
     profile: Profile,
     join: etw::spill::Join,
@@ -31,6 +32,9 @@ struct Consumer {
 }
 unsafe extern "system" fn buffer_callback(log: *mut EVENT_TRACE_LOGFILEW) -> u32 {
     let consumer = unsafe { &mut *((*log).Context.cast::<Consumer>()) };
+    if consumer.error.is_none() {
+        consumer.error = crate::native::check_cancelled(consumer.stop).err();
+    }
     if consumer.deadline <= Instant::now() || consumer.error.is_some() {
         if consumer.error.is_none() {
             consumer.error = Some(Error::new(
@@ -223,6 +227,7 @@ pub fn import_etl(
         },
         timeout,
         false,
+        None,
     )?
     .into_profile()
 }
@@ -234,6 +239,7 @@ pub(super) fn extract(
     modules: Modules,
     timeout: Duration,
     loss: bool,
+    stop: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Recording> {
     let Modules {
         images,
@@ -255,6 +261,7 @@ pub(super) fn extract(
     profile.metadata["lifetime_events"] = serde_json::json!([]);
     profile.metadata["sample_count_field"] = "documented unused payload field is retained in producer_fields.unused_count; weight is one sample, not cpu duration".into();
     let mut consumer = Consumer {
+        stop,
         target: target.pid,
         profile,
         writer: Writer::new(area),
@@ -302,6 +309,7 @@ pub(super) fn extract(
         if suspended {
             let mut first = None;
             consumer.writer.events(|index, event| {
+                crate::native::check_cancelled(stop)?;
                 if first.is_none() && event["provider"] == manifest && event["id"] == 5 {
                     first = Some(
                         etw::images::launch(
@@ -351,6 +359,7 @@ pub(super) fn extract(
                 main.end_address = Some(end);
                 consumer.profile.images.push(main);
                 consumer.writer.events(|index, event| {
+                    crate::native::check_cancelled(stop)?;
                     if launch_load.is_none()
                         && let Some(time) = event["timestamp"].as_u64()
                         && matching(event)
@@ -373,6 +382,7 @@ pub(super) fn extract(
     }
     let mut snapshot = etw::images::Snapshot::new(&consumer.profile.images, after);
     consumer.writer.events(|index, event| {
+        crate::native::check_cancelled(stop)?;
         if launch_load == Some(index) {
             return Ok(());
         }
@@ -401,6 +411,7 @@ pub(super) fn extract(
         snapshot,
         loss,
         consumer.writer,
+        stop,
     )
 }
 
