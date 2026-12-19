@@ -68,12 +68,8 @@ impl Config {
         let page = Project::discover(&self.data_root, a["cursor"].as_str(), 32, |id| {
             self.allowed(id)
         })?;
-        let mut projects = vec![];
-        for id in page.items {
-            projects.push(Project::discover_binding(&self.data_root, &id)?);
-        }
         Ok(complete(
-            json!({"projects":projects,"cursor":page.continuation}),
+            json!({"projects":page.items,"cursor":page.continuation}),
         ))
     }
     pub fn select(&self, a: &Value) -> Result<ProjectBinding> {
@@ -89,10 +85,10 @@ impl Config {
             return Ok(Project::discover_binding(&self.data_root, id)?);
         }
         let p = Project::discover(&self.data_root, None, 2, |_| true)?;
-        if p.items.len() != 1 {
-            return Err("binding_required".into());
+        match p.items.as_slice() {
+            [binding] if !p.unverified => Ok(binding.clone()),
+            _ => Err("binding_required".into()),
         }
-        Ok(Project::discover_binding(&self.data_root, &p.items[0])?)
     }
     pub fn create(&self, a: &Value) -> Result<Value> {
         super::only(&a["details"], "id")?;
@@ -127,6 +123,40 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_never_selects_a_neighbor_while_a_project_is_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let config: Config = serde_json::from_value(json!({"data_root":root.path()})).unwrap();
+        let other = Project::create(root.path(), "other").unwrap().binding();
+        let projects = root.path().join("projects");
+        std::fs::create_dir(projects.join("empty")).unwrap();
+        assert_eq!(config.select(&json!({})).unwrap(), other);
+        let unavailable = Project::create(root.path(), "offline").unwrap().binding();
+        let lock = projects.join(".offline.lock");
+        let file = std::fs::File::options().write(true).open(&lock).unwrap();
+        file.try_lock().unwrap();
+        let check = || {
+            assert_eq!(
+                config.projects(&json!({})).unwrap(),
+                complete(json!({"projects":[other],"cursor":null}))
+            );
+            assert_eq!(
+                config.select(&json!({})).unwrap_err().to_string(),
+                "binding_required"
+            );
+        };
+        check();
+        drop(file);
+        assert_eq!(
+            config.projects(&json!({})).unwrap(),
+            complete(json!({"projects":[unavailable,other],"cursor":null}))
+        );
+        std::fs::remove_file(&lock).unwrap();
+        check();
+        assert!(!lock.exists());
+    }
+
     #[test]
     fn creation_replays_the_original_store_only() {
         let root = tempfile::tempdir().unwrap();

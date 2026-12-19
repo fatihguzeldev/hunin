@@ -57,6 +57,14 @@ fn readers_require_the_project_lock_without_creating_it() {
     let lock = data.path().join("projects/.p.lock");
     fs::remove_file(&lock).unwrap();
     assert!(Project::open_read_only(data.path(), &binding).is_err());
+    let page = Project::discover(data.path(), None, 1, |_| true).unwrap();
+    assert!(page.items.is_empty());
+    assert!(page.unverified);
+    assert!(
+        !Project::discover(data.path(), None, 1, |_| false)
+            .unwrap()
+            .unverified
+    );
     assert!(!lock.exists());
 }
 
@@ -73,9 +81,7 @@ fn discovery_pages_only_verified_and_currently_allowed_projects() {
     );
     assert!(!projects.exists());
 
-    for id in ["z", "b", "a", "c"] {
-        Project::create(root, id).unwrap();
-    }
+    let [z, b, a, c] = ["z", "b", "a", "c"].map(|id| Project::create(root, id).unwrap().binding());
     fs::create_dir(projects.join("empty")).unwrap();
     fs::create_dir(projects.join("wrong")).unwrap();
     fs::copy(
@@ -87,13 +93,13 @@ fn discovery_pages_only_verified_and_currently_allowed_projects() {
     fs::write(projects.join("other/project.sqlite"), "unrelated").unwrap();
 
     let first = Project::discover(root, None, 1, |id| id != "a").unwrap();
-    assert_eq!(first.items, ["b"]);
+    assert_eq!(first.items, std::slice::from_ref(&b));
     assert_eq!(first.continuation.as_deref(), Some("b"));
     let next = Project::discover(root, first.continuation.as_deref(), 1, |id| id != "c").unwrap();
-    assert_eq!(next.items, ["z"]);
+    assert_eq!(next.items, std::slice::from_ref(&z));
     assert!(next.continuation.is_none());
     let all = Project::discover(root, None, 4, |_| true).unwrap();
-    assert_eq!(all.items, ["a", "b", "c", "z"]);
+    assert_eq!(all.items, [a, b, c, z]);
     assert!(all.continuation.is_none());
     assert!(
         Project::discover(root, None, 1, |_| false)
@@ -211,6 +217,7 @@ fn discovery_and_stale_retries_do_not_recover_other_stores() {
     let inv = p.create_investigation("i", "pending", json!({})).unwrap();
     let run = p.create_run(&inv, "r", json!({})).unwrap();
     let db = p.directory().join("project.sqlite");
+    let binding = p.binding();
     Controller::new(p)
         .submit_known(
             &Project::new_id().unwrap(),
@@ -226,7 +233,7 @@ fn discovery_and_stale_retries_do_not_recover_other_stores() {
         Project::discover(data.path(), None, 1, |_| true)
             .unwrap()
             .items,
-        ["p"]
+        [binding]
     );
     assert!(matches!(
         Project::open_bound(data.path(), &foreign),

@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path, sync::Arc};
+use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, sync::Arc};
 
 use rusqlite::{Connection, OpenFlags, Transaction};
 use serde::{Deserialize, Serialize};
@@ -57,8 +57,10 @@ pub(super) fn bind(
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProjectPage {
-    pub items: Vec<String>,
+    pub items: Vec<ProjectBinding>,
     pub continuation: Option<String>,
+    /// an allowed store could not be verified. do not infer a unique selection.
+    pub unverified: bool,
 }
 
 impl Project {
@@ -95,8 +97,8 @@ impl Project {
         })
     }
 
-    /// list verified ids within one host-selected root. each page sees the
-    /// current directory and permissions. explicitly open a selection before use.
+    /// list bindings verified under a reader lease. each later open still
+    /// checks the selected store against the binding.
     pub fn discover(
         root: impl AsRef<Path>,
         after: Option<&str>,
@@ -116,6 +118,7 @@ impl Project {
                 return Ok(ProjectPage {
                     items: vec![],
                     continuation: None,
+                    unverified: false,
                 });
             }
             Ok(_) => return Err(Error::Invalid("expected a project directory".into())),
@@ -123,7 +126,8 @@ impl Project {
         }
         // directory iteration has no stable order. keep only the smallest
         // eligible ids and one extra to determine whether a next page exists.
-        let mut ids = BTreeSet::new();
+        let mut bindings = BTreeMap::new();
+        let mut unverified = false;
         for entry in fs::read_dir(projects)? {
             let entry = entry?;
             let Ok(id) = entry.file_name().into_string() else {
@@ -131,26 +135,38 @@ impl Project {
             };
             if validate_project_id(&id).is_err()
                 || after.is_some_and(|last| id.as_str() <= last)
-                || (ids.len() > limit && ids.last().is_some_and(|last| id >= *last))
+                || (bindings.len() > limit
+                    && bindings
+                        .last_key_value()
+                        .is_some_and(|(last, _)| id >= *last))
                 || !allowed(&id)
-                || inspect(&entry.path(), &id).is_err()
             {
                 continue;
             }
-            ids.insert(id);
-            if ids.len() > limit + 1 {
-                ids.pop_last();
+            let Ok(binding) = Self::discover_binding(root.as_ref(), &id) else {
+                if entry.file_type()?.is_dir()
+                    && fs::symlink_metadata(entry.path().join("project.sqlite"))
+                        .is_ok_and(|m| m.is_file())
+                {
+                    unverified = true;
+                }
+                continue;
+            };
+            bindings.insert(id, binding);
+            if bindings.len() > limit + 1 {
+                bindings.pop_last();
             }
         }
-        let continuation = if ids.len() > limit {
-            ids.pop_last();
-            ids.last().cloned()
+        let continuation = if bindings.len() > limit {
+            bindings.pop_last();
+            bindings.last_key_value().map(|(id, _)| id.clone())
         } else {
             None
         };
         Ok(ProjectPage {
-            items: ids.into_iter().collect(),
+            items: bindings.into_values().collect(),
             continuation,
+            unverified,
         })
     }
 }
