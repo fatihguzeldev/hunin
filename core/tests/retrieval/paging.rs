@@ -248,4 +248,26 @@ fn interrupted_assessment_resumes_only_after_delivered_records() {
     assert_eq!(last["more"], "no");
     assert_eq!(last["items"].as_array().unwrap().len(), 1);
     assert_eq!(last["items"][0]["ref"]["id"], "event-0001");
+
+    // a spelling search advances by distinct keys, not by record.
+    let mut row = record(2, 30);
+    row.function = Some("draw_".into());
+    source.append(&[row]).unwrap();
+    sync(&s);
+    for mode in ["fuzzy", "text"] {
+        let mut q = json!({
+            "selector":{"kind":"symbol","key":"draw"}, "mode":"browse",
+            "match":mode,"use":"cost","target":{}
+        });
+        access.0.set(1);
+        let first = reader.search(&q).unwrap();
+        assert_eq!(first["reasons"], json!(["deadline"]), "{first}");
+        assert_eq!(first["more"], "unknown");
+        assert_eq!(first["items"][0]["selector"]["key"], "draw", "{first}");
+        q["continuation"] = first["continuation"].clone();
+        access.0.set(1);
+        let last = reader.search(&q).unwrap();
+        assert_eq!(last["items"][0]["selector"]["key"], "draw_", "{last}");
+        assert_eq!(last["more"], "no");
+    }
 }

@@ -63,79 +63,84 @@ impl Frame<'_> {
         room = room.saturating_sub(size(reply) + 400);
         let mut progressed = false;
         let mut exhausted = false;
-        for _ in 0..if self.summary { 64 } else { 256 } {
-            let last = p.after.as_ref().map_or("", |k| k.5.as_str());
-            let key: Option<String> = seek
-                .query_row(params![p.generation, kind, last, p.cutoff], |r| r.get(0))
-                .optional()?;
-            let Some(key) = key else {
-                exhausted = true;
-                break;
-            };
-            self.charge(key.len())?;
-            let selector = json!({"kind":kind,"key":key});
-            self.permit(&selector)?;
-            let candidate = key.to_ascii_lowercase();
-            let score = if q["match"] == "fuzzy" {
-                distance(&letters, &candidate.chars().collect::<Vec<_>>())
-            } else {
-                let terms = tokens(&candidate);
-                words.is_subset(&terms).then(|| terms.len() - words.len())
-            };
-            if let Some(score) = score {
-                let mut exact = q.clone();
-                exact["selector"] = selector.clone();
-                exact["match"] = json!("exact");
-                let mut start = p.clone();
-                start.after = None;
-                if let Some(hit) = self.candidates(&exact, &start, "", 1)?.first()
-                    && self.inspect(hit, &exact, &start)?.is_some()
-                {
-                    let obj = exact.as_object_mut().unwrap();
-                    obj.remove("mode");
-                    obj.remove("continuation");
-                    obj.remove("view");
-                    let mut filters = json!({});
-                    for field in ["run", "source", "schema", "investigation"] {
-                        if let Some(v) = obj.remove(field) {
-                            filters[field] = v;
+        // finish packing examined keys before returning a budget interruption.
+        // the key still being checked must be retried on the next page.
+        let scan = (|| -> Result<()> {
+            for _ in 0..if self.summary { 64 } else { 256 } {
+                let last = p.after.as_ref().map_or("", |k| k.5.as_str());
+                let key: Option<String> = seek
+                    .query_row(params![p.generation, kind, last, p.cutoff], |r| r.get(0))
+                    .optional()?;
+                let Some(key) = key else {
+                    exhausted = true;
+                    break;
+                };
+                self.charge(key.len())?;
+                let selector = json!({"kind":kind,"key":key});
+                self.permit(&selector)?;
+                let candidate = key.to_ascii_lowercase();
+                let score = if q["match"] == "fuzzy" {
+                    distance(&letters, &candidate.chars().collect::<Vec<_>>())
+                } else {
+                    let terms = tokens(&candidate);
+                    words.is_subset(&terms).then(|| terms.len() - words.len())
+                };
+                if let Some(score) = score {
+                    let mut exact = q.clone();
+                    exact["selector"] = selector.clone();
+                    exact["match"] = json!("exact");
+                    let mut start = p.clone();
+                    start.after = None;
+                    if let Some(hit) = self.candidates(&exact, &start, "", 1)?.first()
+                        && self.inspect(hit, &exact, &start)?.is_some()
+                    {
+                        let obj = exact.as_object_mut().unwrap();
+                        obj.remove("mode");
+                        obj.remove("continuation");
+                        obj.remove("view");
+                        let mut filters = json!({});
+                        for field in ["run", "source", "schema", "investigation"] {
+                            if let Some(v) = obj.remove(field) {
+                                filters[field] = v;
+                            }
                         }
-                    }
-                    if !filters.as_object().unwrap().is_empty() {
-                        exact["filters"] = filters;
-                    }
-                    let reason = if query == key {
-                        "exact"
-                    } else if folded == candidate {
-                        "ascii_case"
-                    } else {
-                        q["match"].as_str().unwrap()
-                    };
-                    let suggestion = json!({"selector":selector,"reason":reason,"score":score,"next":{"name":"hunin_find","arguments":exact}});
-                    if !self.summary {
-                        if result.len() == 64 || size(&suggestion) + 1 > room {
-                            reply["more"] = json!("yes");
-                            break;
+                        if !filters.as_object().unwrap().is_empty() {
+                            exact["filters"] = filters;
                         }
-                        room -= size(&suggestion) + 1;
+                        let reason = if query == key {
+                            "exact"
+                        } else if folded == candidate {
+                            "ascii_case"
+                        } else {
+                            q["match"].as_str().unwrap()
+                        };
+                        let suggestion = json!({"selector":selector,"reason":reason,"score":score,"next":{"name":"hunin_find","arguments":exact}});
+                        if !self.summary {
+                            if result.len() == 64 || size(&suggestion) + 1 > room {
+                                reply["more"] = json!("yes");
+                                break;
+                            }
+                            room -= size(&suggestion) + 1;
+                        }
+                        result.push((
+                            (query != key, folded != candidate, score, key.clone()),
+                            suggestion,
+                        ));
                     }
-                    result.push((
-                        (query != key, folded != candidate, score, key.clone()),
-                        suggestion,
-                    ));
                 }
+                progressed = true;
+                p.after = Some(Key(
+                    0,
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    key,
+                ));
             }
-            progressed = true;
-            p.after = Some(Key(
-                0,
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                key,
-            ));
-        }
-        if !exhausted && reply["more"] == "no" {
+            Ok(())
+        })();
+        if scan.is_ok() && !exhausted && reply["more"] == "no" {
             partial(reply, "candidates");
             reply["more"] = json!("unknown");
         }
@@ -154,6 +159,6 @@ impl Frame<'_> {
             }
             reply["items"].as_array_mut().unwrap().push(item);
         }
-        Ok(())
+        scan
     }
 }
