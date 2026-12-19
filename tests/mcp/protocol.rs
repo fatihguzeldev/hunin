@@ -70,6 +70,48 @@ fn protocol_discovery_and_errors() {
 }
 
 #[test]
+fn failed_capture_reopens_without_an_application_report() {
+    use hunin_core::{
+        control::{Action, Controller, RequestId},
+        project::Project,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = node_settings(&dir);
+    let project = Project::open(dir.path(), "example").unwrap();
+    let inv = project
+        .create_investigation("i", "test", json!({}))
+        .unwrap();
+    let run = project.create_run(&inv, "r", json!({})).unwrap();
+    let controller = Controller::new(project);
+    let key = RequestId {
+        project: "example".into(),
+        caller: "test".into(),
+        id: "launch".into(),
+    };
+    controller
+        .accept(&key, &run, Action::Launch, json!({"runtime":"Node"}))
+        .unwrap();
+    let effect = controller.dispatch(&key).unwrap();
+    let failure = json!({
+        "error":"execution: source readiness deadline exceeded",
+        "application_outcome":"unknown", "collection_complete":false, "cleanup_pending":false
+    });
+    controller
+        .complete(&key, effect.generation, false, failure.clone())
+        .unwrap();
+    drop(controller);
+
+    let reply = producer::open(&path, "measurements", json!({"run":"r"}));
+    assert_eq!(reply["status"], "complete", "{reply}");
+    assert_eq!(reply["data"]["state"], "failed");
+    assert_eq!(reply["data"]["run"], "r");
+    assert_eq!(reply["data"]["request_id"], "launch");
+    assert_eq!(reply["data"]["failure"], failure);
+    assert!(reply["data"].get("output").is_none());
+}
+
+#[test]
 fn oversized_tool_error_is_bounded_and_the_connection_survives() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("workload.cjs"), "").unwrap();

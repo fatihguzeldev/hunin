@@ -333,21 +333,30 @@ pub(super) fn open(project: &Project, a: &Value) -> Result<Value> {
                     return Err("event filters require an sdk probe".into());
                 }
                 let result = launch.result.ok_or("no application result yet")?;
-                let reference = serde_json::from_value(result["application_report"].clone())?;
-                let report = project.record(&reference, Some(view))?.payload;
-                let checks = project.output_checks(&r, view)?;
-                let check = checks
-                    .iter()
-                    .find(|(k, _)| k.starts_with("exact json output sha256 "))
-                    .map(|(_, v)| *v)
-                    .unwrap_or(hunin_core::compare::CheckOutcome::Missing);
-                let error = ["applicationError", "application_error", "failure"]
-                    .iter()
-                    .find_map(|k| report.get(*k));
-                json!({"run":run,"state":launch.state,"cpu_ns":result["cpu_ns"],"capture_elapsed_ns":result["elapsed_ns"],
+                if let Some(reference) =
+                    serde_json::from_value::<Option<_>>(result["application_report"].clone())?
+                {
+                    let report = project.record(&reference, Some(view))?.payload;
+                    let checks = project.output_checks(&r, view)?;
+                    let check = checks
+                        .iter()
+                        .find(|(k, _)| k.starts_with("exact json output sha256 "))
+                        .map(|(_, v)| *v)
+                        .unwrap_or(hunin_core::compare::CheckOutcome::Missing);
+                    let error = ["applicationError", "application_error", "failure"]
+                        .iter()
+                        .find_map(|k| report.get(*k));
+                    json!({"run":run,"state":launch.state,"cpu_ns":result["cpu_ns"],"capture_elapsed_ns":result["elapsed_ns"],
                     "output":report["output"],"output_present":report.get("output").is_some(),"output_check":check,
                     "application_success":result["application_success"],"application_error":error,"collection_complete":result["collection_complete"],
                     "http":report["http"],"warnings":result["warnings"],"evidence_quality":result["evidence_quality"],"application_report":result["application_report"]})
+                } else if launch.state == "succeeded" {
+                    return Err("missing application report".into());
+                } else {
+                    // a capture can fail before the application starts. preserve the launch
+                    // failure in the same form as an sdk probe without a report.
+                    json!({"request_id":launch.request.id,"run":run,"state":launch.state,"failure":result})
+                }
             }
         }
         _ => return Err("unknown profile read".into()),
