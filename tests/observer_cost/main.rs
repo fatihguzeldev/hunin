@@ -56,11 +56,11 @@ fn persistent_connection_does_not_create_runs_on_lookup() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let mut client = Client::open(root, "idle", "project", idle_probe(root));
-    let first = client.tool("prepare", json!({}));
-    let second = client.tool("prepare", json!({}));
+    let first = client.prepare();
+    let second = client.prepare();
     assert_eq!(first["project"], second["project"]);
-    assert_ne!(first["request_id"], second["request_id"]);
-    assert_eq!(client.tool("runs", json!({}))["items"], json!([]));
+    assert_ne!(first["data"]["request_id"], second["data"]["request_id"]);
+    assert_eq!(client.runs()["items"], json!([]));
     client.close();
 }
 
@@ -73,7 +73,7 @@ fn idle() {
     let start = Instant::now();
     let mut client = Client::open(root, "idle", "project", idle_probe(root));
     report.write(json!({"startup_ns":start.elapsed().as_nanos()}));
-    assert_eq!(client.tool("runs", json!({}))["items"], json!([]));
+    assert_eq!(client.runs()["items"], json!([]));
     for window in 0..5 {
         let before = client.snapshot();
         let start = Instant::now();
@@ -84,7 +84,7 @@ fn idle() {
             "server_cpu_ns":after.cpu_ns.checked_sub(before.cpu_ns).unwrap(),
             "before":before,"after":after}));
     }
-    assert_eq!(client.tool("runs", json!({}))["items"], json!([]));
+    assert_eq!(client.runs()["items"], json!([]));
     client.close();
     report.complete();
 }

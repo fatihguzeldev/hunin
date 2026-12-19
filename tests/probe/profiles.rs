@@ -23,51 +23,39 @@ fn profile_with_measurement(runtime: &str, env: &str, language: &str, file: &str
     let path = dir.path().join("config.json");
     let probe = dir.path().join(runtime);
     hunin_runtimes::sdk::scaffold(language, &probe).unwrap();
-    let config = json!({
-        "data_root": dir.path(),
-        "project": "test",
-        "probe": {
-            "runtime": runtime,
-            "profile": true,
-            "executable": std::env::var(env).unwrap(),
-            "workload": probe.join(file)
-        }
-    });
-    fs::write(&path, config.to_string()).unwrap();
-    let key = call(&path, "prepare", json!({}))["structuredContent"].clone();
-    let result = call(
+    producer::fixture(
         &path,
-        "measure",
+        dir.path(),
+        "test",
+        json!({
+                "runtime": runtime,
+                "profile": true,
+                "executable": std::env::var(env).unwrap(),
+                "workload": probe.join(file)
+        }),
+    );
+    let key = discover(&path);
+    let result = measure(
+        &path,
         json!({"project":key["project"],"request_id":key["request_id"],"input":"image","function":"never_called_by_probe"}),
     );
-    assert_eq!(result["isError"], false, "{result}");
-    let data = &result["structuredContent"];
+    assert_eq!(result["status"], "complete", "{result}");
+    let data = &result["data"];
     assert_eq!(data["events"][0]["measurement"]["value"], 4096);
     assert_eq!(data["collection_complete"], true);
     let quality = &data["evidence_quality"];
     assert_eq!(quality["schema"], schema);
     assert_eq!(quality["status"], "target_not_observed", "{data}");
     assert_eq!(quality["matches"], 0);
-    let sources = call(&path, "sources", json!({"run":data["run"]}));
-    assert!(
-        sources["structuredContent"]["items"]
-            .as_array()
-            .unwrap()
-            .len()
-            >= 2
-    );
-    let records = call(
+    let sources = open(&path, "sources", json!({"run":data["run"]}));
+    assert!(sources["data"]["sources"].as_array().unwrap().len() >= 2);
+    let records = open(
         &path,
         "records",
         json!({"run":data["run"],"source":data["source"],"schema":schema}),
     );
-    assert_eq!(records["isError"], false, "{records}");
-    assert!(
-        !records["structuredContent"]["records"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(records["status"], "complete", "{records}");
+    assert!(!records["data"]["records"].as_array().unwrap().is_empty());
 }
 
 #[cfg(target_os = "macos")]
@@ -110,34 +98,34 @@ fn native_launch_persists_hot_frames_and_never_replays_after_exit() {
             .unwrap()
             .success()
     );
-    fs::write(
+    producer::fixture(
         &config,
-        json!({"data_root":area.path(),"project":"real","probe":{
+        area.path(),
+        "real",
+        json!({
             "language":"c","executable":exe,"directory":area.path(),"arguments":["host argument"]
-        }})
-        .to_string(),
-    )
-    .unwrap();
-    let prepared = call(&config, "prepare", json!({}))["structuredContent"].clone();
+        }),
+    );
+    let prepared = discover(&config);
     assert!(prepared["probe"].get("arguments").is_none());
     let request = json!({"project":prepared["project"],"request_id":prepared["request_id"]});
     let mut args = request.clone();
     args["input"] = json!("label");
     args["arguments"] = json!(["ignored"]);
-    assert_eq!(call(&config, "measure", args.clone())["isError"], true);
+    assert_eq!(measure(&config, args.clone())["status"], "error");
     args.as_object_mut().unwrap().remove("arguments");
-    let measured = call(&config, "measure", args.clone());
-    let result = &measured["structuredContent"];
+    let measured = measure(&config, args.clone());
+    let result = &measured["data"];
     assert_eq!(result["exit_code"], 17, "{result}");
     assert_eq!(result["application_success"], false);
     // the last scan may race process exit. check the report against the
     // stored scan count instead of requiring a particular exit schedule.
-    let capture = call(
+    let capture = open(
         &config,
         "records",
         json!({"run":result["run"],"source":result["source"],"schema":"native.capture"}),
     );
-    let metadata = &capture["structuredContent"]["records"][0]["record"]["payload"]["metadata"];
+    let metadata = &capture["data"]["records"][0]["payload"]["metadata"];
     let missed = metadata["incomplete_scans"].as_u64().unwrap();
     assert!(missed < metadata["scans"].as_u64().unwrap());
     assert_eq!(result["collection_complete"], missed == 0, "{result}");
@@ -146,15 +134,15 @@ fn native_launch_persists_hot_frames_and_never_replays_after_exit() {
         usize::from(missed != 0),
         "{result}"
     );
-    assert_eq!(measured["isError"], true);
+    assert_eq!(measured["status"], "complete");
     fs::remove_file(exe).unwrap();
-    assert_eq!(call(&config, "measure", args), measured);
-    assert_eq!(call(&config, "request", request), measured);
+    assert_eq!(measure(&config, args), measured);
+    assert_eq!(recover(&config, request), measured);
     assert_eq!(
         fs::read_to_string(area.path().join("calls")).unwrap(),
         "once\n"
     );
-    let frames = call(
+    let frames = open(
         &config,
         "records",
         json!({"run":result["run"],"source":result["source"],"schema":"native.frame"}),

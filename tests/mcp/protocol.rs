@@ -54,8 +54,8 @@ fn protocol_discovery_and_errors() {
     assert_eq!(r.len(), 5);
     assert!(r[0]["error"].is_object());
     assert_eq!(r[1]["result"]["capabilities"]["tools"], json!({}));
-    assert!(r[1]["result"].get("instructions").is_none());
-    assert_eq!(r[2]["result"]["tools"].as_array().unwrap().len(), 5);
+    assert!(r[1]["result"]["instructions"].is_string());
+    assert_eq!(r[2]["result"]["tools"].as_array().unwrap().len(), 11);
     assert_eq!(r[3]["error"]["code"], -32601);
     assert_eq!(r[4]["result"], json!({}));
     for (name, args) in [
@@ -63,9 +63,9 @@ fn protocol_discovery_and_errors() {
         ("capture", json!({"input":" "})),
         ("hotspots", json!({"run":"absent","limit":0})),
         ("evidence", json!({"run":"absent","sample":"node:1"})),
-        ("compare_runs", json!({"baseline":[],"changed":[]})),
+        ("compare", json!({"baseline":[],"changed":[]})),
     ] {
-        assert_eq!(call(&dir, name, args)["isError"], true);
+        assert_eq!(call(&dir, name, args)["status"], "error");
     }
 }
 
@@ -77,62 +77,53 @@ fn oversized_tool_error_is_bounded_and_the_connection_survives() {
     requests.push(request(
         2,
         "tools/call",
-        json!({"name":"capture","arguments":{"input":"x",("x".repeat(300_000)):true}}),
+        json!({"name":"hunin_find","arguments":{"catalog":"runs",("x".repeat(300_000)):true}}),
     ));
     requests.push(request(3, "ping", json!({})));
     let replies = exchange(server(&dir), requests);
     assert_eq!(replies[1]["result"]["isError"], true);
-    assert!(replies[1]["result"]["structuredContent"].to_string().len() <= 256 * 1024);
+    assert!(
+        replies[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .len()
+            <= 64 * 1024
+    );
     assert_eq!(replies[2]["result"], json!({}));
 }
 
 #[test]
-fn non_node_protocol_only_offers_runtime_tools() {
-    for flag in ["--cpython", "--go", "--java"] {
-        let dir = tempfile::tempdir().unwrap();
-        let workload = dir.path().join("workload.py");
-        std::fs::write(&workload, "").unwrap();
-        let mut cmd = stdio::cli();
-        cmd.arg(flag)
-            .arg(dir.path())
-            .arg(std::env::current_exe().unwrap())
-            .arg(workload);
-        let mut inputs = init();
-        inputs.push(request(2, "tools/list", json!({})));
-        inputs.push(request(
-            3,
-            "tools/call",
-            json!({"name":"requests","arguments":{"run":"absent"}}),
-        ));
-        inputs.push(request(
-            4,
-            "tools/call",
-            json!({"name":"capture","arguments":{"input":"a","http":false}}),
-        ));
-        let r = exchange(cmd, inputs);
-        let tools = r[1]["result"]["tools"].as_array().unwrap();
-        let expected: &[&str] = if flag == "--cpython" {
-            &["capture", "functions", "callers", "compare_runs"]
-        } else {
-            &["capture", "functions", "compare_runs"]
-        };
-        assert_eq!(
-            tools
-                .iter()
-                .map(|t| t["name"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            expected
+fn producer_settings_are_checked_again_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = node_settings(&dir);
+    let names = producer::invoke(&path, "hunin_find", json!({"catalog":"producers"}));
+    assert_eq!(names["data"]["producers"], json!(["fixture"]));
+    let prepared = producer::discover(&path);
+    producer::fixture(
+        &path,
+        dir.path(),
+        "example",
+        json!({"capture":"python","executable":std::env::current_exe().unwrap(),"workload":dir.path().join("work.py")}),
+    );
+    let stale = producer::invoke(
+        &path,
+        "hunin_measure",
+        json!({"project":prepared["project"],"request_id":prepared["request_id"],"intent":{"kind":"producer","producer":"fixture","digest":prepared["digest"],"input":"a"}}),
+    );
+    assert_eq!(stale["status"], "error", "{stale}");
+    assert!(stale.to_string().contains("stale_binding"), "{stale}");
+    for runtime in ["python", "java", "go"] {
+        producer::fixture(
+            &path,
+            dir.path(),
+            "example",
+            json!({"capture":runtime,"executable":std::env::current_exe().unwrap(),"workload":dir.path().join("work")}),
         );
-        assert_eq!(r[3]["result"]["isError"], true);
-        assert!(
-            r[3]["result"]["structuredContent"]["error"]
-                .as_str()
-                .unwrap()
-                .contains("http")
-        );
-        assert!(tools[0]["inputSchema"]["properties"].get("http").is_none());
-        assert_eq!(r[2]["error"]["code"], -32602);
+        let invalid = producer::start(&path, json!({"input":"a","http":false}));
+        assert_eq!(invalid["status"], "error", "{invalid}");
+        assert!(invalid.to_string().contains("http"), "{invalid}");
     }
+    assert_eq!(producer::runs(&path)["data"]["items"], json!([]));
 }
 
 #[test]

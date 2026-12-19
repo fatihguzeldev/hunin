@@ -21,10 +21,11 @@ pub struct Client {
 
 impl Client {
     pub fn open(root: &Path, name: &str, project: &str, probe: Value) -> Self {
+        hunin_core::project::Project::create(root, project).unwrap();
         let path = root.join(format!("{name}.json"));
         fs::write(
             &path,
-            json!({"data_root":root,"project":project,"probe":probe}).to_string(),
+            json!({"data_root":root,"project":project,"producers":{"fixture":probe}}).to_string(),
         )
         .unwrap();
         let mut child = Command::new(BINARY)
@@ -84,9 +85,35 @@ impl Client {
     }
 
     pub fn tool(&mut self, name: &str, args: Value) -> Value {
-        let mut reply = self.rpc("tools/call", json!({"name":name,"arguments":args}));
+        let reply = self.rpc("tools/call", json!({"name":name,"arguments":args}));
         assert_eq!(reply["isError"], false, "{name} failed: {reply}");
-        reply["structuredContent"].take()
+        serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    pub fn prepare(&mut self) -> Value {
+        self.tool(
+            "hunin_find",
+            json!({"catalog":"producers","filters":{"producer":"fixture"}}),
+        )
+    }
+
+    pub fn runs(&mut self) -> Value {
+        self.tool("hunin_find", json!({"catalog":"runs"}))["data"].take()
+    }
+
+    pub fn recover(&mut self, key: Value) -> Value {
+        let receipt = self.tool("hunin_open", key.clone());
+        self.finish(key, receipt)
+    }
+
+    fn finish(&mut self, key: Value, mut receipt: Value) -> Value {
+        let start = Instant::now();
+        while matches!(receipt["status"].as_str(), Some("accepted" | "pending")) {
+            assert!(start.elapsed() < Duration::from_secs(90), "{receipt}");
+            receipt = self.tool("hunin_open", key.clone());
+        }
+        assert_eq!(receipt["status"], "terminal", "{receipt}");
+        self.tool("hunin_open",json!({"project":key["project"],"action":"measurements","lookup":{"run":receipt["receipt"]["run"]}}))["data"].take()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -130,14 +157,15 @@ impl Client {
     pub fn capture(&mut self) -> (Value, Value, Value) {
         let before = self.snapshot();
         let start = Instant::now();
-        let key = self.tool("prepare", json!({}));
-        let lookup = json!({"project":key["project"],"request_id":key["request_id"]});
-        let mut args = lookup.clone();
-        args["input"] = json!("fixed");
-        let reply = self.tool("measure", args);
+        let key = self.prepare();
+        let data = &key["data"];
+        let lookup = json!({"project":key["project"],"lookup":{"request_id":data["request_id"]},"wait_ms":2000});
+        let initial=self.tool("hunin_measure",json!({"project":key["project"],"request_id":data["request_id"],"wait_ms":2000,
+            "intent":{"kind":"producer","producer":"fixture","digest":data["digest"],"input":"fixed"}}));
+        let reply = self.finish(lookup.clone(), initial);
         let elapsed = start.elapsed();
         let after = self.snapshot();
-        assert_eq!(reply["request_id"], lookup["request_id"]);
+        assert_eq!(reply["request_id"], data["request_id"]);
         assert_eq!(reply["state"], "succeeded");
         assert_eq!(reply["collection_complete"], true);
         assert_eq!(reply["application_success"], true);

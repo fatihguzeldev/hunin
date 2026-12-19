@@ -1,12 +1,7 @@
 use super::*;
 
 fn python(dir: &TempDir, exe: &std::path::Path, name: &str, args: Value) -> Value {
-    let mut cmd = stdio::cli();
-    cmd.arg("--cpython")
-        .arg(dir.path())
-        .arg(exe)
-        .arg(dir.path().join("workload.py"));
-    stdio::call(cmd, name, &args)
+    query(&settings(dir, "python", exe, "workload.py"), name, args)
 }
 
 #[test]
@@ -38,25 +33,25 @@ fn python_capture_preserves_venv_checks_and_errors() {
         json!({"input":"x","http":true}),
         json!({"input":"x","http":false}),
     ] {
-        assert_eq!(call("capture", args)["isError"], true);
+        assert_eq!(call("capture", args)["status"], "error");
     }
     let capture = || call("capture", json!({"input":"test","expected":true}));
     let a = capture();
-    assert_eq!(a["isError"], false, "{a}");
-    let a = &a["structuredContent"]["run"];
+    assert_eq!(a["status"], "complete", "{a}");
+    let a = &a["data"]["run"];
     let b = capture();
     assert_eq!(
         call(
-            "compare_runs",
-            json!({"baseline":[a],"changed":[b["structuredContent"]["run"]]})
-        )["structuredContent"]["output_checks_preserved"],
+            "compare",
+            json!({"baseline":[a],"changed":[b["data"]["run"]]})
+        )["data"]["result"]["checks_preserved"],
         true
     );
     std::fs::write(path, "def run(): raise ValueError('expected failure')\n").unwrap();
     let failure = capture();
-    assert_eq!(failure["isError"], true);
+    assert_eq!(failure["data"]["application_success"], false);
     assert!(
-        failure["structuredContent"]["application_error"]
+        failure["data"]["application_error"]
             .as_str()
             .unwrap()
             .contains("expected failure")
@@ -85,15 +80,15 @@ def run():
     .unwrap();
     let call = |name, args| python(&dir, &exe, name, args);
     let cap = call("capture", json!({"input":"calls","expected":3}));
-    assert_eq!(cap["isError"], false, "{cap}");
-    let run = &cap["structuredContent"]["run"];
+    assert_eq!(cap["status"], "complete", "{cap}");
+    let run = &cap["data"]["run"];
     std::fs::write(workload, "raise RuntimeError('must not reload')").unwrap();
     let mut offset = 0;
     let mut rows = Vec::new();
     loop {
         let page = call("functions", json!({"run":run,"limit":30,"offset":offset}));
-        assert_eq!(page["isError"], false, "{page}");
-        let body = &page["structuredContent"];
+        assert_eq!(page["status"], "complete", "{page}");
+        let body = &page["data"];
         assert_eq!(body["thread_coverage"], "unknown");
         rows.extend_from_slice(body["functions"].as_array().unwrap());
         let Some(next) = body["next_offset"].as_u64() else {
@@ -123,25 +118,22 @@ def run():
         )
     };
     let first = callers(0);
-    assert_eq!(first["isError"], false, "{first}");
-    let first = &first["structuredContent"];
+    assert_eq!(first["status"], "complete", "{first}");
+    let first = &first["data"];
     assert_eq!(first["callers"][0]["function"], "leaf");
     assert_eq!(first["callers"][0]["calls"], 4);
     assert_eq!(first["next_offset"], 1);
     let next = callers(1);
+    assert_eq!(next["data"]["callers"][0]["function"], "parent");
+    assert_eq!(next["data"]["callers"][0]["calls"], 2);
+    assert_eq!(callers(2)["data"]["next_offset"], Value::Null);
+    assert_eq!(callers(4)["status"], "error");
     assert_eq!(
-        next["structuredContent"]["callers"][0]["function"],
-        "parent"
-    );
-    assert_eq!(next["structuredContent"]["callers"][0]["calls"], 2);
-    assert_eq!(callers(2)["structuredContent"]["next_offset"], Value::Null);
-    assert_eq!(callers(4)["isError"], true);
-    assert_eq!(
-        call("functions", json!({"run":run,"limit":0}))["isError"],
-        true
+        call("functions", json!({"run":run,"limit":0}))["status"],
+        "error"
     );
     assert_eq!(
-        call("callers", json!({"run":run,"function_id":999999}))["isError"],
-        true
+        call("callers", json!({"run":run,"function_id":999999}))["status"],
+        "error"
     );
 }

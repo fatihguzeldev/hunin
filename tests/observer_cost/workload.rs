@@ -67,10 +67,10 @@ impl Trial {
         assert_eq!(reply["report"]["events"], events.len());
         if self.mode == "profile" {
             let page = client.tool(
-                "records",
-                json!({"run":reply["run"],"source":reply["source"],"schema":schema.unwrap()}),
+                "hunin_open",
+                json!({"action":"records","lookup":{"run":reply["run"]},"details":{"source":reply["source"],"schema":schema.unwrap()}}),
             );
-            assert!(!page["records"].as_array().unwrap().is_empty());
+            assert!(!page["data"]["records"].as_array().unwrap().is_empty());
         }
         (metrics, reply["report"]["output"].take())
     }

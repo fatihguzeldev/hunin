@@ -75,7 +75,7 @@ fn repeated_captures() {
         assert!(seen.insert(reply["run"].as_str().unwrap().to_owned()));
         let (key, expected) = first.get_or_insert((key, reply));
         let start = Instant::now();
-        let recovered = client.tool("request", key.clone());
+        let recovered = client.recover(key.clone());
         metrics["lookup_ns"] = json!(start.elapsed().as_nanos());
         assert_eq!(&recovered, expected);
         metrics["iteration"] = json!(i);
@@ -86,7 +86,7 @@ fn repeated_captures() {
     client.close();
     let (key, expected) = first.unwrap();
     let mut reopened = Client::open(root, "session", "project", probe);
-    assert_eq!(reopened.tool("request", key), expected);
+    assert_eq!(reopened.recover(key), expected);
     report.write(json!({"reopened":reopened.snapshot(),"verified_runs":seen.len(),"store_bytes":store_bytes(root,"project")}));
     reopened.close();
     report.complete();
@@ -129,11 +129,11 @@ fn concurrent_captures() {
             assert_eq!(key1["project"] == key2["project"], same_store);
             if same_store {
                 assert_ne!(r1["run"], r2["run"]);
-                assert_eq!(a.tool("request", key2), r2);
-                assert_eq!(b.tool("request", key1), r1);
+                assert_eq!(a.recover(key2), r2);
+                assert_eq!(b.recover(key1), r1);
             } else {
-                assert_eq!(a.tool("request", key1), r1);
-                assert_eq!(b.tool("request", key2), r2);
+                assert_eq!(a.recover(key1), r1);
+                assert_eq!(b.recover(key2), r2);
             }
             report.write(
                 json!({"iteration":i,"warmup":i==0,"shared":same_store,"clients":[left,right]}),

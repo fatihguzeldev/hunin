@@ -17,8 +17,8 @@ fn profile_and_compare_across_restarts() {
     .unwrap();
     let tool = |name: &str, args: Value| {
         let r = call(&dir, name, args);
-        assert_eq!(r["isError"], false, "{r}");
-        r["structuredContent"].clone()
+        assert_eq!(r["status"], "complete", "{r}");
+        r["data"].clone()
     };
     let capture = |input: &str| {
         tool("capture", json!({"input":input,"expected":{"count":42}}))["run"].clone()
@@ -26,10 +26,10 @@ fn profile_and_compare_across_restarts() {
     let a = capture("same");
     let b = capture("same");
     assert_ne!(a, b);
-    let absent = call(&dir, "requests", json!({"run":a}));
-    assert_eq!(absent["isError"], true);
+    let absent = call(&dir, "http", json!({"run":a}));
+    assert_eq!(absent["status"], "error");
     assert!(
-        absent["structuredContent"]["error"]
+        absent["error"]["message"]
             .as_str()
             .unwrap()
             .contains("http=true")
@@ -39,11 +39,12 @@ fn profile_and_compare_across_restarts() {
     let first = &top["hotspots"][0];
     let stack = tool("evidence", json!({"run":a,"sample":first["sample"]}));
     assert_eq!(stack["stack"][0]["function"], first["function"]);
-    let compare =
-        |changed: &Value| tool("compare_runs", json!({"baseline":[a],"changed":[changed]}));
+    let compare = |changed: &Value| {
+        tool("compare", json!({"baseline":[a],"changed":[changed]}))["result"].clone()
+    };
     let same = compare(&b);
     assert_eq!(same["inputs"], "match");
-    assert_eq!(same["output_checks_preserved"], true);
+    assert_eq!(same["checks_preserved"], true);
     assert_eq!(same["status"], "conditional");
     assert_eq!(compare(&capture("other"))["inputs"], "differ");
     let bad = call(
@@ -51,11 +52,8 @@ fn profile_and_compare_across_restarts() {
         "capture",
         json!({"input":"same","expected":{"count":7}}),
     );
-    assert_eq!(bad["isError"], true);
-    assert_eq!(
-        compare(&bad["structuredContent"]["run"])["output_checks_preserved"],
-        false
-    );
+    assert_eq!(bad["data"]["output_check"], "failed");
+    assert_eq!(compare(&bad["data"]["run"])["checks_preserved"], false);
 }
 
 #[test]
@@ -69,11 +67,12 @@ fn absent_output_does_not_satisfy_a_null_expectation() {
         )
         .unwrap();
         let result = call(&dir, "capture", json!({"input":"empty","expected":null}));
-        assert_eq!(result["isError"], expected_error, "{result}");
         assert_eq!(
-            result["structuredContent"]["output_present"],
-            !expected_error
+            result["data"]["output_check"] == "failed",
+            expected_error,
+            "{result}"
         );
+        assert_eq!(result["data"]["output_present"], !expected_error);
     }
 }
 
@@ -118,10 +117,10 @@ fn retained_http_calls_are_request_scoped_and_opt_in() {
         "capture",
         json!({"input":"concurrent","http":true,"expected":["ok","ok"]}),
     );
-    assert_eq!(cap["isError"], false, "{cap}");
-    let run = &cap["structuredContent"]["run"];
-    let summary = call(&dir, "requests", json!({"run":run}));
-    let rows = summary["structuredContent"]["requests"].as_array().unwrap();
+    assert_eq!(cap["status"], "complete", "{cap}");
+    let run = &cap["data"]["run"];
+    let summary = call(&dir, "http", json!({"run":run}));
+    let rows = summary["data"]["requests"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     for row in rows {
         assert!(row.get("calls").is_none());
@@ -129,9 +128,9 @@ fn retained_http_calls_are_request_scoped_and_opt_in() {
         let post = row["method"] == "POST";
         assert_eq!(row["pg"], u64::from(post));
         assert_eq!(row["redis"], u64::from(!post));
-        let details = call(&dir, "requests", json!({"run":run,"request":row["id"]}));
+        let details = call(&dir, "http", json!({"run":run,"request":row["id"]}));
         assert!(!details.to_string().contains("private-value"));
-        let detail = &details["structuredContent"]["request"];
+        let detail = &details["data"]["request"];
         let first = &detail["calls"][0];
         assert_eq!(first["completion"], "promise");
         assert!(first["end_ms"].as_f64().unwrap() >= first["at_ms"].as_f64().unwrap());
@@ -146,8 +145,8 @@ fn retained_http_calls_are_request_scoped_and_opt_in() {
         );
     }
     assert_eq!(
-        call(&dir, "requests", json!({"run":run,"request":123}))["isError"],
-        true
+        call(&dir, "http", json!({"run":run,"request":123}))["status"],
+        "error"
     );
 }
 
@@ -182,35 +181,25 @@ fn many_unique_tables_keep_the_dispatch_sequence_readable() {
         "capture",
         json!({"input":"many","http":true,"expected":"ok"}),
     );
-    assert_eq!(cap["isError"], false, "{cap}");
-    let details = call(
-        &dir,
-        "requests",
-        json!({"run":cap["structuredContent"]["run"],"request":1}),
-    );
+    assert_eq!(cap["status"], "complete", "{cap}");
+    let details = call(&dir, "http", json!({"run":cap["data"]["run"],"request":1}));
     assert_eq!(
-        details["isError"], false,
+        details["status"], "complete",
         "{}",
-        details["structuredContent"]["error"]
+        details["data"]["error"]
     );
-    let body = &details["structuredContent"];
-    let run = &cap["structuredContent"]["run"];
-    let page = |offset| {
-        call(
-            &dir,
-            "requests",
-            json!({"run":run,"request":1,"offset":offset}),
-        )
-    };
+    let body = &details["data"];
+    let run = &cap["data"]["run"];
+    let page = |offset| call(&dir, "http", json!({"run":run,"request":1,"offset":offset}));
     let last = page(1495);
-    let tail = &last["structuredContent"];
+    let tail = &last["data"];
     assert_eq!(tail["request"]["calls"].as_array().unwrap().len(), 5);
     assert_eq!(tail["next_offset"], Value::Null);
     assert_eq!(tail["unaggregated_calls"], 1372);
-    assert_eq!(page(1501)["isError"], true);
+    assert_eq!(page(1501)["status"], "error");
     assert_eq!(
-        call(&dir, "requests", json!({"run":run,"offset":1}))["isError"],
-        true
+        call(&dir, "http", json!({"run":run,"offset":1}))["status"],
+        "error"
     );
     let mut calls = body["request"]["calls"].as_array().unwrap().clone();
     let mut next = body["next_offset"].as_u64();
@@ -218,8 +207,8 @@ fn many_unique_tables_keep_the_dispatch_sequence_readable() {
     while let Some(offset) = next {
         assert_eq!(offset as usize, calls.len());
         let more = page(offset);
-        let more = &more["structuredContent"];
-        assert!(more.to_string().len() <= 256 * 1024);
+        let more = &more["data"];
+        assert!(more.to_string().len() <= 64 * 1024);
         calls.extend_from_slice(more["request"]["calls"].as_array().unwrap());
         next = more["next_offset"].as_u64();
     }

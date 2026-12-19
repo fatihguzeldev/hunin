@@ -1,18 +1,19 @@
 use super::*;
 
-fn sampled_capture(flag: &str, env: &str, file: &str, source: &str) {
+fn sampled_capture(runtime: &str, env: &str, file: &str, source: &str) {
     let dir = tempfile::tempdir().unwrap();
     let workload = dir.path().join(file);
     std::fs::write(&workload, source).unwrap();
     let call = |name: &str, args: Value| {
-        let mut cmd = stdio::cli();
-        cmd.arg(flag)
-            .arg(dir.path())
-            .arg(std::env::var_os(env).unwrap())
-            .arg(&workload);
-        let reply = stdio::call(cmd, name, &args);
-        assert_eq!(reply["isError"], false, "{reply}");
-        reply["structuredContent"].clone()
+        let path = settings(
+            &dir,
+            runtime,
+            Path::new(&std::env::var_os(env).unwrap()),
+            file,
+        );
+        let reply = query(&path, name, args);
+        assert_eq!(reply["status"], "complete", "{reply}");
+        reply["data"].clone()
     };
     let capture = call(
         "capture",
@@ -29,7 +30,7 @@ fn sampled_capture(flag: &str, env: &str, file: &str, source: &str) {
     let rows = result["functions"].as_array().unwrap();
     assert_eq!(
         result["unit"],
-        if flag == "--java" {
+        if runtime == "java" {
             "events"
         } else {
             "samples"
@@ -53,7 +54,7 @@ fn sampled_capture(flag: &str, env: &str, file: &str, source: &str) {
         .iter()
         .find(|r| {
             r["function"]
-                == if flag == "--java" {
+                == if runtime == "java" {
                     "Workload.run"
                 } else {
                     "main.run"
@@ -62,7 +63,7 @@ fn sampled_capture(flag: &str, env: &str, file: &str, source: &str) {
         .unwrap();
     assert!(method["inclusive_samples"].as_u64().unwrap() > 0);
     assert!(method["self_samples"].as_u64() <= method["inclusive_samples"].as_u64());
-    if flag == "--java" {
+    if runtime == "java" {
         assert_eq!(method["descriptor"], "()Ljava/lang/Object;");
     }
 }
@@ -71,7 +72,7 @@ fn sampled_capture(flag: &str, env: &str, file: &str, source: &str) {
 #[ignore = "requires HUNIN_GO"]
 fn go_sample_weights_survive_reopening() {
     sampled_capture(
-        "--go",
+        "go",
         "HUNIN_GO",
         "workload.go",
         r#"package main
@@ -89,7 +90,7 @@ func run() any {
 #[ignore = "requires HUNIN_JAVA from a full jdk"]
 fn java_sample_weights_survive_reopening() {
     sampled_capture(
-        "--java",
+        "java",
         "HUNIN_JAVA",
         "Workload.java",
         r#"public class Workload {

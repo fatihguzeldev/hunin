@@ -5,8 +5,13 @@ fn collector_selection_is_bounded_by_the_configured_runtime_before_dispatch() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.json");
     let path = dir.path().join("unavailable");
-    fs::write(&config,json!({"data_root":dir.path(),"project":"options","probe":{"runtime":"ruby","executable":path,"workload":path}}).to_string()).unwrap();
-    let prepared = call(&config, "prepare", json!({}))["structuredContent"].clone();
+    producer::fixture(
+        &config,
+        dir.path(),
+        "options",
+        json!({"runtime":"ruby","executable":path,"workload":path}),
+    );
+    let prepared = discover(&config);
     assert_eq!(prepared["default_collector"], "metrics");
     let modes: Vec<_> = prepared["collectors"]
         .as_array()
@@ -23,12 +28,9 @@ fn collector_selection_is_bounded_by_the_configured_runtime_before_dispatch() {
         ("bad", None),
     ] {
         let args = json!({"project":prepared["project"],"request_id":prepared["request_id"],"input":"x","collector":collector,"function":function});
-        assert_eq!(call(&config, "measure", args)["isError"], true);
+        assert_eq!(measure(&config, args)["status"], "error");
     }
-    assert_eq!(
-        call(&config, "runs", json!({}))["structuredContent"]["items"],
-        json!([])
-    );
+    assert_eq!(runs(&config)["data"]["items"], json!([]));
 }
 
 const PYTHON_WORK: &str = r#"import time
@@ -105,22 +107,18 @@ fn collector_replay(runtime: &str, exe: &str, file: &str, code: &str, modes: [&s
     if runtime == "php" {
         plan["xdebug_extension"] = json!(std::env::var("HUNIN_XDEBUG").unwrap());
     }
-    fs::write(
-        &config,
-        json!({"data_root":dir.path(),"project":"options","probe":plan}).to_string(),
-    )
-    .unwrap();
+    producer::fixture(&config, dir.path(), "options", json!(plan));
     for mode in modes {
         fs::write(&workload, code).unwrap();
-        let key = call(&config, "prepare", json!({}))["structuredContent"].clone();
+        let key = discover(&config);
         let retry = json!({"project":key["project"],"request_id":key["request_id"]});
         let mut args = retry.clone();
         args["input"] = json!("one");
         args["function"] = json!("fold");
         args["collector"] = json!(mode);
-        let result = call(&config, "measure", args.clone());
-        assert_eq!(result["isError"], false, "{runtime} {mode}: {result}");
-        let body = &result["structuredContent"];
+        let result = measure(&config, args.clone());
+        assert_eq!(result["status"], "complete", "{runtime} {mode}: {result}");
+        let body = &result["data"];
         assert_eq!(body["collector"], mode);
         assert_eq!(body["report"]["output"], 42);
         assert_eq!(body["events"][0]["measurement"]["value"], 1);
@@ -132,27 +130,16 @@ fn collector_replay(runtime: &str, exe: &str, file: &str, code: &str, modes: [&s
         assert!(evidence["matches"].as_u64().unwrap() > 0);
         // recovery must succeed even after the original workload disappears.
         fs::remove_file(&workload).unwrap();
-        assert_eq!(call(&config, "request", retry), result);
-        assert_eq!(call(&config, "measure", args.clone()), result);
+        assert_eq!(recover(&config, retry), result);
+        assert_eq!(measure(&config, args.clone()), result);
         args["function"] = json!("changed");
-        assert_eq!(call(&config, "measure", args)["isError"], true);
-        let records = call(
+        assert_eq!(measure(&config, args)["status"], "error");
+        let records = open(
             &config,
             "records",
             json!({"run":body["run"],"source":body["source"],"schema":evidence["schema"]}),
         );
-        assert!(
-            !records["structuredContent"]["records"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
+        assert!(!records["data"]["records"].as_array().unwrap().is_empty());
     }
-    assert_eq!(
-        call(&config, "runs", json!({}))["structuredContent"]["items"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    assert_eq!(runs(&config)["data"]["items"].as_array().unwrap().len(), 2);
 }

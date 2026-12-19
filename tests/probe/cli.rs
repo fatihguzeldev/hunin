@@ -42,9 +42,10 @@ fn cli_run_emits_a_replayable_measurement_for_an_sdk_probe() {
     assert_eq!(result["request_id"], request["request_id"]);
     assert_eq!(result["events"][0]["measurement"]["value"], 4096);
 
-    let replay = call(&config, "measure", request);
-    assert_eq!(replay["isError"], false, "{replay}");
-    assert_eq!(replay["structuredContent"]["run"], result["run"]);
+    producer::fixture(&config, dir.path(), "cli", host["probe"].clone());
+    let replay = measure(&config, request);
+    assert_eq!(replay["status"], "complete", "{replay}");
+    assert_eq!(replay["data"]["run"], result["run"]);
 }
 
 #[test]
@@ -52,20 +53,22 @@ fn idle_and_invalid_requests_create_no_runs() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
     let missing = dir.path().join("missing");
-    fs::write(&path,json!({"data_root":dir.path(),"project":"bound","probe":{"runtime":"node","executable":missing,"workload":missing}}).to_string()).unwrap();
-    let prepared = call(&path, "prepare", json!({}))["structuredContent"].clone();
+    producer::fixture(
+        &path,
+        dir.path(),
+        "bound",
+        json!({"runtime":"node","executable":missing,"workload":missing}),
+    );
+    let prepared = discover(&path);
     assert_eq!(prepared["request_id"].as_str().unwrap().len(), 32);
     let mut req =
         json!({"project":prepared["project"],"request_id":prepared["request_id"],"input":"x"});
     req["workload"] = json!("not allowed");
-    assert_eq!(call(&path, "measure", req.clone())["isError"], true);
+    assert_eq!(measure(&path, req.clone())["status"], "error");
     req.as_object_mut().unwrap().remove("workload");
     req["project"]["store_id"] = json!("00000000000000000000000000000000");
-    assert_eq!(call(&path, "measure", req)["isError"], true);
-    assert_eq!(
-        call(&path, "runs", json!({}))["structuredContent"]["items"],
-        json!([])
-    );
+    assert_eq!(measure(&path, req)["status"], "error");
+    assert_eq!(runs(&path)["data"]["items"], json!([]));
 }
 
 #[test]
@@ -77,9 +80,14 @@ fn typescript_probe_replay_pagination_and_loss() {
     let node = std::env::var("HUNIN_NODE").unwrap();
     let app = dir.path().join("target.mjs");
     fs::write(&app, "export const bytes = new Uint8Array(4096)").unwrap();
-    fs::write(&config,json!({"data_root":dir.path(),"project":"sdk","probe":{"runtime":"node","executable":node,"workload":workload}}).to_string()).unwrap();
+    producer::fixture(
+        &config,
+        dir.path(),
+        "sdk",
+        json!({"runtime":"node","executable":node,"workload":workload}),
+    );
     let prepare = || {
-        let r = call(&config, "prepare", json!({}))["structuredContent"].clone();
+        let r = discover(&config);
         json!({"project":r["project"],"request_id":r["request_id"],"input":"test"})
     };
     fs::write(
@@ -98,60 +106,49 @@ fn typescript_probe_replay_pagination_and_loss() {
     )
     .unwrap();
     let req = prepare();
-    let r = call(&config, "measure", req.clone());
-    assert_eq!(r["isError"], false, "{r}");
-    let result = &r["structuredContent"];
+    let r = measure(&config, req.clone());
+    assert_eq!(r["status"], "complete", "{r}");
+    let result = &r["data"];
     assert_eq!(result["report"]["output"], json!({"ok":true}));
     assert_eq!(result["report"]["events"], 73);
     assert_eq!(result["events"][1]["measurement"]["value"], 70);
     let run = &result["run"];
     assert_ne!(run, &req["request_id"]);
     fs::remove_file(&workload).unwrap();
-    assert_eq!(call(&config, "measure", req.clone()), r);
-    let recovered = call(
+    assert_eq!(measure(&config, req.clone()), r);
+    let recovered = recover(
         &config,
-        "request",
         json!({"request_id":req["request_id"],"project":req["project"]}),
     );
     assert_eq!(recovered, r);
     let mut conflict = req;
     conflict["input"] = json!("different");
-    assert_eq!(call(&config, "measure", conflict)["isError"], true);
-    let first = call(&config, "measurements", json!({"run":run,"name":"image"}));
-    let page = &first["structuredContent"];
+    assert_eq!(measure(&config, conflict)["status"], "error");
+    let first = open(&config, "measurements", json!({"run":run,"name":"image"}));
+    let page = &first["data"];
     assert_eq!(page["events"][0]["measurement"]["value"], 4096);
-    let next = call(
+    let next = open(
         &config,
         "measurements",
         json!({"run":run,"name":"image","cursor":page["next"]}),
     );
     assert_eq!(
-        page["events"].as_array().unwrap().len()
-            + next["structuredContent"]["events"]
-                .as_array()
-                .unwrap()
-                .len(),
+        page["events"].as_array().unwrap().len() + next["data"]["events"].as_array().unwrap().len(),
         70
     );
-    assert!(next["structuredContent"]["next"].is_null());
-    assert_eq!(
-        call(&config, "runs", json!({}))["structuredContent"]["items"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert!(next["data"]["next"].is_null());
+    assert_eq!(runs(&config)["data"]["items"].as_array().unwrap().len(), 1);
 
     fs::write(
         &workload,
         "export function run(h: any) {for(let i=0;i<1025;i++)h.mark('event')}",
     )
     .unwrap();
-    let lost = call(&config, "measure", prepare());
-    assert_eq!(lost["isError"], true);
-    assert_eq!(lost["structuredContent"]["report"]["dropped"], 1, "{lost}");
-    assert_eq!(lost["structuredContent"]["collection_complete"], false);
-    assert_eq!(lost["structuredContent"]["application_success"], true);
+    let lost = measure(&config, prepare());
+    assert_eq!(lost["status"], "complete");
+    assert_eq!(lost["data"]["report"]["dropped"], 1, "{lost}");
+    assert_eq!(lost["data"]["collection_complete"], false);
+    assert_eq!(lost["data"]["application_success"], true);
     assert!(!dir.path().join("node_modules").exists());
 }
 
@@ -189,27 +186,37 @@ fn early_exit_reply_survives_disconnect_and_finalizes_once() {
             .unwrap()
             .success()
     );
-    fs::write(
+    producer::fixture(
         &config,
-        json!({"data_root":tmp.path(),"project":"async","probe":{
+        tmp.path(),
+        "async",
+        json!({
             "language":"rust","executable":binary,"directory":tmp.path()
-        }})
-        .to_string(),
-    )
-    .unwrap();
-    let prepared = call(&config, "prepare", json!({}))["structuredContent"].clone();
+        }),
+    );
+    let prepared = discover(&config);
     let request = json!({"project":prepared["project"],"request_id":prepared["request_id"]});
     let mut args = request.clone();
-    args["wait_for_profile"] = json!(false);
     args["input"] = json!("one");
-    let first = call(&config, "measure", args.clone())["structuredContent"].clone();
-    assert_eq!(first["exit_code"], 0, "{first}");
-    assert_eq!(first["profile_pending"], true);
-    assert_eq!(first["state"], "dispatched");
-    // each call creates a new host. shutdown must join the previous import.
-    let completed = call(&config, "request", request);
-    let report = &completed["structuredContent"];
-    assert_eq!(report["run"], first["run"]);
+    let first = producer::start(&config, args.clone());
+    assert!(
+        matches!(
+            first["status"].as_str(),
+            Some("accepted" | "pending" | "terminal")
+        ),
+        "{first}"
+    );
+    if first["phase"] == "finalizing" {
+        assert_eq!(first["data"]["exit_code"], 0);
+        assert_eq!(first["data"]["profile_pending"], true);
+        assert_eq!(first["data"]["state"], "dispatched");
+    }
+    let completed = recover(&config, request);
+    let report = &completed["data"];
+    assert_eq!(report["request_id"], args["request_id"]);
+    if let Some(run) = first["receipt"].get("run") {
+        assert_eq!(&report["run"], run);
+    }
     assert_eq!(report["exit_code"], 0);
     assert_eq!(report["profile_pending"], false);
     // a denied perf or etw session must still retain the same exit result.
@@ -218,7 +225,7 @@ fn early_exit_reply_survives_disconnect_and_finalizes_once() {
             || report["warnings"].as_array().is_some_and(|v| !v.is_empty()),
         "{report}"
     );
-    assert_eq!(completed, call(&config, "measure", args));
+    assert_eq!(completed, measure(&config, args));
     assert_eq!(
         fs::read_to_string(tmp.path().join("executions")).unwrap(),
         "one\n"

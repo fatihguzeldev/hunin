@@ -10,8 +10,17 @@ mod stdio;
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
-fn call(config: &Path, name: &str, args: Value) -> Value {
-    let mut cmd = stdio::cli();
-    cmd.arg(config);
-    stdio::call(cmd, name, &args)
+#[path = "../support/producer.rs"]
+mod producer;
+use producer::{discover, measure, open, runs};
+
+fn recover(path: &Path, key: Value) -> Value {
+    producer::finish(
+        path,
+        producer::invoke(
+            path,
+            "hunin_open",
+            json!({"project":key["project"],"lookup":{"request_id":key["request_id"]}}),
+        ),
+    )
 }
