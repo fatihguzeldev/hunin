@@ -338,4 +338,5 @@ fn items(p: &Value) -> Result<Vec<(&str, &Value)>> {
 }
 
 mod matching;
+pub(crate) use matching::selector;
 pub use matching::{check, plan};

@@ -181,40 +181,33 @@ fn decode<T: serde::de::DeserializeOwned>(pos: &Value) -> Result<Option<T>> {
     }
 }
 
-pub fn active_methods(root: &Path, b: &ProjectBinding, args: &Value) -> Result<Vec<Value>> {
-    let store = Store::new(Project::open_read_only(root, b)?);
-    let p = store.project();
-    let view = p.revision()?;
-    if let Some(method) = args.get("method") {
-        let grant = ProjectRead(b);
-        let reader = store.reader(session_key()?, &grant);
-        let m = if let Some(name) = method.as_str() {
-            let Some(body) = store.head(name, view)? else {
-                return Ok(vec![]);
-            };
-            json!({"kind":"entry","id":body["entry_id"],"view":view})
-        } else {
-            method.clone()
-        };
-        if m["kind"] != "entry" || !m["view"].is_u64() {
-            return Err(invalid());
-        }
-        let opened = reader.open(&m)?;
-        if opened["status"] != "active" || opened["original"]["kind"] != "capability" {
-            return Ok(vec![]);
-        }
-        return Ok(vec![
-            json!({"ref":m,"definition":opened["original"]["body"]["definition"]}),
-        ]);
+pub(crate) fn method_at(mut entry: Value, view: u64) -> Value {
+    let mut definition = entry["body"]["definition"].take();
+    definition["selectors"] = entry["selectors"].take();
+    json!({"ref":{"kind":"entry","id":entry["entry_id"],"view":view},"definition":definition})
+}
+
+pub(crate) fn active_method(store: &Store, view: u64, method: &Value) -> Result<Option<Value>> {
+    if let Some(key) = method.as_str() {
+        return Ok(store
+            .head(key, view)?
+            .filter(|entry| entry["body"]["action"] == "register")
+            .map(|entry| method_at(entry, view)));
     }
-    let data = find(root, b, &json!({"catalog":"capabilities","mode":"browse"}))?;
-    Ok(data["data"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|i| i["definition"].is_object())
-        .cloned()
-        .collect())
+    if method["kind"] != "entry" || method["view"].as_u64().is_none_or(|v| v > view) {
+        return Err(invalid());
+    }
+    // a historical reference must still be the active head at the planning
+    // or execution boundary. preserve its exact identity for the host binding.
+    let entry = store.resolve(method)?;
+    if entry["kind"] != "capability" || entry["body"]["action"] != "register" {
+        return Ok(None);
+    }
+    let definition = &entry["body"]["definition"];
+    let head = store.head(text(definition, "key")?, view)?;
+    Ok(head
+        .filter(|h| h["entry_id"] == entry["entry_id"])
+        .map(|_| json!({"ref":method,"definition":definition})))
 }
 
 fn inspect(store: &Store, reader: &Reader, q: &Value, pos: &Value) -> Result<Value> {

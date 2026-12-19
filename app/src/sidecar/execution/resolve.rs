@@ -27,12 +27,12 @@ impl Execution<'_> {
             {
                 return Err("stale_binding".into());
             }
-            let methods = read::active_methods(
-                &self.config.data_root,
-                &self.store.project().binding(),
-                &json!({"method":i["definition"]}),
-            )?;
-            let m = methods.first().ok_or("stale_binding")?;
+            let m = read::active_method(
+                self.store,
+                self.store.project().revision()?,
+                &i["definition"],
+            )?
+            .ok_or("stale_binding")?;
             needs::check(i, Some(&m["definition"]))?;
         } else {
             let mut normalized = i.clone();

@@ -20,15 +20,13 @@ fn many(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>> {
     Ok(items)
 }
 
-pub(super) fn head(db: &Connection, key: &str, view: u64) -> Result<Option<Value>> {
-    one(
-        db,
-        "SELECT e.body FROM knowledge_heads h
+const HEAD: &str = "SELECT e.body FROM knowledge_heads h
          JOIN knowledge_entries e ON e.id=h.entry
          WHERE h.key=? AND h.revision<=?
-         ORDER BY h.revision DESC LIMIT 1",
-        params![key, view],
-    )
+         ORDER BY h.revision DESC LIMIT 1";
+
+pub(super) fn head(db: &Connection, key: &str, view: u64) -> Result<Option<Value>> {
+    one(db, HEAD, params![key, view])
 }
 
 pub(super) fn leaves(db: &Connection, id: &str, view: u64) -> Result<Vec<Value>> {
@@ -53,6 +51,51 @@ impl Store {
 
     pub fn head(&self, key: &str, view: u64) -> Result<Option<Value>> {
         self.history(view, |db| head(db, key, view))
+    }
+
+    /// visit active capability entries in one snapshot. false means a read
+    /// budget or the consumer stopped the scan before exhausting the keys.
+    pub fn visit_capabilities(
+        &self,
+        view: u64,
+        mut visit: impl FnMut(Value) -> bool,
+    ) -> Result<bool> {
+        self.history(view, |db| {
+            // seek past each key's entire history, including retired methods.
+            let mut next =
+                db.prepare("SELECT key FROM knowledge_heads WHERE key>? ORDER BY key LIMIT 1")?;
+            let mut latest = db.prepare(HEAD)?;
+            let mut key = String::new();
+            let mut bytes = 0;
+            let mut remaining = 2048;
+            loop {
+                let Some(name) = next
+                    .query_row([&key], |r| r.get::<_, String>(0))
+                    .optional()?
+                else {
+                    return Ok(true);
+                };
+                if remaining == 0 {
+                    return Ok(false);
+                }
+                remaining -= 1;
+                key = name;
+                let Some(body) = latest
+                    .query_row(params![key, view], |r| r.get::<_, String>(0))
+                    .optional()?
+                else {
+                    continue;
+                };
+                bytes += body.len();
+                if bytes > 4 * 1024 * 1024 {
+                    return Ok(false);
+                }
+                let entry: Value = serde_json::from_str(&body)?;
+                if entry["body"]["action"] == "register" && !visit(entry) {
+                    return Ok(false);
+                }
+            }
+        })
     }
 
     pub fn leaves(&self, id: &str, view: u64) -> Result<Vec<Value>> {

@@ -99,6 +99,89 @@ fn ref_entry(receipt: &Value) -> Value {
 }
 
 #[test]
+fn planning_matches_active_definitions_beyond_compact_rows_and_page_boundaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = Project::create(tmp.path(), "abc").unwrap();
+    let mut client = Client::new(tmp.path(), &json!(project.binding()));
+    let schema: Value = (0..95)
+        .map(|i| (format!("field_{i:03}"), json!("string")))
+        .collect();
+    let save = |client: &mut Client, i: usize, operation: &str| {
+        let fields = if i < 24 {
+            schema.clone()
+        } else {
+            json!({"cache":"string"})
+        };
+        let method = json!({"format":"measurement/1","key":format!("cache.{i:03}"),"operation":operation,
+            "selectors":[{"kind":"test","key":format!("case{i}")}],
+            "driver":{"kind":"probe","name":"fixture","version":"1","collector":"metrics"},
+            "cases":{"fixed":{"expected":{}}},"controls":[],"variables":[],"quantities":{},
+            "schemas":{"cache_retention":fields},"checks":[]});
+        ref_entry(&client.save(
+            json!({"kind":"method","body":{"origin":"direct","previous":null,"method":method}}),
+        ))
+    };
+    let browse = json!({"catalog":"capabilities","mode":"browse"});
+    let mut refs = Vec::new();
+    for i in 0..24 {
+        refs.push(save(&mut client, i, &format!("clear{i}")));
+    }
+    let compact = client.ok("hunin_find", browse.clone());
+    let items = compact["data"]["items"].as_array().unwrap();
+    assert!(items.iter().any(|i| i["definition"].is_null()));
+    for i in 24..38 {
+        refs.push(save(&mut client, i, &format!("clear{i}")));
+    }
+    let page = client.ok("hunin_find", browse);
+    assert!(page["cursor"].is_string());
+    let view = project.revision().unwrap().to_string();
+    for (i, reference) in refs.iter().enumerate() {
+        let plan = client.ok(
+            "hunin_plan",
+            json!({"target":{"operation":format!("clear{i}")}}),
+        );
+        let candidates = &plan["data"]["observations"]["result"]["candidates"];
+        assert_eq!(plan["status"], "complete", "{plan}");
+        assert_eq!(plan["view"], view);
+        assert!(
+            candidates
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["ref"]["id"] == reference["id"]
+                    && c["ref"]["view"] == view
+                    && c["match"] == "eligible"),
+            "{plan}"
+        );
+    }
+    let exact = client.ok("hunin_plan", json!({"target":{"test":"case0"}}));
+    assert_eq!(exact["data"]["joint"]["eligible"], true, "{exact}");
+    client.save(json!({"kind":"retire_method","body":{"key":"cache.000","previous":refs[0]}}));
+    for request in [
+        json!({"target":{"operation":"clear0"}}),
+        json!({"method":refs[0]}),
+        json!({"method":"cache.000"}),
+    ] {
+        let plan = client.ok("hunin_plan", request);
+        assert_eq!(plan["data"]["joint"]["eligible"], false, "{plan}");
+    }
+    for i in 38..102 {
+        save(&mut client, i, "shared");
+    }
+    let shared = json!({"target":{"operation":"shared"}});
+    let full = client.ok("hunin_plan", shared.clone());
+    assert_eq!(full["status"], "complete", "{full}");
+    assert!(full["data"].get("more").is_none());
+    save(&mut client, 102, "shared");
+    let limited = client.ok("hunin_plan", shared);
+    assert_eq!(limited["status"], "incomplete", "{limited}");
+    assert_eq!(limited["next"]["name"], "hunin_find");
+    assert_eq!(limited["missing"], json!(["method"]));
+    let selected = client.ok("hunin_plan", json!({"method":"cache.102"}));
+    assert_eq!(selected["data"]["joint"]["eligible"], true, "{selected}");
+}
+
+#[test]
 fn publishing_context_activates_search_but_reading_does_not() {
     let tmp = tempfile::tempdir().unwrap();
     let project = Project::create(tmp.path(), "abc").unwrap();

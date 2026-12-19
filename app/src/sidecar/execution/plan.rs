@@ -84,6 +84,13 @@ impl Execution<'_> {
     }
 
     pub fn plan(&self, a: &Value) -> Result<Value> {
+        let view = self.store.project().revision()?;
+        let mut result = self.plan_at(a, view)?;
+        result["view"] = json!(view);
+        Ok(result)
+    }
+
+    fn plan_at(&self, a: &Value, view: u64) -> Result<Value> {
         let p = needs::proposal(a)?;
         let project = self.store.project();
         let b = project.binding();
@@ -96,10 +103,52 @@ impl Execution<'_> {
                 json!({"status":"incomplete","missing":[data["invalid"]],"data":{"proposal":p,"portable":data["portable"],"provenance":data["provenance"]}})
             });
         }
-        let methods = read::active_methods(&self.config.data_root, &b, &p)?;
+        let mut methods = Vec::new();
+        let mut exhausted = true;
+        if let Some(method) = p.get("method") {
+            methods.extend(read::active_method(self.store, view, method)?);
+        } else if p["details"].get("producer").is_none() && p.get("trials").is_none() {
+            let selected = needs::selector(&p)?;
+            exhausted = self.store.visit_capabilities(view, |entry| {
+                let method = read::method_at(entry, view);
+                if selected(&method) {
+                    if methods.len() == 64 {
+                        return false;
+                    }
+                    methods.push(method);
+                }
+                true
+            })?;
+        }
         let mut v = needs::plan(&p, &methods)?;
-        if p.get("method").is_none() && methods.len() >= 64 {
+        // a method can supply candidates for many observations. keep the
+        // same set across observations when narrowing the response.
+        while !methods.is_empty()
+            && p.get("method").is_none()
+            && serde_json::to_vec(&v)?.len() > crate::sidecar::MAX_BYTES - 4096
+        {
+            exhausted = false;
+            methods.truncate(methods.len() / 2);
+            v = needs::plan(&p, &methods)?;
+        }
+        if !exhausted {
+            v["status"] = json!("incomplete");
+            v["missing"] = json!(["method"]);
+            v["data"]["proposal"] = p.clone();
+            v["reasons"] = json!(["capability limit"]);
             v["data"]["more"] = json!({"name":"hunin_find","arguments":{"project":b,"catalog":"capabilities","mode":"browse"}});
+            v["next"] = v["data"]["more"].clone();
+            if v["data"]["joint"]["eligible"] != true {
+                v["data"]["joint"] = json!({"eligible":null});
+            }
+            for item in v["data"]["observations"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                item.as_object_mut().unwrap().remove("missing");
+            }
+            return Ok(v);
         }
         let verify = a["verify_inputs"] == true;
         let d = &p["details"];

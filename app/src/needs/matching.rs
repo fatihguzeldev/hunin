@@ -53,6 +53,11 @@ fn selected(m: &Value, p: &Value, o: &Value) -> bool {
         || p["target"]["operation"] == d["operation"]
 }
 
+pub(crate) fn selector(p: &Value) -> Result<impl Fn(&Value) -> bool> {
+    let observations = items(p)?;
+    Ok(move |m: &Value| observations.iter().any(|(_, o)| selected(m, p, o)))
+}
+
 fn wrong_mode(p: &Value, import: bool) -> bool {
     let t = &p["target"];
     t.get("pid").is_some()
