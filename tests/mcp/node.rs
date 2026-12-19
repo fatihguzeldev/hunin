@@ -43,6 +43,15 @@ fn profile_and_compare_across_restarts() {
         tool("compare", json!({"baseline":[a],"changed":[changed]}))["result"].clone()
     };
     let same = compare(&b);
+    let elapsed = tool(
+        "compare",
+        json!({"quantity":"capture_elapsed","baseline":[a],"changed":[b]}),
+    );
+    let result = &elapsed["result"];
+    assert_eq!(result["unit"], "ns");
+    assert!(result["baseline_mean"].as_f64().unwrap() > 0.0);
+    assert!(result["changed_mean"].as_f64().unwrap() > 0.0);
+    assert!(result["ratio"].as_f64().unwrap() > 0.0);
     assert_eq!(same["inputs"], "match");
     assert_eq!(same["checks_preserved"], true);
     assert_eq!(same["status"], "conditional");

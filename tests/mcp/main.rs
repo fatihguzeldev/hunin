@@ -47,14 +47,12 @@ fn query(path: &Path, action: &str, options: Value) -> Value {
                     .map(|id| json!({"kind":"run","id":id,"view":view}))
                     .collect::<Vec<_>>()
             };
-            let mut cmd = stdio::cli();
-            cmd.arg(path);
-            let r = stdio::call(
-                cmd,
+            let quantity = options["quantity"].as_str().unwrap_or("process_cpu");
+            producer::invoke(
+                path,
                 "hunin_compare",
-                &json!({"quantity":"process_cpu","baseline":arm("baseline"),"changed":arm("changed")}),
-            );
-            serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+                json!({"quantity":quantity,"baseline":arm("baseline"),"changed":arm("changed")}),
+            )
         }
         _ => producer::open(path, action, options),
     }

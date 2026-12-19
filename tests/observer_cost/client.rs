@@ -87,7 +87,7 @@ impl Client {
     pub fn tool(&mut self, name: &str, args: Value) -> Value {
         let reply = self.rpc("tools/call", json!({"name":name,"arguments":args}));
         assert_eq!(reply["isError"], false, "{name} failed: {reply}");
-        serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap()
+        wire::decode(&reply)
     }
 
     pub fn prepare(&mut self) -> Value {
@@ -181,3 +181,6 @@ impl Client {
         (metrics, lookup, reply)
     }
 }
+
+#[path = "../support/wire.rs"]
+mod wire;

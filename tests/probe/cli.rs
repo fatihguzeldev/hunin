@@ -186,14 +186,8 @@ fn early_exit_reply_survives_disconnect_and_finalizes_once() {
             .unwrap()
             .success()
     );
-    producer::fixture(
-        &config,
-        tmp.path(),
-        "async",
-        json!({
-            "language":"rust","executable":binary,"directory":tmp.path()
-        }),
-    );
+    let native = json!({"language":"rust","executable":binary,"directory":tmp.path()});
+    producer::fixture(&config, tmp.path(), "async", native.clone());
     let prepared = discover(&config);
     let request = json!({"project":prepared["project"],"request_id":prepared["request_id"]});
     let mut args = request.clone();
@@ -225,7 +219,26 @@ fn early_exit_reply_survives_disconnect_and_finalizes_once() {
             || report["warnings"].as_array().is_some_and(|v| !v.is_empty()),
         "{report}"
     );
-    assert_eq!(completed, measure(&config, args));
+    assert_eq!(completed, measure(&config, args.clone()));
+    let path = tmp.path().join("single.json");
+    fs::write(
+        &path,
+        json!({"data_root":tmp.path(),"project":"async","probe":native}).to_string(),
+    )
+    .unwrap();
+    let replay = Command::new(env!("CARGO_BIN_EXE_hunin"))
+        .arg("run")
+        .arg(&path)
+        .arg("one")
+        .arg("--request-id")
+        .arg(args["request_id"].as_str().unwrap())
+        .output()
+        .unwrap();
+    // collection may be incomplete on a host without profiling permission.
+    let body: Value =
+        serde_json::from_slice(&replay.stdout).unwrap_or_else(|_| panic!("{replay:?}"));
+    assert_eq!(body["run"], report["run"]);
+    assert_eq!(body["exit_code"], 0);
     assert_eq!(
         fs::read_to_string(tmp.path().join("executions")).unwrap(),
         "one\n"
