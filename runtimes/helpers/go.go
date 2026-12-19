@@ -41,9 +41,10 @@ func huninCommand(input *bufio.Reader) (string, error) {
 	return strings.TrimSuffix(string(line[:len(line)-1]), "\r"), nil
 }
 
-func main() {
+// the helper is the first source passed to go build. report entry into the
+// main package before the workload's initializers, without releasing work.
+var huninControlLine = func() func(string) {
 	controlToken, hasControlToken := os.LookupEnv("HUNIN_CONTROL_TOKEN")
-	finalizeGate := os.Getenv("HUNIN_FINALIZE_GATE") == "1"
 	controlOutput := os.Stdout
 	controlLine := func(label string) {
 		if hasControlToken {
@@ -53,6 +54,14 @@ func main() {
 			panic(err)
 		}
 	}
+	if hasControlToken && os.Getenv("HUNIN_CONTROL_PROTOCOL") == "nonce-start-lines" {
+		controlLine("HUNIN_STARTED")
+	}
+	return controlLine
+}()
+
+func main() {
+	finalizeGate := os.Getenv("HUNIN_FINALIZE_GATE") == "1"
 	profile, err := os.OpenFile(os.Args[1], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		panic(err)
@@ -61,7 +70,7 @@ func main() {
 		panic(err)
 	}
 	input := bufio.NewReader(os.Stdin)
-	controlLine("HUNIN_READY")
+	huninControlLine("HUNIN_READY")
 	command, gateErr := huninCommand(input)
 	outcome := "cancelled"
 	var output any
@@ -108,7 +117,7 @@ func main() {
 		"scope":         "process-wide Go runtime CPU sampling; aggregate stacks, not per-call durations; c-archive/c-shared SIGPROF compatibility not claimed",
 	})
 	if finalizeGate {
-		controlLine("HUNIN_WORK_COMPLETE")
+		huninControlLine("HUNIN_WORK_COMPLETE")
 		final, err := huninCommand(input)
 		if err != nil || (final != "HUNIN_EXIT" && final != "HUNIN_STOP" && final != "") {
 			panic("invalid final command")

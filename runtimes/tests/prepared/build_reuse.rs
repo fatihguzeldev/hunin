@@ -31,6 +31,7 @@ fn check_rebuild(kind: RuntimeKind, tool: &str, name: &str, source: &str) {
             assert_eq!(helper.get_or_insert_with(|| bytes.clone()), &bytes);
         }
         let mut process = PreparedProcess::spawn(&prepared.launch).unwrap();
+        process.await_start(Duration::from_secs(60)).unwrap();
         process.await_ready(Duration::from_secs(10)).unwrap();
         process.release().unwrap();
         assert!(process.wait(Duration::from_secs(30)).unwrap().success);

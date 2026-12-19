@@ -59,6 +59,7 @@ fn run(runtime_var: &str, fixture: &str) -> (Vec<u8>, Value) {
     let source = project
         .register_source(&run, prepared.definition("code", &target))
         .unwrap();
+    process.await_start(Duration::from_secs(60)).unwrap();
     process.await_ready(Duration::from_secs(10)).unwrap();
     source
         .ready(json!({"gate":"profiler ready before application release"}))

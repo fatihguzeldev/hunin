@@ -74,6 +74,7 @@ fn real_asset_directories_produce_independently_checked_ppm_files_and_manifest()
             )
             .unwrap();
         let mut process = PreparedProcess::spawn(&prepared.launch).unwrap();
+        process.await_start(Duration::from_secs(60)).unwrap();
         process.await_ready(Duration::from_secs(10)).unwrap();
         process.release().unwrap();
         let until = Instant::now() + Duration::from_secs(30);

@@ -158,7 +158,11 @@ fn check_control(kind: RuntimeKind, variable: &str, filename: &str, source: &str
     let prepared = prepare_in(&area);
     assert_eq!(
         prepared.launch.environment["HUNIN_CONTROL_PROTOCOL"],
-        "nonce-lines-v1"
+        if kind == RuntimeKind::Go {
+            "nonce-start-lines"
+        } else {
+            "nonce-lines-v1"
+        }
     );
     assert!(
         !prepared
@@ -167,6 +171,8 @@ fn check_control(kind: RuntimeKind, variable: &str, filename: &str, source: &str
             .contains_key("HUNIN_CONTROL_TOKEN")
     );
     let mut process = PreparedProcess::spawn(&prepared.launch).unwrap();
+    process.await_start(Duration::from_secs(60)).unwrap();
+    assert!(process.release().is_err());
     process.await_ready(Duration::from_secs(15)).unwrap();
     assert!(!prepared.report_path.exists());
     process.release().unwrap();

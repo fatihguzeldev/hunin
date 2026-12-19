@@ -143,8 +143,13 @@ pub fn prepare_with_cache(
             executable
         }
     };
+    let protocol = if kind == RuntimeKind::Go {
+        "nonce-start-lines"
+    } else {
+        "nonce-lines-v1"
+    };
     let mut environment = BTreeMap::from([
-        ("HUNIN_CONTROL_PROTOCOL".into(), "nonce-lines-v1".into()),
+        ("HUNIN_CONTROL_PROTOCOL".into(), protocol.into()),
         ("TMPDIR".into(), area.to_string_lossy().into_owned()),
         ("TEMP".into(), area.to_string_lossy().into_owned()),
         ("TMP".into(), area.to_string_lossy().into_owned()),
