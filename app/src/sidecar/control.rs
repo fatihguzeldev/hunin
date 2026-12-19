@@ -298,33 +298,46 @@ pub(super) fn probe(
     }
     let controller = Controller::new(project.clone());
     let job = controller.dispatch(&accepted.outcome.request)?;
-    let store = Store::new(project.clone());
-    phase(project, state, &job, "preparing", &["cancel"])?;
-    let mut pending = None;
-    let execution = Worker::scoped(project, &job, |worker, stop| {
-        thread::scope(|scope| -> Result<()> {
-            let job = &job;
-            let controller = &controller;
-            let owner = scope.spawn(move || -> std::result::Result<(), String> {
-                let execute = || -> Result<()> {
-                    let deadline = Instant::now() + Duration::from_secs(60);
-                    let mut capture = plan.prepare_sdk(
-                        project,
-                        controller,
-                        job,
-                        Some(stop.clone()),
-                        collector,
-                        function.as_deref(),
-                    )?;
-                    if manual {
-                        phase(
-                            project,
-                            &peer,
-                            job,
-                            "ready",
-                            &["release", "sample", "cancel"],
-                        )?;
-                    } else {
+    let (job, controller) = (&job, &controller);
+    drive_job(project, state, job, "preparing", move |stop| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut capture = plan.prepare_sdk(
+            project,
+            controller,
+            job,
+            Some(stop.clone()),
+            collector,
+            function.as_deref(),
+        )?;
+        if manual {
+            phase(
+                project,
+                &peer,
+                job,
+                "ready",
+                &["release", "sample", "cancel"],
+            )?;
+        } else {
+            capture.release()?;
+            phase(
+                project,
+                &peer,
+                job,
+                "running",
+                &["cancel", "sample", "finish"],
+            )?;
+        }
+        let mut sample = Instant::now() + Duration::from_millis(50);
+        loop {
+            if stop.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("cancelled".into());
+            }
+            if Instant::now() >= deadline {
+                return Err("probe deadline exceeded".into());
+            }
+            if let Some(cmd) = command(&peer, job, "command")? {
+                match text(&cmd, "action")? {
+                    "release" if !capture.is_released() => {
                         capture.release()?;
                         phase(
                             project,
@@ -333,66 +346,60 @@ pub(super) fn probe(
                             "running",
                             &["cancel", "sample", "finish"],
                         )?;
+                        ack(&peer, job, &cmd, "released")?;
                     }
-                    let mut sample = Instant::now() + Duration::from_millis(50);
-                    loop {
-                        if stop.load(std::sync::atomic::Ordering::Acquire) {
-                            return Err("cancelled".into());
-                        }
-                        if Instant::now() >= deadline {
-                            return Err("probe deadline exceeded".into());
-                        }
-                        if let Some(cmd) = command(&peer, job, "command")? {
-                            match text(&cmd, "action")? {
-                                "release" if !capture.is_released() => {
-                                    capture.release()?;
-                                    phase(
-                                        project,
-                                        &peer,
-                                        job,
-                                        "running",
-                                        &["cancel", "sample", "finish"],
-                                    )?;
-                                    ack(&peer, job, &cmd, "released")?;
-                                }
-                                "sample" => {
-                                    capture.sample()?;
-                                    ack(&peer, job, &cmd, "sampled")?;
-                                }
-                                "finish" if capture.is_released() => {
-                                    ack(&peer, job, &cmd, "finishing")?;
-                                    break;
-                                }
-                                _ => return Err("invalid owner command".into()),
-                            }
-                        }
-                        if capture.is_released() {
-                            if capture.work_complete()? {
-                                break;
-                            }
-                            if Instant::now() >= sample {
-                                capture.sample()?;
-                                sample = Instant::now() + Duration::from_millis(50);
-                            }
-                        }
-                        thread::sleep(POLL);
+                    "sample" => {
+                        capture.sample()?;
+                        ack(&peer, job, &cmd, "sampled")?;
                     }
-                    phase(project, &peer, job, "finishing", &["cancel"])?;
-                    capture.finish_for(
-                        deadline.saturating_duration_since(Instant::now()),
-                        function.as_deref(),
-                    )?;
-                    Ok(())
-                };
-                execute().map_err(|e| e.to_string())
-            });
+                    "finish" if capture.is_released() => {
+                        ack(&peer, job, &cmd, "finishing")?;
+                        break;
+                    }
+                    _ => return Err("invalid owner command".into()),
+                }
+            }
+            if capture.is_released() {
+                if capture.work_complete()? {
+                    break;
+                }
+                if Instant::now() >= sample {
+                    capture.sample()?;
+                    sample = Instant::now() + Duration::from_millis(50);
+                }
+            }
+            thread::sleep(POLL);
+        }
+        phase(project, &peer, job, "finishing", &["cancel"])?;
+        capture.finish_for(
+            deadline.saturating_duration_since(Instant::now()),
+            function.as_deref(),
+        )?;
+        Ok(())
+    })
+}
+
+pub(super) fn drive_job(
+    project: &Project,
+    state: &State,
+    job: &RequestOutcome,
+    stage: &str,
+    execute: impl FnOnce(std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<()> + Send,
+) -> Result<RequestOutcome> {
+    let store = Store::new(project.clone());
+    let controller = Controller::new(project.clone());
+    phase(project, state, job, stage, &["cancel"])?;
+    let mut pending = None;
+    let execution = Worker::scoped(project, job, |worker, stop| {
+        thread::scope(|scope| -> Result<()> {
+            let owner = scope.spawn(move || execute(stop).map_err(|e| e.to_string()));
             while !owner.is_finished() {
                 if pending.is_none() {
                     pending = cancel(state, worker, &store)?;
                 }
                 thread::sleep(POLL);
             }
-            owner.join().map_err(|_| "probe owner interrupted")??;
+            owner.join().map_err(|_| "capture owner interrupted")??;
             Ok(())
         })
     });

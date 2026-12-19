@@ -40,6 +40,13 @@ fn spawn(path: Option<&Path>, s: &State, a: &Value, admission: Admission<'_>) ->
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // a terminal interrupt abandons a wait, not an accepted measurement.
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
     let mut child = cmd
         .arg("__hunin_owner")
         .args(path)
