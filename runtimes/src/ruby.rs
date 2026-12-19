@@ -1,24 +1,35 @@
-use crate::{
-    Error, Extraction, Limits, Result, input, object, record, schema, take_array, text, unsigned,
-};
+use crate::{Error, Extraction, Limits, Result, object, record, schema, text, unsigned};
 use hunin_core::records::{Clock, FieldType, RecordTime};
 use serde_json::{Value, json};
 
 pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
-    let mut root = input(bytes, limits)?;
+    extract_doc(
+        crate::profile::Document::bytes(bytes, limits)?,
+        subject,
+        limits,
+    )
+}
+
+pub(crate) fn extract_doc(
+    mut doc: crate::profile::Document<'_>,
+    subject: &str,
+    limits: Limits,
+) -> Result<Extraction> {
+    let mut rows = doc.rows("events")?;
+    let root = std::mem::take(&mut doc.fields);
     if text(&root, "runtime", limits)? != "ruby" {
         return Err(Error("expected CRuby trace".into()));
     }
     text(&root, "version", limits)?;
-    let events = take_array(&mut root, "events")?;
     let mut extracted = Extraction::new(
         limits,
         json!({"format":"ruby.tracepoint","time_meaning":"monotonic callback time; includes observer overhead; not process cpu"}),
     );
     extracted.clocks = clocks();
     extracted.schemas = schemas();
-    for (ordinal, payload) in events.into_iter().enumerate() {
-        let mut event = record(format!("event:{ordinal}"), "ruby.event", subject, payload);
+    doc.stream(&mut extracted)?;
+    for (ordinal, payload) in rows.iter()?.enumerate() {
+        let mut event = record(format!("event:{ordinal}"), "ruby.event", subject, payload?);
         let value = object(&event.payload)?;
         let kind = text(value, "event", limits)?;
         if ![
@@ -34,6 +45,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             "c_return",
         ]
         .contains(&kind)
+            && extracted.warnings.len() < 32
         {
             extracted
                 .warnings

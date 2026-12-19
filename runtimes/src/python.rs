@@ -1,11 +1,10 @@
+use crate::profile::Index;
 use crate::{
-    Error, Extraction, Limits, Result, input, into_object, object, record, schema, take_array,
-    text, unsigned,
+    Error, Extraction, Limits, Result, into_object, object, record, schema, text, unsigned,
 };
 use hunin_core::records::{FieldType, Record};
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 
 const SCHEMA_VERSION: u32 = 2;
 pub(crate) const THREAD_SCOPE: &str =
@@ -32,17 +31,30 @@ pub fn profile_metadata(header: &Record) -> Result<Cow<'_, Value>> {
 }
 
 pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
-    let mut root = input(bytes, limits)?;
+    extract_doc(
+        crate::profile::Document::bytes(bytes, limits)?,
+        subject,
+        limits,
+    )
+}
+
+pub(crate) fn extract_doc(
+    mut doc: crate::profile::Document<'_>,
+    subject: &str,
+    limits: Limits,
+) -> Result<Extraction> {
+    let mut rows = doc.rows("functions")?;
+    let mut root = std::mem::take(&mut doc.fields);
     let runtime = text(&root, "runtime", limits)?;
     if !["cpython", "pypy"].contains(&runtime) {
         return Err(Error("unsupported python profiler runtime".into()));
     }
     text(&root, "version", limits)?;
-    let functions = take_array(&mut root, "functions")?;
-    let mut identities = BTreeSet::new();
-    for function in &functions {
-        let function = object(function)?;
-        if !identities.insert(unsigned(function, "id")?) {
+    let identities = Index::new(doc.area)?;
+    for function in rows.iter()? {
+        let row = function?;
+        let function = object(&row)?;
+        if !identities.insert(unsigned(function, "id")?, ())? {
             return Err(Error("duplicate python function identity".into()));
         }
     }
@@ -51,11 +63,12 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         json!({"format":"python.cprofile","time_meaning":"profiler elapsed seconds; aggregate, not process cpu or per-invocation timestamps"}),
     );
     extracted.schemas = schemas();
+    doc.stream(&mut extracted)?;
     let mut unresolved_edges = 0u64;
     let mut unresolved_calls = 0u64;
     let mut invalid_times = 0usize;
-    for function in functions {
-        let mut payload = into_object(function)?;
+    for function in rows.iter()? {
+        let mut payload = into_object(function?)?;
         let id = unsigned(&payload, "id")?;
         let name = text(&payload, "name", limits)?.to_string();
         invalid_times += normalize_costs(&mut payload)?;
@@ -86,7 +99,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             let mut callee = into_object(callee)?;
             invalid_times += normalize_costs(&mut callee)?;
             if let Some(target) = callee.get("callee").and_then(Value::as_u64) {
-                if !identities.contains(&target) {
+                if identities.get(target)?.is_none() {
                     return Err(Error("unresolved python callee identity".into()));
                 }
             } else {

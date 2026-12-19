@@ -3,14 +3,34 @@ mod schema;
 
 pub use schema::{clocks, schemas};
 
-use crate::{Error, Extraction, Limits, Result, input, record, take_array};
+use crate::{Error, Extraction, Limits, Result, record};
 use hunin_core::records::RecordTime;
 use serde_json::{Value, json};
 
 pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
-    let mut root = input(bytes, limits)?;
-    let nodes = take_array(&mut root, "nodes")?;
-    if nodes.is_empty() || nodes.len() > limits.max_records {
+    extract_doc(
+        crate::profile::Document::bytes(bytes, limits)?,
+        subject,
+        limits,
+    )
+}
+
+pub(crate) fn extract_doc(
+    mut doc: crate::profile::Document<'_>,
+    subject: &str,
+    limits: Limits,
+) -> Result<Extraction> {
+    let mut nodes = doc.rows("nodes")?;
+    let mut samples = doc
+        .has("samples")
+        .then(|| doc.rows("samples"))
+        .transpose()?;
+    let mut deltas = doc
+        .has("timeDeltas")
+        .then(|| doc.rows("timeDeltas"))
+        .transpose()?;
+    let root = std::mem::take(&mut doc.fields);
+    if nodes.len() == 0 || nodes.len() > limits.max_records {
         return Err(Error("invalid profile node count".into()));
     }
     let start = root
@@ -26,21 +46,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     if start < 0.0 || end < start {
         return Err(Error("invalid profile clock interval".into()));
     }
-    let samples = root
-        .get("samples")
-        .map(|v| {
-            v.as_array()
-                .ok_or_else(|| Error("samples must be an array".into()))
-        })
-        .transpose()?;
-    let deltas = root
-        .get("timeDeltas")
-        .map(|v| {
-            v.as_array()
-                .ok_or_else(|| Error("timeDeltas must be an array".into()))
-        })
-        .transpose()?;
-    if samples.map(Vec::len) != deltas.map(Vec::len) {
+    if samples.as_ref().map(|r| r.len()) != deltas.as_ref().map(|r| r.len()) {
         return Err(Error("sample and time-delta cardinalities differ".into()));
     }
     let mut extracted = Extraction::new(
@@ -49,27 +55,28 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     );
     extracted.clocks = clocks();
     extracted.schemas = schemas();
+    doc.stream(&mut extracted)?;
     if samples.is_none() {
         extracted.capture_complete = false;
         extracted
             .warnings
             .push("profile supplied no sample/time-delta stream".into());
     }
-    let frames = nodes::extract(nodes, subject, &mut extracted)?;
+    let frames = nodes::extract(&mut nodes, subject, &mut extracted, doc.area)?;
     let mut timestamp = root["startTime"]
         .as_i64()
         .or_else(|| (start < i64::MAX as f64).then_some(start.floor() as i64));
     let uncertainty = u64::from(root["startTime"].as_i64().is_none());
-    if let (Some(samples), Some(deltas)) = (samples, deltas) {
+    if let (Some(samples), Some(deltas)) = (&mut samples, &mut deltas) {
         let mut mapped_clock = true;
-        for (ordinal, (node, delta)) in samples.iter().zip(deltas).enumerate() {
-            let node = node
+        for (ordinal, (node, delta)) in samples.iter()?.zip(deltas.iter()?).enumerate() {
+            let node = node?
                 .as_u64()
                 .ok_or_else(|| Error("invalid sample node".into()))?;
-            let frame_index = frames
-                .get(&node)
+            let (function, location) = frames
+                .get(node)?
                 .ok_or_else(|| Error("unresolved sample node".into()))?;
-            let delta = delta
+            let delta = delta?
                 .as_i64()
                 .ok_or_else(|| Error("invalid sample delta".into()))?;
             timestamp = timestamp.and_then(|value| value.checked_add(delta));
@@ -91,9 +98,8 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                     uncertainty,
                 });
             }
-            let frame = &extracted.records[*frame_index];
-            sample.function.clone_from(&frame.function);
-            sample.location.clone_from(&frame.location);
+            sample.function = function;
+            sample.location = location;
             extracted.push(sample)?;
         }
         if !mapped_clock {
@@ -102,8 +108,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                 .push("invalid source deltas: subsequent timestamps remain unprojected".into());
         }
     }
-    root.remove("samples");
-    root.remove("timeDeltas");
+
     extracted.push(record(
         "profile".into(),
         "v8.profile",

@@ -1,28 +1,40 @@
 use crate::{
-    Error, Extraction, Limits, Result, input, into_object, object, record, schema, take_array,
-    text, unsigned,
+    Error, Extraction, Limits, Result, into_object, object, record, schema, text, unsigned,
 };
 use hunin_core::records::{Clock, FieldType, Record, RecordSchema, RecordTime};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
-    let mut header = input(bytes, limits)?;
+    extract_doc(
+        crate::profile::Document::bytes(bytes, limits)?,
+        subject,
+        limits,
+    )
+}
+
+pub(crate) fn extract_doc(
+    mut doc: crate::profile::Document<'_>,
+    subject: &str,
+    limits: Limits,
+) -> Result<Extraction> {
+    let mut rows = doc.rows("samples")?;
+    let header = std::mem::take(&mut doc.fields);
     if text(&header, "runtime", limits)? != "hotspot" {
         return Err(Error("expected HotSpot JFR extraction".into()));
     }
     text(&header, "version", limits)?;
-    let samples = take_array(&mut header, "samples")?;
     let mut result = Extraction::new(
         limits,
         json!({"format":"jfr.execution-samples","meaning":"sampled execution stacks, not invocation counts or per-call cpu duration"}),
     );
     result.schemas = schemas();
+    doc.stream(&mut result)?;
     result.clocks = clocks();
     let mut mismatched = BTreeSet::new();
     let mut truncated = 0u64;
-    for (index, sample) in samples.into_iter().enumerate() {
-        let mut payload = into_object(sample)?;
+    for (index, sample) in rows.iter()?.enumerate() {
+        let mut payload = into_object(sample?)?;
         if payload
             .get("truncated")
             .and_then(Value::as_bool)
@@ -67,6 +79,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                     .get("class_file_sha256")
                     .is_some_and(Value::is_string)
                 && payload["expected_class_file_sha256"] != payload["class_file_sha256"]
+                && mismatched.len() < 32
                 && mismatched.insert(class.clone())
             {
                 result.warnings.push(format!(

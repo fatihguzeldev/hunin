@@ -8,8 +8,31 @@ use crate::{
 
 impl PreparedRuntime {
     pub fn extract(&self, subject: &str, limits: Limits) -> Result<Extraction> {
-        let bytes = bounded_file(&self.profile_path, limits.max_input_bytes)?;
-        let report_bytes = bounded_file(&self.report_path, limits.max_input_bytes)?;
+        let area = self
+            .profile_path
+            .parent()
+            .ok_or_else(|| Error("missing profile area".into()))?;
+        let streaming = limits.max_input_bytes == usize::MAX;
+        let document = |keys: &[&str]| {
+            if streaming {
+                crate::profile::Document::file(
+                    crate::artifact::open_regular(&self.profile_path)?,
+                    area,
+                    keys,
+                )
+            } else {
+                crate::profile::Document::bytes(
+                    &bounded_file(&self.profile_path, limits.max_input_bytes)?,
+                    limits,
+                )
+            }
+        };
+        let report_bytes = bounded_file(
+            &self.report_path,
+            limits
+                .max_input_bytes
+                .min(Limits::default().max_input_bytes),
+        )?;
         let mut report: Value =
             serde_json::from_slice(&report_bytes).map_err(|e| Error(e.to_string()))?;
         if !report["outcome"].is_string() {
@@ -33,27 +56,53 @@ impl PreparedRuntime {
                         "actual runtime does not match requested support".into(),
                     ));
                 }
-                v8::extract(&bytes, subject, limits)?
+                v8::extract_doc(
+                    document(&["nodes", "samples", "timeDeltas"])?,
+                    subject,
+                    limits,
+                )?
             }
             RuntimeKind::CPython | RuntimeKind::PyPy => {
-                let extracted = python::extract(&bytes, subject, limits)?;
-                let profile = extracted
-                    .records
-                    .iter()
-                    .find(|r| r.id == "profile")
-                    .ok_or_else(|| Error("missing python profile header".into()))?;
-                if python::profile_metadata(profile)?["runtime"] != self.kind.python_name() {
+                let doc = document(&["functions"])?;
+                if doc.fields.get("runtime").and_then(Value::as_str)
+                    != Some(self.kind.python_name())
+                {
                     return Err(Error(
                         "actual python implementation differs from request".into(),
                     ));
                 }
-                extracted
+                python::extract_doc(doc, subject, limits)?
             }
-            RuntimeKind::CRuby => ruby::extract(&bytes, subject, limits)?,
-            RuntimeKind::HotSpot => jfr::extract(&bytes, subject, limits)?,
-            RuntimeKind::Go => pprof::extract(&bytes, subject, limits)?,
-            RuntimeKind::PHP => php::extract(&bytes, subject, limits)?,
-            RuntimeKind::CoreCLR => clr::extract(&bytes, subject, limits)?,
+            RuntimeKind::CRuby => ruby::extract_doc(document(&["events"])?, subject, limits)?,
+            RuntimeKind::HotSpot => jfr::extract_doc(document(&["samples"])?, subject, limits)?,
+            RuntimeKind::Go => pprof::extract(
+                &bounded_file(
+                    &self.profile_path,
+                    limits
+                        .max_input_bytes
+                        .min(Limits::default().max_input_bytes),
+                )?,
+                subject,
+                Limits {
+                    max_input_bytes: limits
+                        .max_input_bytes
+                        .min(Limits::default().max_input_bytes),
+                    ..limits
+                },
+            )?,
+            RuntimeKind::PHP => php::extract(
+                &bounded_file(
+                    &self.profile_path,
+                    limits
+                        .max_input_bytes
+                        .min(Limits::default().max_input_bytes),
+                )?,
+                subject,
+                limits,
+            )?,
+            RuntimeKind::CoreCLR => {
+                clr::extract_doc(document(&["frames", "stacks", "events"])?, subject, limits)?
+            }
         };
         extraction.schemas = self.schemas();
         if self.kind == RuntimeKind::Node

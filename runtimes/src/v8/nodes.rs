@@ -1,25 +1,25 @@
+use crate::profile::{Index, Rows};
 use crate::{Error, Extraction, Result, into_object, object, record, text, unsigned};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+type Projection = (Option<String>, Option<String>);
 
 pub(super) fn extract(
-    nodes: Vec<Value>,
+    nodes: &mut Rows,
     subject: &str,
     extracted: &mut Extraction,
-) -> Result<BTreeMap<u64, usize>> {
-    let mut frames = BTreeMap::new();
-    let mut children_by_parent = BTreeMap::new();
-    let mut has_parent = BTreeSet::new();
-    for node in nodes {
-        let mut payload = into_object(node)?;
+    area: Option<&std::path::Path>,
+) -> Result<Index<Projection>> {
+    let frames = Index::new(area)?;
+    let parents = Index::new(area)?;
+    for node in nodes.iter()? {
+        let mut payload = into_object(node?)?;
         let id = unsigned(&payload, "id")?;
         let children = payload.remove("children");
         let ticks = payload.remove("positionTicks");
-        if frames.insert(id, extracted.records.len()).is_some() {
+        if !frames.insert(id, push_frame(id, payload, subject, extracted)?)? {
             return Err(Error("duplicate profile node identity".into()));
         }
-        push_frame(id, payload, subject, extracted)?;
-        let mut child_ids = Vec::new();
+
         if let Some(children) = children {
             let Value::Array(children) = children else {
                 return Err(Error("children must be an array".into()));
@@ -28,10 +28,10 @@ pub(super) fn extract(
                 let child = child
                     .as_u64()
                     .ok_or_else(|| Error("invalid child identity".into()))?;
-                if !has_parent.insert(child) {
+                if !parents.insert(child, id)? {
                     return Err(Error("profile node has multiple parents".into()));
                 }
-                child_ids.push(child);
+
                 extracted.push(record(
                     format!("edge:{id}:{child}"),
                     "v8.edge",
@@ -40,7 +40,7 @@ pub(super) fn extract(
                 ))?;
             }
         }
-        children_by_parent.insert(id, child_ids);
+
         if let Some(ticks) = ticks {
             let Value::Array(ticks) = ticks else {
                 return Err(Error("positionTicks must be an array".into()));
@@ -59,32 +59,38 @@ pub(super) fn extract(
             }
         }
     }
-    validate_tree(children_by_parent, has_parent)?;
-    Ok(frames)
-}
-
-fn validate_tree(mut children: BTreeMap<u64, Vec<u64>>, has_parent: BTreeSet<u64>) -> Result<()> {
-    if has_parent.iter().any(|id| !children.contains_key(id)) {
-        return Err(Error("unresolved profile child".into()));
-    }
-    let mut pending: Vec<_> = children
-        .keys()
-        .filter(|id| !has_parent.contains(id))
-        .copied()
-        .collect();
-    if pending.len() != 1 {
+    // each node has at most one parent. mark each upward walk by its
+    // starting node so even a deep cycle requires no in-memory dfs stack.
+    let visited = Index::new(area)?;
+    let mut roots = 0;
+    parents.keys(|child| {
+        if frames.get(child)?.is_none() {
+            return Err(Error("unresolved profile child".into()));
+        }
+        Ok(())
+    })?;
+    frames.keys(|head| {
+        let mut id = head;
+        loop {
+            if let Some(owner) = visited.get(id)? {
+                if owner == head {
+                    return Err(Error("cyclic profile ancestry".into()));
+                }
+                break;
+            }
+            visited.insert(id, head)?;
+            let Some(parent) = parents.get(id)? else {
+                roots += 1;
+                break;
+            };
+            id = parent;
+        }
+        Ok(())
+    })?;
+    if roots != 1 {
         return Err(Error("profile must have one root".into()));
     }
-    while let Some(id) = pending.pop() {
-        let next = children
-            .remove(&id)
-            .ok_or_else(|| Error("cyclic profile ancestry".into()))?;
-        pending.extend(next);
-    }
-    if !children.is_empty() {
-        return Err(Error("disconnected or cyclic profile ancestry".into()));
-    }
-    Ok(())
+    Ok(frames)
 }
 
 fn push_frame(
@@ -92,12 +98,12 @@ fn push_frame(
     payload: serde_json::Map<String, Value>,
     subject: &str,
     extracted: &mut Extraction,
-) -> Result<()> {
+) -> Result<Projection> {
     let unknown: Vec<_> = payload
         .keys()
         .filter(|k| !["id", "callFrame", "hitCount", "deoptReason"].contains(&k.as_str()))
         .collect();
-    if !unknown.is_empty() {
+    if !unknown.is_empty() && extracted.warnings.len() < 32 {
         extracted.warnings.push(format!(
             "node {id}: retained uninterpreted fields {unknown:?}"
         ));
@@ -123,9 +129,10 @@ fn push_frame(
         subject,
         Value::Object(payload),
     );
-    result.function = function;
-    result.location = location;
-    extracted.push(result)
+    result.function = function.clone();
+    result.location = location.clone();
+    extracted.push(result)?;
+    Ok((function, location))
 }
 
 fn location(frame: &serde_json::Map<String, Value>) -> Option<String> {

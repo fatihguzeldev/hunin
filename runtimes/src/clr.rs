@@ -6,14 +6,27 @@ pub use clock::clocks;
 pub use launch::prepare;
 pub use schema::schemas;
 
-use crate::{
-    Error, Extraction, Limits, Result, array, input, object, record, take_array, text, unsigned,
-};
+use crate::profile::Index;
+use crate::{Error, Extraction, Limits, Result, array, object, record, text, unsigned};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
 
 pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
-    let mut document = input(bytes, limits)?;
+    extract_doc(
+        crate::profile::Document::bytes(bytes, limits)?,
+        subject,
+        limits,
+    )
+}
+
+pub(crate) fn extract_doc(
+    mut doc: crate::profile::Document<'_>,
+    subject: &str,
+    limits: Limits,
+) -> Result<Extraction> {
+    let mut frames = doc.rows("frames")?;
+    let mut stacks = doc.rows("stacks")?;
+    let mut events = doc.rows("events")?;
+    let document = std::mem::take(&mut doc.fields);
     if text(&document, "format", limits)? != "hunin-eventpipe-v1"
         || text(&document, "traceevent", limits)? != "4.0.0"
         || text(&document, "runtime", limits)? != "10.0.15"
@@ -28,16 +41,15 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         json!({"format":"hunin-eventpipe-v1","meaning":"EventPipe sampled thread time and runtime events; not scheduler-confirmed process cpu ownership"}),
     );
     extraction.schemas = schemas();
+    doc.stream(&mut extraction)?;
     extraction.clocks = clocks();
-    let frames = take_array(&mut document, "frames")?;
-    let stacks = take_array(&mut document, "stacks")?;
-    let events = take_array(&mut document, "events")?;
-    let mut frame_map = BTreeMap::new();
-    let mut stack_map = BTreeMap::new();
-    for value in frames {
+    let frame_map = Index::new(doc.area)?;
+    let stack_map = Index::new(doc.area)?;
+    for value in frames.iter()? {
+        let value = value?;
         let frame = object(&value)?;
         let id = unsigned(frame, "id")?;
-        if frame_map.insert(id, extraction.records.len()).is_some() {
+        if frame_map.get(id)?.is_some() {
             return Err(Error("duplicate EventPipe code address identity".into()));
         }
         let function = nullable_text(frame, "function", limits)?.map(str::to_owned);
@@ -56,29 +68,30 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         let mut observed = record(format!("frame:{id}"), "eventpipe.frame", subject, value);
         observed.function = function;
         observed.location = location;
-        extraction.push(observed)?;
+        frame_map.insert(id, (observed.function.clone(), observed.location.clone()))?;
+        validated(&mut extraction, observed)?;
     }
-    for value in stacks {
+    for value in stacks.iter()? {
+        let value = value?;
         let stack = object(&value)?;
         let id = unsigned(stack, "id")?;
         let frame = unsigned(stack, "frame")?;
         let caller = nullable_unsigned(stack, "caller")?;
-        if !frame_map.contains_key(&frame) || stack_map.insert(id, (frame, caller)).is_some() {
+        if frame_map.get(frame)?.is_none() || !stack_map.insert(id, (frame, caller))? {
             return Err(Error("invalid EventPipe stack/frame identity".into()));
         }
-        extraction.push(record(
-            format!("stack:{id}"),
-            "eventpipe.stack",
-            subject,
-            value,
-        ))?;
+        validated(
+            &mut extraction,
+            record(format!("stack:{id}"), "eventpipe.stack", subject, value),
+        )?;
     }
-    validate_depths(&stack_map)?;
-    let mut identities = BTreeSet::new();
-    for value in events {
+    validate_depths(&stack_map, doc.area)?;
+    let identities = Index::new(doc.area)?;
+    for value in events.iter()? {
+        let value = value?;
         let event = object(&value)?;
         let id = unsigned(event, "id")?;
-        if !identities.insert(id) {
+        if !identities.insert(id, ())? {
             return Err(Error("duplicate EventPipe event identity".into()));
         }
         let time = clock.time(event)?;
@@ -87,13 +100,13 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         observed.time = Some(time);
         if let Some(stack) = stack {
             let (frame_id, _) = stack_map
-                .get(&stack)
+                .get(stack)?
                 .ok_or_else(|| Error("unresolved EventPipe event stack".into()))?;
-            let frame = &extraction.records[frame_map[frame_id]];
-            observed.function.clone_from(&frame.function);
-            observed.location.clone_from(&frame.location);
+            (observed.function, observed.location) = frame_map
+                .get(frame_id)?
+                .ok_or_else(|| Error("unresolved EventPipe frame".into()))?;
         }
-        extraction.push(observed)?;
+        validated(&mut extraction, observed)?;
     }
     let lost = unsigned(&document, "events_lost")?;
     if lost > 0 {
@@ -109,49 +122,55 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
             .ok_or_else(|| Error("invalid EventPipe warning".into()))?;
         extraction.warnings.push(warning.into());
     }
-    extraction.push(record(
-        "profile".into(),
-        "eventpipe.profile",
-        subject,
-        Value::Object(document),
-    ))?;
-    for observed in &extraction.records {
-        let schema = extraction
-            .schemas
-            .iter()
-            .find(|schema| schema.name == observed.schema)
-            .expect("extractor schema");
-        schema
-            .validate_payload(&observed.payload)
-            .map_err(|error| Error(error.to_string()))?;
-    }
+    validated(
+        &mut extraction,
+        record(
+            "profile".into(),
+            "eventpipe.profile",
+            subject,
+            Value::Object(document),
+        ),
+    )?;
     Ok(extraction)
+}
+
+fn validated(out: &mut Extraction, row: hunin_core::records::Record) -> Result<()> {
+    out.schemas
+        .iter()
+        .find(|schema| schema.name == row.schema)
+        .expect("extractor schema")
+        .validate_payload(&row.payload)
+        .map_err(|e| Error(e.to_string()))?;
+    out.push(row)
 }
 
 // a previously visited caller contributes its full depth. zero marks an
 // unfinished path, so encountering it again means the stack contains a cycle.
-fn validate_depths(stacks: &BTreeMap<u64, (u64, Option<u64>)>) -> Result<()> {
+fn validate_depths(
+    stacks: &Index<(u64, Option<u64>)>,
+    area: Option<&std::path::Path>,
+) -> Result<()> {
     const MAX_DEPTH: usize = 1024;
-    let mut depths = BTreeMap::new();
+    let depths = Index::<usize>::new(area)?;
     let mut pending = Vec::new();
-    for &head in stacks.keys() {
+    stacks.keys(|head| {
         let mut next = Some(head);
         let mut depth = 0;
         while let Some(id) = next {
-            if let Some(&known) = depths.get(&id) {
+            if let Some(known) = depths.get(id)? {
                 if known == 0 {
                     return Err(Error("cyclic or excessive EventPipe stack depth".into()));
                 }
                 depth = known;
                 break;
             }
-            if pending.len() == MAX_DEPTH {
+            if pending.len() == MAX_DEPTH || pending.contains(&id) {
                 return Err(Error("cyclic or excessive EventPipe stack depth".into()));
             }
-            depths.insert(id, 0);
+
             pending.push(id);
             next = stacks
-                .get(&id)
+                .get(id)?
                 .ok_or_else(|| Error("unresolved EventPipe caller stack".into()))?
                 .1;
         }
@@ -160,10 +179,10 @@ fn validate_depths(stacks: &BTreeMap<u64, (u64, Option<u64>)>) -> Result<()> {
         }
         while let Some(id) = pending.pop() {
             depth += 1;
-            depths.insert(id, depth);
+            depths.insert(id, depth)?;
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn nullable_text<'a>(
