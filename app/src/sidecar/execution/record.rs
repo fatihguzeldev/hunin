@@ -208,9 +208,9 @@ impl Record {
                         project.clone(),
                         &controller,
                         job,
-                        Some(stop),
+                        Some(stop.clone()),
                         files,
-                        |area| Backend::project_runtime(project, &plan, area, script),
+                        |area| Backend::project_runtime(project, &plan, area, script, Some(stop)),
                     )?;
                     capture.release()?;
                     let report = capture.finish_for(

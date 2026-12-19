@@ -73,6 +73,7 @@ impl Backend {
         plan: &CapturePlan,
         area: &Path,
         python_script: Option<(&Path, &[String])>,
+        stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<Self, Error> {
         let mut runtime = if plan.runtime == RuntimeKind::PHP {
             hunin_runtimes::php::prepare(
@@ -92,7 +93,7 @@ impl Backend {
                 &plan.executable,
                 &plan.workload,
                 area,
-                Some(&hunin_runtimes::prepared::BuildCache::for_project(project)),
+                Some(&hunin_runtimes::prepared::BuildCache::for_project(project).with_stop(stop)),
             )?
         };
         runtime.configure(&plan.environment, &plan.read_paths, &plan.write_paths)?;
@@ -107,7 +108,11 @@ impl Backend {
             .insert("HUNIN_FINALIZE_GATE".into(), "1".into());
         Ok(Self::Runtime(runtime))
     }
-    pub fn browser(plan: &BrowserCapturePlan, area: &Path) -> Result<Self, Error> {
+    pub fn browser(
+        plan: &BrowserCapturePlan,
+        area: &Path,
+        _stop: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Self, Error> {
         let mut browser = browser::prepare(
             plan.kind,
             &plan.browser,
@@ -134,7 +139,7 @@ impl Backend {
                 ));
             }
             for script in &plan.safari_scripts {
-                browser.instrument_safari_script(script, compiler, babel)?;
+                browser.instrument_safari_script(script, compiler, babel, _stop)?;
             }
         } else if !plan.safari_scripts.is_empty()
             || plan.babel_root.is_some()

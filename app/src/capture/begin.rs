@@ -82,7 +82,7 @@ fn begin_runtime(
         &plan.run,
         intent,
         artifacts,
-        |area| Backend::project_runtime(&project, &plan, area, python_script),
+        |area| Backend::project_runtime(&project, &plan, area, python_script, None),
     )
 }
 
@@ -150,7 +150,7 @@ pub fn begin_browser(project: Project, plan: BrowserCapturePlan) -> Result<Begin
         &plan.run,
         intent,
         artifacts,
-        |area| Backend::browser(&plan, area),
+        |area| Backend::browser(&plan, area, None),
     )
 }
 

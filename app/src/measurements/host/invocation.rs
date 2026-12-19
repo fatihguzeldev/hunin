@@ -195,9 +195,9 @@ impl Host<'_> {
                     project.clone(),
                     &controller,
                     &dispatched,
-                    stop,
+                    stop.clone(),
                     paths,
-                    |area| Backend::project_runtime(project, &plan, area, None),
+                    |area| Backend::project_runtime(project, &plan, area, None, stop),
                 )?;
                 capture.release()?;
                 Ok(capture.finish(Duration::from_secs(60))?.request)

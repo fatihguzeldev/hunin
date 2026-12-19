@@ -347,7 +347,7 @@ impl ProbePlan {
             project.clone(),
             controller,
             dispatched,
-            stop,
+            stop.clone(),
             artifacts,
             |area| {
                 if let Some(browser) = &self.browser {
@@ -373,6 +373,7 @@ impl ProbePlan {
                             babel_node: browser.babel_node.clone(),
                         },
                         area,
+                        stop.as_deref(),
                     )?;
                     let Backend::Browser(prepared) = &mut backend else {
                         unreachable!()
