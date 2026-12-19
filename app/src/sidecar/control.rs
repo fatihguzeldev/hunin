@@ -61,6 +61,25 @@ fn new_run(project: &Project, d: &Value) -> Result<NewRun> {
     })
 }
 
+// a project launch can share a key with an interrupted host reservation
+// for unrelated work. only refresh the receipt for the dispatched measurement.
+fn refresh_launch(state: &State, job: &RequestOutcome) -> Result<()> {
+    let id = &job.request.id;
+    if state.digest("measure", id)?.is_some()
+        && state.get("phase", id)?.is_some_and(|phase| {
+            phase["run"] == job.run.id && phase["generation"] == job.generation
+        })
+        && let Some(prior) = state.receipt(id)?
+        && matches!(
+            prior["status"].as_str(),
+            Some("accepted" | "pending" | "uncertain" | "error")
+        )
+    {
+        state.record(id, &response(job))?;
+    }
+    Ok(())
+}
+
 pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Value> {
     let action = text(a, "action")?;
     let key = text(a, "request_id")?;
@@ -93,7 +112,7 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
     }
     if action == "reconcile" {
         only(&d, "generation view evidence cleanup_complete")?;
-        let answer = submitted(
+        let mut answer = submitted(
             &controller,
             state,
             key,
@@ -105,25 +124,19 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
                 cleanup_complete: d["cleanup_complete"].as_bool().ok_or("cleanup_complete")?,
             },
         )?;
-        if let Ok(updated) = controller.recorded_request(launch)
-            && state.receipt(launch).is_ok_and(|r| r.is_some())
+        if !controller
+            .recorded_request(launch)
+            .is_ok_and(|job| refresh_launch(state, &job).is_ok())
         {
-            state.acknowledge(launch, response(&updated));
+            answer["limits"]["launch_receipt"] = json!("unconfirmed");
         }
         return Ok(answer);
     }
     only(&d, "")?;
     if action == "recover" {
         let mut answer = response(&job);
-        if answer["status"] != "pending"
-            && let Some(prior) = state.receipt(launch)?
-            && (matches!(
-                prior["status"].as_str(),
-                Some("pending" | "accepted" | "uncertain")
-            ) || (prior["status"] == "error"
-                && state.get("phase", launch)?.is_some_and(|p| p["run"] == run)))
-        {
-            state.acknowledge(launch, answer.clone());
+        if answer["status"] != "pending" && refresh_launch(state, &job).is_err() {
+            answer["limits"]["launch_receipt"] = json!("unconfirmed");
         }
         answer["view"] = json!(project.revision()?);
         answer["receipt"] = json!({"request_id":key,"run":run,"launch":launch,"action":action});

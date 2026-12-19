@@ -320,3 +320,56 @@ fn queue_and_both_store_locks_share_one_control_deadline() {
     assert_eq!(late["error"]["code"], "conflict", "{late}");
     assert_eq!(late["data"]["request"]["phase"], "reconciled");
 }
+
+#[test]
+fn recovery_never_relabels_an_unrelated_host_reservation() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::create(dir.path(), "test").unwrap();
+    let mut state = State::writer(dir.path(), Some(&project.binding())).unwrap();
+    let controller = Controller::new(project.clone());
+    for (kind, intent) in [
+        ("save", json!({"kind":"question","text":"why?"})),
+        ("measure", json!({"kind":"method","case":"different"})),
+        ("measure", json!({"kind":"observe","label":"different"})),
+    ] {
+        let id = Project::new_id().unwrap();
+        let reserved = json!({"request_id":id,"intent":intent});
+        state.reserve(kind, &reserved).unwrap();
+        let prior = state.receipt(&id).unwrap().unwrap();
+        // a direct submission sees no conflicting project effect for this key.
+        let job = controller
+            .submit_known(
+                &id,
+                RunIntent::Capture {
+                    run: new_run(&project, &json!({})).unwrap(),
+                    arguments: json!({"operation":"independent"}),
+                },
+            )
+            .unwrap()
+            .outcome;
+        controller.dispatch(&job.request).unwrap();
+        controller.interrupted(&job.request).unwrap();
+        if intent["kind"] == "observe" {
+            state
+                .put(
+                    "phase",
+                    &id,
+                    &json!({"run":"other","generation":job.generation}),
+                )
+                .unwrap();
+        }
+        let recovered = send(&project, &mut state, &response(&job), "recover");
+        assert_eq!(recovered["status"], "uncertain", "{recovered}");
+        assert_eq!(state.receipt(&id).unwrap().unwrap(), prior);
+        let reconcile = json!({
+            "action":"reconcile","run":job.run.id,"launch":id,"request_id":Project::new_id().unwrap(),
+            "details":{"evidence":{"no_live_process":true},"generation":recovered["data"]["scope"]["generation"],
+                "view":recovered["view"],"cleanup_complete":true}
+        });
+        assert_eq!(
+            control(&project, &reconcile, &state).unwrap()["phase"],
+            "succeeded"
+        );
+        assert_eq!(state.reserve(kind, &reserved).unwrap().unwrap(), prior);
+    }
+}
