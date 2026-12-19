@@ -38,7 +38,7 @@ impl Callers {
     }
 
     pub fn resolve(
-        self,
+        &self,
         project: &Project,
         mut reference: RecordRef,
         sample: &Record,

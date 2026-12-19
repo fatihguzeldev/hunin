@@ -12,6 +12,7 @@ use hunin_core::{
 use serde_json::{Value, json};
 use std::path::Path;
 
+pub mod profiles;
 mod records;
 pub mod stack;
 
