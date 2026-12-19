@@ -18,7 +18,7 @@ PATHS = {
     "README.md": [],
     "AGENTS.md": [],
     "agents/*.md": [],
-    ".agents/skills/*.md": [],
+    "skills/*.md": [],
     "platforms/src/os/windows/*": [WINDOWS],
     "platforms/src/native/windows/*": [WINDOWS],
     "platforms/src/native/perf/linux/*": [LINUX],

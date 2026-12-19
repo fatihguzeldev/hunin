@@ -19,7 +19,12 @@ class CheckSelection(unittest.TestCase):
                 self.assertEqual(select([path]), (expected, False))
 
     def test_docs_do_not_add_builds(self):
-        docs = ["README.md", "agents/commits.md", ".agents/skills/hunin-performance/SKILL.md"]
+        docs = [
+            "README.md",
+            "agents/commits.md",
+            "skills/hunin-performance/SKILL.md",
+            "skills/hunin-performance/references/cpu.md",
+        ]
         self.assertEqual(select(docs), ([], False))
         self.assertEqual(select([*docs, "platforms/tests/native/windows.rs"]), ([WINDOWS], False))
 
