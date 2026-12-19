@@ -3,14 +3,31 @@ use hunin_core::{knowledge::Store, project::ProjectBinding};
 use std::path::PathBuf;
 
 pub struct Server {
-    path: Option<PathBuf>,
-    config: Config,
+    pub(super) path: Option<PathBuf>,
+    pub(super) config: Config,
 }
 
 impl Server {
     pub fn new(path: Option<PathBuf>) -> Result<Self> {
         let config = Config::load(path.as_deref())?;
         Ok(Self { path, config })
+    }
+
+    pub fn select(&self, name: Option<&str>) -> Result<ProjectBinding> {
+        match name {
+            Some(id) if self.config.allowed(id) => {
+                Ok(Project::discover_binding(&self.config.data_root, id)?)
+            }
+            Some(_) => Err("project not available".into()),
+            None => self.config.select(&json!({})),
+        }
+    }
+
+    pub fn reader(&self, binding: &ProjectBinding) -> Result<Project> {
+        if !self.config.allowed(binding.project_id()) {
+            return Err("project not available".into());
+        }
+        Ok(Project::open_read_only(&self.config.data_root, binding)?)
     }
 
     pub fn call(&self, name: &str, mut a: Value) -> Value {
@@ -162,7 +179,13 @@ impl Server {
         }
         Ok(crate::read::open(root, b, a)?)
     }
-    fn write(&self, c: &Config, b: &ProjectBinding, name: &str, a: &Value) -> Result<Value> {
+    pub(super) fn write(
+        &self,
+        c: &Config,
+        b: &ProjectBinding,
+        name: &str,
+        a: &Value,
+    ) -> Result<Value> {
         let root = &c.data_root;
         let id = text(a, "request_id")?;
         let action = a["action"].as_str().unwrap_or("");
