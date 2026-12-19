@@ -45,7 +45,8 @@ impl Project {
             directory.join("project.sqlite"),
             OpenFlags::SQLITE_OPEN_READ_WRITE,
         )?;
-        connection.busy_timeout(Duration::from_secs(2))?;
+        // the background worker retries contention within its own drain budget.
+        connection.busy_timeout(Duration::from_millis(100))?;
         let tx = connection.transaction()?;
         let selected = discovery::bind(&tx, &directory, id, Some(binding))?;
         tx.commit()?;

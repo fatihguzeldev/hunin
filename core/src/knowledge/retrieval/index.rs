@@ -61,6 +61,23 @@ pub(super) fn pinned_keys(db: &Connection, data: &Value, view: u64) -> Result<Ke
 }
 
 impl Store {
+    pub(crate) fn index_behind(&self) -> Result<bool> {
+        self.read(|db| {
+            if db.is_readonly(rusqlite::MAIN_DB)? {
+                return Ok(false);
+            }
+            let view = revision(db)?;
+            if view == 0 || !available(db)? {
+                return Ok(view > 0);
+            }
+            Ok(db.query_row(
+                "SELECT cutoff < ? OR building != 0 FROM search_state",
+                [view],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     /// set rebuild on the initial call only. subsequent slices resume the
     /// pending pass, even when new evidence has arrived in the meantime.
     pub fn maintain(&self, rebuild: bool) -> Result<Progress> {

@@ -63,10 +63,12 @@ impl Store {
     }
 
     /// execution owners reopen the selected store on a separate connection.
-    pub fn reopen(&self, mut project: Project) -> Result<Self> {
+    pub fn reopen(&self, project: Project) -> Result<Self> {
         project.check_binding(&self.project.binding())?;
-        project.publications = self.project.publications.clone();
-        Ok(Self::new(project))
+        match &self.project.publications {
+            Some(indexer) => indexer.attach(project),
+            None => Ok(Self::new(project)),
+        }
     }
 
     pub fn authorize(&self, reference: &Value) -> Result<()> {

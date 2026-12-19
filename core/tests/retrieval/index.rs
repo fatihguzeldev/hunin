@@ -2,6 +2,7 @@ use super::{Grant, query, record, setup, sync, timed_read};
 use hunin_core::knowledge::{Indexer, Store};
 use hunin_core::project::Project;
 use serde_json::json;
+use std::time::{Duration, Instant};
 
 #[test]
 fn publication_intervals_exact_keys_and_cold_fallback() {
@@ -97,6 +98,69 @@ fn cutoff(db: &rusqlite::Connection) -> u64 {
         .unwrap()
 }
 
+fn lock_writer(store: &Store) -> rusqlite::Connection {
+    let lock =
+        rusqlite::Connection::open(store.project().directory().join("project.sqlite")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    lock
+}
+
+#[test]
+fn a_locked_last_publication_recovers_without_a_later_commit() {
+    let (_root, store, source) = setup();
+    sync(&store);
+    let db = observe_index(&store);
+    let before = cutoff(&db);
+    let view = source.close(json!({})).unwrap();
+    assert!(view > before);
+    let lock = lock_writer(&store);
+    let writer = store.with_indexer().unwrap();
+    std::thread::sleep(Duration::from_millis(2350));
+    assert_eq!(cutoff(&db), before);
+    drop(lock);
+    let end = Instant::now() + Duration::from_secs(4);
+    while cutoff(&db) < view {
+        assert!(Instant::now() < end, "missed the final publication");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(writer.project().revision().unwrap(), view);
+}
+
+#[test]
+fn an_exhausted_worker_reports_contention_then_a_writer_resumes_durable_lag() {
+    let (root, store, source) = setup();
+    let view = source.close(json!({})).unwrap();
+    let lock = lock_writer(&store);
+    let indexer = Indexer::new(store.project()).unwrap();
+    drop(indexer.attach(store.project().clone()).unwrap());
+    let end = Instant::now() + Duration::from_secs(8);
+    while indexer.failure().is_none() {
+        assert!(Instant::now() < end, "contention was not reported");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(indexer.failure(), Some("index writer busy"));
+    drop(indexer);
+    drop(lock);
+    let db = observe_index(&store);
+    assert_eq!(cutoff(&db), 0);
+    let writer = Project::open_bound(root.path(), &store.project().binding()).unwrap();
+    drop(Store::new(writer).with_indexer().unwrap());
+    assert_eq!(cutoff(&db), view);
+    assert_eq!(store.project().revision().unwrap(), view);
+}
+
+#[test]
+fn a_lock_held_by_the_last_publisher_does_not_block_shutdown() {
+    let (_root, store, source) = setup();
+    source.close(json!({})).unwrap();
+    let lock = lock_writer(&store);
+    let writer = store.with_indexer().unwrap();
+    let start = Instant::now();
+    drop(writer);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(cutoff(&lock), 0);
+}
+
 #[test]
 fn a_host_indexer_wakes_for_commits_from_reopened_execution_owners() {
     let (root, store, _source) = setup();
@@ -172,8 +236,8 @@ fn an_idle_indexer_does_not_build_or_pin_a_store_and_rejects_its_replacement() {
     drop(source);
     let db = observe_index(&store);
     let indexer = Indexer::new(store.project()).unwrap();
-    let writer = indexer.attach(store.project().clone()).unwrap();
-    drop(writer);
+    let reader = Project::open_read_only(root.path(), indexer.binding()).unwrap();
+    drop(indexer.attach(reader).unwrap());
     drop(store);
     assert_eq!(cutoff(&db), 0);
     drop(db);

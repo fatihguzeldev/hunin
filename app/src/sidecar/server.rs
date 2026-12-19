@@ -51,14 +51,15 @@ impl Server {
         if let Some(indexer) = slot.as_ref()
             && indexer.binding() == binding
         {
+            let indexer = indexer.clone();
+            drop(slot);
             return Ok(indexer.attach(project)?);
         }
         let indexer = Indexer::new(&project)?;
-        let store = indexer.attach(project)?;
-        let previous = slot.replace(indexer);
+        let previous = slot.replace(indexer.clone());
         drop(slot);
         drop(previous);
-        Ok(store)
+        Ok(indexer.attach(project)?)
     }
 
     pub fn request(&self, operation: &str, a: Value) -> Value {
@@ -161,6 +162,17 @@ impl Server {
             "control" if live => control::live(root, &b, a, received)?,
             _ => self.write(c, &b, name, a)?,
         };
+        if name == "find"
+            && let Some(reasons) = reply.get_mut("reasons").and_then(Value::as_array_mut)
+            && reasons
+                .iter()
+                .any(|r| r == "index lag" || r == "index unavailable")
+            && let Ok(slot) = self.indexer.try_lock()
+            && let Some(worker) = slot.as_ref().filter(|i| i.binding() == &b)
+            && let Some(reason) = worker.failure()
+        {
+            reasons.push(json!(reason));
+        }
         if reply.get("control").is_some() {
             let mut controls = reply
                 .pointer("/data/controls")
