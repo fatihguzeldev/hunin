@@ -39,6 +39,12 @@ pub(crate) enum Action {
         #[arg(long)]
         conditions: Option<PathBuf>,
     },
+    /// import the sealed profile of an interrupted source without executing the workload
+    Replay {
+        run: String,
+        #[arg(long)]
+        source: String,
+    },
     /// release a prepared launch
     Release { request: String },
     /// request another resource snapshot
@@ -76,44 +82,50 @@ impl Requests {
             Self::Detach { request } => ("detach", request, json!({})),
             Self::Cancel { request } => ("cancel", request, json!({})),
             Self::Recover { request } => ("recover", request, json!({})),
-            Self::Request(a) => match a {
-                Action::CreateRun {
-                    label,
-                    investigation,
-                    conditions,
-                } => {
-                    let mut d = json!({});
-                    if let Some(label) = label {
-                        d["label"] = json!(label);
+            Self::Request(a) => {
+                match a {
+                    Action::CreateRun {
+                        label,
+                        investigation,
+                        conditions,
+                    } => {
+                        let mut d = json!({});
+                        if let Some(label) = label {
+                            d["label"] = json!(label);
+                        }
+                        if let Some(i) = investigation {
+                            d["investigation"] = cx.reference("investigation", &i)?["id"].clone();
+                        }
+                        if let Some(path) = conditions {
+                            d["conditions"] = input(&path)?;
+                        }
+                        return cx.finish(
+                            cx.call("control", json!({"action":"create_run","details":d}))?,
+                            true,
+                        );
                     }
-                    if let Some(i) = investigation {
-                        d["investigation"] = cx.reference("investigation", &i)?["id"].clone();
+                    Action::Replay { run, source } => {
+                        let r = cx.reference("run", &run)?;
+                        return cx.finish(cx.call("control",json!({"action":"replay","run":r["id"],"details":{"source":source}}))?,true);
                     }
-                    if let Some(path) = conditions {
-                        d["conditions"] = input(&path)?;
-                    }
-                    return cx.finish(
-                        cx.call("control", json!({"action":"create_run","details":d}))?,
-                        true,
-                    );
+                    Action::Release { request } => ("release", request, json!({})),
+                    Action::Sample { request } => ("sample", request, json!({})),
+                    Action::Finish { request } => ("finish", request, json!({})),
+                    Action::Stop { request } => ("stop_admission", request, json!({})),
+                    Action::Continue { request } => ("continue", request, json!({})),
+                    Action::Reconcile {
+                        request,
+                        generation,
+                        view,
+                        evidence,
+                        cleanup_complete,
+                    } => (
+                        "reconcile",
+                        request,
+                        json!({"generation":generation,"view":view,"evidence":input(&evidence)?,"cleanup_complete":cleanup_complete}),
+                    ),
                 }
-                Action::Release { request } => ("release", request, json!({})),
-                Action::Sample { request } => ("sample", request, json!({})),
-                Action::Finish { request } => ("finish", request, json!({})),
-                Action::Stop { request } => ("stop_admission", request, json!({})),
-                Action::Continue { request } => ("continue", request, json!({})),
-                Action::Reconcile {
-                    request,
-                    generation,
-                    view,
-                    evidence,
-                    cleanup_complete,
-                } => (
-                    "reconcile",
-                    request,
-                    json!({"generation":generation,"view":view,"evidence":input(&evidence)?,"cleanup_complete":cleanup_complete}),
-                ),
-            },
+            }
         };
         let id = cx.server.request_id(cx.selection()?, &request)?;
         let args = if matches!(action, "stop_admission" | "continue") {

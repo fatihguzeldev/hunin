@@ -110,6 +110,7 @@ pub(in crate::sidecar) fn guide(args: &Value) -> Result<Value> {
             },
             "hunin_control" => match action {
                 "create_run" => {}
+                "replay" => example["run"] = json!("R"),
                 "stop_admission" | "continue" => example["coordination"] = json!("G"),
                 _ => {
                     example["run"] = json!("R");

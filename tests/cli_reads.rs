@@ -5,7 +5,7 @@ mod stdio;
 use hunin_core::{
     control::{Action, Controller, RequestId},
     project::Project,
-    records::SourceDefinition,
+    records::{Record, SourceDefinition, SourceHandle, Spool},
 };
 use serde_json::{Value, json};
 use std::{
@@ -36,10 +36,7 @@ fn read(root: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-#[test]
-fn retained_profiles_survive_client_exit_and_preserve_citations() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+fn profile(root: &Path) -> (Project, String, SourceHandle, Vec<Record>) {
     let p = Project::create(root, "renderer").unwrap();
     let investigation = p.create_investigation("i", "frame", json!({})).unwrap();
     let id = Project::new_id().unwrap();
@@ -61,9 +58,56 @@ fn retained_profiles_survive_client_exit_and_preserve_citations() {
             },
         )
         .unwrap();
+    (p, id, source, v8.records)
+}
+
+#[test]
+fn sealed_replay_keeps_a_single_authoritative_profile_without_a_new_trial() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (p, id, source, rows) = profile(root);
+    source.ready(json!({})).unwrap();
+    let mut spool = Spool::new(&p.directory().join("tmp")).unwrap();
+    for row in &rows {
+        spool.push(row).unwrap();
+    }
+    let seal = spool.seal(&source).unwrap();
+    drop(spool);
+    source
+        .append_batch("extraction-0", &rows[..rows.len() - 1])
+        .unwrap();
+    let pinned = source.close(json!({"interrupted":true})).unwrap();
+    let summary = read(root, &["inspect", &id, "--sources"]);
+    let progress = &summary["data"]["sources"][0]["import"];
+    assert_eq!(progress["sealed_file_available_now"], true);
+    assert_eq!(progress["committed_rows"], rows.len() - 1);
+    let replay = read(root, &["request", "replay", &id, "--source", "code"]);
+    assert_eq!(replay["receipt"]["source"], seal.attempt());
+    let current = read(root, &["inspect", &id, "--hotspots"]);
+    let sources = current["data"]["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["source"], seal.attempt());
+    assert_eq!(sources[0]["items"][0]["total"], 3.);
+    assert_eq!(sources[0]["retention_complete"], false);
+    let old = read(root, &["inspect", &format!("{id}@{pinned}"), "--hotspots"]);
+    assert_eq!(old["data"]["sources"][0]["source"], "code");
+    assert_eq!(
+        read(root, &["history"])["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn retained_profiles_survive_client_exit_and_preserve_citations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (p, id, source, rows) = profile(root);
     let before = p.revision().unwrap();
     source.ready(json!({})).unwrap();
-    source.append_batch("batch", &v8.records).unwrap();
+    source.append_batch("batch", &rows).unwrap();
     let live = p.revision().unwrap();
     source
         .close(json!({"supported_retention_complete":false,"warnings":["dropped observations"]}))
@@ -310,31 +354,11 @@ fn history_paging_keeps_process_local_tokens_out_of_output() {
 fn large_profile_reopens_and_ranks_all_rows() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let p = Project::create(root, "renderer").unwrap();
-    let investigation = p.create_investigation("i", "frame", json!({})).unwrap();
-    let id = Project::new_id().unwrap();
-    let run = p.create_run(&investigation, &id, json!({})).unwrap();
-    let node = |id, name: &str, children: &[u64]| json!({"id":id,"children":children,"callFrame":{"functionName":name,"scriptId":"1","url":"render.js","lineNumber":0,"columnNumber":0}});
-    let raw = json!({"nodes":[node(1,"render",&[2]),node(2,"draw",&[])],"samples":[2,2,1],"timeDeltas":[1,1,1],"startTime":0,"endTime":3});
-    let v8 = hunin_runtimes::v8::extract(raw.to_string().as_bytes(), "target", Default::default())
-        .unwrap();
-    let source = p
-        .register_source(
-            &run,
-            SourceDefinition {
-                id: "code".into(),
-                target: None,
-                schemas: v8.schemas,
-                clocks: v8.clocks,
-                interpretation: "fixture".into(),
-                metadata: json!({}),
-            },
-        )
-        .unwrap();
+    let (p, id, source, rows) = profile(root);
     source.ready(json!({})).unwrap();
-    source.append_batch("batch", &v8.records).unwrap();
+    source.append_batch("batch", &rows).unwrap();
     let pinned = p.revision().unwrap();
-    let sample = v8.records.iter().find(|r| r.id == "sample:2").unwrap();
+    let sample = rows.iter().find(|r| r.id == "sample:2").unwrap();
     for start in (0..100_001).step_by(256) {
         let rows: Vec<_> = (start..(start + 256).min(100_001))
             .map(|i| {

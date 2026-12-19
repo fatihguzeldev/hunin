@@ -80,7 +80,7 @@ const TOOLS: &[Tool] = &[
         name: "hunin_control",
         purpose: "release, sample, finish, cancel or recover specific work. detaching from an observed process leaves it running.",
         keys: "action request_id run launch coordination details",
-        choices: "create_run release sample finish detach cancel stop_admission continue recover reconcile",
+        choices: "create_run release sample finish detach cancel stop_admission continue recover replay reconcile",
         required: "project action",
         read: false,
     },

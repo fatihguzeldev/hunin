@@ -442,6 +442,12 @@ fn control(action: &str) -> Result<Fields> {
             |_| Ok(json!({"generation":1,"view":"7","evidence":run(),"cleanup_complete":true})),
             "reconciliation receipt for an uncertain effect",
         ),
+        "replay" => (
+            "source",
+            "",
+            |_| Ok(json!({"source":"S"})),
+            "import a sealed profile from an interrupted source into the same run without launching anything",
+        ),
         "recover" => ("", "", empty, "recovery receipt for the specified launch"),
         "release" => ("", "", empty, "release approved work once ready"),
         "sample" => ("", "", empty, "collect one sample from the selected target"),
