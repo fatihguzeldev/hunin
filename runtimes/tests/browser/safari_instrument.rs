@@ -31,7 +31,26 @@ fn generic_function_instrumentation_preserves_checked_completion_and_declares_lo
     .unwrap();
     let runner = area.path().join("probe.cjs");
     fs::write(&runner,r#"const fs=require('node:fs'),vm=require('node:vm'),{performance}=require('node:perf_hooks');
-(async()=>{const [original,instrumented,binding,output]=process.argv.slice(2);const meta=JSON.parse(fs.readFileSync(binding));const source=fs.readFileSync(original,'utf8'),observed=fs.readFileSync(instrumented,'utf8');const baseline=vm.createContext({performance});vm.runInContext(source,baseline);const expected=await baseline.run();const context=vm.createContext({performance});vm.runInContext(observed,context);context.unrelated();context.__HuninObservation.start({bindings:[meta],max_events:10000});const result=await context.run();const profile=context.__HuninObservation.stop();context.unrelated();const limitedContext=vm.createContext({performance});vm.runInContext(observed,limitedContext);limitedContext.__HuninObservation.start({bindings:[meta],max_events:4});const limitedResult=await limitedContext.run();const limited=limitedContext.__HuninObservation.stop();if(JSON.stringify(expected)!==JSON.stringify(result)||JSON.stringify(expected)!==JSON.stringify(limitedResult))throw Error('changed application completion');fs.writeFileSync(output,JSON.stringify({expected,result,profile,limited}));})().catch(error=>{console.error(error);process.exitCode=1});"#).unwrap();
+(async()=>{const [original,instrumented,binding,output]=process.argv.slice(2);const meta=JSON.parse(fs.readFileSync(binding));const source=fs.readFileSync(original,'utf8'),observed=fs.readFileSync(instrumented,'utf8');const baseline=vm.createContext({performance});vm.runInContext(source,baseline);const expected=await baseline.run();const context=vm.createContext({performance});vm.runInContext(observed,context);context.unrelated();context.__HuninObservation.start({bindings:[meta],max_events:10000});const result=await context.run();const profile=context.__HuninObservation.stop();context.unrelated();
+const observer=context.__HuninObservation;
+observer.start({bindings:[meta],max_events:4});
+for(let i=0;i<64;i++){
+  context.unrelated();
+  const block=observer.drain(i);
+  if(block.sequence!==i+1||block.events.length!==2) throw Error('lost bounded events');
+}
+let rejected=false;
+try{observer.drain(63)}catch{rejected=true;}
+if(!rejected||observer.stop(64).lost_events!==0)throw Error('drain acknowledgement failed');
+const isolated=vm.createContext({performance});
+vm.runInContext(observed,isolated);
+isolated.__HuninObservation.start({bindings:[meta]});
+isolated.__HuninObservation.launch(null);
+await new Promise(resolve=>setImmediate(resolve));
+const block=isolated.__HuninObservation.drain(0);
+if(JSON.stringify(block.completion?.value)!==JSON.stringify(expected))throw Error('unexpected response from instrumented page');
+isolated.__HuninObservation.stop(1);
+const limitedContext=vm.createContext({performance});vm.runInContext(observed,limitedContext);limitedContext.__HuninObservation.start({bindings:[meta],max_events:4});const limitedResult=await limitedContext.run();const limited=limitedContext.__HuninObservation.stop();if(JSON.stringify(expected)!==JSON.stringify(result)||JSON.stringify(expected)!==JSON.stringify(limitedResult))throw Error('changed application completion');fs.writeFileSync(output,JSON.stringify({expected,result,profile,limited}));})().catch(error=>{console.error(error);process.exitCode=1});"#).unwrap();
     let output = area.path().join("result.json");
     let mut command = Command::new(&node);
     command.args([runner.as_path(), &fixture, &instrumented, &binding, &output]);

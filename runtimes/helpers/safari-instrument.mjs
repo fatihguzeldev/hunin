@@ -210,8 +210,9 @@ const runtime = `;(() => {
  const push=Function.prototype.call.bind(Array.prototype.push);
  const set=Function.prototype.call.bind(Map.prototype.set),get=Function.prototype.call.bind(Map.prototype.get),del=Function.prototype.call.bind(Map.prototype.delete),clear=Function.prototype.call.bind(Map.prototype.clear);
  const scripts=[],definitions=[],active=new Map(),registrations=new Map();let events=[],capturing=false,nextScript=1,nextCall=1,generation=0,maxEvents=100000,lost=0,errors=0,started=0,firstLoss=null;
+ let sequence=0,pending=null,completion=null;
  function lostEvent(){lost++;if(firstLoss===null)firstLoss=now();}
- function enter(functionId){try{if(!capturing)return 0;if(events.length>=maxEvents||!Number.isSafeInteger(nextCall)){lostEvent();return -generation;}const id=nextCall++;set(active,id,functionId);push(events,{call_id:id,function_id:functionId,kind:'entry',time_ms:now(),body_throw:null});return id;}catch(e){errors++;return 0;}}
+ function enter(functionId){try{if(!capturing)return 0;if(events.length>=maxEvents||active.size>=32768||!Number.isSafeInteger(nextCall)){lostEvent();return -generation;}const id=nextCall++;set(active,id,functionId);push(events,{call_id:id,function_id:functionId,kind:'entry',time_ms:now(),body_throw:null});return id;}catch(e){errors++;return 0;}}
  function exit(id,thrown){try{if(id<0){if(capturing&&id===-generation)lostEvent();return;}if(!id)return;const fn=get(active,id);del(active,id);if(!capturing||fn===undefined)return;if(events.length>=maxEvents){lostEvent();return;}push(events,{call_id:id,function_id:fn,kind:'exit',time_ms:now(),body_throw:Boolean(thrown)});}catch(e){errors++;}}
  const api={format:'hunin.safari-instrument-v1',register(metadata){
   if(get(registrations,metadata.transform_id))return get(registrations,metadata.transform_id);
@@ -224,8 +225,16 @@ const runtime = `;(() => {
   if(!Number.isSafeInteger(generation+1))throw Error('capture generation exhausted');generation++;
   maxEvents=options.max_events??100000;if(!Number.isInteger(maxEvents)||maxEvents<1||maxEvents>100000)throw Error('invalid event budget');
   for(const script of scripts){const matching=(options.bindings||[]).filter(binding=>binding.transform_id===script.transform_id);if(!matching.length||matching.some(binding=>binding.instrumented_sha256!==matching[0].instrumented_sha256)||!/^[a-f0-9]{64}$/.test(matching[0].instrumented_sha256))throw Error('missing or ambiguous executed script binding');script.instrumented_sha256=matching[0].instrumented_sha256;}
-  events=[];clear(active);lost=0;errors=0;firstLoss=null;started=now();capturing=true;return {active:true,format:'hunin.safari-instrument-v1',start_ms:started,max_events:maxEvents,script_count:scripts.length,function_count:definitions.length,bindings:scripts.map(script=>({script:script.id,transform_id:script.transform_id,instrumented_sha256:script.instrumented_sha256}))};
- },stop(){if(!capturing)throw Error('observer is not active');capturing=false;return {format:'hunin.safari-instrument-v1',time_origin_ms:origin,start_ms:started,end_ms:now(),scripts:scripts.map(value=>({...value})),functions:definitions.map(value=>({...value})),events:events.slice(),lost_events:lost,hook_errors:errors,first_loss_ms:firstLoss,open_calls:Array.from(active.keys()),semantics:{entry:'function body entry; generators enter on first resume',exit:'body completion or throw; returned promise settlement is not observed',elapsed:'wall spans include async/generator suspension and observer overhead',parentage:'no inferred synchronous or asynchronous parent',scope:'instrumented source functions after start; native/builtin code and bodies already active at start are outside scope'}};}}
+  events=[];sequence=0;pending=null;completion=null;clear(active);lost=0;errors=0;firstLoss=null;started=now();capturing=true;return {active:true,format:'hunin.safari-instrument-v1',start_ms:started,max_events:maxEvents,script_count:scripts.length,function_count:definitions.length,bindings:scripts.map(script=>({script:script.id,transform_id:script.transform_id,instrumented_sha256:script.instrumented_sha256}))};
+ },launch(payload){
+  if(!capturing)throw Error('observer is not active');
+  const current=generation;
+  const finish=result=>{if(capturing&&generation===current)completion=result;};
+  g.Promise.resolve().then(()=>g.run(payload)).then(value=>finish({ok:true,value}),error=>finish({ok:false,error:g.String(error.stack||error)}));
+ },drain(ack){
+  if(!capturing||ack!==sequence)throw Error('missing Safari event acknowledgement');
+  pending=events;events=[];return {sequence:++sequence,events:pending,completion};
+ },stop(ack=0){if(!capturing||ack!==sequence)throw Error('invalid observer stop');capturing=false;pending=null;return {format:'hunin.safari-instrument-v1',time_origin_ms:origin,start_ms:started,end_ms:now(),scripts:scripts.map(value=>({...value})),functions:definitions.map(value=>({...value})),events,lost_events:lost,hook_errors:errors,first_loss_ms:firstLoss,open_calls:Array.from(active.keys()),semantics:{entry:'function body entry; generators enter on first resume',exit:'body completion or throw; returned promise settlement is not observed',elapsed:'wall spans include async/generator suspension and observer overhead',parentage:'no inferred synchronous or asynchronous parent',scope:'instrumented source functions after start; native/builtin code and bodies already active at start are outside scope'}};}}
  Object.defineProperty(g,'__HuninObservation',{value:Object.freeze(api),configurable:false,writable:false});
 })();\n`;
 const registration = {

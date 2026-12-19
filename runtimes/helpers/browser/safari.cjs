@@ -173,22 +173,47 @@ async function safari(browser, driver, workload, area) {
     if (candidates.length !== 1) {
       throw new Error('Safari primary process identity is ambiguous or absent');
     }
+    let sequence = 0, count = 0, file;
+    const save = (events) => {
+      if (file === undefined) {
+        file = fs.openSync(path.join(area, 'safari.json'), 'wx', 0o600);
+        fs.writeFileSync(file, '{"events":[');
+      }
+      if (!events.length) return;
+      fs.writeFileSync(file, (count ? ',' : '') + JSON.stringify(events).slice(1, -1));
+      count += events.length;
+    };
     return {
       pid: candidates[0],
       processes: [{ id: candidates[0], type: 'shared Safari application', owned: false }],
       targets: [{ sessionId: session.sessionId, preparedUrl }],
       version: session.capabilities,
       async run(payload) {
-        const result = await webdriver.jsonRequest(base, 'POST', route + '/execute/async', {
-          script:
-            'const done=arguments[arguments.length-1]; Promise.resolve().then(()=>globalThis.run(arguments[0])).then(value=>done({ok:true,value}),error=>done({ok:false,error:String(error.stack||error)}));',
-          args: [payload],
-        });
-        if (!result.ok) throw new Error(result.error);
-        return result.value;
+        await execute('globalThis.__HuninObservation.launch(arguments[0]);', [payload]);
+        for (;;) {
+          const block = await execute('return globalThis.__HuninObservation.drain(arguments[0]);', [
+            sequence,
+          ]);
+          if (block.sequence !== sequence + 1) throw new Error('out of order Safari events');
+          save(block.events);
+          sequence = block.sequence;
+          if (block.completion) {
+            if (!block.completion.ok) throw new Error(block.completion.error);
+            return block.completion.value;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
       },
       async stop() {
-        const profile = await execute('return globalThis.__HuninObservation.stop();');
+        const profile = await execute('return globalThis.__HuninObservation.stop(arguments[0]);', [
+          sequence,
+        ]);
+        save(profile.events);
+        delete profile.events;
+        fs.writeFileSync(file, '],' + JSON.stringify({ ...profile, event_count: count }).slice(1));
+        fs.fsyncSync(file);
+        fs.closeSync(file);
+        file = undefined;
         const scripts = config.map((script, index) => {
           const source = fs.readFileSync(script.instrumented, 'utf8');
           const hash = crypto.createHash('sha256').update(source).digest('hex');
@@ -208,7 +233,7 @@ async function safari(browser, driver, workload, area) {
         return {
           kind: 'safari',
           version: session.capabilities,
-          profile,
+          profileFile: 'safari.json',
           scripts,
           acknowledged,
           scope:
@@ -217,6 +242,7 @@ async function safari(browser, driver, workload, area) {
       },
       async close() {
         try {
+          if (file !== undefined) fs.closeSync(file);
           await webdriver.jsonRequest(base, 'DELETE', route);
         } finally {
           tools.abortOwnedTool(child);

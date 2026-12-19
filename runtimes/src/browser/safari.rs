@@ -1,6 +1,4 @@
-use crate::{
-    Error, Extraction, Limits, Result, array, input, object, record, schema, text, unsigned,
-};
+use crate::{Error, Extraction, Limits, Result, array, object, record, schema, text, unsigned};
 use hunin_core::records::{Clock, FieldType, RecordSchema, RecordTime};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -284,7 +282,23 @@ fn hash(value: &Value) -> bool {
     })
 }
 pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction> {
-    let mut header = input(bytes, limits)?;
+    extract_doc(
+        crate::profile::Document::bytes(bytes, limits)?,
+        subject,
+        limits,
+    )
+}
+
+pub(super) fn extract_doc(
+    mut doc: crate::profile::Document<'_>,
+    subject: &str,
+    limits: Limits,
+) -> Result<Extraction> {
+    let mut events = doc.rows("events")?;
+    let mut header = std::mem::take(&mut doc.fields);
+    if doc.area.is_some() && unsigned(&header, "event_count")? != events.len() as u64 {
+        return Err(Error("incomplete Safari event transfer".into()));
+    }
     if text(&header, "format", limits)? != "hunin.safari-instrument-v1" {
         return Err(Error("unsupported Safari instrumentation export".into()));
     }
@@ -305,6 +319,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         limits,
         json!({"origin":"instrumented","method":"Babel8.1 generic source function body hooks","meaning":"observed body wall spans, including suspension and observer overhead; no inferred async parent and no CPU ownership"}),
     );
+    doc.stream(&mut out)?;
     out.schemas = schemas();
     out.clocks = clocks();
     let mut scripts = BTreeMap::new();
@@ -397,10 +412,12 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         row.location = Some(functions[id].1.clone());
         out.push(row)?;
     }
-    let mut active = BTreeMap::new();
-    let mut calls = BTreeSet::new();
+    let entries = crate::profile::Index::<String>::new(doc.area)?;
+    let exits = crate::profile::Index::<bool>::new(doc.area)?;
+    let mut active = 0usize;
     let mut last_time = None;
-    for (ordinal, value) in array(&header, "events")?.iter().enumerate() {
+    for (ordinal, value) in events.iter()?.enumerate() {
+        let value = &value?;
         let item = object(value)?;
         let id = unsigned(item, "call_id")?;
         let function = text(item, "function_id", limits)?;
@@ -425,10 +442,10 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                 if !item.get("body_throw").is_some_and(Value::is_null) {
                     return Err(Error("Safari body entry has no completion outcome".into()));
                 }
-                if id == 0 || !calls.insert(id) || active.insert(id, function.to_string()).is_some()
-                {
+                if id == 0 || !entries.insert(id, function.to_string())? {
                     return Err(Error("duplicate Safari activation".into()));
                 }
+                active += 1;
             }
             "exit" => {
                 if !item.get("body_throw").is_some_and(Value::is_boolean) {
@@ -436,9 +453,10 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
                         "Safari body completion needs a boolean throw outcome".into(),
                     ));
                 }
-                if active.remove(&id).as_deref() != Some(function) {
+                if entries.get(id)?.as_deref() != Some(function) || !exits.insert(id, true)? {
                     return Err(Error("unmatched Safari body completion".into()));
                 }
+                active -= 1;
             }
             _ => return Err(Error("unknown Safari call event".into())),
         }
@@ -498,10 +516,14 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     if open.len() != open_values.len() || open.contains(&0) {
         return Err(Error("duplicate or zero Safari open activation".into()));
     }
-    if errors == 0 && open.iter().any(|id| !active.contains_key(id)) {
-        return Err(Error("Safari open activation has no retained entry".into()));
+    if errors == 0 {
+        for id in &open {
+            if entries.get(*id)?.is_none() || exits.get(*id)?.is_some() {
+                return Err(Error("Safari open activation has no retained entry".into()));
+            }
+        }
     }
-    if lost == 0 && errors == 0 && open != active.keys().copied().collect() {
+    if lost == 0 && errors == 0 && open.len() != active {
         return Err(Error(
             "Safari open activation summary does not match retained events".into(),
         ));
@@ -515,5 +537,6 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         subject,
         Value::Object(header),
     ))?;
+    out.flush_spill()?;
     Ok(out)
 }
