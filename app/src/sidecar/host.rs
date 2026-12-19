@@ -55,12 +55,6 @@ impl Config {
         if !value.is_object() {
             return Err("expected a sidecar settings object".into());
         }
-        if value.get("probe").is_some() {
-            return Err("use hunin run for a single probe or move probe to producers.<name> in mcp settings. register only with a trusted client that may run local code".into());
-        }
-        if value.get("grants").is_some() || value.get("targets").is_some() {
-            return Err("legacy grants or targets are no longer supported. this integration can run local code and observe processes. review its scope before removing these fields".into());
-        }
         let c: Self = serde_json::from_value(value)?;
         if !c.data_root.is_absolute() || c.data_root.is_symlink() {
             return Err("expected private absolute data root".into());

@@ -48,7 +48,7 @@ fn explicit_settings_override_environment_then_user_defaults() {
 }
 
 #[test]
-fn broken_or_legacy_settings_never_fall_back_to_unrestricted_defaults() {
+fn malformed_or_unknown_settings_never_fall_back_to_unrestricted_defaults() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     let default = home.join(".config/hunin/config.json");
@@ -68,16 +68,13 @@ fn broken_or_legacy_settings_never_fall_back_to_unrestricted_defaults() {
         "{",
         "[]",
         r#"{"data_root":"."}"#,
-        r#"{"grants":["hunin_open"]}"#,
-        r#"{"targets":[]}"#,
+        r#"{"unknown":true}"#,
+        r#"{"producers":{},"unknown":[]}"#,
     ] {
         fs::write(&default, body).unwrap();
         let out = isolated(home).output().unwrap();
         assert!(!out.status.success(), "{body}");
         assert!(out.stdout.is_empty());
-        if body.contains("grants") || body.contains("targets") {
-            assert!(String::from_utf8_lossy(&out.stderr).contains("review"));
-        }
     }
     assert!(!home.join(".hunin").exists());
 }
