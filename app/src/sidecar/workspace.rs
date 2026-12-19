@@ -205,7 +205,7 @@ fn workspace(state: &State, producer: &Value) -> Result<(Value, PathBuf)> {
     Ok((item, root))
 }
 
-pub(super) fn resolve(state: &State, producer: &Value) -> Result<(String, PathBuf)> {
+pub(super) fn resolve(state: &State, producer: &Value) -> Result<(Value, PathBuf)> {
     let (item, root) = workspace(state, producer)?;
     let entry = Path::new(text(producer, "entry")?);
     if !entry
@@ -225,7 +225,7 @@ pub(super) fn resolve(state: &State, producer: &Value) -> Result<(String, PathBu
     if !expected || !file.is_file() || file.canonicalize()? != file {
         return Err("missing or incompatible SDK entry, check the build guide".into());
     }
-    Ok((runtime.into(), file))
+    Ok((item, file))
 }
 
 pub(super) fn fingerprint(state: &State, producer: &Value) -> Result<String> {
@@ -239,8 +239,9 @@ pub(super) fn snapshot(
     producer: &Value,
     expected: &str,
 ) -> Result<(String, PathBuf)> {
-    let (runtime, _) = resolve(state, producer)?;
-    let (mut item, root) = workspace(state, producer)?;
+    let (mut item, _) = resolve(state, producer)?;
+    let runtime = text(&item, "runtime")?.to_owned();
+    let root = location(&item)?;
     let area = area(project, "bound-")?;
     if tree(&root, Some(area.path()))? != expected {
         return Err("conflict: workspace changed after review".into());

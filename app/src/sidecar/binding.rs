@@ -1,5 +1,6 @@
-//! execution authority is local to this host. method entries never contain
-//! executable paths. a binding selects one case or one reviewed observation.
+//! a binding pins one local measurement plan. method entries never contain executable paths.
+mod runtime;
+
 use super::{
     Result, State,
     host::{Config, Producer},
@@ -16,25 +17,9 @@ use hunin_core::{knowledge::Store, project::Project};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-fn probe(config: &Config, state: &State, workload: PathBuf, runtime: &str) -> Result<ProbePlan> {
-    let executable = if runtime == "executable" && config.permits("execute_binary", "") {
-        workload.clone()
-    } else {
-        config.runtimes.get(runtime).ok_or("denied")?.clone()
-    };
-    let w = workspace::verified_snapshot(state, &workload)?;
-    let browser = w["browser"]
-        .as_str()
-        .map(|kind| config.browsers.get(kind).cloned().ok_or("denied"))
-        .transpose()?;
-    Ok(ProbePlan {
-        runtime: serde_json::from_value(json!(runtime))?,
-        executable,
-        workload,
-        profile: browser.is_some(),
-        browser,
-        xdebug_extension: None,
-    })
+pub(super) fn verify_runtime(config: &Config, state: &State, producer: &Value) -> Result<()> {
+    let (item, workload) = workspace::resolve(state, producer)?;
+    runtime::probe(config, &item, workload).map(drop)
 }
 
 fn files(p: &ProbePlan) -> Result<Value> {
@@ -228,14 +213,19 @@ fn method(store: &Store, b: &Value, driver: Producer) -> Result<Binding> {
 
 fn resolve(config: &Config, state: &State, b: &Value) -> Result<Producer> {
     if let Some(source) = b["source"].as_str() {
-        return config.producers.get(source).cloned().ok_or("denied".into());
+        return config
+            .producers
+            .get(source)
+            .cloned()
+            .ok_or("producer unavailable".into());
     }
     let path = PathBuf::from(text(b, "workload")?);
-    Ok(Producer::Probe(Box::new(probe(
-        config,
-        state,
-        path,
-        text(b, "runtime")?,
+    let item = workspace::verified_snapshot(state, &path)?;
+    if item["runtime"] != b["runtime"] {
+        return Err("stale_binding".into());
+    }
+    Ok(Producer::Probe(Box::new(runtime::probe(
+        config, &item, path,
     )?)))
 }
 

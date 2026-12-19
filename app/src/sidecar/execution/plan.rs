@@ -34,6 +34,11 @@ impl Execution<'_> {
                 return Ok(v);
             }
             let state = self.state.ok_or("binding_required")?;
+            if let Err(e) = binding::verify_runtime(self.config, state, source) {
+                v["status"] = json!("incomplete");
+                v["missing"] = json!([e.to_string()]);
+                return Ok(v);
+            }
             details["digest"] = json!(workspace::fingerprint(state, source)?);
         } else if !source
             .as_str()
