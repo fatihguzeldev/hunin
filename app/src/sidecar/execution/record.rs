@@ -166,7 +166,13 @@ impl Record {
         let job = &job;
         let mut output_check = None;
         let check_slot = &mut output_check;
-        let outcome = control::drive_job(project, state, job, "running", move |stop| {
+        let peer = state.peer()?;
+        let stage = if matches!(self.program, Program::Runtime { .. }) {
+            "preparing"
+        } else {
+            "running"
+        };
+        let outcome = control::drive_job(project, state, job, stage, move |stop| {
             match self.program {
                 Program::Native(command) => {
                     command.execute(project, &controller, job, Some(stop), |_| {})?;
@@ -213,8 +219,10 @@ impl Record {
                         |area| Backend::project_runtime(project, &plan, area, script, Some(stop)),
                     )?;
                     capture.release()?;
+                    let released = std::time::Instant::now();
+                    control::phase(project, &peer, job, "running", &["cancel"])?;
                     let report = capture.finish_for(
-                        Duration::from_millis(timeout_ms),
+                        Duration::from_millis(timeout_ms).saturating_sub(released.elapsed()),
                         intent["function"].as_str(),
                     )?;
                     if let Some(expected) = intent.get("expected") {

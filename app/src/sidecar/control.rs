@@ -175,7 +175,7 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
     Ok(unconfirmed)
 }
 
-fn phase(
+pub(super) fn phase(
     project: &Project,
     state: &State,
     job: &RequestOutcome,
@@ -306,7 +306,6 @@ pub(super) fn probe(
     let job = controller.dispatch(&accepted.outcome.request)?;
     let (job, controller) = (&job, &controller);
     drive_job(project, state, job, "preparing", move |stop| {
-        let deadline = Instant::now() + Duration::from_secs(60);
         let mut capture = plan.prepare_sdk(
             project,
             controller,
@@ -315,6 +314,9 @@ pub(super) fn probe(
             collector,
             function.as_deref(),
         )?;
+        // preparation and a manual release hold never consume the work budget.
+        let budget = Duration::from_secs(60);
+        let mut deadline;
         if manual {
             phase(
                 project,
@@ -323,8 +325,10 @@ pub(super) fn probe(
                 "ready",
                 &["release", "sample", "cancel"],
             )?;
+            deadline = Instant::now() + budget;
         } else {
             capture.release()?;
+            deadline = Instant::now() + budget;
             phase(
                 project,
                 &peer,
@@ -339,12 +343,21 @@ pub(super) fn probe(
                 return Err("cancelled".into());
             }
             if Instant::now() >= deadline {
-                return Err("probe deadline exceeded".into());
+                return Err(if capture.is_released() {
+                    "work completion deadline exceeded"
+                } else {
+                    "manual release deadline exceeded"
+                }
+                .into());
             }
             if let Some(cmd) = command(&peer, job, "command")? {
                 match text(&cmd, "action")? {
                     "release" if !capture.is_released() => {
+                        if Instant::now() >= deadline {
+                            return Err("manual release deadline exceeded".into());
+                        }
                         capture.release()?;
+                        deadline = Instant::now() + budget;
                         phase(
                             project,
                             &peer,
