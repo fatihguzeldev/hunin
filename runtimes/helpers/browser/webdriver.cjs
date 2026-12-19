@@ -1,11 +1,11 @@
 'use strict';
 
-async function jsonRequest(base, method, route, body) {
+async function jsonRequest(base, method, route, body, timeout = 10000) {
   const response = await fetch(base + route, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(timeout),
   });
   const reader = response.body.getReader();
   const chunks = [];

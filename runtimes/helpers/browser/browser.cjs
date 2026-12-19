@@ -66,17 +66,34 @@ async function main() {
   }
   const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   const commands = input[Symbol.asyncIterator]();
+  const started = () => {
+    if (controlToken && process.env.HUNIN_CONTROL_PROTOCOL === 'nonce-start-lines') {
+      emitControl('HUNIN_STARTED');
+    }
+  };
   let observation;
   try {
     switch (kind) {
       case 'chromium':
-        observation = await require('./chromium.cjs').chromium(browser, workload, area);
+        observation = await require('./chromium.cjs').chromium(browser, workload, area, started);
         break;
       case 'firefox':
-        observation = await require('./firefox.cjs').firefox(browser, driver, workload, area);
+        observation = await require('./firefox.cjs').firefox(
+          browser,
+          driver,
+          workload,
+          area,
+          started,
+        );
         break;
       case 'safari':
-        observation = await require('./safari.cjs').safari(browser, driver, workload, area);
+        observation = await require('./safari.cjs').safari(
+          browser,
+          driver,
+          workload,
+          area,
+          started,
+        );
         break;
       default:
         throw new Error('unsupported browser collector');

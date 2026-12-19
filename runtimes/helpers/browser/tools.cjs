@@ -23,8 +23,8 @@ function launch(executable, args, area) {
     child,
     check() {
       if (failed) throw failed;
-      if (child.exitCode !== null) {
-        throw new Error(`browser tool exited ${child.exitCode}: ${error}`);
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(`browser tool exited ${child.exitCode ?? child.signalCode}: ${error}`);
       }
     },
     diagnostics: () => error,
@@ -38,9 +38,18 @@ function abortOwnedTool(tool) {
   tool.child.unref();
 }
 
-async function until(action, process, label) {
-  const end = Date.now() + 10000;
-  while (Date.now() < end) {
+function startupBudget() {
+  const end = performance.now() + 60000;
+  return () => {
+    const remaining = Math.ceil(end - performance.now());
+    if (remaining <= 0) throw new Error('browser startup deadline exceeded');
+    return remaining;
+  };
+}
+
+async function until(action, process, label, timeout = 10000) {
+  const end = performance.now() + timeout;
+  while (performance.now() < end) {
     process.check();
     const result = await action();
     if (result) return result;
@@ -55,4 +64,4 @@ function browserPath(filename, platform = process.platform) {
   return /^\\\\\?\\[A-Za-z]:\\/.test(filename) ? filename.slice(4) : filename;
 }
 
-module.exports = { launch, abortOwnedTool, until, browserPath };
+module.exports = { launch, abortOwnedTool, startupBudget, until, browserPath };

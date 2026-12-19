@@ -19,7 +19,7 @@ fn failed_browser_start_closes_control_input_and_exits_with_diagnostics() {
     let mut process = PreparedProcess::spawn(&prepared.launch).unwrap();
     let start = std::time::Instant::now();
     let error = process
-        .await_ready(std::time::Duration::from_secs(3))
+        .await_start(std::time::Duration::from_secs(3))
         .unwrap_err();
     assert!(error.to_string().contains("unsupported browser collector"));
     let outcome = process
@@ -43,7 +43,7 @@ fn only_supported_browsers_can_be_selected_and_only_their_helper_is_staged() {
             continue;
         }
         let area = tempfile::tempdir().unwrap();
-        browser::prepare(
+        let prepared = browser::prepare(
             kind.unwrap(),
             &binary,
             &binary,
@@ -52,6 +52,10 @@ fn only_supported_browsers_can_be_selected_and_only_their_helper_is_staged() {
             area.path(),
         )
         .unwrap();
+        assert_eq!(
+            prepared.launch.environment["HUNIN_CONTROL_PROTOCOL"],
+            "nonce-start-lines"
+        );
         for helper in ["chromium", "firefox", "safari"] {
             assert_eq!(
                 area.path().join(format!("browser/{helper}.cjs")).is_file(),

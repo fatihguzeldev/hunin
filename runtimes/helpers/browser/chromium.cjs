@@ -100,7 +100,8 @@ function watchWorkers(rpc, sessions, sourceFailures, identityOnlyTargets) {
   return arming;
 }
 
-async function chromium(browser, workload, area) {
+async function chromium(browser, workload, area, started = () => {}) {
+  const remaining = tools.startupBudget();
   const profileDirectory = path.join(area, 'chrome-profile');
   fs.mkdirSync(profileDirectory);
   const { args, secretStore, deviceAuthentication } = launchOptions(
@@ -115,11 +116,23 @@ async function chromium(browser, workload, area) {
       () => chromiumEndpoint(active),
       child,
       'chromium diagnostic startup',
+      remaining(),
     );
-    rpc = await Rpc.connect(endpoint);
-    const version = await rpc.call('Browser.getVersion');
-    const { targetId } = await rpc.call('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await rpc.call('Target.attachToTarget', { targetId, flatten: true });
+    rpc = await Rpc.connect(endpoint, remaining());
+    const version = await rpc.call('Browser.getVersion', {}, undefined, remaining());
+    const { targetId } = await rpc.call(
+      'Target.createTarget',
+      { url: 'about:blank' },
+      undefined,
+      remaining(),
+    );
+    const { sessionId } = await rpc.call(
+      'Target.attachToTarget',
+      { targetId, flatten: true },
+      undefined,
+      remaining(),
+    );
+    started();
     const sessions = [{ targetId, sessionId, type: 'page', selected: true }];
     const sourceFailures = [];
     const identityOnlyTargets = new Set();

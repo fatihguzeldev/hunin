@@ -35,7 +35,8 @@ function remoteValue(value, depth = 0) {
   }
 }
 
-async function firefox(browser, driver, workload, area) {
+async function firefox(browser, driver, workload, area, started = () => {}) {
+  const remaining = tools.startupBudget();
   const child = tools.launch(
     driver,
     ['--host', '127.0.0.1', '--port', '0', '--profile-root', area],
@@ -47,18 +48,21 @@ async function firefox(browser, driver, workload, area) {
       () => /Listening on 127\.0\.0\.1:(\d+)/.exec(child.diagnostics())?.[1],
       child,
       'owned firefox listener',
+      remaining(),
     );
     base = `http://127.0.0.1:${port}`;
     await tools.until(
       async () => {
         try {
-          return (await webdriver.jsonRequest(base, 'GET', '/status')).ready;
+          return (await webdriver.jsonRequest(base, 'GET', '/status', undefined, remaining()))
+            .ready;
         } catch {
           return false;
         }
       },
       child,
       'firefox driver startup',
+      remaining(),
     );
     session = await webdriver.jsonRequest(base, 'POST', '/session', {
       capabilities: {
@@ -76,13 +80,19 @@ async function firefox(browser, driver, workload, area) {
           },
         },
       },
-    });
+    }, remaining());
     const caps = session.capabilities;
     if (!fs.realpathSync(caps['moz:profile']).startsWith(fs.realpathSync(area) + path.sep)) {
       throw new Error('firefox profile escaped project area');
     }
-    rpc = await Rpc.connect(caps.webSocketUrl);
-    const { context } = await rpc.call('browsingContext.create', { type: 'tab' });
+    rpc = await Rpc.connect(caps.webSocketUrl, remaining());
+    const { context } = await rpc.call(
+      'browsingContext.create',
+      { type: 'tab' },
+      undefined,
+      remaining(),
+    );
+    started();
     await rpc.call('moz:debugging.setDebuggerEnabled', { contexts: [context], enabled: true });
     await rpc.call('browsingContext.navigate', {
       context,

@@ -38,7 +38,8 @@ function preparedScriptUrl(source, expected) {
   return `data:text/javascript;charset=utf-8;base64,${bytes.toString('base64')}`;
 }
 
-async function safari(browser, driver, workload, area) {
+async function safari(browser, driver, workload, area, started = () => {}) {
+  const remaining = tools.startupBudget();
   if (process.platform !== 'darwin') throw new Error('Safari collection requires macOS');
   const config = JSON.parse(fs.readFileSync(process.env.HUNIN_SAFARI_SCRIPTS, 'utf8'));
   if (!Array.isArray(config) || config.length < 1 || config.length > 16) {
@@ -74,7 +75,7 @@ async function safari(browser, driver, workload, area) {
       async () => {
         let status;
         try {
-          status = await webdriver.jsonRequest(base, 'GET', '/status');
+          status = await webdriver.jsonRequest(base, 'GET', '/status', undefined, remaining());
         } catch (error) {
           if (error.cause?.code === 'ECONNREFUSED') return false;
           throw error;
@@ -101,17 +102,19 @@ async function safari(browser, driver, workload, area) {
       },
       child,
       'owned Safari driver listener',
+      remaining(),
     );
     session = await webdriver.jsonRequest(base, 'POST', '/session', {
       capabilities: { alwaysMatch: { browserName: 'safari' } },
-    });
+    }, remaining());
     const route = `/session/${session.sessionId}`;
     const execute = (script, args = []) =>
       webdriver.jsonRequest(base, 'POST', route + '/execute/sync', { script, args });
     await webdriver.jsonRequest(base, 'POST', route + '/timeouts', {
       script: 10000,
       pageLoad: 10000,
-    });
+    }, remaining());
+    started();
     const html = fs.readFileSync(workload, 'utf8');
     if (Buffer.byteLength(html) > 1024 * 1024) {
       throw new Error('Safari prepared HTML exceeds budget');

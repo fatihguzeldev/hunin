@@ -70,7 +70,7 @@ class Rpc {
       this.pending.clear();
     });
   }
-  static async connect(url) {
+  static async connect(url, timeout = 10000) {
     const parsed = new URL(url);
     if (
       parsed.protocol !== 'ws:' || !['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)
@@ -80,7 +80,7 @@ class Rpc {
       const timer = setTimeout(() => {
         socket.close();
         reject(new Error('diagnostic connection deadline'));
-      }, 10000);
+      }, timeout);
       socket.addEventListener('open', () => {
         clearTimeout(timer);
         resolve();
@@ -92,7 +92,7 @@ class Rpc {
     });
     return new Rpc(socket);
   }
-  call(method, params = {}, sessionId) {
+  call(method, params = {}, sessionId, timeout = 10000) {
     if (this.failure) return Promise.reject(this.failure);
     if (this.pending.size >= 64) return Promise.reject(new Error('too many diagnostic commands'));
     const id = ++this.sequence;
@@ -100,7 +100,7 @@ class Rpc {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`${method} deadline exceeded`));
-      }, 10000);
+      }, timeout);
       this.pending.set(id, { method, resolve, reject, timer });
       this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     });

@@ -112,10 +112,23 @@ function fakeDriver(t) {
   return events;
 }
 
+test('browser startup uses a single monotonic deadline', (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const remaining = tools.startupBudget();
+  now = 35000;
+  assert.equal(remaining(), 25000);
+  now = 60000;
+  assert.throws(remaining, /startup deadline/);
+});
+
 test('firefox listener failure releases the driver before any session exists', async (t) => {
   const events = fakeDriver(t);
   t.mock.method(tools, 'until', () => Promise.reject(new Error('listener timeout')));
-  await assert.rejects(firefox('browser', 'driver', 'workload', 'area'), /listener timeout/);
+  await assert.rejects(
+    firefox('browser', 'driver', 'workload', 'area', () => events.push('started')),
+    /listener timeout/,
+  );
   assert.deepEqual(events, ['kill', 'stdout', 'stderr', 'unref']);
 });
 
@@ -139,13 +152,25 @@ for (const fail of [false, true]) {
         events.push('rpc.close');
       },
       call(method) {
-        if (method === 'browsingContext.create') return { context: 'owned' };
+        if (method === 'browsingContext.create') {
+          events.push('context');
+          return { context: 'owned' };
+        }
+        if (method === 'moz:profiler.start') events.push('arming');
         if (method === 'script.evaluate') return { result: { type: 'boolean', value: true } };
         if (method === 'moz:profiler.isActive') return { active: true };
         return {};
       },
     }));
-    const observation = await firefox('browser', 'driver', __filename, __dirname);
+    const observation = await firefox(
+      'browser',
+      'driver',
+      __filename,
+      __dirname,
+      () => events.push('started'),
+    );
+    assert.deepEqual(events, ['context', 'started', 'arming']);
+    events.length = 0;
     if (fail) await assert.rejects(observation.close(), /shutdown control/);
     else await observation.close();
     assert.deepEqual(events, ['rpc.close', 'delete', 'kill', 'stdout', 'stderr', 'unref']);
