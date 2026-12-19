@@ -90,13 +90,14 @@ impl PreparedRuntime {
                     ..limits
                 },
             )?,
+            RuntimeKind::PHP if streaming => php::extract_reader(
+                std::io::BufReader::new(crate::artifact::open_regular(&self.profile_path)?),
+                subject,
+                limits,
+                Some(area),
+            )?,
             RuntimeKind::PHP => php::extract(
-                &bounded_file(
-                    &self.profile_path,
-                    limits
-                        .max_input_bytes
-                        .min(Limits::default().max_input_bytes),
-                )?,
+                &bounded_file(&self.profile_path, limits.max_input_bytes)?,
                 subject,
                 limits,
             )?,

@@ -2,36 +2,41 @@ use crate::{Error, Extraction, Result, record};
 use serde_json::{Value, json};
 
 #[derive(Default)]
-pub(super) struct Header<'a> {
+pub(super) struct Header {
     entries: Vec<Value>,
-    version: Option<&'a str>,
-    creator: Option<&'a str>,
-    positions: Option<&'a str>,
-    events: Vec<&'a str>,
+    bytes: usize,
+    version: Option<String>,
+    creator: Option<String>,
+    positions: Option<String>,
+    events: Vec<String>,
     summary: Option<Vec<u64>>,
 }
 
-impl<'a> Header<'a> {
+impl Header {
     pub(super) fn ended(&self) -> bool {
         self.summary.is_some()
     }
 
-    pub(super) fn read(&mut self, key: &'a str, value: &'a str) -> Result<()> {
+    pub(super) fn read(&mut self, key: &str, value: &str) -> Result<()> {
+        self.bytes += key.len() + value.len() + 32;
+        if self.bytes > hunin_core::records::MAX_RECORD_BYTES {
+            return Err(Error("xdebug header exceeds record limit".into()));
+        }
         match key {
             "version" => {
-                if self.version.replace(value).is_some() {
+                if self.version.replace(value.into()).is_some() {
                     return Err(Error(
                         "multiple xdebug profile parts are unsupported".into(),
                     ));
                 }
             }
-            "creator" => self.creator = Some(value),
-            "positions" => self.positions = Some(value),
+            "creator" => self.creator = Some(value.into()),
+            "positions" => self.positions = Some(value.into()),
             "events" => {
                 if !self.events.is_empty() {
                     return Err(Error("multiple event definitions are unsupported".into()));
                 }
-                self.events = value.split_whitespace().collect();
+                self.events = value.split_whitespace().map(String::from).collect();
             }
             "summary" => self.summary = Some(numbers(value).collect::<Result<_>>()?),
             _ => {}
@@ -41,11 +46,12 @@ impl<'a> Header<'a> {
     }
 
     fn time_first(&self) -> Result<bool> {
-        if self.version != Some("1")
+        if self.version.as_deref() != Some("1")
             || !self
                 .creator
+                .as_deref()
                 .is_some_and(|value| value.starts_with("xdebug 3.5.3 (PHP "))
-            || self.positions != Some("line")
+            || self.positions.as_deref() != Some("line")
         {
             return Err(Error(
                 "supported input requires xdebug 3.5.3, cachegrind version 1 and line positions"
@@ -53,8 +59,8 @@ impl<'a> Header<'a> {
             ));
         }
         match self.events.as_slice() {
-            ["Time_(10ns)", "Memory_(bytes)"] => Ok(true),
-            ["Memory_(bytes)", "Time_(10ns)"] => Ok(false),
+            [time, memory] if time == "Time_(10ns)" && memory == "Memory_(bytes)" => Ok(true),
+            [memory, time] if time == "Time_(10ns)" && memory == "Memory_(bytes)" => Ok(false),
             _ => Err(Error(
                 "unsupported xdebug event units; expected Time_(10ns) and Memory_(bytes)".into(),
             )),
