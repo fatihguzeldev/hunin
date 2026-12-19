@@ -1,12 +1,12 @@
 //! profile one host-selected command without requiring a workload protocol.
 //! the wait result survives skipped collection, sampler loss and import errors.
-use super::{
-    Language, Profile,
-    control::{LaunchedProcess, OwnedScope},
-};
+use super::{Language, Profile};
 use crate::{
     ProcessInstance, inspect_process,
-    process::{Error, ErrorKind, Result},
+    process::{
+        Error, ErrorKind, Result,
+        control::{LaunchedProcess, OwnedScope},
+    },
 };
 use std::{
     path::Path,

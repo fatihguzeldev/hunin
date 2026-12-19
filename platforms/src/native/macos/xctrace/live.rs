@@ -1,6 +1,6 @@
 use super::{executable, parse_time_samples};
-use crate::native::control::{OwnedProcess, OwnedScope};
 use crate::native::{Language, Profile};
+use crate::process::control::{OwnedProcess, OwnedScope};
 use crate::process::{ProcessInstance, inspect_process};
 use crate::{
     process::{Error, ErrorKind, Result},

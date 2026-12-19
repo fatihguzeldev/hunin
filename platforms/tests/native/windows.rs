@@ -2,10 +2,10 @@ use hunin_core::execution::ExecutionChild;
 use hunin_platforms::{
     native::{
         Language,
-        control::{OwnedProcess, OwnedScope},
         symbols::pe_pdb_identity,
         windows::{EtwRecording, resolve_pdb, resolve_pdb_profile},
     },
+    process::control::{OwnedProcess, OwnedScope},
     tools,
 };
 use std::{

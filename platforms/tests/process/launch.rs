@@ -1,4 +1,4 @@
-use hunin_platforms::native::control::{LaunchedProcess, OwnedScope};
+use hunin_platforms::process::control::{LaunchedProcess, OwnedScope};
 use std::{
     process::{Command, Stdio},
     time::Duration,

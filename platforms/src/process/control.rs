@@ -122,7 +122,7 @@ impl LaunchedProcess {
         Self::spawn_controlled(command, scope, arm, || true)
     }
 
-    pub(super) fn spawn_controlled<T>(
+    pub(crate) fn spawn_controlled<T>(
         command: &mut Command,
         scope: OwnedScope,
         arm: impl FnOnce(u32) -> T,

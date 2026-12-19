@@ -92,9 +92,9 @@ pub(crate) fn prepare_capture(
         backend.configure_custom(&custom_schemas)?;
         check_cancelled(&stop)?;
         preparation.process = Some(
-            hunin_platforms::native::control::spawn_prepared_with_environment(
+            hunin_platforms::process::control::spawn_prepared_with_environment(
                 backend.launch(),
-                hunin_platforms::native::control::OwnedScope::ProcessGroup,
+                hunin_platforms::process::control::OwnedScope::ProcessGroup,
                 dispatched.arguments.get("measurement").is_none(),
             )?,
         );

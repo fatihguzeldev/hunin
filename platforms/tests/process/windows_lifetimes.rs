@@ -1,7 +1,7 @@
 use hunin_core::execution::PreparedLaunch;
 use hunin_platforms::{
     inspect_process,
-    native::control::{BorrowedProcess, OwnedProcess, OwnedScope, spawn_prepared},
+    process::control::{BorrowedProcess, OwnedProcess, OwnedScope, spawn_prepared},
 };
 use std::{
     collections::BTreeMap,

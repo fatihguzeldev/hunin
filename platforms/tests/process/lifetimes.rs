@@ -1,6 +1,6 @@
 use hunin_platforms::{
     inspect_process,
-    native::control::{BorrowedProcess, OwnedProcess, OwnedScope},
+    process::control::{BorrowedProcess, OwnedProcess, OwnedScope},
 };
 use std::{
     process::{Command, Stdio},
@@ -96,7 +96,7 @@ fn assert_descendant_stopped(pid: u32) {
 #[test]
 fn prepared_factory_uses_the_owned_group_for_core_cleanup() {
     use hunin_core::execution::PreparedLaunch;
-    use hunin_platforms::native::control::spawn_prepared;
+    use hunin_platforms::process::control::spawn_prepared;
     let directory = tempfile::tempdir().unwrap();
     let launch = PreparedLaunch {
         program: "/bin/sh".into(),
@@ -142,7 +142,7 @@ fn failed_tool_preserves_compiler_diagnostics_from_both_streams() {
 #[test]
 fn prepared_owned_factory_uses_nonce_control_and_preserves_partial_stdout() {
     use hunin_core::execution::PreparedLaunch;
-    use hunin_platforms::native::control::spawn_prepared;
+    use hunin_platforms::process::control::spawn_prepared;
     use std::{collections::BTreeMap, time::Instant};
     let launch = PreparedLaunch {
         program: "/bin/sh".into(),

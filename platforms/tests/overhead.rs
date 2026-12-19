@@ -11,11 +11,8 @@ use hunin_core::{
 use hunin_platforms::native::coverage::CoverageBuild;
 use hunin_platforms::{
     inspect_process,
-    native::{
-        Language,
-        control::{OwnedScope, spawn_prepared},
-        coverage::sha256,
-    },
+    native::{Language, coverage::sha256},
+    process::control::{OwnedScope, spawn_prepared},
     read_resources, tools,
 };
 use serde_json::{Value, json};

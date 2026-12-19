@@ -1,11 +1,7 @@
 use hunin_platforms::{
-    native::{
-        Language,
-        control::{OwnedProcess, OwnedScope},
-        perf::PerfCollector,
-        symbols::resolve_elf_profile,
-    },
+    native::{Language, perf::PerfCollector, symbols::resolve_elf_profile},
     process::ErrorKind,
+    process::control::{OwnedProcess, OwnedScope},
     tools,
 };
 use std::{

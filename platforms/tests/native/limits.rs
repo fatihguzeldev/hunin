@@ -5,7 +5,7 @@ use hunin_core::{
     query::{Query, QueryLimits},
 };
 #[cfg(unix)]
-use hunin_platforms::native::control::{OwnedScope, spawn_prepared};
+use hunin_platforms::process::control::{OwnedScope, spawn_prepared};
 use hunin_platforms::{
     inspect_process,
     native::{Language, coverage::parse_export},

@@ -7,7 +7,7 @@ use hunin_core::{
     records::SourceHandle,
 };
 pub use hunin_platforms::{ProcessInstance, ResourceSnapshot, discover_processes, inspect_process};
-use hunin_platforms::{native::control::BorrowedProcess, process::AcquisitionWindow, recording};
+use hunin_platforms::{process::AcquisitionWindow, process::control::BorrowedProcess, recording};
 use serde_json::json;
 
 const SCOPE: &str =

@@ -1,10 +1,10 @@
 use hunin_platforms::{
     native::{
         Language,
-        control::{OwnedProcess, OwnedScope},
         macos::{parse_sample, parse_uuids, resolve_atos, resolve_profile, verify_mach_build},
     },
     process::ErrorKind,
+    process::control::{OwnedProcess, OwnedScope},
     read_resources, tools,
 };
 use std::{

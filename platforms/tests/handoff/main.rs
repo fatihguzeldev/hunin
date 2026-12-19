@@ -13,10 +13,8 @@ use hunin_core::{
 };
 use hunin_platforms::{
     inspect_process,
-    native::{
-        control::{OwnedScope, spawn_prepared},
-        coverage::sha256,
-    },
+    native::coverage::sha256,
+    process::control::{OwnedScope, spawn_prepared},
 };
 use process::MeasuredProcess;
 use serde_json::json;

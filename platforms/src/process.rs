@@ -1,3 +1,4 @@
+pub mod control;
 mod procfs;
 
 #[cfg(target_os = "linux")]
