@@ -18,7 +18,7 @@ fn setting(name: &str, default: u64) -> io::Result<u64> {
         Ok(s) => s
             .parse::<u64>()
             .ok()
-            .filter(|n| (*n >= SLOT && *n <= 65536))
+            .filter(|n| *n >= SLOT && *n <= 65536)
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -50,7 +50,21 @@ impl Grant {
         if !fs::symlink_metadata(&dir)?.is_dir() {
             return Err(io::Error::other("invalid capacity directory"));
         }
-        Self::reserve(&dir, pool, job)
+        // short parallel operations often release their slots before the next
+        // scheduling tick. wait outside any project transaction.
+        let start = std::time::Instant::now();
+        loop {
+            match Self::reserve(&dir, pool, job) {
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock
+                        && pool >= SLOT
+                        && start.elapsed() < std::time::Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                result => return result,
+            }
+        }
     }
     fn reserve(dir: &Path, pool: u64, job: u64) -> io::Result<Self> {
         let mut slots = Vec::new();
