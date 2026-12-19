@@ -8,7 +8,7 @@ import shutil
 import subprocess
 
 
-FIXTURES = Path("runtimes/tests/fixtures").resolve()
+FIXTURES = Path("runtimes/tests/fixtures/browser").resolve()
 
 
 def capture(area, page, driver=None, **extra):
@@ -47,18 +47,18 @@ def prepare(root, names):
     for name in names:
         if name.startswith("profiles::") and not env.get("HUNIN_BROWSER_RECORDING"):
             env["HUNIN_BROWSER_RECORDING"] = capture(
-                root / "preview", FIXTURES / "browser-preview.html"
+                root / "preview", FIXTURES / "preview/browser-preview.html"
             )
         elif name.startswith("scope::actual_") and not env.get("HUNIN_BROWSER_SCOPE_RECORDING"):
             env["HUNIN_BROWSER_SCOPE_RECORDING"] = capture(
-                root / "scope", FIXTURES / "browser-scope.html"
+                root / "scope", FIXTURES / "scope/browser-scope.html"
             )
             env["HUNIN_BROWSER_SCOPE_REPORT"] = str(root / "scope/browser-report.json")
         elif name.startswith("scope::terminated_") and not env.get(
             "HUNIN_BROWSER_TERMINATED_WORKER_RECORDING"
         ):
             env["HUNIN_BROWSER_TERMINATED_WORKER_RECORDING"] = capture(
-                root / "terminated", FIXTURES / "browser-scope.html", "browser-scope-driver.cjs"
+                root / "terminated", FIXTURES / "scope/browser-scope.html", "scope/driver.cjs"
             )
         elif name.startswith("mapping::") and not env.get("HUNIN_BROWSER_MAPPING_RECORDING"):
             prepare_mapping(root)
@@ -66,7 +66,7 @@ def prepare(root, names):
 
 def prepare_mapping(root):
     source = root / "browser-assets.ts"
-    shutil.copyfile(FIXTURES / source.name, source)
+    shutil.copyfile(FIXTURES / "assets" / source.name, source)
     subprocess.run(
         [
             os.environ["HUNIN_TSC"],
@@ -96,7 +96,7 @@ def prepare_mapping(root):
     os.environ["HUNIN_BROWSER_MAPPING_RECORDING"] = capture(
         root / "mapping",
         page,
-        "browser-assets-driver.cjs",
+        "assets/driver.cjs",
         PREVIEW_INPUT=str(inputs),
         PREVIEW_OUTPUT=str(outputs),
     )

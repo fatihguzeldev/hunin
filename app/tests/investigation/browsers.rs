@@ -130,7 +130,7 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("runtimes/tests/fixtures");
+        .join("runtimes/tests/fixtures/browser/assets");
     let data = tempfile::tempdir().unwrap();
     let project = Project::create(data.path(), "p").unwrap();
     let investigation = project
@@ -193,7 +193,7 @@ fn asset_investigation(kind: BrowserKind, variable: &str) {
                 browser: browser.clone(),
                 node: node.clone(),
                 driver: driver.clone(),
-                driver_script: Some(fixtures.join("browser-assets-driver.cjs")),
+                driver_script: Some(fixtures.join("driver.cjs")),
                 workload: fixtures.join("browser-assets.html"),
                 conditions: json!({"algorithm":"nearest-neighbor-rgb8","passes":passes}),
                 environment: BTreeMap::from([

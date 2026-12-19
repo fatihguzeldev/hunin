@@ -6,8 +6,8 @@ fn generic_function_instrumentation_preserves_checked_completion_and_declares_lo
     let node = PathBuf::from(std::env::var("HUNIN_BABEL_NODE").unwrap());
     let babel = PathBuf::from(std::env::var("HUNIN_BABEL_ROOT").unwrap());
     let area = tempfile::tempdir().unwrap();
-    let fixture =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/safari-semantics.js");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/browser/safari-semantics.js");
     let instrumented = area.path().join("observed.js");
     let binding = area.path().join("observed.json");
     safari::instrument(
