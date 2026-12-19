@@ -7,6 +7,7 @@ pub mod jfr;
 pub mod php;
 pub mod pprof;
 pub mod prepared;
+mod profile;
 pub mod python;
 pub mod ruby;
 pub mod sdk;
@@ -37,6 +38,18 @@ pub struct Limits {
     pub max_string_bytes: usize,
 }
 
+impl Limits {
+    /// cumulative limits for owned, disk-backed decoders only.
+    pub fn profile() -> Self {
+        Self {
+            max_input_bytes: usize::MAX,
+            max_records: usize::MAX,
+            max_output_bytes: usize::MAX,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -65,7 +78,10 @@ pub struct Extraction {
     pub capture_complete: bool,
     pub schemas: Vec<RecordSchema>,
     pub clocks: Vec<Clock>,
+    /// ordered prefix staged on disk, followed by the in-memory tail.
+    pub spill: Option<hunin_core::records::Spool>,
     pub records: Vec<Record>,
+    tail_bytes: usize,
     pub metadata: Value,
     pub custom: Option<Result<sdk::Delivery>>,
     pub warnings: Vec<String>,
@@ -79,6 +95,8 @@ impl Extraction {
             capture_complete: true,
             schemas: vec![],
             clocks: vec![],
+            spill: None,
+            tail_bytes: 0,
             records: vec![],
             metadata,
             custom: None,
@@ -88,8 +106,27 @@ impl Extraction {
         }
     }
 
+    pub fn enable_spill(&mut self, area: &std::path::Path) -> Result<()> {
+        if self.spill.is_none() {
+            self.spill =
+                Some(hunin_core::records::Spool::new(area).map_err(|e| Error(e.to_string()))?);
+        }
+        Ok(())
+    }
+    pub fn record_count(&self) -> usize {
+        self.spill.as_ref().map_or(0, |s| s.len()) + self.records.len()
+    }
+    pub fn flush_spill(&mut self) -> Result<()> {
+        if let Some(file) = self.spill.as_mut() {
+            for row in self.records.drain(..) {
+                file.push(&row).map_err(|e| Error(e.to_string()))?;
+            }
+            self.tail_bytes = 0;
+        }
+        Ok(())
+    }
     fn push(&mut self, record: Record) -> Result<()> {
-        if self.records.len() >= self.limits.max_records {
+        if self.record_count() >= self.limits.max_records {
             return Err(Error("extracted record budget exceeded".into()));
         }
         let mut pending = vec![&record.payload];
@@ -123,6 +160,14 @@ impl Extraction {
             .ok_or_else(|| Error("output byte count overflow".into()))?;
         if self.output_bytes > self.limits.max_output_bytes {
             return Err(Error("extracted byte budget exceeded".into()));
+        }
+        if self.spill.is_some() {
+            if self.records.len() >= hunin_core::records::MAX_BATCH_RECORDS
+                || self.tail_bytes + bytes > hunin_core::records::MAX_BATCH_BYTES
+            {
+                self.flush_spill()?;
+            }
+            self.tail_bytes += bytes;
         }
         self.records.push(record);
         Ok(())
