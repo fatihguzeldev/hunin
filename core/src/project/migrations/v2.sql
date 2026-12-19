@@ -1,0 +1,6 @@
+ALTER TABLE investigations ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE runs ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE targets ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sources ADD COLUMN created_revision INTEGER NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS records_run ON records (run, seq);
