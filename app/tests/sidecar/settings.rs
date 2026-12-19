@@ -81,3 +81,43 @@ fn broken_or_legacy_settings_never_fall_back_to_unrestricted_defaults() {
     }
     assert!(!home.join(".hunin").exists());
 }
+
+#[test]
+fn setup_requires_an_explicit_yes_and_only_prints_the_registration() {
+    use std::{io::Write, process::Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let prepare = |answer: &[u8]| {
+        let mut setup = Command::new(env!("CARGO_BIN_EXE_hunin"))
+            .arg("setup")
+            .current_dir(home)
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env_remove("HUNIN_CONFIG")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        setup.stdin.take().unwrap().write_all(answer).unwrap();
+        let output = setup.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let prompt = String::from_utf8(output.stderr).unwrap();
+        assert!(prompt.contains("run local programs") && prompt.contains("sandbox"));
+        assert!(fs::read_dir(home).unwrap().next().is_none());
+        output.stdout
+    };
+    for answer in ["", "\n", "n\n", "maybe\n"] {
+        assert!(prepare(answer.as_bytes()).is_empty());
+    }
+    let json: Value = serde_json::from_slice(&prepare(b"Yes\n")).unwrap();
+    let entry = &json["mcpServers"]["hunin"];
+    assert_eq!(entry["args"], json!(["mcp"]));
+    let mut cmd = Command::new(entry["command"].as_str().unwrap());
+    cmd.arg(entry["args"][0].as_str().unwrap())
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env_remove("HUNIN_CONFIG");
+    assert_eq!(projects(cmd), json!([]));
+}

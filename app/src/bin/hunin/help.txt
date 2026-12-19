@@ -1,5 +1,8 @@
 project sidecar
 
+hunin setup prints a JSON registration example after confirmation.
+for other client formats, set the command to hunin and the argument to mcp.
+
 register "hunin mcp" as a local stdio server only with a trusted client.
 it can run programs and profiling scripts with your account's permissions,
 observe processes and change retained data. your client's shell sandbox may
