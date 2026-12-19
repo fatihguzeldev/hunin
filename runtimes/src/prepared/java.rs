@@ -97,7 +97,7 @@ pub(super) fn prepare(
     ])
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 struct Jdk {
     compiler: PathBuf,
     digest: [u8; 32],
@@ -124,7 +124,7 @@ impl Jdk {
 
     fn installed(compiler: &Path) -> Option<Self> {
         let home = compiler.parent()?.parent()?;
-        // the jdk release identifies the build. check large module images by stamp within the session.
+        // the jdk release identifies the build. check large module images by stamp.
         let modules = fs::metadata(home.join("lib/modules")).ok()?;
         if !modules.is_file() {
             return None;
@@ -142,11 +142,6 @@ impl Jdk {
     }
 }
 
-pub(super) struct JfrHelper {
-    jdk: Jdk,
-    classes: BTreeMap<PathBuf, Vec<u8>>,
-}
-
 fn compile_java(
     compiler: &Path,
     helper: &Path,
@@ -161,38 +156,34 @@ fn compile_java(
     let Some(jdk) = Jdk::identify(compiler) else {
         return one_shot();
     };
-    // only the embedded helper and fixed compiler options survive across workloads.
-    let mut entry = cache
-        .jfr
-        .lock()
-        .map_err(|_| Error("JFR helper cache poisoned".into()))?;
-    if entry.as_ref().is_none_or(|h| h.jdk != jdk) {
-        let output = area.join("jfr-helper");
+    let output = area.join("jfr-helper");
+    let mut hash = Sha256::new();
+    hash.update(serde_json::to_vec(&jdk).map_err(|e| Error(e.to_string()))?);
+    hash.update(crate::helpers::JFR);
+    for option in JAVAC_FLAGS {
+        hash.update(option);
+    }
+    super::cache::helper(Some(cache), "jfr", hash.finalize().into(), &output, || {
         fs::create_dir(&output).map_err(|e| Error(e.to_string()))?;
         javac(compiler, &[helper], &output)?;
-        let mut classes = BTreeMap::new();
-        for file in fs::read_dir(&output).map_err(|e| Error(e.to_string()))? {
-            let file = file.map_err(|e| Error(e.to_string()))?;
-            let name = PathBuf::from(file.file_name());
-            if name.extension().is_some_and(|ext| ext == "class") {
-                if classes.len() >= 16 {
-                    return Err(Error("unexpected JFR helper class count".into()));
-                }
-                classes.insert(name, bounded_file(&file.path(), 1024 * 1024)?);
-            }
-        }
-        if !classes.contains_key(Path::new("HuninJfr.class"))
-            || Jdk::identify(compiler).as_ref() != Some(&jdk)
+        if Jdk::identify(compiler).as_ref() != Some(&jdk)
+            || !output.join("HuninJfr.class").is_file()
         {
             return Err(Error("JFR helper build changed during preparation".into()));
         }
-        *entry = Some(JfrHelper {
-            jdk: jdk.clone(),
-            classes,
-        });
+        Ok(())
+    })?;
+    let mut classes = BTreeMap::new();
+    for file in fs::read_dir(&output).map_err(|e| Error(e.to_string()))? {
+        let file = file.map_err(|e| Error(e.to_string()))?;
+        let name = PathBuf::from(file.file_name());
+        if name.extension().is_some_and(|ext| ext == "class") {
+            if classes.len() >= 16 {
+                return Err(Error("unexpected JFR helper class count".into()));
+            }
+            classes.insert(name, bounded_file(&file.path(), 1024 * 1024)?);
+        }
     }
-    let classes = entry.as_ref().unwrap().classes.clone();
-    drop(entry);
     for (name, bytes) in &classes {
         fs::File::create_new(area.join(name))
             .and_then(|mut file| file.write_all(bytes))
@@ -210,10 +201,12 @@ fn compile_java(
     Ok(())
 }
 
+const JAVAC_FLAGS: [&str; 3] = ["-g", "-proc:none", "-d"];
+
 fn javac(compiler: &Path, sources: &[&Path], area: &Path) -> Result<()> {
     let mut command = std::process::Command::new(compiler);
     command
-        .args(["-g", "-proc:none", "-d"])
+        .args(JAVAC_FLAGS)
         .arg(area)
         .args(sources)
         .current_dir(area);

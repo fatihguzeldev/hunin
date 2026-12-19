@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::{clr, jfr, php, pprof, python, ruby, schema, v8};
 
-mod cache;
+pub(crate) mod cache;
 pub use cache::BuildCache;
 mod configure;
 mod extract;
