@@ -370,6 +370,62 @@ fn frozen_and_run_selections_compare_without_executing_or_changing_the_project()
     let mut repeated = compare;
     repeated["changed"][0] = entries[0].clone();
     assert_eq!(c.call("hunin_compare", repeated)["status"], "error");
+    // reopen the selections committed over stdio in independent terminal sessions.
+    let cli = |args: &[&str]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_hunin"))
+            .current_dir(tmp.path())
+            .args(["--config", "read-config.json", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    std::fs::write(
+        tmp.path().join("sum.json"),
+        select("range", "sum")["details"]["spec"].to_string(),
+    )
+    .unwrap();
+    let selected = cli(&[
+        "inspect",
+        "range",
+        "--quantity",
+        "duration",
+        "--spec",
+        "sum.json",
+    ]);
+    assert_eq!(selected["data"]["result"]["value"].as_f64(), Some(210.));
+    let entry = entries[0]["id"].as_str().unwrap();
+    std::fs::write(tmp.path().join("order.json"), r#"["fixed","absent"]"#).unwrap();
+    std::fs::write(
+        tmp.path().join("target.json"),
+        json!({"point":"target","subject":{"kind":"test","key":"fixture"},"facts":[],"missing":[]})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(
+        cli(&[
+            "assess",
+            &format!("entry:{entry}"),
+            "--use",
+            "cost",
+            "--target",
+            "target.json"
+        ])["data"]["assessment"]
+            .is_object()
+    );
+    assert_eq!(
+        cli(&["ratio", entry, entry, "--unit", "1"])["data"]["result"]["value"].as_f64(),
+        Some(1.)
+    );
+    let grouped = cli(&["series", entry, "--by", "input", "--order", "order.json"]);
+    assert_eq!(
+        grouped["data"]["result"]["groups"][0]["points"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     let ratio=c.ok("hunin_open",json!({"action":"ratio","details":{"numerator":entries[0],"denominator":entries[0],"unit":"1"}}));
     assert!(!ratio["data"]["result"]["value"].is_null());
     let series=c.ok("hunin_open",json!({"action":"series","details":{"by":"input","order":["fixed","absent"],"inputs":entries}}));

@@ -23,6 +23,33 @@ pub(crate) enum Reads {
     Inspect(Box<inspect::Inspect>),
     /// compare two sets of retained trials on the same quantity
     Compare(compare::Compare),
+    /// divide two retained selection entries (id or id@revision)
+    Ratio {
+        numerator: String,
+        denominator: String,
+        #[arg(long)]
+        unit: String,
+    },
+    /// group retained selection entries by a condition in a specified order
+    Series {
+        #[arg(required = true)]
+        entries: Vec<String>,
+        #[arg(long)]
+        by: String,
+        /// json array of ordered condition values, or - for stdin
+        #[arg(long)]
+        order: PathBuf,
+    },
+    /// assess retained evidence against a target snapshot
+    Assess {
+        /// run id, entry:<id> or investigation:<id>
+        id: String,
+        /// target snapshot as json, or - for stdin
+        #[arg(long)]
+        target: PathBuf,
+        #[arg(long = "use", required = true)]
+        uses: Vec<String>,
+    },
     /// export up to 64 pinned citations with evidence as json on stdout
     Export {
         /// run id or entry:<id> or investigation:<id>
@@ -145,6 +172,30 @@ impl Reads {
             Self::Find(args) => list(args.query(cx)?),
             Self::Inspect(args) => args.run(cx),
             Self::Compare(args) => args.run(cx),
+            Self::Ratio {
+                numerator,
+                denominator,
+                unit,
+            } => {
+                let details = json!({"numerator":cx.reference("entry",&numerator)?,"denominator":cx.reference("entry",&denominator)?,"unit":unit});
+                Ok(cx
+                    .call("open", json!({"action":"ratio","details":details}))?
+                    .into())
+            }
+            Self::Series { entries, by, order } => {
+                let inputs = entries
+                    .iter()
+                    .map(|id| cx.reference("entry", id))
+                    .collect::<Result<Vec<_>>>()?;
+                let details = json!({"by":by,"order":crate::input(&order)?,"inputs":inputs});
+                Ok(cx
+                    .call("open", json!({"action":"series","details":details}))?
+                    .into())
+            }
+            Self::Assess { id, target, uses } => {
+                let args = json!({"action":"assess","ref":reference(cx,&id)?,"use":uses,"target":crate::input(&target)?});
+                Ok(cx.call("open", args)?.into())
+            }
             Self::Export { ids, refs } => {
                 let refs = match refs {
                     Some(path) => crate::input(&path)?,

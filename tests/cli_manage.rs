@@ -207,6 +207,7 @@ fn validate_and_deliver_independent_evidence_once() {
     let row = json!({"delivery":"d","records":[{"id":"hit1","schema":"hits","subject":"input","payload":{"name":"buffer"}}]});
     let sent = publish("deliver", row.clone());
     assert_eq!(sent["receipt"]["inserted"], 1);
+    c.ok(&["inspect", run, "--source", "outside", "--delivery", "d"]);
     assert_eq!(
         publish("deliver", row)["receipt"]["revision"],
         sent["receipt"]["revision"]

@@ -27,6 +27,9 @@ struct View {
     /// show lifecycle events from a source
     #[arg(long, requires = "source")]
     events: bool,
+    /// inspect a committed delivery from --source
+    #[arg(long, requires = "source")]
+    delivery: Option<String>,
     /// select one retained quantity
     #[arg(long)]
     quantity: Option<String>,
@@ -50,6 +53,9 @@ pub(crate) struct Inspect {
     /// resolve a generated zero-based line and column using a source map header record
     #[arg(long,requires="record",num_args=2,value_names=["LINE","COLUMN"],group="follow")]
     mapping: Vec<u32>,
+    /// derive --quantity with an explicit json selection specification
+    #[arg(long, requires = "quantity")]
+    spec: Option<PathBuf>,
     /// filter records, events or profiles
     #[arg(long)]
     source: Option<String>,
@@ -119,9 +125,9 @@ impl Inspect {
             let q = json!({"ref":citation,"action":action,"details":details});
             return Ok(Output::from(page(cx, "open", q, self.page.unwrap_or(1))?));
         }
-        if self.source.is_some() && !v.events && !v.records {
+        if self.source.is_some() && !v.events && !v.records && v.delivery.is_none() {
             return Err(
-                "use --source with --record, --records, --events, --hotspots or --stacks".into(),
+                "use --source with --delivery, --record, --records, --events, --hotspots or --stacks".into(),
             );
         }
         let action = if v.sources {
@@ -134,6 +140,8 @@ impl Inspect {
             "records"
         } else if v.events {
             "events"
+        } else if v.delivery.is_some() {
+            "delivery"
         } else if v.quantity.is_some() {
             "select"
         } else {
@@ -148,10 +156,14 @@ impl Inspect {
             ("location", self.location),
             ("subject", self.subject),
             ("quantity", v.quantity),
+            ("delivery", v.delivery),
         ] {
             if let Some(s) = val {
                 details[k] = json!(s);
             }
+        }
+        if let Some(file) = self.spec {
+            details["spec"] = crate::input(&file)?;
         }
         if let Some(file) = self.filter {
             details["filter"] = crate::input(&file)?;
