@@ -19,18 +19,33 @@ impl Project {
     }
 }
 
+const COUNT_INPUT: &str = "SELECT schema_name FROM records INDEXED BY records_source
+     WHERE run=?1 AND source=?2 AND revision<=?3";
+
 fn schema_counts(
     db: &Connection,
     run: &str,
     source: &str,
     view: u64,
 ) -> Result<BTreeMap<String, u64>> {
-    let mut rows = db.prepare(
-        "SELECT schema_name,count(*) FROM records
-         WHERE run=?1 AND source=?2 AND revision<=?3 GROUP BY schema_name",
-    )?;
-    let counts = rows.query_map(params![run, source, view], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(counts.collect::<rusqlite::Result<_>>()?)
+    // project connections keep temporary tables in memory. grouping an
+    // unindexed schema column in sqlite sorts every row before producing a
+    // count. retain one counter per declared schema instead.
+    let mut counts = BTreeMap::<String, u64>::new();
+    let mut statement = db.prepare(COUNT_INPUT)?;
+    let mut rows = statement.query(params![run, source, view])?;
+    while let Some(row) = rows.next()? {
+        let name = row
+            .get_ref(0)?
+            .as_str()
+            .map_err(|_| Error::Invalid("invalid stored schema".into()))?;
+        if let Some(n) = counts.get_mut(name) {
+            *n += 1;
+        } else {
+            counts.insert(name.to_owned(), 1);
+        }
+    }
+    Ok(counts)
 }
 
 fn schema_gaps(
@@ -174,4 +189,26 @@ pub(super) fn validate_close(
         }
     }
     Ok(())
+}
+
+#[test]
+fn profile_counts_visit_only_the_pinned_source_without_a_temporary_sort() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "demo").unwrap();
+    p.with_connection(|db| {
+        let mut plan = db.prepare(&format!("explain query plan {COUNT_INPUT}"))?;
+        let steps = plan
+            .query_map(params!["r", "s", 1], |r| r.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert!(
+            steps.iter().any(|step| step.contains("records_source")),
+            "{steps:?}"
+        );
+        assert!(
+            steps.iter().all(|step| !step.contains("TEMP B-TREE")),
+            "{steps:?}"
+        );
+        Ok(())
+    })
+    .unwrap();
 }
