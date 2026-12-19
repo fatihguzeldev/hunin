@@ -9,7 +9,7 @@ pub(super) use schema::MAX_WAIT_MS;
 use serde_json::Value;
 pub(super) use validate::validate;
 
-const MEASURE_KINDS: &str = "one_off method observe import ordered";
+const MEASURE_KINDS: &str = "one_off method observe import profile ordered";
 
 struct Tool {
     name: &'static str,
@@ -46,7 +46,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_measure",
-        purpose: "run an approved workload, observe an instance or decode retained evidence. keep request_id to recover the same submission. a fresh key starts separate work.",
+        purpose: "run a workload, observe an instance, import evidence or rank retained hotspots and stacks with profile. keep request_id to recover the same submission. a fresh key starts separate work.",
         keys: "request_id intent wait_ms",
         choices: "",
         required: "project intent",

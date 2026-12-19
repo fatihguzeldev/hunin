@@ -386,6 +386,12 @@ fn measure(action: &str) -> Result<Fields> {
             },
             "borrowed target observations without ownership transfer",
         ),
+        "profile" => (
+            "kind ref mode",
+            "source limit",
+            |_| Ok(json!({"kind":"profile","ref":run(),"mode":"hotspots","limit":10})),
+            "rank hotspots or stacks at the cited view without starting a workload. poll with hunin_open lookup.request_id. cancel with hunin_control using the run and request id as launch",
+        ),
         "import" => (
             "kind artifact parser schemas",
             "quantities checks investigation lifetime",

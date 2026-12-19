@@ -1,6 +1,7 @@
 //! a stdio session is a client. a separate owner keeps process handles alive
 //! through eof. only the durable admission token can start an owner.
 mod ordered;
+pub(super) mod profile;
 
 use super::{Result, State, execution::Execution, host::Config, state::Admission, text};
 use hunin_core::{
@@ -78,6 +79,9 @@ fn spawn(host: &super::Server, s: &State, a: &Value, admission: Admission<'_>) -
 pub fn submit(host: &super::Server, s: &State, a: &Value) -> Result<Value> {
     let id = text(a, "request_id")?;
     let mut answer = json!({"status":"accepted","receipt":{"request_id":id},"phase":"queued"});
+    if a["intent"]["kind"] == "profile" {
+        answer["receipt"] = profile::receipt(a);
+    }
     if let Some(trials) = a["intent"]["trials"].as_array() {
         let mut keys = vec![];
         for t in trials {
@@ -146,7 +150,11 @@ pub fn owner(path: Option<&Path>) -> Result<()> {
         return Err("stale admission".into());
     }
     s.remove("dispatch", id)?;
+    let is_profile = a["intent"]["kind"] == "profile";
     let r = (|| -> Result<Value> {
+        if is_profile {
+            return profile::run(&Project::open_read_only(&config.data_root, &b)?, &s, a);
+        }
         let store = Store::new(Project::open_bound(&config.data_root, &b)?);
         if a["intent"]["kind"] == "ordered" {
             ordered::run(path, &s, &store, a)
@@ -156,7 +164,15 @@ pub fn owner(path: Option<&Path>) -> Result<()> {
     })();
     let mut answer = r.unwrap_or_else(super::error);
     answer["receipt"]["request_id"] = json!(id);
-    s.record(id, &answer)?;
+    if is_profile {
+        answer["receipt"] = profile::receipt(a);
+        if !s.profile_step(id, &answer)? {
+            answer = json!({"status":"terminal","phase":"cancelled","receipt":profile::receipt(a)});
+            s.record(id, &answer)?;
+        }
+    } else {
+        s.record(id, &answer)?;
+    }
     drop(file);
     // a resumed owner may already be waiting on this same file.
     if a["intent"]["kind"] != "ordered"

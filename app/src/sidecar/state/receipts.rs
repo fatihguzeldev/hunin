@@ -70,7 +70,9 @@ impl State {
                 v["phase"] = json!("owner_lost");
                 v.as_object_mut().unwrap().remove("control");
                 v.as_object_mut().unwrap().remove("data");
-                if let Some(run) = v["receipt"].get("run").cloned() {
+                if v["receipt"]["kind"] == "profile" {
+                    v["status"] = json!("terminal");
+                } else if let Some(run) = v["receipt"].get("run").cloned() {
                     v["control"] = json!([{"name":"hunin_control","arguments":{"launch":id,"run":run,"action":"recover"}}]);
                 }
             }

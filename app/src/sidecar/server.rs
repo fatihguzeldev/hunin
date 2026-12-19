@@ -199,12 +199,16 @@ impl Server {
         // existing submissions resolve before any current file inspection.
         if name == "measure" && s.receipt(id)?.is_none() {
             let store = Store::new(Project::open_read_only(root, b)?);
-            Execution {
-                config: c,
-                store: &store,
-                state: Some(&s),
+            if a["intent"]["kind"] == "profile" {
+                jobs::profile::validate(&store, &a["intent"])?;
+            } else {
+                Execution {
+                    config: c,
+                    store: &store,
+                    state: Some(&s),
+                }
+                .validate(&a["intent"], true)?;
             }
-            .validate(&a["intent"], true)?;
         }
         if let Some(mut prior) = s.reserve(name, a)? {
             if name == "measure"
@@ -221,6 +225,27 @@ impl Server {
         let result = (|| -> Result<Value> {
             if name == "maintain" || action == "edit_project" {
                 return admin::admin(root, b, a, &mut s);
+            }
+            if name == "measure" && a["intent"]["kind"] == "profile" {
+                return jobs::submit(self, &s, a);
+            }
+            if name == "control"
+                && action == "cancel"
+                && let Some(launch) = a["launch"].as_str()
+                && let Some(prior) = s.receipt(launch)?
+                && prior["receipt"]["kind"] == "profile"
+            {
+                only(a, "action project request_id details run launch")?;
+                if let Some(details) = a.get("details") {
+                    only(details, "")?;
+                }
+                if !matches!(prior["status"].as_str(), Some("accepted" | "pending")) {
+                    return Err("profile request is not active".into());
+                }
+                s.cancel_profile(launch, text(a, "run")?)?;
+                return Ok(
+                    json!({"status":"committed","receipt":{"run":a["run"],"launch":launch},"phase":"cancel_requested"}),
+                );
             }
             let p = Project::open_bound(root, b)?;
             let store = Store::new(p.clone());

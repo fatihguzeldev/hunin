@@ -76,6 +76,8 @@ impl Tool {
 
 pub(super) fn nested_field(name: &str, action: &str, key: &str) -> Value {
     match key {
+        "mode" if action == "profile" => choice("hotspots stacks"),
+        "limit" if action == "profile" => json!({"type":"integer","minimum":1,"maximum":100}),
         "method" if action == "selection" => json!({"type":"string"}),
         "records" if action == "method" => json!({"type":"object"}),
         "kind" if name == "hunin_measure" => json!({"const":action}),

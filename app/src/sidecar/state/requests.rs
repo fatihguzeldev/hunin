@@ -199,3 +199,29 @@ mod tests {
         );
     }
 }
+
+impl State {
+    // serialize stop acceptance with progress updates and the final answer.
+    // once accepted, cancellation wins even if the scan is already finishing.
+    pub fn cancel_profile(&self, id: &str, run: &str) -> Result<()> {
+        if self.db.execute(
+            "UPDATE requests SET answer=json_set(answer,'$.cancel_requested',json('true'))
+             WHERE scope=? AND id=? AND kind='measure'
+             AND json_extract(answer,'$.receipt.kind')='profile'
+             AND json_extract(answer,'$.receipt.run')=?
+             AND json_extract(answer,'$.status') IN ('accepted','pending')",
+            params![self.scope, id, run],
+        )? != 1
+        {
+            return Err("profile request is not active in this run".into());
+        }
+        Ok(())
+    }
+    pub fn profile_step(&self, id: &str, reply: &Value) -> Result<bool> {
+        Ok(self.db.execute(
+            "UPDATE requests SET answer=? WHERE scope=? AND id=?
+             AND json_extract(answer,'$.cancel_requested') IS NULL",
+            params![reply.to_string(), self.scope, id],
+        )? == 1)
+    }
+}
