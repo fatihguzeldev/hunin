@@ -62,7 +62,7 @@ fn worker_handoffs_keep_transport_origins_separate_code_sources_and_reopenable_e
     fs::write(input.join("one.ppm"), image).unwrap();
     let exe = PathBuf::from(std::env::var("HUNIN_NODE").unwrap());
     let fixture =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/asset-handoff.cjs");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/assets/asset-handoff.cjs");
     let mut prepared = prepare(RuntimeKind::Node, &exe, &fixture, &area).unwrap();
     prepared
         .configure(

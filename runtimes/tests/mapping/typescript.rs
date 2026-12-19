@@ -15,7 +15,8 @@ use std::{
 #[ignore = "requires HUNIN_TSC and selected HUNIN_NODE/HUNIN_DENO/HUNIN_BUN absolute executables"]
 fn real_typescript_maps_only_the_executed_generated_build_on_all_three_runtimes() {
     let compiler = PathBuf::from(std::env::var("HUNIN_TSC").expect("selected tsc"));
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview.cts");
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview/preview.cts");
     let build = tempfile::tempdir().unwrap();
     let status = Command::new(compiler)
         .args([

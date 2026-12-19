@@ -4,7 +4,8 @@ fn prepared_extraction_rejects_symlinks_and_fifos_without_following_or_blocking(
     use hunin_runtimes::{Limits, RuntimeKind, prepare};
     use std::{ffi::CString, fs, os::unix::fs::symlink, path::PathBuf};
     let directory = tempfile::tempdir().unwrap();
-    let workload = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview.py");
+    let workload =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview/preview.py");
     let prepared = prepare(
         RuntimeKind::CPython,
         std::path::Path::new("/usr/bin/true"),
@@ -97,7 +98,7 @@ fn target_configuration_preserves_collector_environment_and_lifecycle_ownership(
 fn interpreted_preparation_requests_factory_owned_nonce_control() {
     use hunin_runtimes::{RuntimeKind, prepare};
     use std::path::{Path, PathBuf};
-    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview");
     for (kind, fixture) in [
         (RuntimeKind::Node, "preview.cjs"),
         (RuntimeKind::Deno, "preview.cjs"),

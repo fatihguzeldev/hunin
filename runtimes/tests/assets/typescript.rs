@@ -33,7 +33,8 @@ fn asset_typescript_locations_remain_queryable_after_all_generated_inputs_are_re
     let input = tmp.join("input");
     fs::create_dir(&build).unwrap();
     fs::create_dir(&input).unwrap();
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/asset-preview.cts");
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/assets/asset-preview.cts");
     assert!(
         fs::read_to_string(&source)
             .unwrap()

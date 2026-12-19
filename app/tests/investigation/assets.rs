@@ -17,7 +17,9 @@ fn asset_investigation(kind: RuntimeKind, variable: &str, fixture: &str, repetit
         .parent()
         .unwrap()
         .to_owned();
-    let workload = workspace.join("runtimes/tests/fixtures").join(fixture);
+    let workload = workspace
+        .join("runtimes/tests/fixtures/assets")
+        .join(fixture);
     let data = if cfg!(unix) {
         tempfile::Builder::new()
             .prefix("h")

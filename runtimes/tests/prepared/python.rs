@@ -29,7 +29,7 @@ fn real_python_profile_keeps_the_complete_caller_graph() {
 fn python_thread_coverage_preserves_only_the_calls_observed_by_each_profiler() {
     let fixture = "threaded-preview.py";
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
+        .join("tests/fixtures/preview")
         .join(fixture);
     for runtime in ["HUNIN_PYTHON", "HUNIN_PYPY"] {
         let control = std::process::Command::new(std::env::var_os(runtime).unwrap())
@@ -94,7 +94,7 @@ fn python_native_code_identity_disambiguates_same_line_lambdas() {
         let exe = PathBuf::from(std::env::var(key).unwrap());
         let area = tempfile::tempdir().unwrap();
         let workload =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/identities.py");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prepared/identities.py");
         let prepared = prepare(kind, &exe, &workload, area.path()).unwrap();
         let (extraction, _) = run_to_exit(&prepared, "python");
         assert!(extraction.capture_complete);

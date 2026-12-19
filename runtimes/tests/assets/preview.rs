@@ -42,7 +42,7 @@ fn real_asset_directories_produce_independently_checked_ppm_files_and_manifest()
         fs::create_dir(&output).unwrap();
         let exe = PathBuf::from(std::env::var(key).expect("selected absolute executable"));
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
+            .join("tests/fixtures/assets")
             .join(fixture);
         let mut prepared = prepare(kind, &exe, &fixture, area.path()).unwrap();
         prepared

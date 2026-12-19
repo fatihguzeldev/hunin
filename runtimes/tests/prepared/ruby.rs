@@ -63,7 +63,7 @@ end"#,
 fn ruby_recursion_exception_thread_and_fiber_events_preserve_the_program_result() {
     let exe = PathBuf::from(std::env::var("HUNIN_RUBY").unwrap());
     let area = tempfile::tempdir().unwrap();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/control.rb");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prepared/control.rb");
     let prepared = prepare(RuntimeKind::CRuby, &exe, &path, area.path()).unwrap();
     let (extraction, report) = run_to_exit(&prepared, "ruby");
     assert_eq!(

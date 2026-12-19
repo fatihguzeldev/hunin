@@ -190,7 +190,8 @@ fn real_php_records_known_calls_and_reopens_without_the_cachegrind_input() {
         .unwrap();
     let area = project.directory().join("tmp/php");
     fs::create_dir(&area).unwrap();
-    let workload = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview.php");
+    let workload =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview/preview.php");
     let mut prepared = php::prepare(&executable, &extension, &workload, &area).unwrap();
     prepared
         .launch

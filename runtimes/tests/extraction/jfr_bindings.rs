@@ -6,7 +6,8 @@ use std::{fs, path::PathBuf, process::Command, time::Duration};
 fn jfr_missing_debug_and_mismatched_class_controls_keep_methods_without_false_source_binding() {
     let executable = PathBuf::from(std::env::var("HUNIN_JAVA").unwrap());
     let compiler = executable.with_file_name(if cfg!(windows) { "javac.exe" } else { "javac" });
-    let original = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/Preview.java");
+    let original =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview/Preview.java");
     for no_debug in [false, true] {
         let area = tempfile::tempdir().unwrap();
         let prepared = prepare(RuntimeKind::HotSpot, &executable, &original, area.path()).unwrap();

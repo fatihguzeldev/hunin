@@ -19,7 +19,7 @@ fn external_process_contributes_a_live_measurement_with_bidirectional_evidence_l
     let workload = root
         .parent()
         .unwrap()
-        .join("runtimes/tests/fixtures/preview.py");
+        .join("runtimes/tests/fixtures/preview/preview.py");
     let expected_size = std::fs::metadata(&workload).unwrap().len();
     let data = tempfile::tempdir().unwrap();
     let project = Project::create(data.path(), "p").unwrap();

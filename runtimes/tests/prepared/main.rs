@@ -35,7 +35,7 @@ fn run(runtime_var: &str, fixture: &str) -> (Vec<u8>, Value) {
     let mut prepared = prepare(
         kind,
         &executable,
-        &root.join("tests/fixtures").join(fixture),
+        &root.join("tests/fixtures/preview").join(fixture),
         temp.path(),
     )
     .unwrap();

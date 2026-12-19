@@ -18,7 +18,9 @@ fn run_investigation(kind: RuntimeKind, variable: &str, fixture: &str) {
         .parent()
         .unwrap()
         .to_path_buf();
-    let workload = workspace.join("runtimes/tests/fixtures").join(fixture);
+    let workload = workspace
+        .join("runtimes/tests/fixtures/preview")
+        .join(fixture);
     let area = tempfile::tempdir().unwrap();
     let project = Project::create(area.path(), "preview-project").unwrap();
     let investigation = project

@@ -125,7 +125,8 @@ fn coreclr_long_project_paths_fail_before_compilation_or_file_writes() {
         .join("long-project-temporary-directory-that-cannot-fit-a-diagnostic-socket");
     fs::create_dir(&area).unwrap();
     let executable = std::env::current_exe().unwrap();
-    let workload = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/Preview.cs");
+    let workload =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview/Preview.cs");
     let error = clr::prepare(&executable, &workload, &area).unwrap_err();
     assert!(error.to_string().contains("shorter project data root"));
     assert_eq!(fs::read_dir(&area).unwrap().count(), 0);
@@ -162,7 +163,8 @@ fn real_coreclr_samples_match_portable_pdb_and_survive_input_removal() {
         "tmp/c"
     });
     fs::create_dir(&area).unwrap();
-    let workload = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/Preview.cs");
+    let workload =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview/Preview.cs");
     let mut prepared = clr::prepare(&executable, &workload, &area).unwrap();
     prepared
         .launch
@@ -334,7 +336,7 @@ fn real_coreclr_rejects_missing_foreign_pdb_and_changed_source_associations() {
     fs::create_dir(&area).unwrap();
     let workload = project.directory().join("Preview.cs");
     let original = fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/Preview.cs"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview/Preview.cs"),
     )
     .unwrap();
     fs::write(&workload, &original).unwrap();
