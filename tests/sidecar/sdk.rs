@@ -1,25 +1,13 @@
-use super::{python, stdio};
+use super::{invoke, python, stdio};
 
 use hunin_core::project::Project;
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 
 fn call(config: &Path, name: &str, args: &Value) -> Value {
     let mut cmd = stdio::cli();
     cmd.arg(config);
     invoke(cmd, name, args)
-}
-
-fn invoke(cmd: Command, name: &str, args: &Value) -> Value {
-    let result = stdio::call(cmd, name, args);
-    let reply: Value = serde_json::from_str(
-        result["content"][0]["text"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{name}: {result}")),
-    )
-    .unwrap();
-    assert_ne!(reply["status"], "error", "{name}: {reply}");
-    reply
 }
 
 #[test]
@@ -110,6 +98,23 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
     let measured = measure(&ready);
     let run = &measured["receipt"]["run"];
     let source = &measured["data"]["collection_source"];
+    // check before unbinding so no subsequent write can trigger catch-up.
+    let history = super::wait_for_index(|| {
+        ask(
+            "hunin_find",
+            &json!({"project":project,"selector":{"kind":"metric","key":"attempts"},"mode":"browse"}),
+        )
+    });
+    let items = history["data"]["items"].as_array().unwrap();
+    assert!(
+        items.iter().any(|item| {
+            let reference = &item["ref"];
+            reference["kind"] == "record"
+                && &reference["run"] == run
+                && &reference["source"] == source
+        }),
+        "{history}"
+    );
     ask(
         "hunin_configure",
         &json!({"project":project,"action":"unbind","request_id":id(),"details":{"binding_revision":binding["receipt"]["binding_revision"]}}),

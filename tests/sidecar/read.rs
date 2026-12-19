@@ -13,6 +13,8 @@ use std::{
     process::{Child, ChildStdout, Command, Stdio},
 };
 
+const CONFIG: &str = "read-config.json";
+
 struct Client {
     child: Child,
     replies: BufReader<ChildStdout>,
@@ -21,7 +23,7 @@ struct Client {
 }
 impl Client {
     fn new(root: &Path, project: &Value) -> Self {
-        let config = root.join("read-config.json");
+        let config = root.join(CONFIG);
         std::fs::write(
             &config,
             json!({"data_root":root,"project":project["project"]}).to_string(),
@@ -94,6 +96,91 @@ fn id() -> String {
 }
 fn ref_entry(receipt: &Value) -> Value {
     json!({"kind":"entry","id":receipt["entries"][0]["id"],"view":receipt["revision"]})
+}
+
+#[test]
+fn publishing_context_activates_search_but_reading_does_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = Project::create(tmp.path(), "abc").unwrap();
+    let inquiry = project
+        .create_investigation("i", "display", json!({}))
+        .unwrap();
+    project.create_run(&inquiry, "r", json!({})).unwrap();
+    let binding = json!(project.binding());
+    let connect = || Client::new(tmp.path(), &binding);
+    // omitting run prevents a per-run scan from masking an absent index.
+    let find = json!({"selector":{"kind":"subject","key":"frame"},"mode":"browse"});
+    for _ in 0..2 {
+        let reply = connect().ok("hunin_find", find.clone());
+        assert_eq!(reply["status"], "incomplete", "{reply}");
+        assert_eq!(reply["reasons"], json!(["index unavailable"]), "{reply}");
+        assert!(reply["cutoff"].is_null(), "{reply}");
+    }
+    let mut client = connect();
+    let published = client.ok(
+        "hunin_publish",
+        json!({
+            "run":"r","action":"context","details":{"id":"note","subject":"frame","value":1}
+        }),
+    );
+    assert_eq!(published["status"], "committed", "{published}");
+    let reply = super::wait_for_index(|| client.ok("hunin_find", find.clone()));
+    assert_eq!(
+        reply["data"]["items"][0]["ref"],
+        json!({
+            "kind":"context","run":"r","id":"note","view":published["receipt"]["revision"]
+        }),
+        "{reply}"
+    );
+}
+
+#[test]
+fn selector_index_tracks_live_writes_and_drains_on_stdin_close() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = Project::create(tmp.path(), "abc").unwrap();
+    let binding = json!(project.binding());
+    let connect = || Client::new(tmp.path(), &binding);
+    let selector = json!({"kind":"test","key":"clear"});
+    let find = json!({"selector":selector,"mode":"browse"});
+    let mut client = connect();
+    let inquiry =
+        client.save(json!({"kind":"inquiry","body":{"name":"cache clear","metadata":{}}}));
+    let question = |text: &str| {
+        json!({
+            "kind":"question","investigation":inquiry["investigation"],
+            "text":text,"selectors":[selector]
+        })
+    };
+    let mut ids = Vec::new();
+    for text in ["are images released?", "are fonts released?"] {
+        let saved = client.save(question(text));
+        ids.insert(0, saved["entries"][0]["id"].clone());
+        let reply = super::wait_for_index(|| client.ok("hunin_find", find.clone()));
+        assert_eq!(reply["view"], saved["revision"], "{reply}");
+        assert_eq!(
+            reply["data"]["items"][0]["ref"],
+            ref_entry(&saved),
+            "{reply}"
+        );
+    }
+    drop(client);
+
+    // this exchange closes stdin before reading the save response.
+    let mut cmd = super::stdio::cli();
+    cmd.arg(tmp.path().join(CONFIG));
+    let mut args = question("are styles released?");
+    args["project"] = binding.clone();
+    args["request_id"] = json!(id());
+    let saved = super::invoke(cmd, "hunin_save", &args);
+    assert_eq!(saved["status"], "committed", "{saved}");
+    ids.insert(0, saved["receipt"]["entries"][0]["id"].clone());
+
+    let reply = connect().ok("hunin_find", find);
+    assert_eq!(reply["status"], "complete", "{reply}");
+    assert_eq!(reply["cutoff"], saved["receipt"]["revision"], "{reply}");
+    let items = reply["data"]["items"].as_array().unwrap();
+    let found: Vec<_> = items.iter().map(|item| item["ref"]["id"].clone()).collect();
+    assert_eq!(found, ids, "{reply}");
 }
 
 #[test]
