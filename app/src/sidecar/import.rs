@@ -1,6 +1,7 @@
 //! exactly one installed, in-process decoder. the host checks rights to the
 //! parser and retained artifact before using this path.
 mod decode;
+mod stream;
 use super::{Result, only, text};
 use crate::{
     knowledge::artifact::artifact_bytes,

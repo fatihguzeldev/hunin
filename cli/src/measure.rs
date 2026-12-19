@@ -52,10 +52,14 @@ pub(crate) enum Measure {
         #[command(flatten)]
         options: Options,
     },
-    /// decode a retained hunin.records/1 artifact without running a workload
+    /// import a retained artifact atomically or publish a local record array in batches
     Import {
         /// artifact entry id
-        artifact: String,
+        #[arg(required_unless_present = "file", conflicts_with = "file")]
+        artifact: Option<String>,
+        /// local hunin.records/1 json array. retry with the same --request-id and file after interruption
+        #[arg(long, conflicts_with = "detach")]
+        file: Option<PathBuf>,
         /// json schema declarations by name
         #[arg(long, visible_alias = "schema")]
         schemas: PathBuf,
@@ -309,10 +313,22 @@ impl Measure {
             }
             Self::Import {
                 artifact,
+                file,
                 schemas,
                 options,
             } => {
-                let reference = cx.reference("entry", &artifact)?;
+                if let Some(path) = file {
+                    let reply = cx.server.import_file(
+                        cx.selection()?,
+                        &cx.key()?,
+                        &path,
+                        &input(&schemas)?,
+                        options.investigation(cx)?,
+                    )?;
+                    let summary = serde_json::to_string_pretty(&reply["receipt"])?;
+                    return Ok(Output::new(reply, summary));
+                }
+                let reference = cx.reference("entry", &artifact.ok_or("expected an artifact")?)?;
                 let intent = json!({"kind":"import","parser":cx.server.import_parser(),"artifact":reference,"schemas":input(&schemas)?});
                 options.submit(cx, intent, 1)
             }
