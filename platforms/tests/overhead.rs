@@ -154,7 +154,20 @@ fn observer_worker() {
         .create_run(&investigation, "r", configuration.clone())
         .unwrap();
     let controller = Controller::new(project.clone());
-    let request=controller.submit_known(&Project::new_id().unwrap(),RunIntent::Launch {run:run.clone(), arguments: json!({"program":binary,"sha256":configuration["binary_sha256"],"owned_scope":"process group/job"})}).unwrap().outcome.request;
+    let request = controller
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({
+                "program":binary,"sha256":configuration["binary_sha256"],
+                "owned_scope":"process group/job"
+                }),
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
     let dispatch = controller.dispatch(&request).unwrap();
     let area = tempfile::Builder::new()
         .prefix("capture-")

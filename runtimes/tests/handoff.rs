@@ -1,5 +1,5 @@
 use hunin_core::{
-    control::{Action, Controller, RequestId},
+    control::{Controller, RunIntent},
     execution::PreparedProcess,
     project::Project,
     query::{Context, Direction, Origin, Query, QueryLimits, Relationship},
@@ -79,19 +79,20 @@ fn worker_handoffs_keep_transport_origins_separate_code_sources_and_reopenable_e
         )
         .unwrap();
     let controller = Controller::new(project.clone());
-    let launch = RequestId {
-        project: "handoff".into(),
-        caller: "fixture-harness".into(),
-        id: "launch".into(),
-    };
-    controller
-        .accept(
-            &launch,
-            &run,
-            Action::Launch,
-            json!({"program":prepared.launch.program,"fixture":"node worker handoff"}),
+    let launch = controller
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Launch {
+                run: run.clone(),
+                arguments: json!({
+                "program":prepared.launch.program,
+                "fixture":"node worker handoff"
+                }),
+            },
         )
-        .unwrap();
+        .unwrap()
+        .outcome
+        .request;
     let effect = controller.dispatch(&launch).unwrap();
     let mut process = PreparedProcess::spawn(&prepared.launch).unwrap();
     let target = project
@@ -296,14 +297,14 @@ fn worker_handoffs_keep_transport_origins_separate_code_sources_and_reopenable_e
     fs::remove_dir_all(&area).unwrap();
     drop(bootstrap);
     drop(transport);
-    let finish = RequestId {
-        project: "handoff".into(),
-        caller: "fixture-harness".into(),
-        id: "finish".into(),
-    };
-    controller
-        .accept(&finish, &run, Action::Finalize, json!({}))
-        .unwrap();
+    let finish = controller
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Finalize { run: run.clone() },
+        )
+        .unwrap()
+        .outcome
+        .request;
     let effect = controller.dispatch(&finish).unwrap();
     controller
         .complete(

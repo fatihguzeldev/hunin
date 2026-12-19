@@ -112,7 +112,7 @@ fn independent_delivery_is_atomic_replayable_and_scoped() {
 #[test]
 fn server_rechecks_source_ownership_even_on_replay() {
     use hunin_app::sidecar::Server;
-    use hunin_core::control::{Action, Controller, RequestId};
+    use hunin_core::control::{Controller, RunIntent};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("data");
     let config = tmp.path().join("config.json");
@@ -233,14 +233,14 @@ fn server_rechecks_source_ownership_even_on_replay() {
     );
 
     let controller = Controller::new(project.clone());
-    let key = RequestId {
-        project: run.project.clone(),
-        caller: "test".into(),
-        id: "finish".into(),
-    };
-    controller
-        .accept(&key, &run, Action::Finalize, json!({}))
-        .unwrap();
+    let key = controller
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Finalize { run: run.clone() },
+        )
+        .unwrap()
+        .outcome
+        .request;
     let job = controller.dispatch(&key).unwrap();
     controller
         .complete(&key, job.generation, true, json!({}))
