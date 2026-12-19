@@ -207,19 +207,15 @@ pub(super) fn extract(
             return Err(Error("duplicate browser target profile".into()));
         }
         let subject = format!("profile-{target}");
-        let mut extracted = if let Some(name) = profile.get("profileFile") {
-            let expected = format!("chromium-{index}.json");
+        let mut extracted = if profile.get("profileFile").is_some() {
             let area = area.ok_or_else(|| Error("missing chromium scratch".into()))?;
-            if name != &expected || profile.get("profile").is_some() {
-                return Err(Error("invalid chromium profile binding".into()));
-            }
-            let file = crate::artifact::open_regular(&area.join(expected))?;
-            if file.metadata().map_err(|e| Error(e.to_string()))?.len()
-                > remaining_limits.max_input_bytes as u64
-            {
-                return Err(Error("chromium input byte budget exceeded".into()));
-            }
-            let document = Document::file(file, area, &["nodes", "samples", "timeDeltas"])?;
+            let document = super::export::decode(
+                area,
+                profile,
+                &format!("chromium-{index}.json"),
+                remaining_limits,
+                |file| Document::file(file, area, &["nodes", "samples", "timeDeltas"]),
+            )?;
             v8::extract_doc(document, &subject, remaining_limits)?
         } else {
             v8::extract(

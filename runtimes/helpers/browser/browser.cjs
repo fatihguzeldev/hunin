@@ -22,6 +22,27 @@ function writeNew(filename, value) {
   }
 }
 
+function seal(area, descriptor, name) {
+  if (descriptor.profileFile !== name) throw new Error('unexpected browser export');
+  const hash = crypto.createHash('sha256');
+  const buffer = Buffer.allocUnsafe(128 * 1024);
+  const fd = fs.openSync(path.join(area, name), 'r');
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error('invalid browser export');
+    let bytes = 0;
+    for (;;) {
+      const size = fs.readSync(fd, buffer);
+      if (!size) break;
+      hash.update(buffer.subarray(0, size));
+      bytes += size;
+    }
+    descriptor.profileBytes = bytes;
+    descriptor.profileSha256 = hash.digest('hex');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 async function main() {
   const [kind, browser, driver, workload, area] = process.argv.slice(2).map((value) =>
     browserPath(value)
@@ -92,6 +113,13 @@ async function main() {
     const profile = await observation.stop(
       finalizeGate ? (name, value) => writeNew(path.join(area, name), value) : undefined,
     );
+    if (kind === 'chromium') {
+      if (finalizeGate) {
+        profile.profiles.forEach((entry, i) => seal(area, entry, `chromium-${i}.json`));
+      }
+    } else {
+      seal(area, profile, kind === 'firefox' ? 'gecko.json' : 'safari.json');
+    }
     writeNew(path.join(area, 'browser-profile.json'), profile);
     writeNew(path.join(area, 'browser-report.json'), {
       outcome,

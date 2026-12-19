@@ -150,16 +150,14 @@ fn safari_event_file_checks_count_before_exposing_activations() {
         area.path(),
     )
     .unwrap();
-    std::fs::write(
-        &prepared.profile_path,
-        br#"{"kind":"safari","profileFile":"safari.json"}"#,
-    )
-    .unwrap();
+    let mut desc = json!({"kind":"safari"});
     std::fs::write(&prepared.report_path, br#"{"outcome":"completed"}"#).unwrap();
     let path = area.path().join("safari.json");
     let mut doc = profile();
     doc["event_count"] = json!(2);
     std::fs::write(&path, doc.to_string()).unwrap();
+    super::seal(&mut desc, area.path(), "safari.json");
+    std::fs::write(&prepared.profile_path, desc.to_string()).unwrap();
     let mut capture = prepared.extract("page", Limits::profile()).unwrap();
     let mut rows = vec![];
     capture.streams[0]
@@ -175,5 +173,7 @@ fn safari_event_file_checks_count_before_exposing_activations() {
     assert_eq!(rows.iter().filter(|r| r.schema == "safari.call").count(), 2);
     doc["event_count"] = json!(3);
     std::fs::write(&path, doc.to_string()).unwrap();
+    super::seal(&mut desc, area.path(), "safari.json");
+    std::fs::write(&prepared.profile_path, desc.to_string()).unwrap();
     assert!(prepared.extract("page", Limits::profile()).is_err());
 }

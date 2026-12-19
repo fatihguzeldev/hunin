@@ -48,7 +48,7 @@ impl<'a> Document<'a> {
         }
         Ok(())
     }
-    pub fn file(file: File, area: &'a Path, keys: &[&str]) -> Result<Self> {
+    pub fn file(file: impl Read, area: &'a Path, keys: &[&str]) -> Result<Self> {
         let left = Cell::new(MAX_FIELD);
         let reader = Bounded(BufReader::with_capacity(128 * 1024, file), &left);
         let mut d = serde_json::Deserializer::from_reader(reader);
@@ -74,8 +74,8 @@ impl<'a> Document<'a> {
 
 // reject oversized atomic values before raw json buffers can grow without limit.
 pub(crate) const MAX_FIELD: usize = 4 * 1024 * 1024;
-pub(crate) struct Bounded<'a>(pub(crate) BufReader<File>, pub(crate) &'a Cell<usize>);
-impl Read for Bounded<'_> {
+pub(crate) struct Bounded<'a, R>(pub(crate) BufReader<R>, pub(crate) &'a Cell<usize>);
+impl<R: Read> Read for Bounded<'_, R> {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
         let n = self.1.get().min(b.len());
         if n == 0 {

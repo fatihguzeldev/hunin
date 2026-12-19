@@ -469,7 +469,7 @@ fn disk_backed_chromium_targets_preserve_their_own_context_and_order() {
             .remove("profile")
             .unwrap();
         std::fs::write(area.path().join(&path), profile.to_string()).unwrap();
-        descriptor["profileFile"] = json!(path);
+        super::seal(descriptor, area.path(), &path);
     }
     std::fs::write(&prepared.profile_path, body.to_string()).unwrap();
     std::fs::write(&prepared.report_path, br#"{"outcome":"completed"}"#).unwrap();

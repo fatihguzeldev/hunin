@@ -1,5 +1,6 @@
 mod cdp;
 mod collection;
+mod export;
 mod gecko;
 mod launch;
 pub mod maps;
@@ -90,20 +91,13 @@ impl PreparedBrowser {
             .profile_path
             .parent()
             .ok_or_else(|| Error("missing browser area".into()))?;
-        let tables = if body["kind"] == "firefox" && body.get("profileFile").is_some() {
-            if self.kind != BrowserKind::Firefox
-                || body["profileFile"] != "gecko.json"
-                || body.get("profile").is_some()
-            {
-                return Err(Error("invalid gecko export binding".into()));
-            }
-            let file = crate::artifact::open_regular(&area.join("gecko.json"))?;
-            if file.metadata().map_err(|e| Error(e.to_string()))?.len()
-                > limits.max_input_bytes as u64
-            {
-                return Err(Error("gecko input byte budget exceeded".into()));
-            }
-            Some(gecko::Tables::read(file, area)?)
+        if serde_json::from_value::<BrowserKind>(body["kind"].clone()).ok() != Some(self.kind) {
+            return Err(Error("unexpected browser collector".into()));
+        }
+        let tables = if self.kind == BrowserKind::Firefox && body.get("profileFile").is_some() {
+            Some(export::decode(area, &body, "gecko.json", limits, |file| {
+                gecko::Tables::read(file, area)
+            })?)
         } else {
             None
         };
@@ -163,18 +157,11 @@ fn extract_streams(
             key: "instrumented-calls".into(),
             process_id: None,
             interpretation: "browser-safari-instrument-v1",
-            extraction: if let Some(file) = body.get("profileFile") {
+            extraction: if body.get("profileFile").is_some() {
                 let area = area.ok_or_else(|| Error("missing safari scratch".into()))?;
-                if file != "safari.json" || body.get("profile").is_some() {
-                    return Err(Error("invalid safari profile binding".into()));
-                }
-                let file = crate::artifact::open_regular(&area.join("safari.json"))?;
-                if file.metadata().map_err(|e| Error(e.to_string()))?.len()
-                    > remaining_limits.max_input_bytes as u64
-                {
-                    return Err(Error("safari input byte budget exceeded".into()));
-                }
-                let doc = crate::profile::Document::file(file, area, &["events"])?;
+                let doc = export::decode(area, body, "safari.json", remaining_limits, |file| {
+                    crate::profile::Document::file(file, area, &["events"])
+                })?;
                 safari::extract_doc(doc, subject, remaining_limits)?
             } else {
                 safari::extract(

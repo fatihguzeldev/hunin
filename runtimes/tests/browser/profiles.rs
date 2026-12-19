@@ -207,9 +207,18 @@ fn gecko_files(area: &std::path::Path) -> browser::PreparedBrowser {
         area,
     )
     .unwrap();
-    std::fs::write(&prepared.profile_path,br#"{"kind":"firefox","profileFile":"gecko.json","scopeBindings":{"realms":{"realms":[]}}}"#).unwrap();
     std::fs::write(&prepared.report_path, br#"{"outcome":"completed"}"#).unwrap();
     prepared
+}
+
+fn gecko_manifest(prepared: &browser::PreparedBrowser) {
+    let mut desc = json!({"kind":"firefox","scopeBindings":{"realms":{"realms":[]}}});
+    super::seal(
+        &mut desc,
+        prepared.profile_path.parent().unwrap(),
+        "gecko.json",
+    );
+    std::fs::write(&prepared.profile_path, desc.to_string()).unwrap();
 }
 
 #[test]
@@ -222,6 +231,7 @@ fn indexed_gecko_matches_inline_evidence_and_rejects_incomplete_exports() {
     body["profile"]["custom"] = json!({"raw":u64::MAX});
     let bytes = serde_json::to_vec(&body["profile"]).unwrap();
     std::fs::write(&path, &bytes).unwrap();
+    gecko_manifest(&prepared);
     let expected = browser::extract(&body, "target", Limits::default(), None).unwrap();
     let mut actual = prepared.extract("target", Limits::profile()).unwrap();
     assert_eq!(actual.streams.len(), 2);
@@ -240,10 +250,33 @@ fn indexed_gecko_matches_inline_evidence_and_rejects_incomplete_exports() {
         assert_eq!(rows, original.extraction.records);
         assert!(indexed.extraction.records.is_empty());
     }
+    std::fs::write(
+        &path,
+        body["profile"].to_string().replace("resize", "resizz"),
+    )
+    .unwrap();
+    assert!(
+        prepared
+            .extract("target", Limits::profile())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("digest")
+    );
     std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(
+        prepared
+            .extract("target", Limits::profile())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("length")
+    );
+    gecko_manifest(&prepared);
     assert!(prepared.extract("target", Limits::profile()).is_err());
     body["profile"]["threads"][0]["stackTable"]["data"][0][0] = json!(0);
     std::fs::write(&path, body["profile"].to_string()).unwrap();
+    gecko_manifest(&prepared);
     assert!(prepared.extract("target", Limits::profile()).is_err());
     std::fs::write(
         &prepared.profile_path,
@@ -278,6 +311,7 @@ fn gecko_large_profile() {
     write!(&mut out, "]{tail}").unwrap();
     out.flush().unwrap();
     drop(out);
+    gecko_manifest(&prepared);
     assert!(std::fs::metadata(&path).unwrap().len() > 16 * 1024 * 1024);
     let mut result = prepared.extract("target", Limits::profile()).unwrap();
     assert_eq!(result.streams.len(), 2);

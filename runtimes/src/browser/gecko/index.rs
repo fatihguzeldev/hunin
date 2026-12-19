@@ -10,7 +10,13 @@ use serde::{
     de::{DeserializeSeed, Deserializer, Error as _, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Value, json};
-use std::{borrow::Cow, cell::Cell, fmt, fs::File, io::BufReader, path::Path};
+use std::{
+    borrow::Cow,
+    cell::Cell,
+    fmt,
+    io::{BufReader, Read},
+    path::Path,
+};
 
 pub(crate) struct Tables<'a> {
     pub area: &'a Path,
@@ -19,7 +25,7 @@ pub(crate) struct Tables<'a> {
 }
 
 impl<'a> Tables<'a> {
-    pub fn read(file: File, area: &'a Path) -> Result<Self> {
+    pub fn read(file: impl Read, area: &'a Path) -> Result<Self> {
         let index = Index::new(Some(area))?;
         let left = Cell::new(MAX_FIELD);
         let reader = Bounded(BufReader::with_capacity(128 * 1024, file), &left);
