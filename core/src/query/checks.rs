@@ -30,8 +30,7 @@ impl Project {
         )
     }
 
-    /// return effective checks at the selected evidence revision, including the
-    /// original output-check context convention and corrections to those checks.
+    /// return effective checks and corrections at the selected evidence revision.
     pub fn output_checks(
         &self,
         run: &Reference,

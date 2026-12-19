@@ -100,11 +100,7 @@ impl Calculation<'_> {
                         && parent.value["scope"] == root.value["scope"];
                     root = parent;
                 }
-                if !(root.subject == "hunin.output-check"
-                    || (root.id == "output-check"
-                        && root.origin == Origin::Contributed
-                        && root.value.get("scope").is_some()))
-                {
+                if root.subject != "hunin.output-check" {
                     continue;
                 }
                 let scope = root.value["scope"].as_str().unwrap_or("invalid check");

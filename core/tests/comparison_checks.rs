@@ -1,13 +1,13 @@
 use hunin_core::{
     compare::CheckOutcome,
-    control::{Action, Controller, RequestId},
+    control::{Controller, RunIntent},
     project::Project,
     query::{Context, Origin},
 };
 use serde_json::json;
 
 #[test]
-fn retained_checks_follow_corrections_and_launch_selection_rejects_ambiguity() {
+fn retained_checks_follow_corrections_and_the_run_has_one_launch() {
     let directory = tempfile::tempdir().unwrap();
     let project = Project::create(directory.path(), "p").unwrap();
     let investigation = project
@@ -15,36 +15,25 @@ fn retained_checks_follow_corrections_and_launch_selection_rejects_ambiguity() {
         .unwrap();
     let run = project.create_run(&investigation, "r", json!({})).unwrap();
     let controller = Controller::new(project.clone());
-    let request = |id: &str| RequestId {
-        project: "p".into(),
-        caller: "agent".into(),
-        id: id.into(),
+    let launch = RunIntent::Launch {
+        run: run.clone(),
+        arguments: json!({}),
     };
     assert!(controller.launch_for_run(&run).is_err());
-    controller
-        .accept(&request("first"), &run, Action::Launch, json!({}))
+    let accepted = controller
+        .submit_known(&Project::new_id().unwrap(), launch.clone())
         .unwrap();
+    assert!(
+        controller
+            .submit_known(&Project::new_id().unwrap(), launch)
+            .is_err()
+    );
     assert_eq!(
         controller.launch_for_run(&run).unwrap().request,
-        request("first")
+        accepted.outcome.request
     );
-    controller
-        .accept(&request("second"), &run, Action::Launch, json!({}))
-        .unwrap();
-    assert!(controller.launch_for_run(&run).is_err());
-
-    // original projects wrote this check as an ordinary context contribution.
     project
-        .add_context(
-            &run,
-            Context {
-                id: "output-check".into(),
-                subject: "batch".into(),
-                origin: Origin::Contributed,
-                value: json!({"scope":"manifest bytes","outcome":"passed"}),
-                corrects: None,
-            },
-        )
+        .record_output_check(&run, "manifest", "manifest bytes", CheckOutcome::Passed)
         .unwrap();
     let first = project.revision().unwrap();
     project
@@ -55,7 +44,7 @@ fn retained_checks_follow_corrections_and_launch_selection_rejects_ambiguity() {
                 subject: "batch".into(),
                 origin: Origin::Contributed,
                 value: json!({"scope":"manifest bytes","outcome":"failed"}),
-                corrects: Some("output-check".into()),
+                corrects: Some("manifest".into()),
             },
         )
         .unwrap();
@@ -75,7 +64,7 @@ fn retained_checks_follow_corrections_and_launch_selection_rejects_ambiguity() {
 }
 
 #[test]
-fn legacy_notes_and_inferred_corrections_cannot_certify_outputs() {
+fn ordinary_context_ids_and_inferred_corrections_cannot_certify_outputs() {
     let directory = tempfile::tempdir().unwrap();
     let p = Project::create(directory.path(), "p").unwrap();
     let i = p.create_investigation("i", "checks", json!({})).unwrap();
@@ -86,7 +75,7 @@ fn legacy_notes_and_inferred_corrections_cannot_certify_outputs() {
             id: "output-check".into(),
             subject: "operation".into(),
             origin: Origin::Contributed,
-            value: json!("old unstructured note"),
+            value: json!({"scope":"bytes","outcome":"passed"}),
             corrects: None,
         },
     )

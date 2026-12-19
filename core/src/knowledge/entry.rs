@@ -162,9 +162,7 @@ impl Admission<'_> {
         if role == "requires"
             && !(r["kind"] == "entry"
                 && matches!(target["kind"].as_str(), Some("requirement" | "selection"))
-                || r["kind"] == "context"
-                    && (target["subject"] == "hunin.output-check"
-                        || target["id"] == "output-check"))
+                || r["kind"] == "context" && target["subject"] == "hunin.output-check")
         {
             return Err(invalid("prerequisite"));
         }

@@ -1,12 +1,6 @@
 WITH RECURSIVE checks(id) AS (
     SELECT id FROM contexts
-    WHERE run = ?1 AND revision <= ?2 AND (
-        subject = ?3 OR (
-            id = 'output-check' AND origin = 'contributed'
-            AND json_type(body, '$.value.scope') = 'text'
-            AND json_extract(body, '$.value.outcome') IN ('passed', 'failed', 'missing')
-        )
-    )
+    WHERE run = ?1 AND revision <= ?2 AND subject = ?3
     UNION
     SELECT c.id
     FROM contexts c

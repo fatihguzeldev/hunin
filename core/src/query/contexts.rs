@@ -33,8 +33,7 @@ pub struct ContextPage {
 impl Context {
     fn check_contribution(&self, tx: &Connection, run: &str, check: bool) -> Result<()> {
         let validate = |current: &Context| -> Result<()> {
-            let protected =
-                current.id == "output-check" || current.subject == checks::CHECK_SUBJECT;
+            let protected = current.subject == checks::CHECK_SUBJECT;
             let same_scope =
                 current.value["scope"].is_string() && current.value["scope"] == self.value["scope"];
             if current.origin != Origin::Contributed || protected != check || (check && !same_scope)
