@@ -158,7 +158,6 @@ fn planning_matches_active_definitions_beyond_compact_rows_and_page_boundaries()
     for request in [
         json!({"target":{"operation":"clear0"}}),
         json!({"method":refs[0]}),
-        json!({"method":"cache.000"}),
     ] {
         let plan = client.ok("hunin_plan", request);
         assert_eq!(plan["data"]["joint"]["eligible"], false, "{plan}");
@@ -182,12 +181,12 @@ fn planning_matches_active_definitions_beyond_compact_rows_and_page_boundaries()
     let full = client.ok("hunin_plan", shared.clone());
     assert_eq!(full["status"], "complete", "{full}");
     assert!(full["data"].get("more").is_none());
-    save(&mut client, 102, "shared");
+    let last = save(&mut client, 102, "shared");
     let limited = client.ok("hunin_plan", shared);
     assert_eq!(limited["status"], "incomplete", "{limited}");
     assert_eq!(limited["next"]["name"], "hunin_find");
     assert_eq!(limited["missing"], json!(["method"]));
-    let selected = client.ok("hunin_plan", json!({"method":"cache.102"}));
+    let selected = client.ok("hunin_plan", json!({"method":last}));
     assert_eq!(selected["data"]["joint"]["eligible"], true, "{selected}");
 }
 
