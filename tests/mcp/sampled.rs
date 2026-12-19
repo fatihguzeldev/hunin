@@ -29,11 +29,11 @@ fn sampled_capture(runtime: &str, env: &str, file: &str, source: &str) {
     let cache = project.build_cache_directory();
     if runtime == "go" {
         assert!(cache.join("go").is_dir());
-        std::fs::write(&workload, source.replace("return true", "return false")).unwrap();
-        let next = call("capture", json!({"input":"edited","expected":false}));
-        assert_eq!(next["output_check"], "passed", "{next}");
-        assert_ne!(&next["run"], run);
     }
+    std::fs::write(&workload, source.replace("return true", "return false")).unwrap();
+    let next = call("capture", json!({"input":"edited","expected":false}));
+    assert_eq!(next["output_check"], "passed", "{next}");
+    assert_ne!(&next["run"], run);
     drop(project);
     std::fs::write(&workload, "not a valid program").unwrap();
     let result = call("functions", json!({"run":run,"limit":30}));
@@ -112,4 +112,46 @@ fn java_sample_weights_survive_reopening() {
     }
 }"#,
     );
+}
+
+#[test]
+#[ignore = "requires selected HUNIN_DOTNET SDK 10.0.404 and runtime 10.0.15"]
+fn clr_reuses_the_collector_with_fresh_workload_symbols_across_workers() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new()
+            .prefix("h")
+            .rand_bytes(3)
+            .tempdir_in("/tmp")
+            .unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    };
+    let exe = std::env::var_os("HUNIN_DOTNET").unwrap();
+    let path = settings(&dir, "csharp", Path::new(&exe), "Work.cs");
+    let cache = hunin_core::project::Project::open(dir.path(), "example")
+        .unwrap()
+        .build_cache_directory()
+        .join("clr");
+    let stamp = cache.join("stamp");
+    let capture = |value| {
+        std::fs::write(
+            dir.path().join("Work.cs"),
+            format!("public class Sample {{ public static int Run() => {value}; }}"),
+        )
+        .unwrap();
+        let reply = query(&path, "capture", json!({"input":"edit","expected":value}));
+        assert_eq!(reply["data"]["output_check"], "passed", "{reply}");
+        reply["data"]["run"].clone()
+    };
+    let first = capture(1);
+    // a cold rebuild replaces this file. the second worker must use the same entry.
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(&stamp)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    assert_ne!(first, capture(2));
+    assert_eq!(std::fs::metadata(stamp).unwrap().modified().unwrap(), time);
 }
