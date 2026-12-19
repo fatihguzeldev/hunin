@@ -68,6 +68,16 @@ impl From<Extraction> for Extracted {
     }
 }
 impl Backend {
+    pub fn project_runtime(
+        project: &hunin_core::project::Project,
+        plan: &CapturePlan,
+        area: &Path,
+        python_script: Option<(&Path, &[String])>,
+    ) -> Result<Self, Error> {
+        let cache = hunin_runtimes::prepared::BuildCache::for_project(project);
+        Self::runtime(plan, area, python_script, Some(&cache))
+    }
+
     pub fn runtime(
         plan: &CapturePlan,
         area: &Path,

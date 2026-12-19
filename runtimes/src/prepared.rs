@@ -9,6 +9,8 @@ use serde_json::json;
 
 use crate::{clr, jfr, php, pprof, python, ruby, schema, v8};
 
+mod cache;
+pub use cache::BuildCache;
 mod configure;
 mod extract;
 mod go;
@@ -42,13 +44,6 @@ pub struct PreparedRuntime {
     pub profile_path: PathBuf,
     pub report_path: PathBuf,
     pub kind: RuntimeKind,
-}
-
-/// reuse compiler outputs only within one project session. Drop ends reuse.
-#[derive(Default)]
-pub struct BuildCache {
-    go: std::sync::OnceLock<Option<tempfile::TempDir>>,
-    jfr: std::sync::Mutex<Option<java::JfrHelper>>,
 }
 
 impl RuntimeKind {

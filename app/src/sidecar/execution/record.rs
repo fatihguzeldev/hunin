@@ -210,7 +210,7 @@ impl Record {
                         job,
                         Some(stop),
                         files,
-                        |area| Backend::runtime(&plan, area, script, None),
+                        |area| Backend::project_runtime(project, &plan, area, script),
                     )?;
                     capture.release()?;
                     let report = capture.finish_for(

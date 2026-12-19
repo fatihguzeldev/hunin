@@ -25,7 +25,8 @@ pub struct CapturePlan {
 }
 
 pub fn begin(project: Project, plan: CapturePlan) -> Result<BeginCapture, Error> {
-    begin_runtime(project, plan, None, None)
+    let cache = hunin_runtimes::prepared::BuildCache::for_project(&project);
+    begin_with_cache(project, plan, &cache)
 }
 
 pub fn begin_with_cache(

@@ -7,28 +7,6 @@ use std::{
 use super::BuildCache;
 use crate::{Error, Result, artifact::bounded_file};
 
-impl BuildCache {
-    fn go_cache(&self) -> Option<&Path> {
-        let dir = self
-            .go
-            .get_or_init(|| {
-                let mut builder = tempfile::Builder::new();
-                builder.prefix("hunin-go-");
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    builder.permissions(fs::Permissions::from_mode(0o700));
-                }
-                builder.tempdir().ok()
-            })
-            .as_ref()?;
-        fs::symlink_metadata(dir.path())
-            .ok()?
-            .is_dir()
-            .then_some(dir.path())
-    }
-}
-
 pub(super) fn prepare(
     executable: &Path,
     helper_path: &Path,
@@ -72,7 +50,7 @@ fn compile_go(
         Some(path) => path,
         None => {
             fs::create_dir(&local).map_err(|e| Error(e.to_string()))?;
-            &local
+            local
         }
     };
     for name in ["go-mod-cache", "go-tmp"] {
@@ -101,26 +79,4 @@ fn compile_go(
     hunin_platforms::tools::require_success(output)
         .map_err(|e| Error(format!("Go preparation failed: {e}")))?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn go_builds_share_a_directory_only_for_the_session() {
-        let first = BuildCache::default();
-        let second = BuildCache::default();
-        let path = first.go_cache().unwrap().to_owned();
-        std::thread::scope(|s| {
-            s.spawn(|| assert_eq!(first.go_cache().unwrap(), path));
-        });
-        let other = second.go_cache().unwrap();
-        assert_ne!(other, path);
-        drop(first);
-        assert!(!path.exists());
-        assert!(other.is_dir());
-        fs::remove_dir(other).unwrap();
-        assert!(second.go_cache().is_none());
-    }
 }

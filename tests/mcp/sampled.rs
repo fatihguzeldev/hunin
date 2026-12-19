@@ -25,6 +25,16 @@ fn sampled_capture(runtime: &str, env: &str, file: &str, source: &str) {
     assert!(quality["observed"].as_u64().unwrap() > 0);
     assert_eq!(capture["output_check"], "passed");
     let run = &capture["run"];
+    let project = hunin_core::project::Project::open(dir.path(), "example").unwrap();
+    let cache = project.build_cache_directory();
+    if runtime == "go" {
+        assert!(cache.join("go").is_dir());
+        std::fs::write(&workload, source.replace("return true", "return false")).unwrap();
+        let next = call("capture", json!({"input":"edited","expected":false}));
+        assert_eq!(next["output_check"], "passed", "{next}");
+        assert_ne!(&next["run"], run);
+    }
+    drop(project);
     std::fs::write(&workload, "not a valid program").unwrap();
     let result = call("functions", json!({"run":run,"limit":30}));
     let rows = result["functions"].as_array().unwrap();

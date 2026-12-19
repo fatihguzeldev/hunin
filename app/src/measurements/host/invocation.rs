@@ -197,7 +197,7 @@ impl Host<'_> {
                     &dispatched,
                     stop,
                     paths,
-                    |area| Backend::runtime(&plan, area, None, None),
+                    |area| Backend::project_runtime(project, &plan, area, None),
                 )?;
                 capture.release()?;
                 Ok(capture.finish(Duration::from_secs(60))?.request)
