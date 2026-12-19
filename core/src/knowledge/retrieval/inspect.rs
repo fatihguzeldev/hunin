@@ -73,9 +73,10 @@ impl Frame<'_> {
             out["availability"] = json!("unchecked");
             return Ok(());
         }
-        let leaves=self.collect("SELECT json_object('ref',json_object('kind','entry','id',e.id,'view',?2),'withdrawn',json_extract(e.body,'$.withdrawn'),'reason',json_extract(e.body,'$.revision_reason')) FROM knowledge_entries e WHERE e.root=(SELECT root FROM knowledge_entries WHERE id=?1) AND e.revision<=?2
-            AND NOT EXISTS(SELECT 1 FROM knowledge_edges p JOIN knowledge_entries n ON n.id=p.entry WHERE p.role='replaces' AND p.kind='entry' AND p.id=e.id AND n.revision<=?2) ORDER BY e.id",
-            params![r["id"].as_str(),view])?;
+        let leaves = self.collect(
+            include_str!("inspect/disposition.sql"),
+            params![r["id"].as_str(), view],
+        )?;
         let conflict = leaves.len() != 1;
         let state = if conflict {
             "disputed"
@@ -159,27 +160,7 @@ impl Frame<'_> {
     }
 
     pub fn effects(&self, run: &str, view: u64) -> Result<Vec<Value>> {
-        self.collect(
-            "SELECT json_object(
-                 'ref',json_object('kind','request','id',c.id,'caller',c.caller,'view',?2),
-                 'revision',c.revision,
-                 'state',json_extract(c.body,'$.state'),
-                 'action',json_extract(c.body,'$.action'),
-                 'cleanup',json_extract(c.body,'$.result.cleanup'),
-                 'cleanup_pending',json(CASE json_type(c.body,'$.result.cleanup_pending')
-                     WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' END),
-                 'measurement',json_extract(c.body,'$.arguments.measurement.definition'),
-                 'selectors',json_extract(c.body,'$.arguments.selectors')
-             )
-             FROM knowledge_controls c
-             WHERE json_extract(c.body,'$.run_id')=?1 AND c.revision<=?2
-               AND c.revision=(
-                   SELECT max(revision) FROM knowledge_controls
-                   WHERE caller=c.caller AND id=c.id AND revision<=?2
-               )
-             ORDER BY c.revision DESC,c.caller,c.id",
-            params![run, view],
-        )
+        self.collect(include_str!("inspect/effects.sql"), params![run, view])
     }
 
     pub fn assessment(&self, r: &Value, q: &Value, view: u64) -> Result<Value> {

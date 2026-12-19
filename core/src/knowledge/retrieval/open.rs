@@ -9,16 +9,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 const INLINE_BYTES: usize = 32 * 1024;
-const RECORD_AT_VIEW: &str = "
-    SELECT seq,body_bytes,revision,subject,function,operation,location,schema_name,schema_version,
-           CASE WHEN body_bytes<=?5 THEN body END AS inline_body,
-           CASE WHEN body_bytes>?5 AND json_type(body,'$.payload.file')='text'
-             AND length(CAST(json_extract(body,'$.payload.file') AS BLOB))<=512
-             THEN json_extract(body,'$.payload.file') END AS file,
-           CASE WHEN body_bytes>?5 AND schema_name='sdk.event' AND json_type(body,'$.payload.name')='text'
-             AND length(CAST(json_extract(body,'$.payload.name') AS BLOB))<=512
-             THEN json_extract(body,'$.payload.name') END AS name
-    FROM records WHERE run=?1 AND source=?2 AND id=?3 AND revision<=?4";
+const RECORD_AT_VIEW: &str = include_str!("record_at_view.sql");
 
 impl Frame<'_> {
     /// each citation keeps the publication revision even if its body is deferred.

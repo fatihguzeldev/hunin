@@ -211,10 +211,7 @@ impl Frame<'_> {
                     }
                 }
                 "run" => {
-                    let mut stmt=self.db.prepare_cached("SELECT json_object('investigation',investigation,'capability',json_extract(conditions,'$.capability'),'knowledge',json_extract(conditions,'$.knowledge')) FROM runs WHERE id=?1 AND created_revision<=?2
-                        UNION ALL SELECT json_extract(body,'$.arguments.measurement') FROM knowledge_controls c
-                        WHERE json_extract(body,'$.run_id')=?1 AND revision<=?2 AND json_type(body,'$.arguments.measurement')='object'
-                        AND revision=(SELECT max(revision) FROM knowledge_controls WHERE caller=c.caller AND id=c.id AND revision<=?2)")?;
+                    let mut stmt = self.db.prepare_cached(include_str!("run_references.sql"))?;
                     let mut rows = stmt.query(params![id, view])?;
                     while let Some(row) = rows.next()? {
                         let text: String = row.get(0)?;
