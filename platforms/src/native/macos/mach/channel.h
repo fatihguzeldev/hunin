@@ -5,6 +5,7 @@
 #include <servers/bootstrap.h>
 #include <unistd.h>
 #include <stdint.h>
+#include <time.h>
 
 enum { HELLO = 0x485501, ACCEPT, IMAGE, READY };
 typedef struct {
@@ -48,4 +49,14 @@ static int receive_from(Message *msg, int kind, mach_port_t port, pid_t pid, uns
         return KERN_INVALID_ARGUMENT;
     }
     return KERN_SUCCESS;
+}
+
+// a successful receive may consume only a fraction of its requested wait.
+// keep a single deadline for both exchanges, including sends.
+static inline unsigned remaining_ms(uint64_t deadline, unsigned cap) {
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now >= deadline)
+        return 0;
+    uint64_t remaining = (deadline - now + 999999) / 1000000;
+    return remaining < cap ? (unsigned)remaining : cap;
 }

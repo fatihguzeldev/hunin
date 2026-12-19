@@ -10,6 +10,7 @@ class CheckSelection(unittest.TestCase):
         for path, expected in (
             ("platforms/src/os/windows/job.rs", [WINDOWS]),
             ("platforms/src/os/macos.rs", [MACOS]),
+            ("platforms/tests/fixtures/native/mach_startup.c", [MACOS]),
             ("platforms/src/os/linux.rs", [LINUX]),
             ("platforms/src/os/unix.rs", [LINUX, MACOS]),
             ("platforms/src/native/macos/mach/launch.c", [MACOS]),

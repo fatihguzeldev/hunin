@@ -1,6 +1,6 @@
 #include "channel.h"
-#include <time.h>
 #include <stdbool.h>
+#include <errno.h>
 #include <mach/mach_vm.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -15,35 +15,45 @@ mach_port_t hunin_listen(const char *name) {
     return server;
 }
 
-// a successful receive may consume only a fraction of its requested wait.
-// keep a single deadline for both exchanges, including sends.
-static unsigned remaining_ms(uint64_t deadline, unsigned cap) {
-    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    if (now >= deadline)
-        return 0;
-    uint64_t remaining = (deadline - now + 999999) / 1000000;
-    return remaining < cap ? (unsigned)remaining : cap;
+// never reap the command here. its owner must observe the actual exit status.
+static int await_child(Message *msg, int kind, mach_port_t port, pid_t child, uint64_t deadline,
+                       const void *stop, bool (*cancelled)(const void *)) {
+    for (;;) {
+        if (cancelled(stop))
+            return KERN_ABORTED;
+        unsigned wait = remaining_ms(deadline, 20);
+        if (!wait)
+            return MACH_RCV_TIMED_OUT;
+        int kr = receive_from(msg, kind, port, child, wait);
+        if (kr != MACH_RCV_TIMED_OUT)
+            return kr;
+        siginfo_t info = {0};
+        if (waitid(P_PID, child, &info, WEXITED | WNOHANG | WNOWAIT)) {
+            if (errno == EINTR)
+                continue;
+            return KERN_FAILURE;
+        }
+        if (info.si_pid)
+            return KERN_TERMINATED;
+    }
 }
 
-int hunin_accept(mach_port_t server, pid_t child, unsigned budget, const void *stop,
+int hunin_hello(mach_port_t server, pid_t child, unsigned budget, const void *stop,
+                bool (*cancelled)(const void *), mach_port_t *reply) {
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)budget * 1000000;
+    Message msg = {0};
+    int kr = await_child(&msg, HELLO, server, child, deadline, stop, cancelled);
+    if (!kr)
+        *reply = msg.header.msgh_remote_port;
+    return kr;
+}
+
+// consumes the reply right, including on cancellation or deadline expiry.
+int hunin_accept(mach_port_t reply, pid_t child, unsigned budget, const void *stop,
                  bool (*cancelled)(const void *), uint64_t *base, uint8_t *uuid, mach_port_t *task) {
     uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)budget * 1000000;
     Message msg = {0};
-    int kr;
-    // a protected executable may finish with no handshake. never reap it here.
-    do {
-        if (cancelled(stop))
-            return KERN_ABORTED;
-        kr = receive_from(&msg, HELLO, server, child, remaining_ms(deadline, 20));
-        if (kr != MACH_RCV_TIMED_OUT)
-            break;
-        siginfo_t info = {0};
-        if (waitid(P_PID, child, &info, WEXITED | WNOHANG | WNOWAIT) || info.si_pid)
-            break;
-    } while (remaining_ms(deadline, 20));
-    if (kr)
-        return kr;
-    mach_port_t reply = msg.header.msgh_remote_port;
+    int kr = cancelled(stop) ? KERN_ABORTED : (budget ? KERN_SUCCESS : MACH_RCV_TIMED_OUT);
     mach_port_t private = inbox();
     if (!private)
         kr = KERN_RESOURCE_SHORTAGE;
@@ -51,7 +61,7 @@ int hunin_accept(mach_port_t server, pid_t child, unsigned budget, const void *s
         kr =
             post(&msg, ACCEPT, reply, private, MACH_MSG_TYPE_MAKE_SEND, remaining_ms(deadline, 50));
     if (!kr)
-        kr = receive_from(&msg, IMAGE, private, child, remaining_ms(deadline, 500));
+        kr = await_child(&msg, IMAGE, private, child, deadline, stop, cancelled);
     if (!kr) {
         *base = msg.base;
         memcpy(uuid, msg.uuid, 16);
@@ -59,6 +69,10 @@ int hunin_accept(mach_port_t server, pid_t child, unsigned budget, const void *s
         int owner = 0;
         if (pid_for_task(*task, &owner) != KERN_SUCCESS || owner != child)
             kr = KERN_INVALID_ARGUMENT;
+        else if (cancelled(stop))
+            kr = KERN_ABORTED;
+        else if (!remaining_ms(deadline, 1))
+            kr = MACH_RCV_TIMED_OUT;
         else
             kr = post(&msg, READY, reply, MACH_PORT_NULL, 0, remaining_ms(deadline, 50));
     }

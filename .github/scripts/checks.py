@@ -29,6 +29,7 @@ PATHS = {
     "platforms/src/native/macos/index.rs": [MACOS],
     "platforms/src/native/macos/profile.rs": [MACOS],
     "platforms/src/native/macos/xctrace/live.rs": [MACOS],
+    "platforms/tests/fixtures/native/mach_startup.c": [MACOS],
     "platforms/tests/fixtures/native/native.c": [LINUX, MACOS],
     "platforms/tests/fixtures/native/native.cpp": [LINUX, MACOS],
     "platforms/tests/fixtures/native/native.rs": [LINUX, MACOS],

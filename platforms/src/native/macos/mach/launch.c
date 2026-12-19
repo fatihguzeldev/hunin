@@ -5,6 +5,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int await_parent(Message *msg, int kind, mach_port_t reply, pid_t owner,
+                        uint64_t deadline) {
+    while (getppid() == owner) {
+        unsigned wait = remaining_ms(deadline, 20);
+        if (!wait)
+            return MACH_RCV_TIMED_OUT;
+        int kr = receive_from(msg, kind, reply, owner, wait);
+        if (kr != MACH_RCV_TIMED_OUT)
+            return kr;
+    }
+    return KERN_TERMINATED;
+}
+
 __attribute__((constructor)) static void announce(void) {
     const char *name = getenv("DYLD_HUNIN_LAUNCH");
     if (!name || strncmp(name, "hunin.", 6) || strlen(name) != 38)
@@ -23,7 +36,8 @@ __attribute__((constructor)) static void announce(void) {
     Message msg = {0};
     if (!reply || post(&msg, HELLO, startup, reply, MACH_MSG_TYPE_MAKE_SEND, 50))
         goto done;
-    if (receive_from(&msg, ACCEPT, reply, owner, 1000))
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 5000000000ull;
+    if (await_parent(&msg, ACCEPT, reply, owner, deadline))
         goto done;
     // the public rendezvous only receives a reply address. the kernel
     // authenticated our parent on a fresh channel before this transfer.
@@ -42,8 +56,9 @@ __attribute__((constructor)) static void announce(void) {
             if (cmd->cmd == LC_UUID) {
                 memcpy(msg.uuid, ((const struct uuid_command *)cmd)->uuid, 16);
                 msg.base = (uintptr_t)header;
-                if (!post(&msg, IMAGE, observer, mach_task_self(), MACH_MSG_TYPE_COPY_SEND, 50))
-                    receive_from(&msg, READY, reply, owner, 1000);
+                if (!post(&msg, IMAGE, observer, mach_task_self(), MACH_MSG_TYPE_COPY_SEND,
+                          remaining_ms(deadline, 50)))
+                    await_parent(&msg, READY, reply, owner, deadline);
                 break;
             }
             cmd = (const void *)((const char *)cmd + cmd->cmdsize);

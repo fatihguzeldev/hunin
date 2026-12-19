@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libhunin_launch.dylib"));
@@ -25,8 +25,16 @@ const NAME: &str = "libhunin_launch.dylib";
 
 unsafe extern "C" {
     fn hunin_listen(name: *const libc::c_char) -> u32;
-    fn hunin_accept(
+    fn hunin_hello(
         server: u32,
+        child: i32,
+        budget: u32,
+        stop: *const c_void,
+        cancelled: unsafe extern "C" fn(*const c_void) -> bool,
+        reply: *mut u32,
+    ) -> i32;
+    fn hunin_accept(
+        reply: u32,
         child: i32,
         budget: u32,
         stop: *const c_void,
@@ -38,7 +46,7 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" fn cancelled(stop: *const c_void) -> bool {
-    // safety: hunin_accept calls back synchronously with the supplied borrow.
+    // safety: both receive loops call back synchronously with the supplied borrow.
     unsafe { stop.cast::<AtomicBool>().as_ref() }.is_some_and(|flag| flag.load(Ordering::Acquire))
 }
 
@@ -138,23 +146,43 @@ impl Launch {
     pub(in crate::native) fn accept(
         self,
         pid: u32,
-        budget: Duration,
+        start: Instant,
+        timeout: Duration,
         stop: Option<&AtomicBool>,
+        startup: &mut Duration,
     ) -> Result<Task> {
-        // a cold universal image can spend several seconds in startup. keep a
-        // ceiling for commands that run without loading the launch library.
-        let budget = budget.min(Duration::from_secs(5));
         let stop = stop.map_or(std::ptr::null(), |flag| std::ptr::from_ref(flag).cast());
+        let mut reply = 0;
+        let budget = timeout
+            .min(Duration::from_secs(60))
+            .saturating_sub(start.elapsed());
+        // safety: the server belongs to this launch. both calls borrow the stop
+        // flag synchronously and only write their own outputs.
+        let kr = unsafe {
+            hunin_hello(
+                self.0,
+                pid as i32,
+                budget.as_nanos().div_ceil(1_000_000) as u32,
+                stop,
+                cancelled,
+                &mut reply,
+            )
+        };
+        if kr != 0 {
+            return Err(launch_error("startup", kr));
+        }
+        *startup = start.elapsed();
+        let budget = timeout.saturating_sub(*startup).min(Duration::from_secs(5));
         let mut task = Task {
             port: 0,
             base: 0,
             uuid: [0; 16],
         };
-        // safety: each output is uniquely borrowed and the stop flag, if supplied,
-        // lives for the entire call. the observer retains no pointers.
+        // safety: hunin_accept consumes the reply right from hunin_hello.
+        // task owns any returned image right, including on failure.
         let kr = unsafe {
             hunin_accept(
-                self.0,
+                reply,
                 pid as i32,
                 budget.as_nanos().div_ceil(1_000_000) as u32,
                 stop,
@@ -165,13 +193,24 @@ impl Launch {
             )
         };
         if kr != 0 || task.port == 0 || task.base == 0 {
-            return Err(Error::new(
-                ErrorKind::CollectorFailure,
-                format!("Mach launch handshake unavailable ({kr}), application was started once"),
-            ));
+            return Err(launch_error("image handshake", kr));
         }
+        // ready acknowledges the image only. the caller must still arm the sampler.
         Ok(task)
     }
+}
+
+fn launch_error(stage: &str, kr: i32) -> Error {
+    let reason = match kr {
+        mach2::message::MACH_RCV_TIMED_OUT => "deadline exceeded",
+        mach2::kern_return::KERN_ABORTED => "cancelled",
+        mach2::kern_return::KERN_TERMINATED => "child exited",
+        _ => "unavailable",
+    };
+    Error::new(
+        ErrorKind::CollectorFailure,
+        format!("Mach launch {stage} {reason} ({kr}), application was started once"),
+    )
 }
 impl Drop for Launch {
     fn drop(&mut self) {
@@ -190,81 +229,4 @@ impl Drop for Task {
     }
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn publish_once_and_reject_changed_helper() {
-        let area = tempfile::tempdir().unwrap();
-        let path = cached(area.path()).unwrap();
-        let ino = fs::metadata(&path).unwrap().ino();
-        assert_eq!(
-            fs::metadata(cached(area.path()).unwrap()).unwrap().ino(),
-            ino
-        );
-        fs::remove_file(&path).unwrap();
-        fs::write(&path, b"wrong").unwrap();
-        assert!(cached(area.path()).is_err());
-    }
-
-    #[test]
-    #[ignore = "build with HUNIN_MACOS_SIGN_IDENTITY=- for ad hoc release verification"]
-    fn published_helper_retains_hardened_signature() {
-        let area = tempfile::tempdir().unwrap();
-        let helper = cached(area.path()).unwrap();
-        let signature = Command::new("/usr/bin/codesign")
-            .args(["--verify", "--strict", "--verbose=4"])
-            .arg(&helper)
-            .output()
-            .unwrap();
-        assert!(signature.status.success(), "{signature:?}");
-        let details = Command::new("/usr/bin/codesign")
-            .args(["--display", "--verbose=4"])
-            .arg(&helper)
-            .output()
-            .unwrap();
-        let description = String::from_utf8_lossy(&details.stderr);
-        assert!(
-            description
-                .lines()
-                .any(|line| line.starts_with("CodeDirectory ") && line.contains("runtime")),
-            "{description}"
-        );
-    }
-
-    #[test]
-    fn stop_interrupts_startup_when_the_child_never_announces_itself() {
-        let mut command = Command::new("/bin/sleep");
-        let launch = Launch::prepare(&mut command).unwrap();
-        command
-            .env_remove("DYLD_INSERT_LIBRARIES")
-            .env_remove("DYLD_HUNIN_LAUNCH");
-        let mut child = command.arg("10").spawn().unwrap();
-        let stop = AtomicBool::new(false);
-        let start = std::time::Instant::now();
-        let result = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(50));
-                stop.store(true, Ordering::Release);
-            });
-            launch.accept(child.id(), Duration::from_secs(5), Some(&stop))
-        });
-        let elapsed = start.elapsed();
-        let _ = child.kill();
-        child.wait().unwrap();
-        assert!(result.is_err());
-        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
-    }
-
-    #[test]
-    fn handshake_binds_the_launched_process() {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args(["--exact", "no-such-test"])
-            .stdout(std::process::Stdio::null());
-        let launch = Launch::prepare(&mut command).unwrap();
-        let mut child = command.spawn().unwrap();
-        let task = launch.accept(child.id(), Duration::from_secs(5), None);
-        assert!(child.wait().unwrap().success());
-        assert_ne!(task.unwrap().uuid, [0; 16]);
-    }
-}
+mod tests;

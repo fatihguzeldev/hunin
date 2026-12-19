@@ -89,26 +89,36 @@ pub fn run_controlled(
     let prepared = setup.is_ok();
     let start = Instant::now();
     let mut instance = None;
+    let mut startup = Duration::ZERO;
+    let mut collector_arm = Duration::ZERO;
+    #[cfg(target_os = "macos")]
+    let mut handshake = Duration::ZERO;
     let launched = LaunchedProcess::spawn_controlled(
         command,
         OwnedScope::ProcessGroup,
         |pid| {
+            #[cfg(not(target_os = "macos"))]
+            {
+                startup = start.elapsed();
+            }
             let target = instance.insert(inspect_process(pid)?);
             #[cfg(target_os = "macos")]
-            {
+            let collector = {
                 let (program, launch) = setup?;
-                let task =
-                    launch.accept(target.pid, timeout.saturating_sub(start.elapsed()), stop)?;
+                let task = launch.accept(target.pid, start, timeout, stop, &mut startup)?;
+                handshake = start.elapsed() - startup;
                 program.arm(task, &executable, pid, language, area)
-            }
+            };
             #[cfg(target_os = "linux")]
-            {
-                super::perf::PerfCollector::stream(target, language, 250, 128, area)
-            }
+            let collector = super::perf::PerfCollector::stream(target, language, 250, 128, area);
             #[cfg(windows)]
+            let collector = super::windows::EtwRecording::start_suspended(target, area);
+            collector_arm = start.elapsed() - startup;
+            #[cfg(target_os = "macos")]
             {
-                super::windows::EtwRecording::start_suspended(target, area)
+                collector_arm -= handshake;
             }
+            collector
         },
         || !cancelled() && start.elapsed() < timeout,
     );
@@ -233,7 +243,16 @@ pub fn run_controlled(
                 }
             }
         })?;
+        #[cfg(target_os = "macos")]
+        let boundary = "macos_helper_hello";
+        #[cfg(target_os = "linux")]
+        let boundary = "linux_post_spawn";
+        #[cfg(windows)]
+        let boundary = "windows_suspended";
         recording.profile.metadata["direct_launch"] = serde_json::json!({
+            "startup_boundary":boundary,
+            "startup_ns":startup.as_nanos().to_string(),
+            "collector_arm_ns":collector_arm.as_nanos().to_string(),
             "spawn_through_arm_ns":arm.as_nanos().to_string(),
             "through_observed_exit_ns":elapsed.as_nanos().to_string(),
             "stop_import_ns":export.as_nanos().to_string(),
@@ -241,6 +260,11 @@ pub fn run_controlled(
             "scope":"owned root process, excluding descendants",
             "timed_out":timed_out
         });
+        #[cfg(target_os = "macos")]
+        {
+            recording.profile.metadata["direct_launch"]["handshake_ns"] =
+                handshake.as_nanos().to_string().into();
+        }
         Ok(recording)
     });
     Ok(Outcome {
