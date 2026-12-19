@@ -7,6 +7,7 @@ use hunin_core::{
     knowledge::Store,
     project::{Project, ProjectBinding},
 };
+pub use ordered::success;
 pub(super) use ordered::{control, progress};
 use serde_json::{Value, json};
 use std::{

@@ -17,7 +17,7 @@ fn unsuccessful(v: &Value) -> bool {
         _ => false,
     }
 }
-fn success(r: &Value) -> bool {
+pub fn success(r: &Value) -> bool {
     r["status"] == "terminal"
         && r["phase"] == "succeeded"
         && r["data"]["collection_complete"] != false
