@@ -82,7 +82,20 @@ pub enum Submission {
 }
 
 impl Controller {
-    fn request_key(&self, id: &str) -> Result<RequestId> {
+    /// submit a retained identity against this controller's selected project.
+    pub fn submit_known(&self, id: &str, intent: RunIntent) -> Result<AcceptedRequest> {
+        let request = RunRequest {
+            project: self.project.binding(),
+            request_id: Some(id.to_owned()),
+            intent,
+        };
+        match self.submit(request)? {
+            Submission::Accepted(accepted) => Ok(accepted),
+            Submission::Prepared(_) => unreachable!("request id supplied"),
+        }
+    }
+
+    pub fn request_key(&self, id: &str) -> Result<RequestId> {
         if !super::is_sidecar_request_id(id) {
             return Err(Error::Invalid(
                 "request id requires 32 lowercase hexadecimal digits".into(),
