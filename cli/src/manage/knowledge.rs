@@ -14,6 +14,13 @@ pub(crate) enum Knowledge {
     Note(Statement),
     /// record an open question in an investigation
     Question(Statement),
+    /// retain a scoped requirement for later assessments
+    Requirement {
+        #[command(flatten)]
+        statement: Statement,
+        #[arg(long)]
+        scope: String,
+    },
     /// propose a hypothesis or an evidence-backed interpretation
     Claim {
         #[command(flatten)]
@@ -218,6 +225,9 @@ impl Knowledge {
             }
             Self::Note(s) => s.save(cx, "note", json!({})),
             Self::Question(s) => s.save(cx, "question", json!({"state":"open"})),
+            Self::Requirement { statement, scope } => {
+                statement.save(cx, "requirement", json!({"scope":scope}))
+            }
             Self::Claim {
                 statement,
                 basis,

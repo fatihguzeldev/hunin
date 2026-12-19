@@ -77,6 +77,14 @@ fn reopen_project_knowledge_across_cli_sessions() {
     let home = created["receipt"]["investigation"].as_str().unwrap();
     let list = c.ok(&["investigation", "list"]);
     assert_eq!(list["data"]["items"][0]["ref"]["id"], home);
+    c.ok(&[
+        "requirement",
+        "preserve alpha",
+        "--scope",
+        "export",
+        "--investigation",
+        home,
+    ]);
     let question = c.ok(&["question", "is it reused?", "--investigation", home]);
     let q = &question["receipt"]["entries"][0]["id"];
     let reopened = c.ok(&["investigation", "open", home, "--section", "questions"]);
