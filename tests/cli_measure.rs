@@ -1,0 +1,170 @@
+#[path = "../app/tests/support/python.rs"]
+mod python;
+#[path = "support/stdio.rs"]
+mod stdio;
+
+use hunin_core::project::Project;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+struct Workspace(TempDir);
+impl Workspace {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        Project::create(root, "test").unwrap();
+        fs::write(root.join("host.json"),json!({"data_root":root,"project":"test","producers":{"profile":{
+            "capture":"python","executable":python::executable(),"workload":root.join("prepared.py")
+        }}}).to_string()).unwrap();
+        Self(dir)
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_hunin"))
+            .current_dir(self.0.path())
+            .args([
+                "--config",
+                self.0.path().join("host.json").to_str().unwrap(),
+                "--json",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn ok(&self, args: &[&str]) -> Value {
+        let out = self.run(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn write(&self, file: &str, data: &str) {
+        fs::write(self.0.path().join(file), data).unwrap()
+    }
+}
+
+#[test]
+fn python_record_replays_across_cli_and_mcp_and_detects_changed_inputs() {
+    let w = Workspace::new();
+    w.write(
+        "work.py",
+        "import sys\nwith open('starts', 'a') as f: f.write(sys.argv[1])\n",
+    );
+    let executable = python::executable();
+    let mut args = [
+        "plan",
+        "--runtime",
+        "python",
+        "--input",
+        "fixture",
+        "--",
+        executable.to_str().unwrap(),
+        "work.py",
+        "started",
+    ];
+    let plan = w.ok(&args);
+    assert_eq!(plan["data"]["effects"]["runs"], 1);
+    let starts = w.0.path().join("starts");
+    assert!(!starts.exists());
+    args[0] = "record";
+    let key = Project::new_id().unwrap();
+    let mut submit = vec!["--request-id", &key];
+    submit.extend(args);
+    let reply = w.ok(&submit);
+    assert_eq!(reply["phase"], "succeeded", "{reply}");
+    assert_eq!(reply["receipt"]["request_id"], key);
+    assert_eq!(reply["data"]["collection_complete"], true);
+    let run = &reply["receipt"]["run"];
+    assert!(run.is_string());
+    let mut cmd = stdio::cli();
+    cmd.arg(w.0.path().join("host.json"));
+    let mcp = stdio::call(cmd, "hunin_open", &json!({"lookup":{"request_id":key}}));
+    let result: Value = serde_json::from_str(mcp["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["receipt"]["run"], *run, "{result}");
+    let again = w.ok(&submit);
+    assert_eq!(again["receipt"]["run"], *run);
+    w.write("work.py", "raise Exception('unexpected')");
+    assert!(!w.run(&submit).status.success());
+    assert_eq!(fs::read_to_string(starts).unwrap(), "started");
+}
+
+#[test]
+fn attach_observes_a_borrowed_process_and_rejects_an_imprecise_schedule() {
+    let w = Workspace::new();
+    let pid = std::process::id().to_string();
+    let mut args = ["attach", &pid, "--duration", "40ms", "--interval", "20ms"];
+    let observed = w.ok(&args);
+    assert_eq!(observed["data"]["ownership"], "borrowed");
+    assert_eq!(observed["data"]["series_count"], 3);
+    for key in ["resident", "cpu"] {
+        assert_eq!(observed["observations"][key]["coverage"], "observed");
+    }
+    let human = Command::new(env!("CARGO_BIN_EXE_hunin"))
+        .arg("--config")
+        .arg(w.0.path().join("host.json"))
+        .args(args)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(human.stdout).unwrap();
+    for expected in ["cpu time", "resident memory", "peak observed", "3"] {
+        assert!(text.contains(expected), "{text}");
+    }
+    args[3] = "41ms";
+    assert!(!w.run(&args).status.success());
+}
+
+#[test]
+fn a_bound_method_admits_repetitions_once_and_stops_at_changed_files() {
+    let w = Workspace::new();
+    w.write("prepared.py", "def run(): return sum(range(500))\n");
+    let method = json!({"format":"measurement/1","key":"profile","operation":"measure",
+        "cases":{"sample":{"expected":{}}},"controls":[],"variables":[],"checks":[],
+        "driver":{"kind":"capture","name":"profile","version":"1"},
+        "quantities":{"rows":{"source":"profile","schema":"python.cprofile","version":2,"derive":"count","where":{},"unit":"count","population":"profile metadata","boundary":"session"}}});
+    w.write("method.json", &method.to_string());
+    w.ok(&["method", "register", "method.json"]);
+    w.ok(&[
+        "bind",
+        "profile",
+        "--case",
+        "sample",
+        "--producer",
+        "profile",
+    ]);
+    let key = Project::new_id().unwrap();
+    let args = [
+        "measure",
+        "profile",
+        "--case",
+        "sample",
+        "--repeat",
+        "2",
+        "--request-id",
+        &key,
+    ];
+    let result = w.ok(&args);
+    assert_eq!(result["phase"], "succeeded", "{result}");
+    let trials = result["data"]["trials"].as_array().unwrap();
+    assert_eq!(trials.len(), 2);
+    assert!(trials[0]["run"].is_string());
+    assert_ne!(trials[0]["run"], trials[1]["run"]);
+    assert_eq!(w.ok(&args)["data"]["trials"], result["data"]["trials"]);
+    w.write("prepared.py", "def run(): return 2\n");
+    assert!(!w.run(&args[..6]).status.success());
+}
+
+#[test]
+fn import_uses_a_retained_artifact() {
+    let w = Workspace::new();
+    w.write(
+        "rows.json",
+        r#"[{"id":"row","schema":"event","subject":"test","payload":{"item":"thing"}}]"#,
+    );
+    w.write("schemas.json", r#"{"event":{"$many":{"item":"string"}}}"#);
+    let receipt = w.ok(&["artifact", "rows.json", "--format", "hunin.records/1"]);
+    let id = receipt["receipt"]["entries"][0]["id"].as_str().unwrap();
+    fs::remove_file(w.0.path().join("rows.json")).unwrap();
+    let result = w.ok(&["import", id, "--schemas", "schemas.json"]);
+    assert_eq!(result["phase"], "succeeded", "{result}");
+}
