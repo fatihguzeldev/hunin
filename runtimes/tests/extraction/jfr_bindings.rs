@@ -1,5 +1,8 @@
 use hunin_core::execution::PreparedProcess;
-use hunin_runtimes::{Limits, RuntimeKind, prepare};
+use hunin_runtimes::{
+    Limits, RuntimeKind, prepare,
+    prepared::{BuildCache, prepare_with_cache},
+};
 use std::{fs, path::PathBuf, process::Command, time::Duration};
 #[test]
 #[ignore = "requires selected full-JDK HUNIN_JAVA"]
@@ -8,9 +11,18 @@ fn jfr_missing_debug_and_mismatched_class_controls_keep_methods_without_false_so
     let compiler = executable.with_file_name(if cfg!(windows) { "javac.exe" } else { "javac" });
     let original =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview/Preview.java");
-    for no_debug in [false, true] {
+    let cache = BuildCache::default();
+    for (no_debug, status) in [(false, "miss"), (true, "hit")] {
         let area = tempfile::tempdir().unwrap();
-        let prepared = prepare(RuntimeKind::HotSpot, &executable, &original, area.path()).unwrap();
+        let prepared = prepare_with_cache(
+            RuntimeKind::HotSpot,
+            &executable,
+            &original,
+            area.path(),
+            Some(&cache),
+        )
+        .unwrap();
+        assert_eq!(prepared.cache_status, Some(status));
         let replacement = area.path().join("replacement");
         fs::create_dir(&replacement).unwrap();
         let source = replacement.join("Preview.java");
@@ -99,7 +111,19 @@ fn jfr_compiler_manifest_hashes_the_compiled_snapshot_when_the_live_source_chang
     for path in [&wrapper, &javac] {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    prepare(RuntimeKind::HotSpot, &wrapper, &source, &area).unwrap();
+    let prepared = prepare_with_cache(
+        RuntimeKind::HotSpot,
+        &wrapper,
+        &source,
+        &area,
+        Some(&BuildCache::default()),
+    )
+    .unwrap();
+    assert_eq!(prepared.cache_status, Some("bypass"));
+    assert_eq!(
+        prepared.compiled_source_sha256,
+        Some(format!("{:x}", Sha256::digest(original)))
+    );
     assert_eq!(
         fs::read(&source).unwrap(),
         changed,

@@ -345,7 +345,12 @@ fn real_coreclr_rejects_missing_foreign_pdb_and_changed_source_associations() {
         let cache = BuildCache::for_project(&project);
         prepare_with_cache(RuntimeKind::CoreCLR, &executable, source, dir, Some(&cache)).unwrap()
     };
+    let cold = project.directory().join("tmp/b");
+    fs::create_dir(&cold).unwrap();
+    assert_eq!(prepare(&workload, &cold).cache_status, Some("miss"));
+    fs::remove_dir_all(cold).unwrap();
     let prepared = prepare(&workload, &area);
+    assert_eq!(prepared.cache_status, Some("hit"));
     let cached = project.build_cache_directory().join("clr/files");
     assert!(cached.join("HuninTrace.dll").is_file());
     assert!(!cached.join("Workload.dll").exists());
