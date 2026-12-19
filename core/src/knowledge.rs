@@ -1,7 +1,6 @@
 //! project-scoped evidence and contributions.
 mod conditions;
 mod entry;
-mod grant;
 mod history;
 mod indexer;
 mod input;
@@ -13,7 +12,6 @@ mod snapshot;
 mod write;
 
 pub use conditions::validate_condition_key;
-pub use grant::{Permission, WriteAccess};
 pub use indexer::Indexer;
 pub use input::{MAX_ENVELOPE_BYTES, parse, parse_envelope};
 pub(crate) use receipt::guard_key;
@@ -27,7 +25,6 @@ use serde_json::Value;
 
 #[derive(Clone)]
 pub struct Store {
-    grant: Option<grant::Grant>,
     pub(crate) project: Project,
 }
 
@@ -57,13 +54,24 @@ fn check_view(db: &Connection, view: u64) -> Result<()> {
 }
 
 impl Store {
-    /// trusted host access to a selected project. use a scoped writer and
-    /// reader for calls on behalf of participants with restricted grants.
     pub fn new(project: Project) -> Self {
-        Self {
-            project,
-            grant: None,
+        Self { project }
+    }
+
+    /// execution owners reopen the selected store on a separate connection.
+    pub fn reopen(&self, mut project: Project) -> Result<Self> {
+        project.check_binding(&self.project.binding())?;
+        project.publications = self.project.publications.clone();
+        Ok(Self::new(project))
+    }
+
+    pub fn authorize(&self, reference: &Value) -> Result<()> {
+        if let Some(binding) = reference.get("project")
+            && binding != &serde_json::json!(self.project.binding())
+        {
+            return Err(Error::ForeignProject);
         }
+        Ok(())
     }
 
     pub fn project(&self) -> &Project {
@@ -71,14 +79,11 @@ impl Store {
     }
 
     fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        self.authorized()?;
         self.project.check_binding(&self.project.binding())?;
         self.project.with_connection(|db| {
             let tx = db.transaction()?;
             self.project.check_store(&tx)?;
-            let output = f(&tx)?;
-            self.authorized()?;
-            Ok(output)
+            f(&tx)
         })
     }
 }

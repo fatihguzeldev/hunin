@@ -95,7 +95,6 @@ impl Store {
             .optional()?;
         if let Some((body, true)) = row {
             let receipt = serde_json::from_str(&body)?;
-            self.authorize_receipt(db, &receipt)?;
             return Ok(Some(receipt));
         }
         if row.is_some()
@@ -112,13 +111,7 @@ impl Store {
 
     pub fn receipt(&self, id: &str) -> Result<Option<Value>> {
         validate_key(id)?;
-        self.read(|db| {
-            let item = one(db, "SELECT body FROM knowledge_receipts WHERE id=?", [id])?;
-            if let Some(receipt) = &item {
-                self.authorize_receipt(db, receipt)?
-            }
-            Ok(item)
-        })
+        self.read(|db| one(db, "SELECT body FROM knowledge_receipts WHERE id=?", [id]))
     }
     /// the next page starts strictly before the last returned revision.
     pub fn receipts(
@@ -145,7 +138,6 @@ impl Store {
                     break;
                 }
                 let item = serde_json::from_str(&raw)?;
-                self.authorize_receipt(db, &item)?;
                 receipts.push(item);
             }
             Ok(receipts)

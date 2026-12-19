@@ -1,5 +1,5 @@
 use super::entry::Publication;
-use super::{Permission, Store, entry, input, invalid, string};
+use super::{Store, entry, input, invalid, string};
 use crate::project::{self, Error, ProjectBinding, Result, bump_revision, encode_bounded};
 use rusqlite::Transaction;
 use serde_json::{Value, json};
@@ -46,25 +46,7 @@ impl Store {
         intent: &Value,
     ) -> Result<Option<Value>> {
         let key = self.receipt_key(binding, id, intent)?;
-        self.read(|db| {
-            let receipt = self.prior_receipt(db, &key)?;
-            if receipt.is_none() {
-                self.require(if intent["action"] == "register" {
-                    Permission::Register
-                } else {
-                    Permission::Contribute
-                })?;
-                if matches!(intent["action"].as_str(), Some("retain" | "materialize"))
-                    || intent["source"]["kind"] == "manifest"
-                {
-                    self.require(Permission::Artifact)?
-                }
-                if let Some(batch) = intent.get("batch") {
-                    self.authorize_write(db, batch)?
-                }
-            }
-            Ok(receipt)
-        })
+        self.read(|db| self.prior_receipt(db, &key))
     }
 
     /// trusted app publication after preparation. never accept a participant's
@@ -90,20 +72,14 @@ impl Store {
     ) -> Result<Value> {
         let key = self.receipt_key(binding, id, intent)?;
         encode_bounded(&batch)?;
-        self.authorized()?;
-        let receipt = self.project.transaction(|tx| {
+        self.project.transaction(|tx| {
             if let Some(receipt) = self.prior_receipt(tx, &key)? {
                 return Ok(receipt);
             }
-            self.authorize_write(tx, &batch)?;
             let revision = bump_revision(tx)?;
             let (home, entries) = append(tx, binding, batch, revision, publication)?;
-            let receipt = key.record(tx, revision, home, entries)?;
-            self.authorized()?;
-            Ok(receipt)
-        })?;
-        self.authorized()?;
-        Ok(receipt)
+            key.record(tx, revision, home, entries)
+        })
     }
 }
 

@@ -1,5 +1,5 @@
 //! one coalesced wake-up per project. only pending work holds a project lease.
-use super::{Permission, Store, grant::Grant};
+use super::Store;
 use crate::project::{Error, Project, ProjectBinding, Result};
 use std::{
     sync::{
@@ -23,10 +23,6 @@ struct Worker {
 
 impl Indexer {
     pub fn new(project: &Project) -> Result<Self> {
-        Self::start(project, None)
-    }
-
-    fn start(project: &Project, grant: Option<Grant>) -> Result<Self> {
         let directory = project.directory().to_owned();
         let binding = project.binding();
         let (sender, pending) = mpsc::sync_channel(1);
@@ -37,10 +33,7 @@ impl Indexer {
                     let Ok(project) = Project::open_for_index(&directory, &binding) else {
                         continue;
                     };
-                    let store = Store {
-                        project,
-                        grant: grant.clone(),
-                    };
+                    let store = Store::new(project);
                     // a full queue coalesces commits. snapshot after dequeue so
                     // each pass covers those commits without chasing other writers.
                     let Ok(target) = store.project.revision() else {
@@ -94,9 +87,8 @@ impl Store {
     /// wake only after a publication by this host or a reopened execution owner.
     /// failed slices keep the previous cutoff for a retry on the next wake-up.
     pub fn with_indexer(mut self) -> Result<Self> {
-        self.require(Permission::Maintain)?;
         if self.project.publications.is_none() {
-            self.project.publications = Some(Indexer::start(&self.project, self.grant.clone())?);
+            self.project.publications = Some(Indexer::new(&self.project)?);
         }
         Ok(self)
     }
