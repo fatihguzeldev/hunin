@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
@@ -23,6 +24,42 @@ pub(crate) fn stage_helpers(directory: &Path, files: &[(&str, &str)]) -> std::io
         }
     }
     Ok(())
+}
+
+/// digest exactly the bytes consumed by a decoder, including trailing whitespace.
+pub struct Export {
+    file: fs::File,
+    hash: Sha256,
+    bytes: u64,
+}
+impl Export {
+    pub fn new(file: fs::File) -> Self {
+        Self {
+            file,
+            hash: Sha256::new(),
+            bytes: 0,
+        }
+    }
+
+    pub fn finish(self) -> Result<(u64, String)> {
+        let length = self
+            .file
+            .metadata()
+            .map_err(|e| Error(e.to_string()))?
+            .len();
+        if self.bytes != length {
+            return Err(Error("export size changed or decode ended early".into()));
+        }
+        Ok((length, format!("{:x}", self.hash.finalize())))
+    }
+}
+impl Read for Export {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.hash.update(&buf[..n]);
+        self.bytes += n as u64;
+        Ok(n)
+    }
 }
 
 pub fn open_regular(path: &Path) -> Result<fs::File> {
