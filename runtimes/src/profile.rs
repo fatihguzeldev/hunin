@@ -233,7 +233,8 @@ impl<T: Serialize + DeserializeOwned> Index<T> {
             None => rusqlite::Connection::open_in_memory(),
         }
         .map_err(error)?;
-        db.execute_batch("pragma journal_mode=off;pragma temp_store=memory;pragma cache_size=-4096;create table entries(id integer primary key, value blob not null);begin").map_err(error)?;
+        db.execute_batch(include_str!("profile/entries.sql"))
+            .map_err(error)?;
         Ok(Self {
             db,
             file,

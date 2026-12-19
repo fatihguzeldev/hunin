@@ -24,10 +24,7 @@ impl Join {
         let file = tempfile::NamedTempFile::new_in(area)?.into_temp_path();
         let db = Connection::open(&file).map_err(error)?;
         // this database is disposable. only the immutable etl can seed a retry.
-        db.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-8192; PRAGMA mmap_size=0;
-        CREATE TABLE samples(qpc INTEGER,tid INTEGER,data BLOB);
-        CREATE TABLE keys(qpc INTEGER,tid INTEGER,n INTEGER DEFAULT 0,w INTEGER DEFAULT 0,first BLOB,second BLOB,PRIMARY KEY(qpc,tid)) WITHOUT ROWID;
-        BEGIN").map_err(error)?;
+        db.execute_batch(include_str!("spill.sql")).map_err(error)?;
         Ok(Self {
             db,
             file,
