@@ -73,7 +73,7 @@ pub struct TargetRef {
 #[derive(Clone)]
 pub struct Project {
     inner: Arc<Inner>,
-    pub(crate) publications: Option<std::sync::mpsc::SyncSender<()>>,
+    pub(crate) publications: Option<crate::knowledge::Indexer>,
 }
 
 struct Inner {
@@ -190,7 +190,7 @@ impl Project {
             transaction.commit()?;
             // a full channel already has a wake-up pending. never wait for the index.
             if published && let Some(wake) = &self.publications {
-                let _ = wake.try_send(());
+                wake.publish();
             }
             Ok(result)
         })

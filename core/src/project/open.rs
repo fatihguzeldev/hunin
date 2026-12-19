@@ -32,6 +32,34 @@ impl Project {
         )
     }
 
+    /// a projection worker may write derived data, never migrate a store,
+    /// recover owners, or borrow a foreground writer's control session.
+    pub(crate) fn open_for_index(directory: &Path, binding: &ProjectBinding) -> Result<Self> {
+        let root = directory
+            .parent()
+            .and_then(Path::parent)
+            .ok_or(Error::ForeignProject)?;
+        let id = binding.project_id();
+        let (directory, lease) = OpenMode::Existing.admit_writer(root, id)?;
+        let mut connection = Connection::open_with_flags(
+            directory.join("project.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        connection.busy_timeout(Duration::from_secs(2))?;
+        let tx = connection.transaction()?;
+        schema::verify(&tx, id)?;
+        schema::require_current(&tx)?;
+        let selected = discovery::bind(&tx, &directory, id, Some(binding))?;
+        tx.commit()?;
+        schema::configure(&connection)?;
+        Ok(Self::from_store(
+            selected,
+            directory,
+            connection,
+            Some(lease),
+        ))
+    }
+
     pub fn create(data_root: impl AsRef<Path>, id: &str) -> Result<Self> {
         Self::load(data_root.as_ref(), id, OpenMode::Create, None)
     }

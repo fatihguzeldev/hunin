@@ -3,6 +3,7 @@ mod conditions;
 mod entry;
 mod grant;
 mod history;
+mod indexer;
 mod input;
 mod receipt;
 mod reference;
@@ -13,6 +14,7 @@ mod write;
 
 pub use conditions::validate_condition_key;
 pub use grant::{Permission, WriteAccess};
+pub use indexer::Indexer;
 pub use input::{MAX_ENVELOPE_BYTES, parse, parse_envelope};
 pub(crate) use receipt::guard_key;
 pub(crate) use snapshot::{execution, preparation};

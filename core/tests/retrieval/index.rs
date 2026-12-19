@@ -1,5 +1,5 @@
 use super::{Grant, query, record, setup, sync, timed_read};
-use hunin_core::knowledge::Store;
+use hunin_core::knowledge::{Indexer, Store};
 use hunin_core::project::Project;
 use serde_json::json;
 
@@ -126,6 +126,63 @@ fn a_host_indexer_wakes_for_commits_from_reopened_execution_owners() {
         assert_eq!(result["items"][0]["ref"]["id"], format!("event-{id:04}"));
         assert_eq!(store.project().revision().unwrap(), view);
     }
+}
+
+#[test]
+fn the_last_publisher_drains_queued_work_past_an_incomplete_pass() {
+    let (root, store, source) = setup();
+    for batch in 0..3 {
+        let rows: Vec<_> = (batch * 256..(batch + 1) * 256)
+            .map(|n| record(n, n as i64))
+            .collect();
+        source.append(&rows).unwrap();
+    }
+    assert!(!store.maintain(false).unwrap().complete);
+    let db = observe_index(&store);
+    let store = store.with_indexer().unwrap();
+    let owner = store
+        .reopen(Project::open_bound(root.path(), &store.project().binding()).unwrap())
+        .unwrap();
+    let run = owner.project().reference("run");
+    let publisher = owner.project().source(&run, "source").unwrap();
+    drop(owner);
+    drop(store);
+    for id in 768..778 {
+        publisher.append(&[record(id, id as i64)]).unwrap();
+    }
+    let view = publisher.close(json!({})).unwrap();
+    drop(publisher);
+
+    assert_eq!(cutoff(&db), view);
+    let count: usize = db
+        .query_row(
+            "SELECT count(*) FROM search_postings JOIN search_state USING (generation)
+         WHERE tag='symbol' AND key='draw' AND revision <= cutoff",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 778);
+}
+
+#[test]
+fn an_idle_indexer_does_not_build_or_pin_a_store_and_rejects_its_replacement() {
+    let (root, store, source) = setup();
+    let view = source.close(json!({})).unwrap();
+    drop(source);
+    let db = observe_index(&store);
+    let indexer = Indexer::new(store.project()).unwrap();
+    let writer = indexer.attach(store.project().clone()).unwrap();
+    drop(writer);
+    drop(store);
+    assert_eq!(cutoff(&db), 0);
+    drop(db);
+    Project::retire(root.path(), indexer.binding(), view).unwrap();
+    let replacement = Project::create(root.path(), "project").unwrap();
+    assert!(matches!(
+        indexer.attach(replacement),
+        Err(hunin_core::project::Error::ForeignProject)
+    ));
 }
 
 #[test]
