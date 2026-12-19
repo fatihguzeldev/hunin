@@ -72,6 +72,21 @@ impl<'a> Document<'a> {
     }
 }
 
+// staging can expand far beyond a compressed export before a single record
+// reaches the output spool. check each scratch writer as it grows.
+#[derive(Default)]
+pub(crate) struct Reserve(Cell<usize>);
+impl Reserve {
+    pub fn charge(&self, area: &Path, size: usize) -> Result<()> {
+        if self.0.get() < size {
+            hunin_platforms::capacity::check_space(area).map_err(error)?;
+            self.0.set(64 << 20);
+        }
+        self.0.set(self.0.get().saturating_sub(size));
+        Ok(())
+    }
+}
+
 // reject oversized atomic values before raw json buffers can grow without limit.
 pub(crate) const MAX_FIELD: usize = 4 * 1024 * 1024;
 pub(crate) struct Bounded<'a, R>(pub(crate) BufReader<R>, pub(crate) &'a Cell<usize>);
@@ -145,9 +160,13 @@ impl<'de> Visitor<'de> for Table<'_> {
         mut seq: A,
     ) -> std::result::Result<Rows, A::Error> {
         let mut file = BufWriter::new(tempfile::tempfile_in(self.0).map_err(A::Error::custom)?);
+        let reserve = Reserve::default();
         let mut count = 0;
         while let Some(item) = seq.next_element::<Box<RawValue>>()? {
             let bytes = item.get().as_bytes();
+            reserve
+                .charge(self.0, bytes.len() + 4)
+                .map_err(A::Error::custom)?;
             file.write_all(&(bytes.len() as u32).to_le_bytes())
                 .and_then(|()| file.write_all(bytes))
                 .map_err(A::Error::custom)?;
@@ -199,7 +218,8 @@ impl Rows {
 // scratch index can always be rebuilt from the original export.
 pub(crate) struct Index<T> {
     db: rusqlite::Connection,
-    _file: Option<tempfile::NamedTempFile>,
+    file: Option<tempfile::NamedTempFile>,
+    reserve: Reserve,
     _type: std::marker::PhantomData<T>,
 }
 impl<T: Serialize + DeserializeOwned> Index<T> {
@@ -216,7 +236,8 @@ impl<T: Serialize + DeserializeOwned> Index<T> {
         db.execute_batch("pragma journal_mode=off;pragma temp_store=memory;pragma cache_size=-4096;create table entries(id integer primary key, value blob not null);begin").map_err(error)?;
         Ok(Self {
             db,
-            _file: file,
+            file,
+            reserve: Reserve::default(),
             _type: std::marker::PhantomData,
         })
     }
@@ -235,10 +256,19 @@ impl<T: Serialize + DeserializeOwned> Index<T> {
             .map_err(error)
     }
     pub fn insert(&self, key: u64, value: T) -> Result<bool> {
+        let bytes = serde_json::to_vec(&value).map_err(error)?;
+        if let Some(file) = &self.file {
+            self.reserve.charge(
+                file.path()
+                    .parent()
+                    .ok_or_else(|| Error("missing scratch area".into()))?,
+                bytes.len() + 32,
+            )?;
+        }
         self.db
             .prepare_cached("insert or ignore into entries values(?,?)")
             .map_err(error)?
-            .execute((key as i64, serde_json::to_vec(&value).map_err(error)?))
+            .execute((key as i64, bytes))
             .map(|n| n == 1)
             .map_err(error)
     }

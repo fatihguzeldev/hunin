@@ -100,6 +100,7 @@ pub(super) fn split(input: impl BufRead, limits: Limits, area: Option<&Path>) ->
     let names = Index::new(area)?;
     let mut count = 0;
     let mut rows = 0usize;
+    let reserve = crate::profile::Reserve::default();
     let mut raw = Vec::new();
     while !reader.fill_buf().map_err(error)?.is_empty() {
         raw.clear();
@@ -124,6 +125,9 @@ pub(super) fn split(input: impl BufRead, limits: Limits, area: Option<&Path>) ->
                 rows += 1;
                 if rows >= limits.max_records {
                     return Err(Error("pprof record budget exceeded".into()));
+                }
+                if let Some(area) = area {
+                    reserve.charge(area, data.len() + 4)?;
                 }
                 groups[tag as usize - 2].push(data)?;
             }
