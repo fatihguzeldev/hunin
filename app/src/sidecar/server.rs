@@ -280,7 +280,7 @@ impl Server {
                 && let Some(ms) = a["wait_ms"].as_u64().filter(|ms| *ms > 0)
                 && matches!(prior["status"].as_str(), Some("pending" | "accepted"))
             {
-                return Ok(jobs::wait(&s, id, ms)?.unwrap_or(prior));
+                prior = jobs::wait(&s, id, ms)?.unwrap_or(prior);
             }
             if action == "stage_sdk" {
                 workspace::replay(&s, &mut prior)?

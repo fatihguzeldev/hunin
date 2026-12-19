@@ -415,3 +415,54 @@ fn a_failed_attachment_before_the_first_phase_survives_a_lost_host_reply() {
         .unwrap();
     assert_eq!(server.request("open", lookup)["phase"], "owner_lost");
 }
+
+#[test]
+fn lost_launch_reply_requires_a_matching_dispatch_before_showing_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let project = Project::create(root, "test").unwrap();
+    let config = root.join("settings.json");
+    std::fs::write(&config, json!({"data_root":root}).to_string()).unwrap();
+    let mut state = State::writer(root, Some(&project.binding())).unwrap();
+    let id = Project::new_id().unwrap();
+    let a = json!({"project":project.binding(),"request_id":id,"intent":{"kind":"producer"}});
+    state.reserve("measure", &a).unwrap();
+    let controller = Controller::new(project.clone());
+    let key = controller
+        .submit_known(
+            &id,
+            RunIntent::Capture {
+                run: new_run(&project, &json!({})).unwrap(),
+                arguments: json!({"runtime":"Node"}),
+            },
+        )
+        .unwrap()
+        .outcome
+        .request;
+    let job = controller.dispatch(&key).unwrap();
+    let owner = std::fs::File::create(state.owner_path(&id).unwrap()).unwrap();
+    owner.lock().unwrap();
+    phase(&project, &state, &job, "running", &["cancel"]).unwrap();
+    let result = json!({"application_success":true});
+    controller
+        .complete(&key, job.generation, true, result.clone())
+        .unwrap();
+    let server = crate::sidecar::Server::new(Some(config), Default::default()).unwrap();
+    let lookup = json!({"project":project.binding(),"lookup":{"request_id":id}});
+    assert_eq!(server.request("open", lookup.clone())["status"], "pending");
+    drop(owner);
+    let found = server.request("open", lookup.clone());
+    assert_eq!(found["phase"], "succeeded", "{found}");
+    assert_eq!(found["receipt"]["run"], job.run.id);
+    assert_eq!(found["data"], result);
+    assert_eq!(found["limits"]["host_receipt"], "unconfirmed");
+    assert_eq!(server.request("measure", a), found);
+    state
+        .put(
+            "phase",
+            &id,
+            &json!({"run":job.run.id,"generation":job.generation+1}),
+        )
+        .unwrap();
+    assert_eq!(server.request("open", lookup)["phase"], "owner_lost");
+}

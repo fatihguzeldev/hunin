@@ -314,7 +314,7 @@ impl Server {
             if &request.identity(Some(files))? != files {
                 return Err("conflict: recording inputs changed".into());
             }
-            prior
+            self.resolve(&state, &binding, &key, prior)?
         } else {
             a["intent"]["files"] = request.identity(None)?;
             self.write(config, &binding, "measure", &a)?

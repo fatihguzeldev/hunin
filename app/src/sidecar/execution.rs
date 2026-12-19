@@ -110,19 +110,26 @@ impl Execution<'_> {
             }
             Resolved::Ordered => return Err("invalid child".into()),
         };
-        let view = project.revision()?;
-        let mut v = json!({"status":if out.state=="uncertain"{"uncertain"}else{"terminal"},"phase":out.state,"view":view,"receipt":{"request_id":out.request.id,"run":out.run.id},"data":out.result});
-        let checks = read::open(
-            &self.config.data_root,
-            &project.binding(),
-            &json!({"action":"checks","lookup":{"run":out.run.id}}),
-        );
-        if let Ok(r) = checks {
-            v["checks"] = r["data"].clone()
-        } else {
-            v["checks"] = json!({"status":"unavailable"})
-        }
+        let mut v = launch_report(&self.config.data_root, project, &out)?;
         coverage(&mut v, i);
         Ok(v)
     }
+}
+
+pub(super) fn launch_report(
+    root: &std::path::Path,
+    project: &hunin_core::project::Project,
+    out: &hunin_core::control::RequestOutcome,
+) -> Result<Value> {
+    let mut v = control::response(out);
+    v["view"] = json!(project.revision()?);
+    v["checks"] = match read::open(
+        root,
+        &project.binding(),
+        &json!({"action":"checks","lookup":{"run":out.run.id}}),
+    ) {
+        Ok(mut answer) => answer["data"].take(),
+        Err(_) => json!({"status":"unavailable"}),
+    };
+    Ok(v)
 }

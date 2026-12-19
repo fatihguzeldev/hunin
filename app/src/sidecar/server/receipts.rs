@@ -3,7 +3,7 @@
 use super::*;
 
 impl Server {
-    pub(super) fn resolve(
+    pub(in crate::sidecar) fn resolve(
         &self,
         s: &State,
         b: &ProjectBinding,
@@ -54,6 +54,26 @@ impl Server {
                 reply["view"] = json!(project.revision()?);
                 return Ok(reply);
             }
+        }
+        // the phase was published by the dispatched owner. a completed launch
+        // survives a lost final host write, but a bare key is never sufficient.
+        if prior["phase"] == "owner_lost"
+            && s.digest("measure", id)?.is_some()
+            && let Some(phase) = s.get("phase", id)?
+            && let Ok(project) = self.reader(b)
+            && let Ok(job) =
+                hunin_core::control::Controller::new(project.clone()).recorded_request(id)
+            && job.action == "launch"
+            && phase["run"] == job.run.id
+            && phase["generation"] == job.generation
+            && matches!(
+                job.state.as_str(),
+                "succeeded" | "failed" | "cancelled" | "reconciled"
+            )
+        {
+            let mut answer = execution::launch_report(&self.config.data_root, &project, &job)?;
+            answer["limits"]["host_receipt"] = json!("unconfirmed");
+            return Ok(answer);
         }
         Ok(prior)
     }
