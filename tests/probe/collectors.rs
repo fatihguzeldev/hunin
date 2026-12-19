@@ -120,6 +120,15 @@ fn collector_replay(runtime: &str, exe: &str, file: &str, code: &str, modes: [&s
         assert_eq!(result["status"], "complete", "{runtime} {mode}: {result}");
         let body = &result["data"];
         assert_eq!(body["collector"], mode);
+        let timing = &body["preparation"];
+        assert!(timing["startup_ms"].is_u64(), "{body}");
+        assert_eq!(
+            timing["collector_setup_ms"].is_u64(),
+            !matches!(mode, "wall" | "monitor"),
+            "{body}"
+        );
+        assert!(timing.get("cache").is_none());
+        assert!(body["finalization_ms"].is_u64());
         assert_eq!(body["report"]["output"], 42);
         assert_eq!(body["events"][0]["measurement"]["value"], 1);
         let evidence = &body["evidence_quality"];

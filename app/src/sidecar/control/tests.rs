@@ -144,7 +144,12 @@ def run(h):
                 "finishing"
             );
             std::fs::write(workload.with_extension("finish"), "done").unwrap();
-            assert_eq!(worker.join().unwrap().state, "succeeded");
+            let completed = worker.join().unwrap();
+            assert_eq!(completed.state, "succeeded");
+            let result = completed.result.unwrap();
+            assert!(result["preparation"]["startup_ms"].is_u64(), "{result}");
+            assert!(result["preparation"].get("collector_setup_ms").is_none());
+            assert!(result["finalization_ms"].is_u64());
             assert!(workload.with_extension("start").exists());
         }
     }
