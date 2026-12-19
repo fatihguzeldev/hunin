@@ -1,6 +1,7 @@
 //! source-specific runtime observation and extraction.
 
 mod artifact;
+pub use artifact::open_regular;
 pub mod browser;
 pub mod clr;
 pub mod jfr;

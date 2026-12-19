@@ -25,7 +25,7 @@ pub(crate) fn stage_helpers(directory: &Path, files: &[(&str, &str)]) -> std::io
     Ok(())
 }
 
-pub(crate) fn open_regular(path: &Path) -> Result<fs::File> {
+pub fn open_regular(path: &Path) -> Result<fs::File> {
     if !fs::symlink_metadata(path)
         .map_err(|e| Error(e.to_string()))?
         .file_type()
