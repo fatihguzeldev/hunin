@@ -224,16 +224,27 @@ impl Recording {
         mut resolve: impl FnMut(&mut Profile) -> Result<()>,
     ) -> Result<()> {
         let multiple = self.file.is_some();
-        let mut failed = false;
+        let mut cache = super::symbols::Symbols::default();
+        let mut terminal = false;
+        let mut reported = false;
         self.transform(area, |chunk| {
             crate::native::check_cancelled(stop)?;
-            if failed {
+            if terminal || (multiple && cache.reuse(chunk)) {
                 return Ok(());
             }
             if let Err(error) = resolve(chunk) {
-                failed = true;
-                chunk.issues.push(format!("symbol resolution: {error}"));
-                chunk.metadata["symbol_resolution_incomplete"] = true.into();
+                // an unmapped or oversized batch cannot invalidate later mappings.
+                terminal = !matches!(
+                    error.kind,
+                    ErrorKind::CollectorFailure | ErrorKind::LimitExceeded
+                );
+                if !reported {
+                    reported = true;
+                    chunk.issues.push(format!("symbol resolution: {error}"));
+                    chunk.metadata["symbol_resolution_incomplete"] = true.into();
+                }
+            } else if multiple {
+                cache.remember(chunk);
             }
             if multiple && let Some(info) = chunk.metadata["symbolizer"].as_object_mut() {
                 info.remove("unique_addresses");
@@ -352,6 +363,56 @@ mod tests {
             ],
         }
     }
+    #[test]
+    fn later_windows_resolve_after_a_miss_and_reuse_only_verified_mappings() {
+        let area = tempfile::tempdir().unwrap();
+        let image = crate::native::Image {
+            path: "fixture".into(),
+            architecture: "x64".into(),
+            identity_kind: "test".into(),
+            identity: "a".into(),
+            load_address: 0,
+            file_offset: 0,
+            mapped_virtual_address: None,
+            end_address: Some(8),
+        };
+        let mut profile = etw::profile::new(Path::new("fixture"), Language::Rust, vec![image], 1);
+        let mut writer = Writer::new(area.path());
+        let batch = FRAMES / 64;
+        for i in 0..(2 * batch + 1) {
+            let mut row = sample(i as u64);
+            if i >= batch {
+                for frame in &mut row.frames {
+                    frame.image = Some(0);
+                    frame.alternate_addresses.push(i as u64);
+                }
+            }
+            writer.push(&mut profile, row, false).unwrap();
+        }
+        let mut recording = writer.finish(profile).unwrap();
+        let mut calls = 0;
+        recording
+            .resolve(area.path(), None, |p| {
+                calls += 1;
+                if calls == 1 {
+                    return Err(Error::new(ErrorKind::CollectorFailure, "no mapped samples"));
+                }
+                for frame in p.samples.iter_mut().flat_map(|s| &mut s.frames) {
+                    frame.function = Some("render".into());
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(
+            recording.profile.metadata["symbol_resolution_incomplete"],
+            true
+        );
+        let tail = &recording.profile.samples[0].frames[0];
+        assert_eq!(tail.function.as_deref(), Some("render"));
+        assert_eq!(tail.alternate_addresses, vec![(2 * batch) as u64]);
+    }
+
     #[test]
     fn spilled_frames_keep_global_ids_and_late_resolution() {
         let area = tempfile::tempdir().unwrap();

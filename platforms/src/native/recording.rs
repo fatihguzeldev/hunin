@@ -1,5 +1,6 @@
 mod schema;
 pub(super) mod stream;
+mod symbols;
 
 use super::{Frame, Profile, Sample};
 use crate::process::{Error, ErrorKind, Result};
