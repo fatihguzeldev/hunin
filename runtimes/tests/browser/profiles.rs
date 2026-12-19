@@ -195,3 +195,111 @@ fn sdk_reports_and_browser_streams_share_record_and_byte_limits() {
             .is_err()
     );
 }
+
+fn gecko_files(area: &std::path::Path) -> browser::PreparedBrowser {
+    let binary = std::env::current_exe().unwrap();
+    let prepared = browser::prepare(
+        browser::BrowserKind::Firefox,
+        &binary,
+        &binary,
+        Some(&binary),
+        &binary,
+        area,
+    )
+    .unwrap();
+    std::fs::write(&prepared.profile_path,br#"{"kind":"firefox","profileFile":"gecko.json","scopeBindings":{"realms":{"realms":[]}}}"#).unwrap();
+    std::fs::write(&prepared.report_path, br#"{"outcome":"completed"}"#).unwrap();
+    prepared
+}
+
+#[test]
+fn indexed_gecko_matches_inline_evidence_and_rejects_incomplete_exports() {
+    let area = tempfile::tempdir().unwrap();
+    let prepared = gecko_files(area.path());
+    let path = area.path().join("gecko.json");
+    let mut body = synthetic_gecko();
+    body["profile"]["processes"] = json!([body["profile"].clone()]);
+    body["profile"]["custom"] = json!({"raw":u64::MAX});
+    let bytes = serde_json::to_vec(&body["profile"]).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let expected = browser::extract(&body, "target", Limits::default(), None).unwrap();
+    let mut actual = prepared.extract("target", Limits::profile()).unwrap();
+    assert_eq!(actual.streams.len(), 2);
+    for (original, indexed) in expected.streams.iter().zip(&mut actual.streams) {
+        let mut rows = vec![];
+        indexed
+            .extraction
+            .spill
+            .as_mut()
+            .unwrap()
+            .visit(|row| {
+                rows.push(row);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(rows, original.extraction.records);
+        assert!(indexed.extraction.records.is_empty());
+    }
+    std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(prepared.extract("target", Limits::profile()).is_err());
+    body["profile"]["threads"][0]["stackTable"]["data"][0][0] = json!(0);
+    std::fs::write(&path, body["profile"].to_string()).unwrap();
+    assert!(prepared.extract("target", Limits::profile()).is_err());
+    std::fs::write(
+        &prepared.profile_path,
+        br#"{"kind":"firefox","profileFile":"../gecko.json"}"#,
+    )
+    .unwrap();
+    assert!(prepared.extract("target", Limits::profile()).is_err());
+}
+
+#[test]
+#[ignore = "large multi-process gecko extraction"]
+fn gecko_large_profile() {
+    use std::io::Write;
+    let area = tempfile::tempdir().unwrap();
+    let prepared = gecko_files(area.path());
+    let path = area.path().join("gecko.json");
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let mut body = synthetic_gecko();
+    body["profile"]["processes"] = json!([body["profile"].clone()]);
+    body["profile"]["threads"][0]["samples"]["data"] = json!("insert");
+    let body = body["profile"].to_string();
+    let (head, tail) = body.split_once("\"insert\"").unwrap();
+    let count = 100_001;
+    write!(&mut out, "{head}[").unwrap();
+    let padding = "x".repeat(200);
+    for i in 0..count {
+        if i > 0 {
+            out.write_all(b",").unwrap();
+        }
+        write!(&mut out, r#"[0,{i},"{padding}"]"#).unwrap();
+    }
+    write!(&mut out, "]{tail}").unwrap();
+    out.flush().unwrap();
+    drop(out);
+    assert!(std::fs::metadata(&path).unwrap().len() > 16 * 1024 * 1024);
+    let mut result = prepared.extract("target", Limits::profile()).unwrap();
+    assert_eq!(result.streams.len(), 2);
+    let mut bytes = 0;
+    for (stream, expected) in result.streams.iter_mut().zip([count, 1]) {
+        let mut observed = 0;
+        let rows = &mut stream.extraction;
+        assert!(rows.records.is_empty());
+        rows.spill
+            .as_mut()
+            .unwrap()
+            .visit(|row| {
+                bytes += row.encoded_len().unwrap();
+                if row.schema == "gecko.table-row" && row.payload["table"] == "samples" {
+                    assert_eq!(row.payload["index"], observed);
+                    assert_eq!(row.function.as_deref(), Some("resize"));
+                    observed += 1;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(observed, expected);
+    }
+    assert!(bytes > 64 * 1024 * 1024);
+}
