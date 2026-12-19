@@ -345,3 +345,48 @@ impl Export<'_> {
         Ok(())
     }
 }
+
+#[test]
+fn regional_counts_survive_rewinding_past_the_reader_window() {
+    let mut input = String::from(r#"{"data":[{"files":[],"functions":[{"regions":["#);
+    for i in 0..8192 {
+        if i != 0 {
+            input.push(',');
+        }
+        input.push_str("[1,1,1,2,18446744073709551615,0,0,0]");
+    }
+    input.push_str(r#"],"name":"render","count":1,"filenames":["a.c"]}]}],"version":"3.1.0","type":"llvm.coverage.json.export"}"#);
+    let mut seen = 0;
+    let mut sink = |row: Record| {
+        if row.schema == "native.llvm_coverage.region" {
+            assert_eq!(row.id, format!("before-g0-function-0-region-{seen}"));
+            assert_eq!(row.payload["count"].as_u64(), Some(u64::MAX));
+            assert_eq!(row.location.as_deref(), Some("a.c:1"));
+            seen += 1;
+        }
+        Ok(())
+    };
+    let snapshot = decode(
+        Cursor::new(input.as_bytes()),
+        &"a".repeat(64),
+        Language::C,
+        "before",
+        json!({}),
+        &mut sink,
+    )
+    .unwrap();
+    assert!(snapshot.records.is_empty());
+    assert_eq!(seen, 8192);
+    input.pop();
+    assert!(
+        decode(
+            Cursor::new(input.as_bytes()),
+            &"a".repeat(64),
+            Language::C,
+            "before",
+            json!({}),
+            &mut |_| Ok(())
+        )
+        .is_err()
+    );
+}

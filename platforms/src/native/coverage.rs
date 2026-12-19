@@ -125,7 +125,7 @@ impl CoverageBuild {
         temporary: &Path,
     ) -> Result<CoverageSnapshot> {
         let mut rows = super::recording::RecordBuffer::default();
-        let mut snapshot = self.export(raw, phase, temporary, &mut |row| rows.push(row))?;
+        let mut snapshot = self.export(raw, phase, temporary, None, &mut |row| rows.push(row))?;
         snapshot.records = rows.finish();
         Ok(snapshot)
     }
@@ -139,7 +139,7 @@ impl CoverageBuild {
     ) -> Result<(CoverageSnapshot, Spool)> {
         super::check_cancelled(stop)?;
         let mut rows = Spool::checked(temporary, crate::capacity::check_space)?;
-        let snapshot = self.export(raw, phase, temporary, &mut |mut row| {
+        let snapshot = self.export(raw, phase, temporary, stop, &mut |mut row| {
             super::check_cancelled(stop)?;
             row.subject = subject.to_owned();
             rows.push(&row)?;
@@ -152,6 +152,7 @@ impl CoverageBuild {
         raw: &Path,
         phase: &str,
         temporary: &Path,
+        stop: Option<&std::sync::atomic::AtomicBool>,
         rows: &mut dyn FnMut(Record) -> Result<()>,
     ) -> Result<CoverageSnapshot> {
         if self.sha256 != sha256(&self.binary)? {
@@ -181,8 +182,7 @@ impl CoverageBuild {
                 Duration::from_secs(30),
                 1024 * 1024,
             )?)?;
-            let (available, capacity) = crate::capacity::volume_bytes(temporary)?;
-            let reserve = (capacity / 50).clamp(1 << 30, 8 << 30);
+            let mut next_check = 64 << 20;
             tools::run_file(
                 Command::new(&self.cov)
                     .arg("export")
@@ -190,7 +190,15 @@ impl CoverageBuild {
                     .arg(format!("-instr-profile={}", merged.display())),
                 temporary,
                 Duration::from_secs(300),
-                available.saturating_sub(reserve),
+                crate::capacity::usable_bytes(temporary)?,
+                |produced| {
+                    super::check_cancelled(stop)?;
+                    if produced >= next_check {
+                        crate::capacity::check_space(temporary)?;
+                        next_check = produced.saturating_add(64 << 20);
+                    }
+                    Ok(())
+                },
                 |status, out, err| {
                     let mut diagnostics = String::new();
                     err.take(64 * 1024).read_to_string(&mut diagnostics)?;

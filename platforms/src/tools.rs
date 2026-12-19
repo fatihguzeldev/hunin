@@ -87,6 +87,7 @@ pub fn run(
         directory,
         timeout,
         output_limit,
+        |_| Ok(()),
         |status, out, err| {
             let mut stdout = String::new();
             let mut stderr = String::new();
@@ -108,6 +109,7 @@ pub(crate) fn run_file<T>(
     directory: &Path,
     timeout: Duration,
     output_limit: u64,
+    mut progress: impl FnMut(u64) -> Result<()>,
     read: impl FnOnce(ExitStatus, &mut File, &mut File) -> Result<T>,
 ) -> Result<T> {
     if timeout.is_zero() || output_limit == 0 {
@@ -160,8 +162,9 @@ pub(crate) fn run_file<T>(
         };
         let started = Instant::now();
         let status = loop {
-            let too_large =
-                out.metadata()?.len().saturating_add(err.metadata()?.len()) > output_limit;
+            let produced = out.metadata()?.len().saturating_add(err.metadata()?.len());
+            progress(produced)?;
+            let too_large = produced > output_limit;
             if too_large || started.elapsed() >= timeout {
                 return Err(Error::new(
                     if too_large {
