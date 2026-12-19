@@ -9,59 +9,7 @@ const SECTIONS: [&str; 5] = [
     "questions",
     "evidence",
 ];
-const MEMBERS:&str="
-WITH includes AS (
- SELECT l.kind,l.run,l.source,l.id,e.revision FROM knowledge_entries e
- JOIN knowledge_edges l ON l.entry=e.id AND l.role='on'
- WHERE e.home=?1 AND e.kind='association' AND e.revision<=?2 AND json_extract(e.body,'$.body.relation')='includes'
- AND NOT coalesce(json_extract(e.body,'$.withdrawn'),0)
- AND NOT EXISTS(SELECT 1 FROM knowledge_edges p JOIN knowledge_entries n ON n.id=p.entry WHERE p.role='replaces' AND p.kind='entry' AND p.id=e.id AND n.revision<=?2)),
- members AS (
- SELECT id,created_revision FROM runs WHERE created_revision<=?2 AND (investigation=?1 OR id IN (SELECT id FROM includes WHERE kind='run'))),
- entries AS (
- SELECT * FROM knowledge_entries e WHERE e.revision<=?2 AND (e.home=?1 OR e.id IN (SELECT id FROM includes WHERE kind='entry'))),
- effective AS (
- SELECT * FROM entries e WHERE NOT coalesce(json_extract(e.body,'$.withdrawn'),0)
- AND NOT EXISTS(SELECT 1 FROM knowledge_edges p JOIN knowledge_entries n ON n.id=p.entry WHERE p.role='replaces' AND p.kind='entry' AND p.id=e.id AND n.revision<=?2)),
- controls AS (
- SELECT * FROM knowledge_controls WHERE revision<=?2 AND json_extract(body,'$.run_id') IN (SELECT id FROM members))";
-const EFFECTS:&str="
- SELECT revision,'request','','',caller,id FROM controls c WHERE
- revision=(SELECT max(revision) FROM knowledge_controls WHERE caller=c.caller AND id=c.id AND revision<=?2)
- AND (json_extract(body,'$.state') IN ('accepted','dispatched','uncertain') OR json_extract(body,'$.result.cleanup_pending')=1)
- UNION ALL SELECT created_revision,'run','','','',id FROM members m WHERE NOT EXISTS(
- SELECT 1 FROM controls c WHERE json_extract(c.body,'$.run_id')=m.id AND json_extract(c.body,'$.action') IN ('launch','attach'))";
-const DISPUTES:&str="
- SELECT revision,'entry','','','',id FROM effective e WHERE
- (SELECT count(*) FROM effective b WHERE b.root=e.root)>1
- OR EXISTS(SELECT 1 FROM knowledge_edges l WHERE l.entry=e.id AND l.role IN ('contradicts','corrects_record'))
- OR EXISTS(SELECT 1 FROM knowledge_edges l JOIN knowledge_edges r ON r.kind='entry' AND l.id=r.id AND r.role='replaces'
- JOIN knowledge_entries n ON n.id=r.entry WHERE l.entry=e.id AND l.kind='entry' AND l.role IN ('supports','requires','body') AND n.revision<=?2)";
-const DISPOSITION: &str =
-    "SELECT revision,'entry','','','',id FROM effective WHERE kind='decision'";
-const QUESTIONS:&str="SELECT revision,'entry','','','',id FROM effective WHERE
- (kind='question' AND json_extract(body,'$.body.state')='open') OR
- (kind='selection' AND (json_extract(body,'$.body.result.coverage')!='complete' OR
- EXISTS(SELECT 1 FROM json_each(body,'$.body.checks') c WHERE coalesce(json_extract(c.value,'$.outcome'),'unknown')!='passed')))";
-const EVIDENCE:&str="
- SELECT revision,'entry','','','',id FROM effective WHERE kind NOT IN ('decision','question')
- UNION SELECT created_revision,'run','','','',id FROM members
- UNION SELECT revision,'record',run,source,'',id FROM records WHERE run IN (SELECT id FROM members) AND revision<=?2
- UNION SELECT revision,kind,run,source,'',id FROM includes WHERE kind NOT IN ('entry','run','request','source_event')";
-const CHANGES:&str="
- SELECT revision,'entry','','','',id FROM entries
- UNION SELECT created_revision,'run','','','',id FROM members
- UNION SELECT revision,'record',run,source,'',id FROM records WHERE run IN (SELECT id FROM members)
- UNION SELECT revision,'request','','',caller,id FROM controls
- UNION SELECT revision,'source_event',run,source,kind,id FROM source_events WHERE run IN (SELECT id FROM members)
- UNION SELECT created_revision,'source',run,'','',id FROM sources WHERE run IN (SELECT id FROM members)
- UNION SELECT cutoff,'source',run,'','',id FROM sources WHERE run IN (SELECT id FROM members) AND cutoff IS NOT NULL
- UNION SELECT revision,'context',run,'','',id FROM contexts WHERE run IN (SELECT id FROM members)
- UNION SELECT revision,'relationship',run,'','',id FROM relationships WHERE run IN (SELECT id FROM members)
- UNION SELECT created_revision,'target',run,'','',id FROM targets WHERE run IN (SELECT id FROM members)
- UNION SELECT h.revision,'entry','','','',h.entry FROM knowledge_heads h WHERE h.key IN (
- SELECT old.key FROM knowledge_heads old WHERE old.entry IN (SELECT id FROM entries)
- OR old.entry IN (SELECT json_extract(body,'$.arguments.measurement.definition.id') FROM controls))";
+const MEMBERS: &str = include_str!("continuity/members.sql");
 
 impl Reader<'_> {
     /// opens a durable inquiry or one independently pageable section.
@@ -169,12 +117,12 @@ impl Frame<'_> {
     fn section(&self, q: &Value, mut page: Page, s: &str) -> Result<Value> {
         let changes = s == "changes";
         let query = match s {
-            "effects" => EFFECTS,
-            "disputes" => DISPUTES,
-            "disposition" => DISPOSITION,
-            "questions" => QUESTIONS,
-            "evidence" => EVIDENCE,
-            "changes" => CHANGES,
+            "effects" => include_str!("continuity/effects.sql"),
+            "disputes" => include_str!("continuity/disputes.sql"),
+            "disposition" => include_str!("continuity/disposition.sql"),
+            "questions" => include_str!("continuity/questions.sql"),
+            "evidence" => include_str!("continuity/evidence.sql"),
+            "changes" => include_str!("continuity/changes.sql"),
             _ => return Err(invalid()),
         };
         let sign = if changes { "" } else { "-" };
