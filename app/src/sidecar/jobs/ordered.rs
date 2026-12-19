@@ -48,30 +48,26 @@ pub(in crate::sidecar) fn control(
 ) -> Result<Value> {
     let id = text(a, "coordination")?;
     let submitted = s.get("group", id)?.ok_or("group not found")?;
-    if a["action"] == "stop_admission" {
-        s.put("stop", id, &json!(true))?;
-    } else {
-        let prior = s.receipt(id)?.ok_or("unknown coordination")?;
-        if prior["phase"] != "stopped" && prior["status"] != "uncertain" {
-            return Err("busy".into());
-        }
-        let trials = submitted["intent"]["trials"].as_array().ok_or("trials")?;
-        let mut remaining = false;
-        for t in trials {
-            let r = s
-                .receipt(text(t, "request_id")?)?
-                .ok_or("missing reservation")?;
-            if r["phase"] == "unstarted" {
-                remaining = true
-            } else if !success(&r) || remaining {
-                return Err("conflict: unresolved or failed trial".into());
-            }
-        }
-        if !remaining {
-            return Err("conflict: no unstarted trials".into());
-        }
-        spawn(host, s, &submitted, Admission::Resume)?;
+    let prior = s.receipt(id)?.ok_or("unknown coordination")?;
+    if prior["phase"] != "stopped" && prior["status"] != "uncertain" {
+        return Err("busy".into());
     }
+    let trials = submitted["intent"]["trials"].as_array().ok_or("trials")?;
+    let mut remaining = false;
+    for t in trials {
+        let r = s
+            .receipt(text(t, "request_id")?)?
+            .ok_or("missing reservation")?;
+        if r["phase"] == "unstarted" {
+            remaining = true
+        } else if !success(&r) || remaining {
+            return Err("conflict: unresolved or failed trial".into());
+        }
+    }
+    if !remaining {
+        return Err("conflict: no unstarted trials".into());
+    }
+    spawn(host, s, &submitted, Admission::Resume)?;
     Ok(json!({"status":"committed","receipt":{"coordination":id,"action":a["action"]}}))
 }
 

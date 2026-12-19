@@ -62,6 +62,15 @@ pub(in crate::sidecar) fn validate(name: &str, args: &Value) -> Result<bool> {
         ));
     }
     if let Some(action) = tool.action(args)? {
+        if name == "hunin_control"
+            && args.get("wait_ms").is_some()
+            && !crate::sidecar::control::is_live(action)
+        {
+            return Err(bad(
+                "wait_ms",
+                "only live controls can wait for acknowledgment".into(),
+            ));
+        }
         let branch = actions::branch(name, action)?;
         if let Some(details) = args.get(branch.key) {
             let allowed = branch

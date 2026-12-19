@@ -3,7 +3,7 @@ use hunin_core::{
     knowledge::{Indexer, Store},
     project::ProjectBinding,
 };
-use std::{path::PathBuf, sync::Mutex};
+use std::{path::PathBuf, sync::Mutex, time::Instant};
 
 pub struct Server {
     pub(super) path: Option<PathBuf>,
@@ -60,11 +60,17 @@ impl Server {
         Ok(store)
     }
 
-    pub fn request(&self, operation: &str, mut a: Value) -> Value {
-        self.execute(operation, &mut a).unwrap_or_else(error)
+    pub fn request(&self, operation: &str, a: Value) -> Value {
+        self.request_at(operation, a, Instant::now())
     }
 
-    fn execute(&self, name: &str, a: &mut Value) -> Result<Value> {
+    /// count transport queue time against live control acknowledgment.
+    pub fn request_at(&self, operation: &str, mut a: Value, received: Instant) -> Value {
+        self.execute(operation, &mut a, received)
+            .unwrap_or_else(error)
+    }
+
+    fn execute(&self, name: &str, a: &mut Value, received: Instant) -> Result<Value> {
         let prepared = prepare(&format!("hunin_{name}"), a)?;
         if name == "guide" {
             return prepared.ok_or("missing guide".into());
@@ -112,7 +118,8 @@ impl Server {
                 a["lookup"]["action"].as_str(),
                 Some("purge_retired" | "retire_project")
             );
-        if !offline && Project::discover_binding(root, b.project_id())? != b {
+        let live = name == "control" && control::is_live(action) && prepared.is_none();
+        if !offline && !live && Project::discover_binding(root, b.project_id())? != b {
             return Err("stale_binding".into());
         }
         if let Some(reply) = prepared {
@@ -150,6 +157,7 @@ impl Server {
                     crate::publication::publish(p, a, c.publisher.as_deref().unwrap_or("local"))?;
                 json!({"status":"committed","receipt":r,"view":p.revision()?})
             }
+            "control" if live => control::live(root, &b, a, received)?,
             _ => self.write(c, &b, name, a)?,
         };
         if reply.get("control").is_some() {
@@ -272,31 +280,11 @@ impl Server {
                 }
                 return jobs::submit(self, &s, a);
             }
-            if name == "control"
-                && action == "cancel"
-                && let Some(launch) = a["launch"].as_str()
-                && let Some(prior) = s.receipt(launch)?
-                && prior["receipt"]["kind"] == "profile"
-            {
-                only(a, "action project request_id details run launch")?;
-                if let Some(details) = a.get("details") {
-                    only(details, "")?;
-                }
-                if !matches!(prior["status"].as_str(), Some("accepted" | "pending")) {
-                    return Err("profile request is not active".into());
-                }
-                s.cancel_profile(launch, text(a, "run")?)?;
-                return Ok(
-                    json!({"status":"committed","receipt":{"run":a["run"],"launch":launch},"phase":"cancel_requested"}),
-                );
-            }
             let store = self.writer(b)?;
             let p = store.project();
             match name {
                 "configure" if action == "edit_project" => admin::edit(p, a),
-                "control" if matches!(action, "stop_admission" | "continue") => {
-                    jobs::control(self, &s, a)
-                }
+                "control" if action == "continue" => jobs::control(self, &s, a),
                 "control" => control::control(p, a, &s),
                 "configure" if matches!(action, "stage_sdk" | "release_sdk") => {
                     workspace::stage(p, a, &s)

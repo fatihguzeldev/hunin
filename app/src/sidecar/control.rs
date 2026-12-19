@@ -19,6 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod live;
+pub(super) use live::{is_live, live};
+
 const POLL: Duration = Duration::from_millis(15);
 
 fn response(outcome: &RequestOutcome) -> Value {
@@ -134,45 +137,7 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
         state.record(key, &answer)?;
         return Ok(answer);
     }
-    let unconfirmed = json!({"status":"uncertain","phase":"unconfirmed","receipt":{"request_id":key,"run":run,"launch":launch,"action":action}});
-    if job.state == "uncertain" {
-        state.record(key, &unconfirmed)?;
-        return Ok(unconfirmed);
-    }
-    if job.state != "dispatched" {
-        return Err(format!("conflict: launch is {}", job.state).into());
-    }
-    let Some(phase) = state.get("phase", launch)? else {
-        state.record(key, &unconfirmed)?;
-        return Ok(unconfirmed);
-    };
-    if phase["run"] != run
-        || phase["generation"] != job.generation
-        || !phase["actions"]
-            .as_array()
-            .is_some_and(|l| l.iter().any(|v| v == action))
-    {
-        return Err("conflict: action not available in this phase".into());
-    }
-    let slot = if action == "cancel" && job.action == "launch" {
-        "cancel"
-    } else {
-        "command"
-    };
-    let signal = json!({"action":action,"request_id":key,"run":run,"generation":job.generation});
-    if !state.try_put(slot, launch, &signal)? {
-        return Err("conflict: another control is in flight".into());
-    }
-    let deadline = Instant::now() + Duration::from_millis(1800);
-    while Instant::now() < deadline {
-        if let Some(answer) = state.receipt(key)?
-            && answer["phase"].is_string()
-        {
-            return Ok(answer);
-        }
-        thread::sleep(POLL);
-    }
-    Ok(unconfirmed)
+    Err("unexpected control".into())
 }
 
 pub(super) fn phase(

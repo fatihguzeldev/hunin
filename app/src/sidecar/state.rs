@@ -9,7 +9,7 @@ use hunin_core::project::ProjectBinding;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 pub(super) struct State {
     db: Connection,
@@ -20,10 +20,15 @@ pub fn fingerprint(v: &Value) -> String {
 }
 impl State {
     pub fn reader(root: &Path, binding: Option<&ProjectBinding>) -> Result<Option<Self>> {
-        Self::open(root, binding, false)
+        Self::open(root, binding, false, Duration::from_secs(2))
     }
 
-    fn open(root: &Path, b: Option<&ProjectBinding>, write: bool) -> Result<Option<Self>> {
+    fn open(
+        root: &Path,
+        b: Option<&ProjectBinding>,
+        write: bool,
+        timeout: Duration,
+    ) -> Result<Option<Self>> {
         let path = root.join("sidecar.sqlite");
         if !write && !path.try_exists()? {
             return Ok(None);
@@ -36,7 +41,7 @@ impl State {
         } else {
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?
         };
-        db.busy_timeout(std::time::Duration::from_secs(2))?;
+        db.busy_timeout(timeout)?;
         if write {
             db.execute_batch(include_str!("state/schema.sql"))?;
         }
@@ -47,7 +52,11 @@ impl State {
     }
 
     pub fn writer(root: &Path, b: Option<&ProjectBinding>) -> Result<Self> {
-        Self::open(root, b, true)?.ok_or("missing host store".into())
+        Self::open(root, b, true, Duration::from_secs(2))?.ok_or("missing host store".into())
+    }
+
+    pub fn try_writer(root: &Path, b: &ProjectBinding) -> Result<Self> {
+        Self::open(root, Some(b), true, Duration::ZERO)?.ok_or("missing host store".into())
     }
 
     pub fn get(&self, kind: &str, id: &str) -> Result<Option<Value>> {

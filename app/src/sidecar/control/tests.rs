@@ -15,6 +15,10 @@ fn wait(state: &State, id: &str, phase: &str) -> Value {
 
 fn send(project: &Project, state: &mut State, job: &Value, action: &str) -> Value {
     let a = json!({"request_id":Project::new_id().unwrap(),"action":action,"run":job["receipt"]["run"],"launch":job["receipt"]["request_id"]});
+    if is_live(action) {
+        let root = project.directory().parent().unwrap().parent().unwrap();
+        return live(root, &project.binding(), &a, Instant::now()).unwrap();
+    }
     assert!(state.reserve("control", &a).unwrap().is_none());
     control(project, &a, state).unwrap()
 }

@@ -47,11 +47,19 @@ impl State {
     /// reserve all keys before dispatch. never execute a child through the
     /// public single-trial path, even while its coordinator is stopped.
     pub fn reserve(&mut self, kind: &str, a: &Value) -> Result<Option<Value>> {
+        self.reserve_with(kind, a, |_| Ok(None))
+    }
+
+    // the first signal and its request key must become visible together.
+    pub fn reserve_with(
+        &self,
+        kind: &str,
+        a: &Value,
+        enqueue: impl FnOnce(&Self) -> Result<Option<Value>>,
+    ) -> Result<Option<Value>> {
         let id = text(a, "request_id")?;
         let digest = request_digest(kind, a)?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let prior: Option<(String, Option<String>)> = tx
             .query_row(
                 "SELECT digest,group_id FROM requests WHERE scope=? AND id=?",
@@ -109,8 +117,12 @@ impl State {
                 }
             }
         }
+        let reply = enqueue(self)?;
+        if let Some(answer) = &reply {
+            self.record(id, answer)?;
+        }
         tx.commit()?;
-        Ok(None)
+        Ok(reply)
     }
     pub fn record(&self, id: &str, v: &Value) -> Result<()> {
         if self.db.execute(
