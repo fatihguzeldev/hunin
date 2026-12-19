@@ -1,4 +1,25 @@
 specs/
 /target/
 
-/tools/__pycache__/
+# python
+__pycache__/
+*.pyc
+
+# os
+.DS_Store
+Thumbs.db
+
+# development
+.env
+.env.local
+.venv/
+node_modules/
+
+# java
+*.class
+
+# dotnet
+/runtimes/helpers/clr/bin/
+/runtimes/helpers/clr/obj/
+/runtimes/sdk/csharp/bin/
+/runtimes/sdk/csharp/obj/
