@@ -1,5 +1,6 @@
 mod knowledge;
 mod methods;
+mod publication;
 pub(crate) use methods::method_ref;
 
 use crate::{Context, Output, Result, input};
@@ -9,6 +10,8 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub(crate) enum Manage {
+    #[command(flatten)]
+    Publication(publication::Publication),
     /// register and review reusable measurements
     #[command(subcommand)]
     Method(methods::Method),
@@ -80,6 +83,7 @@ pub(crate) enum Project {
 impl Manage {
     pub(crate) fn run(self, cx: &Context) -> Result<Output> {
         match self {
+            Self::Publication(action) => action.run(cx),
             Self::Method(action) => action.run(cx),
             Self::Bind(action) => action.run(cx),
             Self::Unbind { revision } => {

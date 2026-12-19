@@ -149,3 +149,66 @@ fn changing_a_method_requires_the_reviewed_definition() {
             .success()
     );
 }
+
+#[test]
+fn validate_and_deliver_independent_evidence_once() {
+    let c = Cli::new();
+    let run = "abcdef0123456789abcdef0123456789";
+    {
+        let p = hunin_core::project::Project::open(c.0.path().join("store"), "renderer").unwrap();
+        let i = p
+            .create_investigation("i", "publication", json!({}))
+            .unwrap();
+        p.create_run(&i, run, json!({})).unwrap();
+    }
+    let schemas = json!({"hits":{"$many":{"name":"string"}}});
+    c.write("schemas.json", schemas.clone());
+    let validate = [
+        "schema",
+        "validate",
+        "schemas.json",
+        "--name",
+        "hits",
+        "--payload",
+        "value.json",
+    ];
+    c.write("value.json", json!({"name":false}));
+    assert!(!c.invoke(&validate).status.success());
+    c.write("value.json", json!({"name":"buffer"}));
+    c.ok(&validate);
+    let publish = |action: &str, details: Value| {
+        c.write("details.json", details);
+        c.ok(&[
+            "publish",
+            action,
+            "details.json",
+            "--run",
+            &run[..8],
+            "--source",
+            "outside",
+        ])
+    };
+    publish(
+        "source",
+        json!({"role":"observer","interpretation":"test","schemas":schemas}),
+    );
+    publish(
+        "ready",
+        json!({"coverage":{"boundary":"invocation","population":"hits"}}),
+    );
+    let row = json!({"delivery":"d","records":[{"id":"hit1","schema":"hits","subject":"input","payload":{"name":"buffer"}}]});
+    let sent = publish("deliver", row.clone());
+    assert_eq!(sent["receipt"]["inserted"], 1);
+    assert_eq!(
+        publish("deliver", row)["receipt"]["revision"],
+        sent["receipt"]["revision"]
+    );
+    publish(
+        "close",
+        json!({"outcome":"complete","schemas":{"hits":{"retained":1,"dropped":0,"complete":true}}}),
+    );
+    c.ok(&[
+        "check", "passed", "--run", run, "--id", "rendered", "--scope", "output",
+    ]);
+    c.ok(&["note", "one hit", "--run", run]);
+}
