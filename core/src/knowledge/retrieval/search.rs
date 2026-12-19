@@ -148,53 +148,15 @@ impl Reader<'_> {
 
 // bound every search by a publication tuple. the catalog and per-run fallback
 // use authority even with no postings. all fragments are constant sql.
-const CATALOG:&str="
- SELECT coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta)), 'run','','','',id FROM runs WHERE created_revision<=?1
- UNION ALL SELECT revision,'entry','','','',id FROM knowledge_entries WHERE revision<=?1";
-const POSTINGS: &str = "
- SELECT revision,kind,run,source,'',id FROM search_postings p
- WHERE generation=?3 AND tag=?4 AND key=?5 AND revision<=?1 AND
- (kind!='run' OR NOT EXISTS(SELECT 1 FROM search_postings x WHERE x.generation=?3 AND x.kind='run'
- AND x.run='' AND x.source='' AND x.id=p.id AND x.tag=?4 AND x.key=?5 AND x.revision>p.revision AND x.revision<=?1))";
-const LOCAL:&str="
- SELECT revision,'record',run,source,'',id FROM records WHERE run=?6 AND revision<=?1
- UNION ALL SELECT created_revision,'source',run,'','',id FROM sources WHERE run=?6 AND created_revision<=?1
- UNION ALL SELECT revision,'context',run,'','',id FROM contexts WHERE run=?6 AND revision<=?1
- UNION ALL SELECT created_revision,'run','','','',id FROM runs WHERE id=?6 AND created_revision<=?1
- UNION ALL SELECT e.revision,'entry','','','',e.id FROM knowledge_entries e WHERE e.revision<=?1 AND EXISTS(
- SELECT 1 FROM knowledge_edges x WHERE x.entry=e.id AND (x.run=?6 OR x.kind='run' AND x.id=?6))";
-const ACTIVE:&str="
- SELECT h.rev,h.kind,h.run,h.source,h.extra,h.id FROM hits h JOIN knowledge_heads c ON c.entry=h.id AND h.kind='entry'
- JOIN knowledge_entries e ON e.id=h.id
- WHERE json_extract(e.body,'$.body.action')='register' AND c.revision=(SELECT max(revision) FROM knowledge_heads WHERE key=c.key AND revision<=?2)";
-const INQUIRIES:&str="
- SELECT coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta)),'investigation','','','',id FROM investigations WHERE created_revision<=?2";
-const ASSOCIATIONS:&str="
- SELECT x.kind,x.run,x.source,x.id,e.home,json_extract(e.body,'$.body.relation') AS relation,e.id AS entry
- FROM knowledge_entries e JOIN knowledge_edges x ON e.id=x.entry AND x.role='on'
- WHERE e.kind='association' AND e.revision<=?1 AND NOT coalesce(json_extract(e.body,'$.withdrawn'),0)
- AND NOT EXISTS(SELECT 1 FROM knowledge_edges p JOIN knowledge_entries n ON n.id=p.entry WHERE p.role='replaces' AND p.kind='entry' AND p.id=e.id AND n.revision<=?2)";
-const LABELS: &str = "
- UNION SELECT CASE a.kind
- WHEN 'record' THEN (SELECT revision FROM records WHERE run=a.run AND source=a.source AND id=a.id)
- WHEN 'entry' THEN (SELECT revision FROM knowledge_entries WHERE id=a.id)
- WHEN 'run' THEN (SELECT created_revision FROM runs WHERE id=a.id)
- WHEN 'context' THEN (SELECT revision FROM contexts WHERE run=a.run AND id=a.id)
- WHEN 'source' THEN (SELECT created_revision FROM sources WHERE run=a.run AND id=a.id)
- WHEN 'target' THEN (SELECT created_revision FROM targets WHERE run=a.run AND id=a.id)
- WHEN 'investigation' THEN (SELECT created_revision FROM investigations WHERE id=a.id)
- ELSE h.rev END,a.kind,a.run,a.source,'',a.id
- FROM base h JOIN assoc a ON a.entry=h.id WHERE h.kind='entry' AND a.relation='labels'";
-const MEMBER:&str="
- (EXISTS(SELECT 1 FROM runs r WHERE r.id=CASE h.kind WHEN 'run' THEN h.id ELSE h.run END AND r.investigation=?10)
- OR h.kind='entry' AND EXISTS(SELECT 1 FROM knowledge_entries e WHERE e.id=h.id AND e.home=?10)
- OR EXISTS(SELECT 1 FROM assoc a WHERE a.relation='includes' AND a.home=?10 AND (a.kind,a.run,a.source,a.id)=(h.kind,h.run,h.source,h.id)))";
-const BOUNDARY:&str="
- (h.kind='run' AND h.id=?6 AND ?7 IS NULL OR h.run=?6 AND (?7 IS NULL OR h.source=?7 OR h.kind='source' AND h.id=?7)
- AND (?8 IS NULL OR h.kind='record' AND EXISTS(SELECT 1 FROM records r WHERE r.run=?6 AND r.source=?7 AND r.id=h.id AND r.schema_name=?8 AND r.schema_version=?9))
- OR h.kind='entry' AND EXISTS(SELECT 1 FROM knowledge_edges x WHERE x.entry=h.id AND
- (x.kind='run' AND x.id=?6 AND ?7 IS NULL OR x.run=?6 AND (?7 IS NULL OR x.source=?7 OR x.kind='source' AND x.id=?7)
- AND (?8 IS NULL OR x.kind='record' AND EXISTS(SELECT 1 FROM records r WHERE r.run=?6 AND r.source=?7 AND r.id=x.id AND r.schema_name=?8 AND r.schema_version=?9)))))";
+const CATALOG: &str = include_str!("search/catalog.sql");
+const POSTINGS: &str = include_str!("search/postings.sql");
+const LOCAL: &str = include_str!("search/local.sql");
+const ACTIVE: &str = include_str!("search/active.sql");
+const INQUIRIES: &str = include_str!("search/inquiries.sql");
+const ASSOCIATIONS: &str = include_str!("search/associations.sql");
+const LABELS: &str = include_str!("search/labels.sql");
+const MEMBER: &str = include_str!("search/member.sql");
+const BOUNDARY: &str = include_str!("search/boundary.sql");
 
 impl Frame<'_> {
     pub(super) fn candidates(
@@ -428,10 +390,7 @@ impl Reader<'_> {
             let mut p=f.page(q)?;
             let mut reply=p.envelope(f,q)?;
             let after=p.after.as_ref();
-            let mut stmt=f.db.prepare_cached("SELECT revision,caller,id,json_extract(body,'$.state'),json_extract(body,'$.run_id'),json_extract(body,'$.action')
-                FROM knowledge_controls c WHERE revision<=?1 AND (-revision,caller,id)>(?2,?3,?4)
-                AND revision=(SELECT max(revision) FROM knowledge_controls x WHERE x.caller=c.caller AND x.id=c.id AND revision<=?1)
-                ORDER BY revision DESC,caller,id LIMIT ?5")?;
+            let mut stmt=f.db.prepare_cached(include_str!("search/requests.sql"))?;
             let limit=if short{3}else{64};
             let mut rows=stmt.query(params![p.view,after.map_or(i64::MIN,|k|k.0),after.map_or("",|k|k.4.as_str()),after.map_or("",|k|k.5.as_str()),limit+1])?;
             let mut items=vec![];
