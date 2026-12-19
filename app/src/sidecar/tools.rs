@@ -144,10 +144,6 @@ impl Tool {
     }
 }
 
-pub(super) fn action<'a>(name: &str, args: &'a Value) -> Result<Option<&'a str>> {
-    find(name)?.action(args)
-}
-
 pub fn names() -> impl Iterator<Item = &'static str> {
     TOOLS.iter().map(|tool| tool.name)
 }

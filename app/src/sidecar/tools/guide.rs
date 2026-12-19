@@ -4,18 +4,18 @@ use serde_json::{Value, json};
 impl Tool {
     fn authority(&self) -> &str {
         match self.name {
-            "hunin_publish" => {
-                "producer permission for the run and source, separate check authority for verdicts"
+            "hunin_publish" => "use the source's publisher. submit output checks through check",
+            "hunin_control" => "match the live owner and run or coordination",
+            "hunin_measure" => {
+                "a bound workload runs with local process permissions. observation pins the process instance"
             }
-            "hunin_control" => "owner permission for this launch or coordination",
-            "hunin_measure" => "execution permission for the reviewed binding, target and effects",
-            "hunin_configure" => "host configuration permission for the selected root or project",
-            "hunin_maintain" => "administrative permission for the reviewed binding and inventory",
-            "hunin_save" => {
-                "contribution permission and separate registration permission for methods"
+            "hunin_configure" => {
+                "select a store and project. binding pins a plan without running it"
             }
+            "hunin_maintain" => "match the reviewed project and inventory",
+            "hunin_save" => "saving a method does not bind or launch it",
             "hunin_guide" => "bundled material, no project needed",
-            _ => "read permission for the project and every cited object",
+            _ => "resolve references in the selected project",
         }
     }
 }

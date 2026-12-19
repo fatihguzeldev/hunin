@@ -15,7 +15,7 @@ fn independent_delivery_is_atomic_replayable_and_scoped() {
         if matches!(action, "source" | "ready" | "gap" | "deliver" | "close") {
             args["source"] = json!("outside");
         }
-        publish(&p, &args, "renderer", action == "check")
+        publish(&p, &args, "renderer")
     };
     let t = send(
         "target",
@@ -110,7 +110,7 @@ fn independent_delivery_is_atomic_replayable_and_scoped() {
 }
 
 #[test]
-fn server_rechecks_each_grant_and_producer_even_on_replay() {
+fn server_rechecks_source_ownership_even_on_replay() {
     use hunin_app::sidecar::Server;
     use hunin_core::control::{Action, Controller, RequestId};
     let tmp = tempfile::tempdir().unwrap();
@@ -121,11 +121,10 @@ fn server_rechecks_each_grant_and_producer_even_on_replay() {
         .create_investigation("i", "test", json!({}))
         .unwrap();
     let run = project.create_run(&investigation, "r", json!({})).unwrap();
-    let call = |tool: &str, grant: &str, publisher: &str, args: Value| -> Value {
+    let call = |tool: &str, publisher: &str, args: Value| -> Value {
         std::fs::write(
             &server.0,
-            json!({"data_root":root,"project":"example","grants":[grant],"publisher":publisher})
-                .to_string(),
+            json!({"data_root":root,"project":"example","publisher":publisher}).to_string(),
         )
         .unwrap();
         let reply = server.call(tool, args);
@@ -138,19 +137,13 @@ fn server_rechecks_each_grant_and_producer_even_on_replay() {
         if source {
             args["source"] = json!("renderer");
         }
-        let grant = format!("hunin_publish.{action}");
         let before = project.revision().unwrap();
-        let denied = call("hunin_publish", "hunin_open", "renderer", args.clone());
-        assert_eq!(denied["status"], "error", "{denied}");
-        if expected == "committed" {
-            assert_eq!(denied["error"]["code"], "unavailable", "{denied}");
-        }
         if source && action != "source" {
-            let wrong = call("hunin_publish", &grant, "different", args.clone());
+            let wrong = call("hunin_publish", "different", args.clone());
             assert_eq!(wrong["error"]["code"], "unavailable", "{wrong}");
         }
         assert_eq!(project.revision().unwrap(), before);
-        let r = call("hunin_publish", &grant, "renderer", args);
+        let r = call("hunin_publish", "renderer", args);
         assert_eq!(r["status"], expected, "{action}: {r}");
         if expected == "committed" {
             assert_eq!(r["receipt"]["action"], action);
@@ -184,7 +177,6 @@ fn server_rechecks_each_grant_and_producer_even_on_replay() {
     invalid["records"][1]["payload"]["bytes"] = json!("private payload");
     let error = call(
         "hunin_publish",
-        "hunin_publish.deliver",
         "renderer",
         json!({"project":project.binding(),"run":"r","source":"renderer","action":"deliver","details":invalid}),
     );
@@ -197,7 +189,6 @@ fn server_rechecks_each_grant_and_producer_even_on_replay() {
     let original = publish("deliver", rows.clone(), "committed");
     assert_eq!(original["inserted"], 2);
     let lookup = call(
-        "hunin_open",
         "hunin_open",
         "renderer",
         json!({"project":project.binding(),"lookup":{"run":"r","source":"renderer","delivery":"frames"}}),

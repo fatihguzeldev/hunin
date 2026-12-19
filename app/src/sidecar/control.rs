@@ -404,8 +404,8 @@ pub(super) fn probe(
     Ok(result)
 }
 
-pub(super) fn validate_observe(intent: &Value) -> Result<()> {
-    observation(intent).map(|_| ())
+pub(super) fn validate_observe(intent: &Value) -> Result<borrowed::ProcessInstance> {
+    observation(intent).map(|(instance, _, _)| instance)
 }
 
 fn observation(intent: &Value) -> Result<(borrowed::ProcessInstance, u64, u64)> {

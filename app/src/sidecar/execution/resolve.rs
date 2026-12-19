@@ -40,7 +40,7 @@ impl Execution<'_> {
                 }
             }
             if normalized != b["intent"] {
-                return Err("stale_binding: intent differs from approval".into());
+                return Err("stale_binding: intent differs from binding".into());
             }
         }
         Ok(b)
@@ -52,9 +52,6 @@ impl Execution<'_> {
 
     pub(super) fn resolve(&self, i: &Value, verify: bool) -> Result<Resolved> {
         let kind = text(i, "kind")?;
-        if !self.config.permits("hunin_measure", kind) {
-            return Err("denied".into());
-        }
         if i.get("lifetime")
             .is_some_and(|v| v != "background" && v != "foreground")
         {
@@ -83,10 +80,13 @@ impl Execution<'_> {
                 }
             }
             "observe" => {
-                if !self.config.targets.contains(&i["target"]) {
-                    return Err("denied".into());
+                let instance = control::validate_observe(i)?;
+                if verify
+                    && !instance
+                        .same_instance(&hunin_platforms::process::inspect_identity(instance.pid)?)
+                {
+                    return Err("stale_binding".into());
                 }
-                control::validate_observe(i)?;
                 Ok(Resolved::Observe)
             }
             "import" => import::validate(self.store, i).map(|()| Resolved::Import),

@@ -22,11 +22,10 @@ pub fn guide(a: &Value) -> Result<Value> {
     if a["topic"] == "host" {
         super::only(a, "topic project")?;
         return Ok(json!({
-            "purpose":"pass a trusted host configuration to hunin mcp. keep the private data root separate from editable workloads. use absolute paths and grant only the tools and effects required.",
+            "purpose":"hunin mcp can run local programs and profiling scripts with the permissions of its process. keep data outside editable workloads. use absolute paths for overrides.",
             "example":{
                 "data_root":"/srv/hunin/private",
                 "project":"example",
-                "grants":["hunin_open","hunin_find","hunin_plan","hunin_configure.bind","hunin_measure.method","hunin_measure.one_off"],
                 "producers":{
                     "fixture":{"runtime":"python","executable":"/usr/bin/python3","workload":"/srv/tests/fixture.py"},
                     "profile":{"capture":"node","executable":"/usr/bin/node","workload":"/srv/tests/profile.js"},
@@ -37,7 +36,7 @@ pub fn guide(a: &Value) -> Result<Value> {
             "binding":"use an exact producer key in hunin_configure bind with a reviewed proposal or a method definition and case. only probes accept one-off proposals.",
             "capture":"use node, deno, bun, python, pypy, ruby, java, go, php or csharp. PHP also needs xdebug_extension.",
             "records":"retain hunin.records/1 as a JSON array of {id,schema,subject,payload} objects. bind a method with driver kind import and the installed parser name, version and sha256. direct import uses the full parser identity and source role import.",
-            "grants":"each grant names a whole tool or a specific action. add verify_inputs for a live readiness check. observation requires an exact target instance under targets. set publisher for an independent producer. a probe runs with host permissions."
+            "discovery":"use verify_inputs to inspect a live process or check a staged probe. SDK loaders use PATH unless overridden by runtimes or browsers. publisher defaults to local for independent contributions."
         }));
     }
     if a.get("language").is_none() {
@@ -86,7 +85,7 @@ pub fn guide(a: &Value) -> Result<Value> {
         ),
         "browser" => (
             "node",
-            "edit only the inline run(h,input) function in probe.html. one-off input is null. use the browser collector with a configured Chromium executable or Firefox and geckodriver.",
+            "edit only the inline run(h,input) function in probe.html. one-off input is null. use the browser collector with Chromium or Firefox and geckodriver. use PATH or explicit browser paths.",
             "",
             "h.measure(name,value,unit='1'), h.counter(name,delta=1), h.mark(name), h.span(name) returns an end function. h.record(name,object), h.complete(name). use dense arrays, safe integers and plain objects.",
         ),

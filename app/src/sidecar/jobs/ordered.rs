@@ -1,4 +1,4 @@
-use super::{Admission, Config, Result, State, single, spawn, text};
+use super::{Admission, Result, State, single, spawn, text};
 use hunin_core::knowledge::Store;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -87,11 +87,7 @@ pub(super) fn run(path: &Path, s: &State, store: &Store, a: &Value) -> Result<Va
         }
         let mut trial = t.clone();
         trial["project"] = a["project"].clone();
-        let cfg = Config::load(path)?;
-        if !cfg.permits("hunin_measure", "ordered")
-            || cfg.authorize("hunin_measure", &trial).is_err()
-            || !s.admit(id, key)?
-        {
+        if !s.admit(id, key)? {
             answer["phase"] = json!("stopped");
             return Ok(answer);
         }

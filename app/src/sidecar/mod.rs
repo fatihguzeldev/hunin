@@ -1,4 +1,4 @@
-//! mcp argument and result boundary. hosts supply project access and effect policy.
+//! mcp argument and result boundary. local integration settings select the project store and drivers.
 mod admin;
 mod binding;
 mod contribution;

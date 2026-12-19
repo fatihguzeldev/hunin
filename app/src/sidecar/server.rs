@@ -14,7 +14,6 @@ impl Server {
             return prepared.ok_or("missing guide".into());
         }
         let c = Config::load(&self.0).map_err(|_| "host unavailable")?;
-        c.authorize(name, a)?;
         let root = &c.data_root;
         let action = a["action"].as_str().unwrap_or("");
         if name == "hunin_find" {
@@ -42,7 +41,7 @@ impl Server {
         }
         let b = match c.select(a) {
             Ok(b) => b,
-            Err(_) if a.get("project").is_none() && c.permits("hunin_find", "") => {
+            Err(_) if a.get("project").is_none() => {
                 let mut v = tool_error(
                     "binding_required",
                     "choose a project and resubmit with its binding",
@@ -91,12 +90,8 @@ impl Server {
             }
             "hunin_publish" => {
                 let p = Project::open_bound(root, &b)?;
-                let r = crate::publication::publish(
-                    &p,
-                    a,
-                    c.publisher.as_deref().ok_or("denied")?,
-                    c.permits("hunin_publish", "check"),
-                )?;
+                let r =
+                    crate::publication::publish(&p, a, c.publisher.as_deref().unwrap_or("local"))?;
                 json!({"status":"committed","receipt":r,"view":p.revision()?})
             }
             _ => self.write(&c, &b, name, a)?,
@@ -108,11 +103,6 @@ impl Server {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            controls.retain(|x| {
-                x["arguments"]["action"]
-                    .as_str()
-                    .is_some_and(|action| c.permits("hunin_control", action))
-            });
             for item in &mut controls {
                 item["arguments"]["project"] = json!(b);
             }
@@ -156,9 +146,6 @@ impl Server {
                     return Err("not found".into());
                 }
                 if r["receipt"]["action"] == "stage_sdk" {
-                    if !c.permits("hunin_configure", "stage_sdk") {
-                        return Err("denied".into());
-                    }
                     workspace::replay(&s, &mut r)?;
                 }
                 return Ok(r);

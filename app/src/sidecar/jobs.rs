@@ -90,7 +90,6 @@ pub fn submit(path: &Path, s: &State, a: &Value) -> Result<Value> {
 
 fn single(path: &Path, s: &State, store: &Store, a: &Value) -> Result<Value> {
     let config = Config::load(path)?;
-    config.authorize("hunin_measure", a)?;
     if config.select(a)? != store.project().binding()
         || Project::discover_binding(&config.data_root, store.project().id())?
             != store.project().binding()

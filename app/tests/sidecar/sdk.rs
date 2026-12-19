@@ -26,8 +26,7 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
     let root = tmp.path().join("data");
     fs::write(
         &config,
-        json!({"data_root":root,"project":"abc","grants":["*"],"runtimes":{"python":loader}})
-            .to_string(),
+        json!({"data_root":root,"project":"abc","runtimes":{"python":loader}}).to_string(),
     )
     .unwrap();
     let id = || Project::new_id().unwrap();
@@ -190,7 +189,7 @@ fn one_off_checks_output_without_requiring_a_metric() {
     let fixture = tmp.path().join("remainder.py");
     fs::write(&fixture, "def run(h):\n    return sum([3,5,7,9][:3])\n").unwrap();
     let loader = python::executable();
-    fs::write(&config,json!({"data_root":tmp.path(),"project":"batch","grants":["*"],"producers":{"sum":{"runtime":"python","executable":loader,"workload":fixture}}}).to_string()).unwrap();
+    fs::write(&config,json!({"data_root":tmp.path(),"project":"batch","producers":{"sum":{"runtime":"python","executable":loader,"workload":fixture}}}).to_string()).unwrap();
     let project = Project::create(tmp.path(), "batch").unwrap().binding();
     let preview = call(
         &config,

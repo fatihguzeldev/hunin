@@ -24,7 +24,7 @@ impl Client {
         let config = root.join("read-config.json");
         std::fs::write(
             &config,
-            json!({"data_root":root,"project":project["project"],"grants":["*"]}).to_string(),
+            json!({"data_root":root,"project":project["project"]}).to_string(),
         )
         .unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_hunin"))

@@ -24,9 +24,6 @@ fn ordered(p: &Value) -> Result<Value> {
 
 impl Execution<'_> {
     fn preview_binding(&self, mut v: Value, mut details: Value, verify: bool) -> Result<Value> {
-        if !self.config.permits("hunin_configure", "bind") {
-            return Ok(v);
-        }
         let source = &details["producer"];
         if source.is_object() {
             if !verify {
@@ -52,25 +49,17 @@ impl Execution<'_> {
         Ok(v)
     }
 
-    fn observe(&self, p: &Value) -> Result<Value> {
+    fn observe(p: &Value) -> Result<Value> {
         only(&p["target"], "pid mode start_identity")?;
         let pid = p["target"]["pid"]
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
             .ok_or("target pid")?;
-        let target = self
-            .config
-            .targets
-            .iter()
-            .find(|t| {
-                t["pid"] == pid
-                    && p["target"]
-                        .get("start_identity")
-                        .is_none_or(|s| s == &t["start_identity"])
-            })
-            .ok_or("denied")?;
-        let current = crate::borrowed::inspect_process(pid)?;
-        if json!(current) != *target {
+        let target = serde_json::to_value(crate::borrowed::inspect_process(pid)?)?;
+        if p["target"]
+            .get("start_identity")
+            .is_some_and(|s| s != &target["start_identity"])
+        {
             return Err("stale_binding".into());
         }
         if let Some(details) = p.get("details") {
@@ -118,12 +107,12 @@ impl Execution<'_> {
         let i = if p["target"].get("pid").is_some()
             || matches!(p["target"]["mode"].as_str(), Some("observe" | "attach"))
         {
-            if !verify || !self.config.permits("hunin_measure", "observe") {
+            if !verify {
                 v["status"] = json!("incomplete");
-                v["missing"] = json!(["verify_inputs", "authorized process instance"]);
+                v["missing"] = json!(["verify_inputs"]);
                 return Ok(v);
             }
-            self.observe(&p)?
+            Self::observe(&p)?
         } else if p.get("trials").is_some() {
             ordered(&p)?
         } else if p.get("method").is_some() {
@@ -204,7 +193,8 @@ impl Execution<'_> {
         } else {
             return Ok(v);
         };
-        if let Err(e) = self.validate(&i, verify) {
+        // a direct observation just resolved its target. ordered trials supply their own.
+        if let Err(e) = self.validate(&i, verify && i["kind"] != "observe") {
             v["missing"] = json!([e.to_string()]);
             v["status"] = json!("incomplete");
             return Ok(v);

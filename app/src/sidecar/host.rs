@@ -1,5 +1,4 @@
-//! host policy lives outside the project. re-read it at each authorization
-//! boundary, including dispatch by a detached owner.
+//! local paths, project selection and producer identity for one trusted integration.
 use super::{Result, State, complete, text};
 use crate::{
     direct::NativeCommand,
@@ -9,7 +8,7 @@ use hunin_core::project::{Project, ProjectBinding};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
@@ -34,41 +33,24 @@ pub(super) struct Config {
     pub data_root: PathBuf,
     pub project: Option<String>,
     #[serde(default)]
-    pub grants: BTreeSet<String>,
-    #[serde(default)]
     pub producers: BTreeMap<String, Producer>,
     #[serde(default)]
     pub runtimes: BTreeMap<String, PathBuf>,
     #[serde(default)]
     pub browsers: BTreeMap<String, Browser>,
-    #[serde(default)]
-    pub targets: Vec<Value>,
     pub publisher: Option<String>,
 }
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let value = hunin_core::knowledge::parse(&std::fs::read(path)?)?;
+        if value.get("grants").is_some() || value.get("targets").is_some() {
+            return Err("legacy grants or targets are no longer supported. this integration can run local code and observe processes. review its scope before removing these fields".into());
+        }
         let c: Self = serde_json::from_value(value)?;
         if !c.data_root.is_absolute() || c.data_root.is_symlink() {
             return Err("expected private absolute data root".into());
         }
         Ok(c)
-    }
-    pub fn permits(&self, name: &str, action: &str) -> bool {
-        self.grants.contains("*")
-            || self.grants.contains(name)
-            || self.grants.contains(&format!("{name}.{action}"))
-    }
-    pub fn authorize(&self, name: &str, a: &Value) -> Result<()> {
-        let action = super::tools::action(name, a)?.unwrap_or("");
-        if !self.permits(name, action) {
-            return Err("denied".into());
-        }
-        if name == "hunin_plan" && a["verify_inputs"] == true && !self.permits("verify_inputs", "")
-        {
-            return Err("denied".into());
-        }
-        Ok(())
     }
     pub fn allowed(&self, id: &str) -> bool {
         self.project.as_deref().is_none_or(|p| p == id)
@@ -132,30 +114,6 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn grants_follow_the_tool_discriminator_and_default_action() {
-        let config: Config = serde_json::from_value(json!({
-            "data_root":".",
-            "grants":["hunin_open.detail","hunin_save.note","hunin_measure.observe"]
-        }))
-        .unwrap();
-        for (name, args) in [
-            ("hunin_open", json!({})),
-            ("hunin_open", json!({"action":"detail"})),
-            ("hunin_save", json!({"kind":"note"})),
-            ("hunin_measure", json!({"intent":{"kind":"observe"}})),
-        ] {
-            config.authorize(name, &args).unwrap();
-        }
-        for (name, args) in [
-            ("hunin_open", json!({"action":"records"})),
-            ("hunin_save", json!({"kind":"method"})),
-            ("hunin_measure", json!({"intent":{"kind":"one_off"}})),
-        ] {
-            assert!(config.authorize(name, &args).is_err());
-        }
-    }
-
     #[test]
     fn creation_replays_the_original_store_only() {
         let root = tempfile::tempdir().unwrap();

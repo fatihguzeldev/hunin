@@ -1,4 +1,4 @@
-//! independent producers. the host grants the action and supplies the producer identity.
+//! independent producers. the host supplies the producer identity.
 use hunin_core::{
     knowledge::Store,
     project::{Error, Project, Reference, Result, TargetRef},
@@ -131,13 +131,7 @@ fn record(mut v: Value) -> Result<Record> {
     Ok(serde_json::from_value(v)?)
 }
 
-fn annotation(
-    store: &Store,
-    run: &Reference,
-    action: &str,
-    d: &Value,
-    allow_check: bool,
-) -> Result<u64> {
+fn annotation(store: &Store, run: &Reference, action: &str, d: &Value) -> Result<u64> {
     let key = id(d, "id")?;
     let predecessor = if let Some(r) = d.get("corrects") {
         let kind = if action == "relationship" {
@@ -183,11 +177,10 @@ fn annotation(
     let check = action == "check";
     let (subject, value) = if check {
         fields(d, "id scope outcome", "oracle output corrects")?;
-        if !allow_check
-            || text(d, "scope")?.len() > 1024
+        if text(d, "scope")?.len() > 1024
             || !matches!(d["outcome"].as_str(), Some("passed" | "failed" | "missing"))
         {
-            return Err(invalid("check grant or verdict"));
+            return Err(invalid("check scope or verdict"));
         }
         let mut value = json!({"scope":d["scope"],"outcome":d["outcome"]});
         for k in ["oracle", "output"] {
@@ -214,14 +207,9 @@ fn annotation(
     )
 }
 
-pub fn publish(
-    project: &Project,
-    args: &Value,
-    producer: &str,
-    allow_check: bool,
-) -> Result<Value> {
+pub fn publish(project: &Project, args: &Value, producer: &str) -> Result<Value> {
     if producer.trim().is_empty() || producer.len() > 256 || producer.contains(char::is_control) {
-        return Err(Error::NotFound("producer grant".into()));
+        return Err(Error::NotFound("producer identity".into()));
     }
     let run = project.reference(id(args, "run")?);
     let store = Store::new(project.clone());
@@ -245,7 +233,7 @@ pub fn publish(
             project.register_target(&run, key, d["identity"].clone(), false)?;
             registration("target", key)?
         } else {
-            annotation(&store, &run, action, d, allow_check)?
+            annotation(&store, &run, action, d)?
         }
     } else {
         let source = id(args, "source")?;
@@ -258,7 +246,7 @@ pub fn publish(
             let def = handle.definition()?;
             if def.metadata["producer"]["external"] != producer || def.custom_schemas()?.is_empty()
             {
-                return Err(Error::NotFound("producer grant".into()));
+                return Err(Error::NotFound("producer identity".into()));
             }
             match action {
                 "ready" => {
