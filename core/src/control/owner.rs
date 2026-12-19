@@ -85,11 +85,7 @@ impl Project {
             .active_owner_slot()
             .ok_or_else(|| Error::Conflict("source requires an execution owner".into()))?;
         let owned: bool = tx.query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM control_owners o JOIN control_requests r USING(caller,id)
-                WHERE r.run_id=?1 AND r.caller=?2 AND r.id=?3 AND o.slot=?4
-                  AND r.action IN ('launch','attach') AND r.state='dispatched'
-            )",
+            include_str!("owner/capture.sql"),
             params![run, request.caller, request.id, slot],
             |row| row.get(0),
         )?;
@@ -128,15 +124,7 @@ impl RequestId {
 pub(super) fn release_control_owner(tx: &Transaction<'_>, key: &RequestId) -> Result<()> {
     // a late reply or partial cleanup cannot transfer a live managed owner's authority.
     tx.execute(
-        "DELETE FROM control_owners WHERE caller=?1 AND id=?2
-         AND NOT EXISTS (
-             SELECT 1 FROM control_requests WHERE caller=?1 AND id=?2
-             AND intent_hash IS NOT NULL AND state='uncertain'
-         )
-         AND NOT EXISTS (
-             SELECT 1 FROM owned_sources o JOIN sources s ON (s.run,s.id)=(o.run,o.source)
-             WHERE o.caller=?1 AND o.request=?2 AND s.closed=0
-         )",
+        include_str!("owner/release.sql"),
         params![key.caller, key.id],
     )?;
     Ok(())
@@ -210,12 +198,7 @@ impl super::Controller {
                 .active_owner_slot()
                 .ok_or_else(|| Error::Conflict("capture has no execution owner".into()))?;
             let bound = tx.execute(
-                "UPDATE control_owners SET scratch=?4
-                 WHERE caller=?1 AND id=?2 AND slot=?3 AND scratch IS NULL
-                   AND EXISTS (
-                       SELECT 1 FROM control_requests
-                       WHERE caller=?1 AND id=?2 AND action='launch' AND state='dispatched'
-                   )",
+                include_str!("owner/bind_scratch.sql"),
                 params![request.caller, request.id, slot, name],
             )?;
             if bound != 1 {

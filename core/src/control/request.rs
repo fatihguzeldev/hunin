@@ -132,23 +132,13 @@ impl Controller {
         self.project.check_run(run)?;
         self.project.recover_interrupted()?;
         self.project.with_connection(|db| {
-            let state = db.query_row(
-                "SELECT coalesce(scope.generation,1), scope.terminal, EXISTS(
-                     SELECT 1 FROM control_requests
-                     WHERE run_id=?1 AND action IN ('launch','attach')
-                       AND json_extract(result,'$.interrupted')=1
-                 )
-                 FROM runs LEFT JOIN control_scopes scope ON scope.run_id=runs.id
-                 WHERE runs.id=?1",
-                [&run.id],
-                |row| {
-                    Ok(json!({
-                        "generation": row.get::<_,i64>(0)?,
-                        "terminal": row.get::<_,Option<String>>(1)?,
-                        "has_interrupted_capture": row.get::<_,bool>(2)?,
-                    }))
-                },
-            )?;
+            let state = db.query_row(include_str!("run_scope.sql"), [&run.id], |row| {
+                Ok(json!({
+                    "generation": row.get::<_,i64>(0)?,
+                    "terminal": row.get::<_,Option<String>>(1)?,
+                    "has_interrupted_capture": row.get::<_,bool>(2)?,
+                }))
+            })?;
             Ok(state)
         })
     }
