@@ -20,10 +20,26 @@ pub fn profiles(
     stacks: bool,
     limit: usize,
 ) -> Result<Value> {
+    profiles_with_progress(project, run, view, source, stacks, limit, &mut |_| Ok(()))
+}
+
+pub fn profiles_with_progress(
+    project: &Project,
+    run: &Reference,
+    view: u64,
+    source: Option<&str>,
+    stacks: bool,
+    limit: usize,
+    progress: &mut dyn FnMut(u64) -> Result<()>,
+) -> Result<Value> {
     if !(1..=100).contains(&limit) {
         return Err("expected a limit between 1 and 100".into());
     }
-    let index = Index::load(project, run, view, source, stacks)?;
+    let mut scanned = 0;
+    let index = Index::load(project, run, view, source, stacks, &mut |n| {
+        scanned = n;
+        progress(n)
+    })?;
     let store = hunin_core::knowledge::Store::new(project.clone());
     let mut sources = Vec::new();
     let mut st = index.prepare("select id from sources order by id")?;
@@ -34,7 +50,7 @@ pub fn profiles(
         let data = if stacks {
             paths(project, run, &id, view, &index, limit)?
         } else {
-            index.rankings(&id, limit)?
+            index.rankings(&id, limit, &mut || progress(scanned))?
         };
         size += serde_json::to_vec(&data)?.len();
         if size > 16 * 1024 * 1024 {
@@ -326,7 +342,7 @@ mod tests {
         for row in &samples {
             index.add("a", row, false).unwrap();
         }
-        let ranking = index.rankings("a", 1).unwrap();
+        let ranking = index.rankings("a", 1, &mut || Ok(())).unwrap();
         assert_eq!(ranking.len(), 2);
         assert_eq!(ranking[0]["total"], 100.);
         assert_eq!(ranking[0]["count"], 2);

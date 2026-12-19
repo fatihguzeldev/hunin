@@ -39,10 +39,11 @@ impl Index {
         view: u64,
         source: Option<&str>,
         stacks: bool,
+        progress: &mut dyn FnMut(u64) -> Result<()>,
     ) -> Result<Self> {
         let index = Self::open(project)?;
         let mut last = String::new();
-        let mut count = 0;
+        let mut count = 0u64;
         project.scan_profile(run, source, None, view, |id, row| -> Result<()> {
             if last != id {
                 index
@@ -51,11 +52,15 @@ impl Index {
                 id.clone_into(&mut last);
             }
             count += 1;
-            if count % 65536 == 0 {
+            if count.is_multiple_of(4096) {
+                progress(count)?;
+            }
+            if count.is_multiple_of(65536) {
                 crate::capacity::check_space(project.directory())?;
             }
             index.add(id, &row, stacks)
         })?;
+        progress(count)?;
         Ok(index)
     }
     fn save(&self, id: &str, kind: &str, r: &Record) -> Result<()> {
@@ -219,11 +224,16 @@ impl Index {
         self.prepare_cached("insert into scores values(?,?,?,?,?,?) on conflict do update set weight=weight+excluded.weight,inclusive=inclusive+excluded.inclusive")?.execute(params![id,unit,key,label.to_string(),weight,inc])?;
         Ok(())
     }
-    pub fn finish(&self, id: &str) -> Result<()> {
+    pub fn finish(&self, id: &str, tick: &mut dyn FnMut() -> Result<()>) -> Result<()> {
         let mut st = self.prepare("select kind,body from pending where src=? order by rowid")?;
         let mut rows = st.query([id])?;
         let mut types = None;
+        let mut processed = 0u64;
         while let Some(row) = rows.next()? {
+            processed += 1;
+            if processed.is_multiple_of(4096) {
+                tick()?;
+            }
             let r: Record = serde_json::from_slice(row.get_ref(1)?.as_blob()?)?;
             let p = &r.payload;
             if r.schema == "native.sample" {
@@ -319,8 +329,13 @@ impl Index {
 }
 
 impl Index {
-    pub fn rankings(&self, id: &str, limit: usize) -> Result<Vec<Value>> {
-        self.finish(id)?;
+    pub fn rankings(
+        &self,
+        id: &str,
+        limit: usize,
+        tick: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Vec<Value>> {
+        self.finish(id, tick)?;
         let mut groups = Vec::new();
         let mut st = self.prepare(
             "select unit,count(*),sum(weight) from scores where src=? group by unit order by unit",
@@ -366,8 +381,8 @@ pub fn sampled(
     if !(1..=30).contains(&limit) {
         return Err("invalid page size".into());
     }
-    let index = Index::load(project, run, view, Some(source), false)?;
-    index.finish(source)?;
+    let index = Index::load(project, run, view, Some(source), false, &mut |_| Ok(()))?;
+    index.finish(source, &mut || Ok(()))?;
     let unit = if go { GO } else { JAVA };
     index.get(source, unit, "header")?;
     // materialize the ranking index incrementally, without a large temporary sort.
