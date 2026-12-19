@@ -5,10 +5,38 @@ const inspector = require('node:inspector');
 const readline = require('node:readline');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
-function writeDurable(filename, value) {
+// the inspector returns one snapshot. serialize its tables in blocks so
+// writing it never requires a second snapshot-sized javascript string.
+function writeDurable(filename, value, profile = false) {
   const descriptor = fs.openSync(filename, 'wx', 0o600);
   try {
-    fs.writeFileSync(descriptor, JSON.stringify(value));
+    const write = (text) => fs.writeFileSync(descriptor, text);
+    if (profile) {
+      write('{');
+      let comma = '';
+      for (const [name, field] of Object.entries(value)) {
+        if (field === undefined) continue;
+        write(comma + JSON.stringify(name) + ':');
+        comma = ',';
+        if (Array.isArray(field)) {
+          write('[');
+          let block = '';
+          for (let index = 0; index < field.length; index++) {
+            block += (index ? ',' : '') + (JSON.stringify(field[index]) ?? 'null');
+            if (block.length >= 65536) {
+              write(block);
+              block = '';
+            }
+          }
+          write(block + ']');
+        } else {
+          write(JSON.stringify(field));
+        }
+      }
+      write('}');
+    } else {
+      write(JSON.stringify(value));
+    }
     fs.fsyncSync(descriptor);
   } finally {
     fs.closeSync(descriptor);
@@ -203,7 +231,7 @@ async function main() {
     inspector.close();
     cleanup.inspector = false;
   }
-  writeDurable(profilePath, profile);
+  writeDurable(profilePath, profile, true);
   writeDurable(reportPath, {
     outcome,
     output,

@@ -16,14 +16,14 @@ def code_key(code):
     return ("python", code.co_filename, code.co_firstlineno, code.co_name)
 
 
-def export(profiler):
+def export(profiler, stream):
     entries = profiler.getstats()
     identities = {}
     object_identities = {}
     for index, entry in enumerate(entries):
         identities.setdefault(code_key(entry.code), []).append(index)
         object_identities.setdefault(id(entry.code), []).append(index)
-    functions = []
+    stream.write('{"functions":[')
     resolution_counts = {}
     for index, entry in enumerate(entries):
         code = entry.code
@@ -65,15 +65,16 @@ def export(profiler):
                     "self_seconds": call.inlinetime,
                 }
             )
-        functions.append(function)
-    return {
+        if index:
+            stream.write(",")
+        json.dump(function, stream, allow_nan=False, separators=(",", ":"))
+    header = {
         "runtime": platform.python_implementation().lower(),
         "version": platform.python_version(),
         "vm_version": list(sys.pypy_version_info)
         if hasattr(sys, "pypy_version_info")
         else list(sys.version_info),
         "pid": os.getpid(),
-        "functions": functions,
         "callee_resolution_counts": resolution_counts,
         "thread_coverage": "unknown",
         "timer": "cProfile default timer",
@@ -82,6 +83,8 @@ def export(profiler):
             "self_seconds": "profiler elapsed seconds",
         },
     }
+    stream.write("],")
+    stream.write(json.dumps(header, allow_nan=False)[1:])
 
 
 def main():
@@ -147,7 +150,7 @@ def main():
         profiler.disable()
     stop_ns = time.perf_counter_ns()
     with profile_path.open("x") as stream:
-        json.dump(export(profiler), stream, allow_nan=False)
+        export(profiler, stream)
         stream.flush()
         os.fsync(stream.fileno())
     with report_path.open("x", encoding="utf-8") as stream:

@@ -17,11 +17,15 @@ unless [workload, profile_path, report_path].all? { |p| p && File.absolute_path?
   raise 'helper paths must be absolute'
 end
 
-events = []
-threads = {}
-fibers = {}
+stream = File.open(profile_path, 'wx')
+stream.write('{"events":[')
+block = +''
+lock = Mutex.new
+threads = ObjectSpace::WeakMap.new
+fibers = ObjectSpace::WeakMap.new
+next_thread = next_fiber = 0
+first = true
 lost = 0
-bytes = 0
 helper = File.expand_path(__FILE__)
 workload_file = File.expand_path(workload)
 selected = [:call, :return, :raise, :thread_begin, :thread_end, :fiber_switch]
@@ -31,23 +35,26 @@ trace = TracePoint.new(*selected) do |point|
   unless path == workload_file || path&.match?(/\A<internal:\w+>\z/)
     next if File.expand_path(path || '') == helper
   end
-  if events.length >= 100_000 || bytes >= 8 * 1024 * 1024
-    lost += 1
-    next
+  lock.synchronize do
+    thread = Thread.current
+    fiber = Fiber.current
+    threads[thread] ||= (next_thread += 1)
+    fibers[fiber] ||= (next_fiber += 1)
+    event = {
+      'event' => point.event.to_s,
+      'timestamp_ns' => Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond),
+      'thread' => threads[thread], 'fiber' => fibers[fiber],
+      'file' => path, 'line' => point.lineno,
+      'method' => point.method_id && point.method_id.to_s,
+    }
+    block << ',' unless first
+    first = false
+    block << JSON.generate(event)
+    if block.bytesize >= 256 * 1024
+      stream.write(block)
+      block.clear
+    end
   end
-  thread = Thread.current
-  fiber = Fiber.current
-  threads[thread] ||= threads.length
-  fibers[fiber] ||= fibers.length
-  event = {
-    'event' => point.event.to_s,
-    'timestamp_ns' => Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond),
-    'thread' => threads[thread], 'fiber' => fibers[fiber],
-    'file' => path, 'line' => point.lineno,
-    'method' => point.method_id && point.method_id.to_s,
-  }
-  bytes += JSON.generate(event).bytesize
-  events << event
 end
 
 output = nil
@@ -80,15 +87,19 @@ ensure
   trace.disable
 end
 
-File.open(profile_path, 'wx') do |stream|
+begin
+  stream.write(block)
+  stream.write('],')
   stream.write(JSON.generate({
     'runtime' => RUBY_ENGINE, 'version' => RUBY_VERSION, 'pid' => Process.pid,
     'clock' => 'Process::CLOCK_MONOTONIC nanoseconds',
-    'event_set' => selected.map(&:to_s), 'events' => events, 'lost_events' => lost,
+    'event_set' => selected.map(&:to_s), 'lost_events' => lost,
     'coverage' => 'ruby method/exception/thread/fiber events; blocks and native C calls excluded',
-  }))
+  })[1..])
   stream.flush
   stream.fsync
+ensure
+  stream.close
 end
 File.open(report_path, 'wx') do |stream|
   stream.write(JSON.generate({'outcome' => outcome, 'output' => output, 'application_error' => application_error,
