@@ -69,3 +69,51 @@ fn review_project_edits_and_purge_only_the_retired_store() {
     c.ok(&["project", "purge", "--receipt", "retired.json"]);
     assert_ne!(c.ok(&["project", "show"])["project"], original["project"]);
 }
+
+#[test]
+fn reopen_project_knowledge_across_cli_sessions() {
+    let c = Cli::new();
+    let created = c.ok(&["investigation", "create", "preview"]);
+    let home = created["receipt"]["investigation"].as_str().unwrap();
+    let list = c.ok(&["investigation", "list"]);
+    assert_eq!(list["data"]["items"][0]["ref"]["id"], home);
+    let question = c.ok(&["question", "is it reused?", "--investigation", home]);
+    let q = &question["receipt"]["entries"][0]["id"];
+    let reopened = c.ok(&["investigation", "open", home, "--section", "questions"]);
+    assert!(reopened.to_string().contains(q.as_str().unwrap()));
+    let note = c.ok(&["note", "the fixture is warm", "--selector", "test=cache"]);
+    let n = note["receipt"]["entries"][0]["id"].as_str().unwrap();
+    c.ok(&[
+        "claim",
+        "can be reused",
+        "--basis",
+        "interpretation",
+        "--supports",
+        n,
+    ]);
+    assert!(
+        !c.invoke(&[
+            "decision",
+            "reuse",
+            "--state",
+            "accepted",
+            "--investigation",
+            home
+        ])
+        .status
+        .success()
+    );
+    c.ok(&[
+        "decision",
+        "reuse",
+        "--state",
+        "accepted",
+        "--investigation",
+        home,
+        "--reason",
+        "warm fixture",
+    ]);
+    c.write("snapshot.json",json!({"subject":{"kind":"test","key":"export"},"point":"target","facts":[],"missing":[{"key":"input","reason":"absent"}]}));
+    c.ok(&["snapshot", "snapshot.json"]);
+    c.ok(&["artifact", "snapshot.json", "--format", "application/json"]);
+}

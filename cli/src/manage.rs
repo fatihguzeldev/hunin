@@ -1,3 +1,5 @@
+mod knowledge;
+
 use crate::{Context, Output, Result, input};
 use clap::Subcommand;
 use serde_json::{Value, json};
@@ -5,6 +7,8 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub(crate) enum Manage {
+    #[command(flatten)]
+    Knowledge(knowledge::Knowledge),
     /// manage projects stored outside the checkout
     #[command(subcommand)]
     Project(Project),
@@ -67,6 +71,7 @@ pub(crate) enum Project {
 impl Manage {
     pub(crate) fn run(self, cx: &Context) -> Result<Output> {
         match self {
+            Self::Knowledge(action) => action.run(cx),
             Self::Project(action) => action.run(cx),
             Self::Storage => {
                 let v = cx.call("open", json!({"action":"storage"}))?;
@@ -181,4 +186,51 @@ impl Project {
             }
         }
     }
+}
+
+fn saved(cx: &Context, args: Value) -> Result<Output> {
+    let reply = cx.call("save", args)?;
+    let r = &reply["receipt"];
+    let mut rows = vec![];
+    if let Some(id) = r["investigation"].as_str() {
+        rows.push(format!("investigation {id}"));
+    }
+    for e in r["entries"].as_array().into_iter().flatten() {
+        if let Some(id) = e["id"].as_str() {
+            rows.push(format!("{} {id}", e["kind"].as_str().unwrap_or("entry")));
+        }
+    }
+    if rows.is_empty() {
+        return Ok(Output::from(reply));
+    }
+    Ok(Output::new(reply, rows.join("\n")))
+}
+
+fn catalog(cx: &Context, name: &str, cursor: Option<String>) -> Result<Output> {
+    let q = match cursor {
+        Some(c) => json!({"cursor":c}),
+        None => json!({"catalog":name,"mode":"browse"}),
+    };
+    let v = cx.call("find", q)?;
+    let mut lines = vec![];
+    for item in v["data"]["items"].as_array().ok_or("missing catalog")? {
+        let label = item["name"]
+            .as_str()
+            .or_else(|| item["definition"]["key"].as_str())
+            .unwrap_or("");
+        lines.push(format!(
+            "{}  {label}",
+            item["ref"]["id"].as_str().ok_or("missing citation")?
+        ));
+    }
+    if v["status"] != "complete" {
+        lines.push(format!("incomplete · {}", v["reasons"]));
+    }
+    if lines.is_empty() {
+        lines.push(format!("no {name}"));
+    }
+    if let Some(c) = v["cursor"].as_str() {
+        lines.push(format!("more · --cursor {c}"));
+    }
+    Ok(Output::new(v, lines.join("\n")))
 }
