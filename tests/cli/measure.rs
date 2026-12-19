@@ -82,6 +82,15 @@ fn python_record_replays_across_cli_and_mcp_and_detects_changed_inputs() {
     assert_eq!(again["receipt"]["run"], *run);
     w.write("work.py", "raise Exception('unexpected')");
     assert!(!w.run(&submit).status.success());
+    fs::remove_file(w.0.path().join("work.py")).unwrap();
+    assert_eq!(w.ok(&submit), reply);
+    *submit.last_mut().unwrap() = "different";
+    let conflict = w.run(&submit);
+    assert!(!conflict.status.success());
+    assert!(
+        String::from_utf8_lossy(&conflict.stdout).contains("conflict"),
+        "{conflict:?}"
+    );
     assert_eq!(fs::read_to_string(starts).unwrap(), "started");
 }
 

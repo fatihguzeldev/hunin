@@ -8,14 +8,47 @@ pub(in crate::sidecar) enum Admission<'a> {
     Resume,
 }
 
+pub(in crate::sidecar) fn request_digest(kind: &str, a: &Value) -> Result<String> {
+    let mut frozen = a.clone();
+    frozen.as_object_mut().ok_or("object")?.remove("wait_ms");
+    Ok(fingerprint(&Value::Array(vec![json!(kind), frozen])))
+}
+
 impl State {
+    // recover just the input fingerprints, never a second copy of the command
+    // or its data. verify the original caller intent before consulting disk.
+    pub fn replay_input(&self, kind: &str, a: &mut Value) -> Result<Option<Value>> {
+        let id = text(a, "request_id")?.to_owned();
+        let digest: Option<String> = self
+            .db
+            .query_row(
+                "SELECT digest FROM requests WHERE scope=? AND id=?",
+                params![self.scope, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(digest) = digest else {
+            return Ok(None);
+        };
+        let input = self
+            .get("input", &id)?
+            .ok_or("conflict: request key already reserved")?;
+        match kind {
+            "measure" => a["intent"]["files"] = input,
+            "import_file" => a["signature"] = input,
+            _ => return Err("unexpected file request".into()),
+        }
+        if digest != request_digest(kind, a)? {
+            return Err("conflict: request key already reserved".into());
+        }
+        self.receipt(&id)
+    }
+
     /// reserve all keys before dispatch. never execute a child through the
     /// public single-trial path, even while its coordinator is stopped.
     pub fn reserve(&mut self, kind: &str, a: &Value) -> Result<Option<Value>> {
-        let mut frozen = a.clone();
-        frozen.as_object_mut().ok_or("object")?.remove("wait_ms");
         let id = text(a, "request_id")?;
-        let digest = fingerprint(&Value::Array(vec![json!(kind), frozen]));
+        let digest = request_digest(kind, a)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -40,6 +73,17 @@ impl State {
             "INSERT INTO requests(scope,id,kind,digest) VALUES(?,?,?,?)",
             params![self.scope, id, kind, digest],
         )?;
+        let input = match kind {
+            "measure" if a["intent"]["kind"] == "record" => Some(&a["intent"]["files"]),
+            "import_file" => Some(&a["signature"]),
+            _ => None,
+        };
+        if let Some(input) = input {
+            tx.execute(
+                "INSERT INTO objects VALUES(?,?,?,?)",
+                params![self.scope, "input", id, input.to_string()],
+            )?;
+        }
         if kind == "measure" && a["intent"]["kind"] == "ordered" {
             tx.execute(
                 "INSERT INTO objects VALUES(?,?,?,?)",

@@ -43,7 +43,7 @@ pub enum Program {
 
 impl Record {
     // resolve and verify again inside the owner before allocating a run.
-    fn identity(&self) -> Result<Value> {
+    fn identity(&self, replay: Option<&Value>) -> Result<Value> {
         if self
             .input
             .as_ref()
@@ -90,19 +90,25 @@ impl Record {
                 (executable, directory, *timeout_ms, files)
             }
         };
-        if !dir.is_absolute() || !dir.is_dir() || timeout == 0 {
+        if !dir.is_absolute() || (replay.is_none() && !dir.is_dir()) || timeout == 0 {
             return Err("expected an absolute working directory and positive timeout".into());
         }
         files.push(("executable", exe));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if exe.metadata()?.permissions().mode() & 0o111 == 0 {
+            if replay.is_none() && exe.metadata()?.permissions().mode() & 0o111 == 0 {
                 return Err(format!("cannot execute {}", exe.display()).into());
             }
         }
         let mut identity = json!({});
         for (key, path) in files {
+            if let Some(frozen) = replay
+                && !path.try_exists()?
+            {
+                identity[key] = frozen[key].clone();
+                continue;
+            }
             if !path.is_absolute() || !path.is_file() {
                 return Err(format!("invalid {key} file: {}", path.display()).into());
             }
@@ -118,7 +124,7 @@ impl Record {
     pub(super) fn run(self, project: &Project, state: &State, a: &Value) -> Result<RequestOutcome> {
         let intent = &a["intent"];
         let producer = intent["kind"] == "producer";
-        let files = self.identity()?;
+        let files = self.identity(None)?;
         if !producer && files != intent["files"] {
             return Err("stale_binding: recording inputs changed".into());
         }
@@ -258,7 +264,7 @@ impl Server {
     }
 
     pub fn plan_record(&self, request: Record) -> Result<Value> {
-        let files = request.identity()?;
+        let files = request.identity(None)?;
         let metrics = match &request.program {
             Program::Native(_) => json!(["capture_elapsed"]),
             Program::Runtime { .. } => json!(["capture_elapsed", "process_cpu"]),
@@ -277,9 +283,20 @@ impl Server {
         if Project::discover_binding(&config.data_root, binding.project_id())? != binding {
             return Err("stale_binding".into());
         }
-        let files = request.identity()?;
-        let a = json!({"project":binding,"request_id":key,"intent":{"kind":"record","record":request,"files":files}});
-        let mut reply = self.write(config, &binding, "measure", &a)?;
+        let mut a =
+            json!({"project":binding,"request_id":key,"intent":{"kind":"record","record":request}});
+        let mut reply = if let Some(state) = State::reader(&config.data_root, Some(&binding))?
+            && let Some(prior) = state.replay_input("measure", &mut a)?
+        {
+            let files = &a["intent"]["files"];
+            if &request.identity(Some(files))? != files {
+                return Err("conflict: recording inputs changed".into());
+            }
+            prior
+        } else {
+            a["intent"]["files"] = request.identity(None)?;
+            self.write(config, &binding, "measure", &a)?
+        };
         reply["project"] = project;
         Ok(reply)
     }
@@ -310,7 +327,7 @@ mod tests {
                 timeout_ms: 100,
             },
         };
-        let intent = json!({"record":record,"files":record.identity().unwrap()});
+        let intent = json!({"record":record,"files":record.identity(None).unwrap()});
         std::fs::write(script, "print(5)").unwrap();
         let error = record
             .run(
