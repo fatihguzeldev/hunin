@@ -113,7 +113,8 @@ impl PreparedProcess {
         }
         let stdout = stdout.expect("checked stdout");
         let errors = Pipe::stderr(child.take_stderr(), limit);
-        let (ready_tx, ready) = mpsc::sync_channel(1);
+        let awaiting_start = protocol.reports_start;
+        let (ready_tx, ready) = mpsc::sync_channel(if awaiting_start { 2 } else { 1 });
         let (output_tx, output) = mpsc::sync_channel(1);
         let (completion_tx, completion) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
@@ -122,6 +123,7 @@ impl PreparedProcess {
         Ok(Self {
             child: Some(child),
             input,
+            awaiting_start,
             ready,
             output: Pipe::Pending(output),
             errors,

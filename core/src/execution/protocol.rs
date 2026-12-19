@@ -7,11 +7,15 @@ use super::{ExecutionError, output::retain_output};
 
 pub struct ControlProtocol {
     token: Option<String>,
+    pub(super) reports_start: bool,
 }
 
 impl ControlProtocol {
     pub(super) fn legacy() -> Self {
-        Self { token: None }
+        Self {
+            token: None,
+            reports_start: false,
+        }
     }
 
     /// built-in helpers opt in; an unmarked launch explicitly keeps the legacy line protocol.
@@ -34,13 +38,17 @@ impl ControlProtocol {
             .map(String::as_str)
         {
             None => Ok(Self::legacy()),
-            Some("nonce-lines-v1") => {
+            Some(mode @ ("nonce-lines-v1" | "nonce-start-lines")) => {
+                let reports_start = mode == "nonce-start-lines";
                 let mut bytes = [0; 16];
                 getrandom::fill(&mut bytes)
                     .map_err(|error| ExecutionError::Io(io::Error::other(error.to_string())))?;
                 let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
                 environment.insert("HUNIN_CONTROL_TOKEN".into(), token.clone());
-                Ok(Self { token: Some(token) })
+                Ok(Self {
+                    token: Some(token),
+                    reports_start,
+                })
             }
             Some(_) => Err(ExecutionError::Invalid(
                 "unsupported prepared control protocol",
@@ -86,6 +94,9 @@ fn nonce_stdout(
         crlf.extend_from_slice(b"\r\n");
         [lf, crlf]
     };
+    let mut start_markers = protocol
+        .reports_start
+        .then(|| terminated(protocol.marker("HUNIN_STARTED")));
     let ready_markers = terminated(protocol.marker("HUNIN_READY"));
     let completion_markers = terminated(protocol.marker("HUNIN_WORK_COMPLETE"));
     let mut bytes = Vec::new();
@@ -104,7 +115,9 @@ fn nonce_stdout(
                         retain_output(&mut bytes, &mut truncated, &buffer[offset..count], limit);
                         break;
                     }
-                    let markers = if acknowledged {
+                    let markers = if let Some(markers) = &start_markers {
+                        markers
+                    } else if acknowledged {
                         &completion_markers
                     } else {
                         &ready_markers
@@ -134,7 +147,9 @@ fn nonce_stdout(
                     }
                     if markers.iter().any(|marker| marker == &pending) {
                         pending.clear();
-                        if acknowledged {
+                        if start_markers.take().is_some() {
+                            let _ = ready.send(Ok(()));
+                        } else if acknowledged {
                             let _ = completion.send(Ok(Instant::now()));
                             completed = true;
                         } else {
@@ -153,8 +168,13 @@ fn nonce_stdout(
     retain_output(&mut bytes, &mut truncated, &pending, limit);
     if !acknowledged {
         let diagnostic = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+        let phase = if start_markers.is_some() {
+            "runtime startup"
+        } else {
+            "readiness"
+        };
         let _ = ready.send(Err(format!(
-            "{failure} before readiness; startup stdout: {diagnostic}"
+            "{failure} before {phase}; startup stdout: {diagnostic}"
         )));
     } else if !completed {
         let _ = completion.send(Err(format!(
@@ -263,6 +283,7 @@ mod tests {
             for limit in [0, 1, expected.len()] {
                 let protocol = ControlProtocol {
                     token: Some("t".into()),
+                    reports_start: false,
                 };
                 let stream = input[..offset].chain(&input[offset..]);
                 let (output, truncated) = capture(stream, limit, protocol);

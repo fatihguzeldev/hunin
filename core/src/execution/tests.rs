@@ -202,3 +202,56 @@ fn nonce_readiness_has_bounded_output_diagnostics_and_a_deadline() {
     ));
     p.cancel(Duration::ZERO, Duration::from_secs(1)).unwrap();
 }
+
+fn two_stage(script: &str) -> PreparedProcess {
+    PreparedProcess::spawn(&PreparedLaunch {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        directory: "/".into(),
+        environment: BTreeMap::from([(
+            "HUNIN_CONTROL_PROTOCOL".into(),
+            "nonce-start-lines".into(),
+        )]),
+        stdout_limit: 1024,
+    })
+    .unwrap()
+}
+
+#[test]
+fn startup_and_readiness_have_independent_deadlines_and_neither_releases_work() {
+    let mut early = two_stage(
+        r#"echo "HUNIN_READY $HUNIN_CONTROL_TOKEN"; echo "HUNIN_STARTED wrong"; read gate"#,
+    );
+    assert!(matches!(
+        early.await_start(Duration::from_millis(30)),
+        Err(ExecutionError::Deadline(
+            "runtime startup deadline exceeded"
+        ))
+    ));
+    assert!(early.release().is_err());
+
+    let mut p = two_stage(
+        r#"echo "HUNIN_STARTED $HUNIN_CONTROL_TOKEN"; echo "HUNIN_STARTED $HUNIN_CONTROL_TOKEN"; read gate"#,
+    );
+    p.await_start(Duration::from_secs(2)).unwrap();
+    assert!(p.release().is_err());
+    assert!(matches!(
+        p.await_ready(Duration::from_millis(30)),
+        Err(ExecutionError::Deadline(
+            "source readiness deadline exceeded"
+        ))
+    ));
+    assert!(p.release().is_err());
+}
+
+#[test]
+fn direct_readiness_consumes_both_markers_in_order() {
+    let mut p = two_stage(
+        r#"echo "HUNIN_STARTED $HUNIN_CONTROL_TOKEN"; echo "HUNIN_READY $HUNIN_CONTROL_TOKEN"; read gate; test "$gate" = HUNIN_GO"#,
+    );
+    p.await_ready(Duration::from_secs(2)).unwrap();
+    p.release().unwrap();
+    let outcome = p.wait(Duration::from_secs(2)).unwrap();
+    assert!(outcome.success);
+    assert!(outcome.stdout.is_empty());
+}

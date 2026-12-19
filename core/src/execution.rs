@@ -69,6 +69,7 @@ impl From<io::Error> for ExecutionError {
 pub struct PreparedProcess {
     child: Option<Box<dyn ExecutionChild>>,
     input: Option<ChildStdin>,
+    awaiting_start: bool,
     ready: Receiver<Result<(), String>>,
     output: Pipe,
     errors: Pipe,
@@ -88,24 +89,48 @@ impl PreparedProcess {
         self.phase
     }
 
-    pub fn await_ready(&mut self, deadline: Duration) -> Result<(), ExecutionError> {
+    /// only helpers with an explicit startup marker have a separate launch gate.
+    /// crossing it never authorizes workload release.
+    pub fn await_start(&mut self, timeout: Duration) -> Result<(), ExecutionError> {
+        if self.awaiting_start {
+            self.wait_for_marker(timeout, "runtime startup deadline exceeded")?;
+            self.awaiting_start = false;
+        }
+        Ok(())
+    }
+
+    pub fn await_ready(&mut self, timeout: Duration) -> Result<(), ExecutionError> {
         if self.phase != ExecutionPhase::AwaitingReadiness {
             return Err(ExecutionError::Invalid(
                 "readiness is only accepted before execution",
             ));
         }
-        match self.ready.recv_timeout(deadline) {
-            Ok(Ok(())) => {
-                self.phase = ExecutionPhase::Ready;
-                Ok(())
-            }
+        // direct callers still get one total deadline even with a two-stage helper.
+        let start = Instant::now();
+        self.await_start(timeout)?;
+        self.wait_for_marker(
+            timeout.saturating_sub(start.elapsed()),
+            "source readiness deadline exceeded",
+        )?;
+        self.phase = ExecutionPhase::Ready;
+        Ok(())
+    }
+
+    fn wait_for_marker(
+        &mut self,
+        timeout: Duration,
+        expired: &'static str,
+    ) -> Result<(), ExecutionError> {
+        match self.ready.recv_timeout(timeout) {
+            Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => {
                 let diagnostic = self.errors.diagnostic();
                 Err(ExecutionError::Readiness(format!("{e}; {diagnostic}")))
             }
-            Err(_) => Err(ExecutionError::Deadline(
-                "source readiness deadline exceeded",
-            )),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(ExecutionError::Deadline(expired)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(ExecutionError::Readiness("control channel closed".into()))
+            }
         }
     }
 
