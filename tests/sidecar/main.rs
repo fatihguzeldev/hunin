@@ -1,5 +1,5 @@
 mod jobs;
-#[path = "../../app/tests/support/python.rs"]
+#[path = "../support/python.rs"]
 mod python;
 mod read;
 mod sdk;

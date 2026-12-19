@@ -12,7 +12,7 @@ mod jobs;
 
 mod profile;
 #[cfg(test)]
-#[path = "../../tests/support/python.rs"]
+#[path = "../../../tests/support/python.rs"]
 mod python;
 mod reply;
 mod server;
