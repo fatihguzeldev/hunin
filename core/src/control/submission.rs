@@ -95,6 +95,16 @@ impl Controller {
         })
     }
 
+    /// inspect a sidecar request on this store without recovering its owner.
+    /// only the owner can accept controls or advance the recorded generation.
+    pub fn recorded_request(&self, id: &str) -> Result<RequestOutcome> {
+        let key = self.request_key(id)?;
+        self.project.with_connection(|db| {
+            self.project.check_store(db)?;
+            key.require(db)
+        })
+    }
+
     /// resolve a sidecar request against the selected store without any run id.
     /// on reconnect, use Project::open_bound with the original store binding first.
     pub fn lookup_request(&self, id: &str) -> Result<RequestOutcome> {

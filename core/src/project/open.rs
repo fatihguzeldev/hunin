@@ -107,15 +107,30 @@ impl Project {
     /// resolve a host-authorized project id without recovery or writes.
     /// a later operation must still present this binding to open_bound/open_read_only.
     pub fn discover_binding(root: impl AsRef<Path>, id: &str) -> Result<ProjectBinding> {
-        Ok(Self::load_reader(root.as_ref(), id, None)?.binding())
+        Ok(Self::load_reader(root.as_ref(), id, None, None)?.binding())
     }
 
     /// open only an existing, current store. never recover owners or allocate scratch.
     pub fn open_read_only(root: impl AsRef<Path>, binding: &ProjectBinding) -> Result<Self> {
-        Self::load_reader(root.as_ref(), binding.project_id(), Some(binding))
+        Self::load_reader(root.as_ref(), binding.project_id(), Some(binding), None)
     }
 
-    fn load_reader(root: &Path, id: &str, expected: Option<&ProjectBinding>) -> Result<Self> {
+    /// leave contention to a caller that shares one deadline across stores.
+    pub fn try_open_read_only(root: impl AsRef<Path>, binding: &ProjectBinding) -> Result<Self> {
+        Self::load_reader(
+            root.as_ref(),
+            binding.project_id(),
+            Some(binding),
+            Some(Duration::ZERO),
+        )
+    }
+
+    fn load_reader(
+        root: &Path,
+        id: &str,
+        expected: Option<&ProjectBinding>,
+        timeout: Option<Duration>,
+    ) -> Result<Self> {
         validate_project_id(id)?;
         let projects = root.join("projects");
         if !fs::symlink_metadata(&projects)?.is_dir() {
@@ -124,6 +139,9 @@ impl Project {
         let lease = maintenance::reader_lease(&projects, id)?;
         let directory = projects.join(id);
         let mut connection = discovery::open_reader(&directory)?;
+        if let Some(timeout) = timeout {
+            connection.busy_timeout(timeout)?;
+        }
         let directory = fs::canonicalize(directory)?;
         let tx = connection.transaction()?;
         let selected = discovery::bind(&tx, &directory, id, expected)?;
