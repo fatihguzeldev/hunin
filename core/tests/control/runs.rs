@@ -37,7 +37,11 @@ fn fixture() -> tempfile::TempDir {
     database(root)
         .execute_batch(include_str!("runs/dispatch_log.sql"))
         .unwrap();
-    // each fixture may unlink its program while other workers are starting.
+    // each fixture needs a removable path. on unix, launch the running
+    // image so admission of a fresh copy cannot consume the marker budget.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(env::current_exe().unwrap(), executable(root)).unwrap();
+    #[cfg(not(unix))]
     fs::copy(env::current_exe().unwrap(), executable(root)).unwrap();
     fs::write(root.join("starts"), []).unwrap();
     dir
@@ -396,6 +400,7 @@ fn assert_recovered(point: &str, state: &str, dispatches: usize, starts: usize) 
     let id = request.request_id.clone().unwrap();
     kill_worker_at(root, &id, point, &root.join("ready"));
     fs::remove_file(executable(root)).unwrap();
+    assert!(!executable(root).try_exists().unwrap());
 
     let fresh = Controller::new(project(root));
     let prior = fresh.lookup_request(&id).unwrap();
