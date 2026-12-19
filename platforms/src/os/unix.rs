@@ -89,11 +89,21 @@ pub fn spawn_worker(
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
 
-    // rust-created descriptors are close-on-exec. an embedding client may
-    // have left additional inheritable ones open before starting hunin.
-    let descriptors = std::fs::read_dir("/dev/fd")?
-        .map(|entry| Ok(entry?.file_name().to_string_lossy().parse::<i32>().ok()))
-        .collect::<io::Result<Vec<_>>>()?;
+    // snapshot the client's inherited descriptors before forking. rust creates
+    // its own descriptors close-on-exec. linux can mark the whole range atomically.
+    let descriptors = std::fs::read_dir("/dev/fd")
+        .and_then(|entries| {
+            let mut open = Vec::new();
+            for entry in entries {
+                if let Ok(fd) = entry?.file_name().to_string_lossy().parse::<i32>()
+                    && fd > 2
+                {
+                    open.push(fd);
+                }
+            }
+            Ok(open)
+        })
+        .map_err(|error| error.raw_os_error().unwrap_or(libc::EIO));
     let mut command = Command::new(executable);
     command
         .arg(operation)
@@ -106,7 +116,20 @@ pub fn spawn_worker(
     // do not close the error reporting pipe used by Command::spawn.
     unsafe {
         command.pre_exec(move || {
-            for &fd in descriptors.iter().flatten().filter(|fd| **fd > 2) {
+            #[cfg(target_os = "linux")]
+            if libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ) == 0
+            {
+                return Ok(());
+            }
+            let open = descriptors
+                .as_ref()
+                .map_err(|&code| io::Error::from_raw_os_error(code))?;
+            for &fd in open {
                 if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
                     let error = io::Error::last_os_error();
                     if error.raw_os_error() != Some(libc::EBADF) {

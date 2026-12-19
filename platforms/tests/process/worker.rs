@@ -69,6 +69,6 @@ if sys.stdin.readline() == "finish\n":
     writeln!(admission, "finish").unwrap();
     drop(admission);
     wait("done");
-    reader.join().unwrap();
     assert_eq!(eof.expect("client pipe survived in the worker").unwrap(), 0);
+    reader.join().unwrap();
 }
