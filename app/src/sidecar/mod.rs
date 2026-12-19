@@ -31,6 +31,11 @@ pub use jobs::{owner, success as trial_succeeded};
 pub use server::Server;
 pub use tools::{Operation, names, operations};
 
+/// prioritize only operations that signal an existing owner.
+pub fn is_live_control(args: &Value) -> bool {
+    args["action"].as_str().is_some_and(control::is_live)
+}
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str> {

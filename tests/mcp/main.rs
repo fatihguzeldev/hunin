@@ -1,3 +1,4 @@
+mod concurrency;
 mod node;
 #[path = "../support/producer.rs"]
 mod producer;

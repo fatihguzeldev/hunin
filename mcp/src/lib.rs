@@ -3,7 +3,7 @@ mod reply;
 mod stdio;
 
 use serde_json::Value;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn serve(settings: Option<PathBuf>) -> Result<()> {
@@ -17,11 +17,20 @@ pub fn serve(settings: Option<PathBuf>) -> Result<()> {
     )?)
 }
 
-pub fn call(server: &hunin_app::sidecar::Server, name: &str, mut args: Value) -> Value {
+pub fn call(server: &hunin_app::sidecar::Server, name: &str, args: Value) -> Value {
+    call_at(server, name, args, Instant::now())
+}
+
+fn call_at(
+    server: &hunin_app::sidecar::Server,
+    name: &str,
+    mut args: Value,
+    received: Instant,
+) -> Value {
     let result = numbers::decode(&mut args)
         .and_then(|()| {
             let op = name.strip_prefix("hunin_").ok_or("unknown tool")?;
-            Ok(server.request(op, args))
+            Ok(server.request_at(op, args, received))
         })
         .unwrap_or_else(hunin_app::sidecar::error);
     reply::render(result)

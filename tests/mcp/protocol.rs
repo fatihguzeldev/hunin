@@ -125,7 +125,8 @@ fn oversized_tool_error_is_bounded_and_the_connection_survives() {
         json!({"name":"hunin_find","arguments":{"catalog":"runs",("x".repeat(300_000)):true}}),
     ));
     requests.push(request(3, "ping", json!({})));
-    let replies = exchange(server(&dir), requests);
+    let mut replies = exchange(server(&dir), requests);
+    replies.sort_by_key(|r| r["id"].as_u64());
     assert_eq!(replies[1]["result"]["isError"], true);
     assert!(
         replies[1]["result"]["content"][0]["text"]

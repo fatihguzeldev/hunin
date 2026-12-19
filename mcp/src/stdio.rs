@@ -1,6 +1,11 @@
 use super::Result;
 use serde_json::{Value, json};
-use std::io::{self, BufRead, Read, Write};
+use std::{
+    io::{self, BufRead, Read, Write},
+    sync::mpsc::{self, TrySendError},
+    thread,
+    time::Instant,
+};
 
 use hunin_app::sidecar::Server;
 const INSTRUCTIONS: &str = "hunin is your project's performance engineering workspace. \
@@ -24,7 +29,27 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-fn respond(server: &Server, phase: &mut Phase, mut msg: Value) -> Option<Value> {
+struct Call {
+    id: Value,
+    name: String,
+    arguments: Value,
+    modern: bool,
+    received: Instant,
+}
+
+impl Call {
+    fn run(self, server: &Server) -> io::Result<()> {
+        let result = super::call_at(server, &self.name, self.arguments, self.received);
+        write(&success(&self.id, self.modern, result))
+    }
+}
+
+fn respond(
+    phase: &mut Phase,
+    mut msg: Value,
+    received: Instant,
+    dispatch: impl FnOnce(Call) -> Option<Value>,
+) -> Option<Value> {
     let arguments = msg
         .get_mut("params")
         .and_then(|params| params.get_mut("arguments"))
@@ -101,26 +126,90 @@ fn respond(server: &Server, phase: &mut Phase, mut msg: Value) -> Option<Value> 
             if !hunin_app::sidecar::names().any(|tool| tool == name) {
                 return Some(error(id, -32602, "unknown tool"));
             }
-            super::call(server, name, arguments.unwrap_or_else(|| json!({})))
+            return dispatch(Call {
+                id: id.clone(),
+                name: name.to_owned(),
+                arguments: arguments.unwrap_or_else(|| json!({})),
+                modern,
+                received,
+            });
         }
         _ => return Some(error(id, -32601, "method not found")),
     };
     if matches!(method, "initialize" | "server/discover") {
         result["instructions"] = json!(INSTRUCTIONS);
     }
+    Some(success(id, modern, result))
+}
+
+fn success(id: &Value, modern: bool, mut result: Value) -> Value {
     if modern {
         result["resultType"] = json!("complete");
         result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":{"name":"hunin","version":env!("CARGO_PKG_VERSION")}});
     }
     let mut reply = json!({"jsonrpc":"2.0","id":id});
     reply["result"] = result;
-    Some(reply)
+    reply
+}
+
+// keep the lock for exactly one complete frame, including its newline.
+fn write(response: &Value) -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, response)?;
+    writeln!(output)?;
+    output.flush()
+}
+
+fn finish(worker: thread::ScopedJoinHandle<io::Result<()>>) -> Result<()> {
+    worker.join().map_err(|_| "request worker interrupted")??;
+    Ok(())
 }
 
 pub fn serve(server: Server) -> Result<()> {
+    thread::scope(|scope| {
+        // preserve submission order for ordinary writes. waiting for a status must
+        // never consume either of the reserved live control slots.
+        let (tx, rx) = mpsc::sync_channel::<Call>(4);
+        let server = &server;
+        let ordinary = scope.spawn(move || rx.into_iter().try_for_each(|call| call.run(server)));
+        let mut controls: Vec<thread::ScopedJoinHandle<io::Result<()>>> = Vec::new();
+        let mut write_failure: Option<Box<dyn std::error::Error>> = None;
+        let mut dispatch = |call: Call| {
+            let call = if call.name == "hunin_control"
+                && hunin_app::sidecar::is_live_control(&call.arguments)
+            {
+                for done in controls.extract_if(.., |handle| handle.is_finished()) {
+                    if let Err(e) = finish(done) {
+                        write_failure.get_or_insert(e);
+                    }
+                }
+                if controls.len() < 2 {
+                    controls.push(scope.spawn(move || call.run(server)));
+                    return None;
+                }
+                call
+            } else {
+                match tx.try_send(call) {
+                    Ok(()) => return None,
+                    Err(TrySendError::Full(call) | TrySendError::Disconnected(call)) => call,
+                }
+            };
+            let busy = hunin_app::sidecar::tool_error("busy", "too many concurrent requests");
+            Some(success(&call.id, call.modern, super::reply::render(busy)))
+        };
+        let result = read(&mut dispatch);
+        drop(tx);
+        finish(ordinary)?;
+        for handle in controls {
+            finish(handle)?;
+        }
+        write_failure.map_or(result, Err)
+    })
+}
+
+fn read(dispatch: &mut impl FnMut(Call) -> Option<Value>) -> Result<()> {
     let mut phase = Phase::New;
     let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -131,6 +220,7 @@ pub fn serve(server: Server) -> Result<()> {
         if size == 0 {
             break;
         }
+        let received = Instant::now();
         let response = if size as u64 > MAX_LINE {
             if !line.ends_with(b"\n") {
                 input.skip_until(b'\n')?;
@@ -138,14 +228,12 @@ pub fn serve(server: Server) -> Result<()> {
             Some(error(&Value::Null, -32600, "request exceeds 6 MiB"))
         } else {
             match hunin_core::knowledge::parse_envelope(&line) {
-                Ok(msg) => respond(&server, &mut phase, msg),
+                Ok(msg) => respond(&mut phase, msg, received, &mut *dispatch),
                 Err(_) => Some(error(&Value::Null, -32700, "parse error")),
             }
         };
         if let Some(response) = response {
-            serde_json::to_writer(&mut output, &response)?;
-            writeln!(output)?;
-            output.flush()?;
+            write(&response)?;
         }
     }
     Ok(())
