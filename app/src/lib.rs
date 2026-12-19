@@ -15,7 +15,7 @@ pub mod sidecar;
 
 pub use capture::{
     BeginCapture, BrowserCapturePlan, Capture, CapturePlan, CaptureReport, NativeCapturePlan,
-    begin, begin_browser, begin_native, begin_python_script, begin_with_cache,
+    begin, begin_browser, begin_native, begin_python_script,
 };
 pub use comparison::{CaptureMetric, DeclaredInputs, RunComparison, compare_runs};
 

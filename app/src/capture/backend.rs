@@ -74,16 +74,6 @@ impl Backend {
         area: &Path,
         python_script: Option<(&Path, &[String])>,
     ) -> Result<Self, Error> {
-        let cache = hunin_runtimes::prepared::BuildCache::for_project(project);
-        Self::runtime(plan, area, python_script, Some(&cache))
-    }
-
-    pub fn runtime(
-        plan: &CapturePlan,
-        area: &Path,
-        python_script: Option<(&Path, &[String])>,
-        cache: Option<&hunin_runtimes::prepared::BuildCache>,
-    ) -> Result<Self, Error> {
         let mut runtime = if plan.runtime == RuntimeKind::PHP {
             hunin_runtimes::php::prepare(
                 &plan.executable,
@@ -102,7 +92,7 @@ impl Backend {
                 &plan.executable,
                 &plan.workload,
                 area,
-                cache,
+                Some(&hunin_runtimes::prepared::BuildCache::for_project(project)),
             )?
         };
         runtime.configure(&plan.environment, &plan.read_paths, &plan.write_paths)?;

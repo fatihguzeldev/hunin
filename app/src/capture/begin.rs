@@ -25,16 +25,7 @@ pub struct CapturePlan {
 }
 
 pub fn begin(project: Project, plan: CapturePlan) -> Result<BeginCapture, Error> {
-    let cache = hunin_runtimes::prepared::BuildCache::for_project(&project);
-    begin_with_cache(project, plan, &cache)
-}
-
-pub fn begin_with_cache(
-    project: Project,
-    plan: CapturePlan,
-    cache: &hunin_runtimes::prepared::BuildCache,
-) -> Result<BeginCapture, Error> {
-    begin_runtime(project, plan, None, Some(cache))
+    begin_runtime(project, plan, None)
 }
 
 /// run an existing python file as `__main__` with its normal arguments and project directory.
@@ -51,14 +42,13 @@ pub fn begin_python_script(
             "Python script capture needs a Python runtime and an absolute working directory",
         ));
     }
-    begin_runtime(project, plan, Some((working_directory, arguments)), None)
+    begin_runtime(project, plan, Some((working_directory, arguments)))
 }
 
 fn begin_runtime(
     project: Project,
     plan: CapturePlan,
     python_script: Option<(&Path, &[String])>,
-    cache: Option<&hunin_runtimes::prepared::BuildCache>,
 ) -> Result<BeginCapture, Error> {
     if !plan.executable.is_absolute() || !plan.workload.is_absolute() {
         return Err(Error::Invalid(
@@ -87,12 +77,12 @@ fn begin_runtime(
         artifacts.push(("xdebug", extension.clone()));
     }
     begin_with(
-        project,
+        project.clone(),
         &plan.request,
         &plan.run,
         intent,
         artifacts,
-        |area| Backend::runtime(&plan, area, python_script, cache),
+        |area| Backend::project_runtime(&project, &plan, area, python_script),
     )
 }
 

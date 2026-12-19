@@ -14,7 +14,7 @@ mod retention;
 
 pub(crate) use backend::Backend;
 pub use backend::BrowserCapturePlan;
-pub use begin::{CapturePlan, begin, begin_browser, begin_python_script, begin_with_cache};
+pub use begin::{CapturePlan, begin, begin_browser, begin_python_script};
 pub(crate) use cleanup::cleanup_area;
 pub(crate) use delivery::publish_spool;
 pub use native::{NativeCapturePlan, begin_native};
