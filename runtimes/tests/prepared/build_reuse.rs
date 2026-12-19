@@ -68,3 +68,86 @@ fn java_rebuilds_changed_workloads_with_a_precompiled_helper() {
         "public class Work { public static Object run(){ return VALUE; } }",
     );
 }
+
+#[test]
+#[ignore = "requires selected HUNIN_GO"]
+fn go_project_images_reuse_the_executable_but_never_the_capture() {
+    use hunin_core::project::Project;
+    use sha2::{Digest, Sha256};
+
+    let tool = PathBuf::from(std::env::var_os("HUNIN_GO").unwrap());
+    let store = tempfile::tempdir().unwrap();
+    let project = Project::create(store.path(), "go").unwrap();
+    let root = project.build_cache_directory().join("go-exec");
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path().join("main.go");
+    let capture = |value: u8, expected: &str| {
+        let source = format!("package main\nfunc run() any {{ return {value} }}");
+        fs::write(&path, &source).unwrap();
+        let area = tempfile::tempdir().unwrap();
+        let prepared = prepare_with_cache(
+            RuntimeKind::Go,
+            &tool,
+            &path,
+            area.path(),
+            Some(&BuildCache::for_project(&project)),
+        )
+        .unwrap();
+        assert_eq!(prepared.cache_status, Some(expected));
+        assert_eq!(
+            prepared.compiled_source_sha256,
+            Some(format!("{:x}", Sha256::digest(&source)))
+        );
+        let image = &prepared.launch.program;
+        assert_eq!(prepared.artifact_lease.is_some(), expected != "bypass");
+        if expected == "bypass" {
+            assert_eq!(image.parent().unwrap(), area.path().canonicalize().unwrap());
+        } else {
+            assert!(image.starts_with(&root));
+        }
+        assert!(!root.join("src").exists());
+        assert!(!root.join("stage").exists());
+        let mut process = PreparedProcess::spawn(&prepared.launch).unwrap();
+        process.await_start(Duration::from_secs(60)).unwrap();
+        process.await_ready(Duration::from_secs(10)).unwrap();
+        process.release().unwrap();
+        assert!(process.wait(Duration::from_secs(30)).unwrap().success);
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(prepared.report_path).unwrap()).unwrap();
+        assert_eq!(report["output"], value);
+        assert!(
+            prepared
+                .profile_path
+                .starts_with(area.path().canonicalize().unwrap())
+        );
+        assert!(prepared.profile_path.metadata().unwrap().len() > 0);
+        image.clone()
+    };
+
+    let first = capture(1, "miss");
+    let original = first.metadata().unwrap();
+    assert_eq!(capture(1, "hit"), first);
+    assert_ne!(capture(2, "miss"), first);
+    assert_eq!(capture(1, "hit"), first);
+    assert_eq!(
+        original.modified().unwrap(),
+        first.metadata().unwrap().modified().unwrap()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(original.ino(), first.metadata().unwrap().ino());
+    }
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(root.join("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    capture(1, "bypass");
+    drop(lock);
+    fs::remove_file(&first).unwrap();
+    fs::write(&first, b"corrupt").unwrap();
+    assert_eq!(capture(1, "miss"), first);
+    assert_eq!(fs::read_dir(repo.path()).unwrap().count(), 1);
+}
