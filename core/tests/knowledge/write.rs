@@ -39,6 +39,48 @@ fn launch(p: &Project, id: &str) -> RunRequest {
 }
 
 #[test]
+fn host_submission_proof_is_atomic_and_keeps_project_intent_checks() {
+    let (root, store) = fresh();
+    let id = key();
+    let binding = store.project().binding();
+    let digest = "a".repeat(64);
+    let other = "b".repeat(64);
+    let scoped = store.clone().for_submission(&id, digest.clone()).unwrap();
+    assert!(scoped.write(&binding, &key(), inquiry()).is_err());
+    assert!(scoped.write(&binding, &id, json!({"entries":[]})).is_err());
+    assert!(store.submission_receipt(&id, &digest).unwrap().is_none());
+    let receipt = scoped.write(&binding, &id, inquiry()).unwrap();
+    let reopened = Store::new(Project::open_read_only(root.path(), &binding).unwrap());
+    assert_eq!(
+        reopened.submission_receipt(&id, &digest).unwrap(),
+        Some(receipt.clone())
+    );
+    assert!(reopened.submission_receipt(&id, &other).unwrap().is_none());
+    assert!(
+        store
+            .clone()
+            .for_submission(&id, other)
+            .unwrap()
+            .write(&binding, &id, inquiry())
+            .is_err()
+    );
+    let mut changed = inquiry();
+    changed["new_investigation"]["name"] = json!("other");
+    assert!(scoped.write(&binding, &id, changed).is_err());
+    assert_eq!(store.write(&binding, &id, inquiry()).unwrap(), receipt);
+    let local = key();
+    store.write(&binding, &local, inquiry()).unwrap();
+    assert!(store.submission_receipt(&local, &digest).unwrap().is_none());
+    assert!(
+        store
+            .for_submission(&local, digest)
+            .unwrap()
+            .write(&binding, &local, inquiry())
+            .is_err()
+    );
+}
+
+#[test]
 fn one_request_namespace_across_two_writers() {
     let (root, store) = fresh();
     let p = store.project();

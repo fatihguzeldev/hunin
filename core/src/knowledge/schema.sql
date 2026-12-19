@@ -36,6 +36,7 @@ CREATE TABLE knowledge_receipts (
     revision INTEGER NOT NULL UNIQUE,
     body TEXT NOT NULL,
     digest BLOB NOT NULL,
+    submission TEXT,
     normalization INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 

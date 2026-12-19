@@ -40,6 +40,7 @@ pub(super) struct ReceiptKey<'a> {
     binding: &'a ProjectBinding,
     id: &'a str,
     hash: [u8; 32],
+    submission: Option<&'a str>,
 }
 
 impl ReceiptKey<'_> {
@@ -58,16 +59,44 @@ impl ReceiptKey<'_> {
             "entries": entries
         });
         tx.execute(
-            "INSERT INTO knowledge_receipts(id,revision,body,digest) VALUES(?,?,?,?)",
-            params![self.id, revision, encode_bounded(&receipt)?, self.hash],
+            "INSERT INTO knowledge_receipts(id,revision,body,digest,submission) VALUES(?,?,?,?,?)",
+            params![
+                self.id,
+                revision,
+                encode_bounded(&receipt)?,
+                self.hash,
+                self.submission
+            ],
         )?;
         Ok(receipt)
     }
 }
 
 impl Store {
+    /// bind one host submission to the same transaction as its project receipt.
+    /// the normalized contribution digest still guards project-level replay.
+    pub fn for_submission(mut self, id: &str, digest: String) -> Result<Self> {
+        validate_key(id)?;
+        if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(invalid("submission digest"));
+        }
+        self.submission = Some((id.into(), digest));
+        Ok(self)
+    }
+
+    pub fn submission_receipt(&self, id: &str, digest: &str) -> Result<Option<Value>> {
+        validate_key(id)?;
+        self.read(|db| {
+            one(
+                db,
+                "SELECT body FROM knowledge_receipts WHERE id=? AND submission=?",
+                [id, digest],
+            )
+        })
+    }
+
     pub(super) fn receipt_key<'a>(
-        &self,
+        &'a self,
         binding: &'a ProjectBinding,
         id: &'a str,
         intent: &Value,
@@ -78,6 +107,11 @@ impl Store {
             binding,
             id,
             hash: digest(intent)?,
+            submission: match &self.submission {
+                Some((key, digest)) if key == id => Some(digest),
+                Some(_) => return Err(Error::Conflict("submission key changed".into())),
+                None => None,
+            },
         })
     }
 
@@ -88,8 +122,9 @@ impl Store {
     ) -> Result<Option<Value>> {
         let row = db
             .query_row(
-                "SELECT body,digest=?2 AND normalization=1 FROM knowledge_receipts WHERE id=?1",
-                params![key.id, key.hash],
+                "SELECT body,digest=?2 AND normalization=1 AND (?3 IS NULL OR submission IS ?3)
+                 FROM knowledge_receipts WHERE id=?1",
+                params![key.id, key.hash, key.submission],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
             )
             .optional()?;

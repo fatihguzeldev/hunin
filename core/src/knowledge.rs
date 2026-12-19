@@ -26,6 +26,7 @@ use serde_json::Value;
 #[derive(Clone)]
 pub struct Store {
     pub(crate) project: Project,
+    submission: Option<(String, String)>,
 }
 
 fn invalid(field: &str) -> Error {
@@ -55,7 +56,10 @@ fn check_view(db: &Connection, view: u64) -> Result<()> {
 
 impl Store {
     pub fn new(project: Project) -> Self {
-        Self { project }
+        Self {
+            project,
+            submission: None,
+        }
     }
 
     /// execution owners reopen the selected store on a separate connection.
