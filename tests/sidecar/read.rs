@@ -373,7 +373,7 @@ fn frozen_and_run_selections_compare_without_executing_or_changing_the_project()
     let i = p.create_investigation("i", "duration", json!({})).unwrap();
     let controller = Controller::new(p.clone());
     let duration = json!({
-        "source": "trace", "schema": "event", "version": 1, "where": {},
+        "source": "import", "schema": "event", "version": 1, "where": {},
         "derive": "sum", "population": "observed events", "boundary": "one run",
         "field": "n", "unit": "ns"
     });
@@ -391,7 +391,7 @@ fn frozen_and_run_selections_compare_without_executing_or_changing_the_project()
                 RunIntent::Launch {
                     run: run.clone(),
                     arguments: json!({
-                        "measurement": {"version": 1, "roles": {"trace": "source"}},
+                        "import": 1,
                         "intent": {"quantities": {"duration": duration}}
                     }),
                 },
@@ -404,7 +404,7 @@ fn frozen_and_run_selections_compare_without_executing_or_changing_the_project()
             .register_source(
                 &run,
                 SourceDefinition {
-                    id: "trace".into(),
+                    id: "import".into(),
                     target: None,
                     schemas: vec![RecordSchema {
                         name: "event".into(),
@@ -450,7 +450,7 @@ fn frozen_and_run_selections_compare_without_executing_or_changing_the_project()
                 effect.generation,
                 true,
                 json!({
-                    "source": "trace", "collection_complete": true, "application_success": true,
+                    "source": "import", "collection_complete": true, "application_success": true,
                     "elapsed_ns": n
                 }),
             )
@@ -459,7 +459,7 @@ fn frozen_and_run_selections_compare_without_executing_or_changing_the_project()
     let view = p.revision().unwrap().to_string();
     let mut c = Client::new(tmp.path(), &b);
     let select = |r: &str, method: &str| {
-        let mut spec = json!({"source":"trace","schema":"event","version":1,"where":{},"derive":method,"population":"observed events","boundary":"one run","unit":"count"});
+        let mut spec = json!({"source":"import","schema":"event","version":1,"where":{},"derive":method,"population":"observed events","boundary":"one run","unit":"count"});
         if method != "count" {
             spec["field"] = json!("n");
             spec["unit"] = json!("ns");
