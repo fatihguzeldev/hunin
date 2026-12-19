@@ -20,7 +20,7 @@ use std::{
 };
 
 mod live;
-pub(super) use live::{is_live, live};
+pub(super) use live::{is_live, live, recover_live};
 
 const POLL: Duration = Duration::from_millis(15);
 
@@ -195,6 +195,7 @@ fn cancel(state: &State, worker: &Worker, store: &Store) -> Result<Option<String
         }
     };
     answer["receipt"]["action"] = json!("cancel");
+    answer["receipt"]["launch"] = json!(worker.launch().request.id);
     state.record(&id, &answer)?;
     Ok(Some(id))
 }

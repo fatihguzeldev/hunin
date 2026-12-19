@@ -3,7 +3,7 @@ use super::{
     Controller, Duration, Instant, POLL, Project, Result, State, Value, json, only, response, text,
     thread,
 };
-use crate::sidecar::{error, tools::MAX_WAIT_MS};
+use crate::sidecar::{error, reply::contended, tools::MAX_WAIT_MS};
 use hunin_core::project::{Error, ProjectBinding};
 use std::path::Path;
 
@@ -11,17 +11,6 @@ pub(in crate::sidecar) fn is_live(action: &str) -> bool {
     matches!(
         action,
         "release" | "sample" | "finish" | "detach" | "cancel" | "stop_admission"
-    )
-}
-
-fn contended(e: &(dyn std::error::Error + 'static)) -> bool {
-    let sqlite = match e.downcast_ref::<Error>() {
-        Some(Error::Sqlite(e)) => Some(e),
-        _ => e.downcast_ref::<rusqlite::Error>(),
-    };
-    matches!(
-        sqlite.and_then(rusqlite::Error::sqlite_error_code),
-        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     )
 }
 
@@ -70,7 +59,15 @@ pub(in crate::sidecar) fn live(
     let state = loop {
         match admit() {
             Ok((_, answer)) if answer["phase"] != "unconfirmed" => return Ok(answer),
-            Ok((state, _)) => break state,
+            Ok((state, answer)) => {
+                let observed = recover_live(root, binding, &answer)?;
+                if matches!(observed["status"].as_str(), Some("terminal" | "error"))
+                    || Instant::now() >= deadline
+                {
+                    return Ok(observed);
+                }
+                break state;
+            }
             Err(e)
                 if e.downcast_ref::<std::io::Error>()
                     .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) =>
@@ -94,7 +91,59 @@ pub(in crate::sidecar) fn live(
             Err(e) => return Err(e),
         }
     }
-    Ok(unconfirmed(a))
+    recover_live(root, binding, &unconfirmed(a))
+}
+
+// read completion before the control. a terminal generation cannot accept a
+// new cancellation after this point. a queued message alone proves nothing.
+pub(in crate::sidecar) fn recover_live(
+    root: &Path,
+    binding: &ProjectBinding,
+    reply: &Value,
+) -> Result<Value> {
+    let a = &reply["receipt"];
+    let action = match a["action"].as_str() {
+        Some("cancel") => "cancel",
+        Some("detach") => "stop",
+        _ => return Ok(reply.clone()),
+    };
+    let inspect = || -> Result<Value> {
+        let controller = Controller::new(Project::try_open_read_only(root, binding)?);
+        let launch = controller.recorded_request(text(a, "launch")?)?;
+        if launch.run.id != text(a, "run")? {
+            return Err("conflict: control run mismatch".into());
+        }
+        match controller.recorded_request(text(a, "request_id")?) {
+            Ok(control)
+                if control.action == action
+                    && control.run == launch.run
+                    && control.arguments == json!(launch.request) =>
+            {
+                let mut result = response(&control);
+                result["receipt"] = a.clone();
+                Ok(result)
+            }
+            Ok(_) => Err("conflict: control intent mismatch".into()),
+            Err(Error::NotFound(_))
+                if !matches!(
+                    launch.state.as_str(),
+                    "accepted" | "dispatched" | "uncertain"
+                ) =>
+            {
+                let mut conflict =
+                    crate::sidecar::tool_error("conflict", "launch already finished");
+                conflict["receipt"] = a.clone();
+                conflict["data"]["request"] = response(&launch);
+                Ok(conflict)
+            }
+            Err(Error::NotFound(_)) => Ok(reply.clone()),
+            Err(e) => Err(e.into()),
+        }
+    };
+    match inspect() {
+        Err(e) if contended(&*e) => Ok(reply.clone()),
+        answer => answer,
+    }
 }
 
 fn enqueue(controller: &Controller, state: &State, a: &Value) -> Result<Value> {

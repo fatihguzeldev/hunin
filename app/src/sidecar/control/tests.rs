@@ -226,3 +226,90 @@ fn losing_the_owner_requires_recovery_and_pinned_reconciliation() {
     );
     assert_eq!(state.receipt(&id).unwrap().unwrap()["phase"], "reconciled");
 }
+
+#[test]
+fn queue_and_both_store_locks_share_one_control_deadline() {
+    use crate::sidecar::Server;
+    use rusqlite::Connection;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let p = Project::create(root, "test").unwrap();
+    let config = root.join("settings.json");
+    std::fs::write(&config, json!({"data_root":root}).to_string()).unwrap();
+    let server = Server::new(Some(config), std::env::current_exe().unwrap()).unwrap();
+    let mut state = State::writer(root, Some(&p.binding())).unwrap();
+    let launch = Project::new_id().unwrap();
+    state
+        .reserve("measure", &json!({"request_id":launch}))
+        .unwrap();
+    let BeginObservation::Started(mut owner) = borrowed::begin(
+        &p,
+        p.binding(),
+        launch.clone(),
+        new_run(&p, &json!({})).unwrap(),
+        borrowed::inspect_process(std::process::id()).unwrap(),
+    )
+    .unwrap() else {
+        panic!("first observation must start")
+    };
+    let job = owner.attachment().clone();
+    phase(&p, &state, &job, "observing", &["cancel"]).unwrap();
+    let id = Project::new_id().unwrap();
+    let mut a = json!({"project":p.binding(),"request_id":id,"action":"cancel","run":job.run.id,"launch":launch});
+    let host = Connection::open(root.join("sidecar.sqlite")).unwrap();
+    let project = Connection::open(p.directory().join("project.sqlite")).unwrap();
+    host.execute_batch("BEGIN IMMEDIATE").unwrap();
+    project.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    // no admission if the caller runs out of time behind the host writer.
+    a["wait_ms"] = json!(50);
+    let before = Instant::now();
+    let answer = server.request("control", a.clone());
+    assert_eq!(answer["phase"], "unconfirmed", "{answer}");
+    assert!(before.elapsed() < Duration::from_secs(1));
+    assert!(state.receipt(&id).unwrap().is_none());
+    assert!(state.get("command", &launch).unwrap().is_none());
+
+    // the remaining time after transport queueing covers admission *and* acknowledgment.
+    a.as_object_mut().unwrap().remove("wait_ms");
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(120));
+        host.execute_batch("ROLLBACK").unwrap();
+    });
+    let before = Instant::now();
+    let answer = server.request_at("control", a.clone(), before - Duration::from_millis(1500));
+    let elapsed = before.elapsed();
+    release.join().unwrap();
+    assert_eq!(answer["phase"], "unconfirmed", "{answer}");
+    assert!(
+        (Duration::from_millis(470)..Duration::from_millis(950)).contains(&elapsed),
+        "{elapsed:?}"
+    );
+    assert_eq!(
+        state.get("command", &launch).unwrap().unwrap()["request_id"],
+        id
+    );
+    project.execute_batch("ROLLBACK").unwrap();
+
+    // the owner consumed the signal. retry never requeues even if its acknowledgment is lost.
+    state.remove("command", &launch).unwrap();
+    a["wait_ms"] = json!(0);
+    assert_eq!(server.request("control", a.clone())["phase"], "unconfirmed");
+    assert!(state.get("command", &launch).unwrap().is_none());
+    let done = owner.cancel(id.clone()).unwrap();
+    let retried = server.request("control", a.clone());
+    assert_eq!(retried["phase"], done.state, "{retried}");
+    assert_eq!(retried["data"]["cancelled"], true);
+    let reopened = server.request(
+        "open",
+        json!({"project":p.binding(),"lookup":{"request_id":id}}),
+    );
+    assert_eq!(reopened["data"], retried["data"], "{reopened}");
+    assert!(state.get("command", &launch).unwrap().is_none());
+
+    // a distinct cancel after completion gets the actual prior outcome.
+    a["request_id"] = json!(Project::new_id().unwrap());
+    let late = server.request("control", a);
+    assert_eq!(late["error"]["code"], "conflict", "{late}");
+    assert_eq!(late["data"]["request"]["phase"], "reconciled");
+}
