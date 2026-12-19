@@ -1,0 +1,235 @@
+//! read through the installed interface, with no active application or writer.
+use hunin_core::{
+    control::{Action, Controller, RequestId},
+    project::Project,
+    records::SourceDefinition,
+};
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    process::{Command, Output},
+};
+
+fn call(root: &Path, args: &[&str]) -> Output {
+    let config = root.join("test-config.json");
+    std::fs::write(
+        &config,
+        json!({"data_root":root,"project":"renderer"}).to_string(),
+    )
+    .unwrap();
+    Command::new(env!("CARGO_BIN_EXE_hunin"))
+        .arg("--config")
+        .arg(config)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn read(root: &Path, args: &[&str]) -> Value {
+    let mut cmd = vec!["--json"];
+    cmd.extend_from_slice(args);
+    let output = call(root, &cmd);
+    assert!(output.status.success(), "{cmd:?} {output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn retained_profiles_survive_client_exit_and_preserve_citations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let p = Project::create(root, "renderer").unwrap();
+    let investigation = p.create_investigation("i", "frame", json!({})).unwrap();
+    let id = Project::new_id().unwrap();
+    let run = p.create_run(&investigation, &id, json!({})).unwrap();
+    let node = |id, name: &str, children: &[u64]| json!({"id":id,"children":children,"callFrame":{"functionName":name,"scriptId":"1","url":"render.js","lineNumber":0,"columnNumber":0}});
+    let raw = json!({"nodes":[node(1,"render",&[2]),node(2,"draw",&[])],"samples":[2,2,1],"timeDeltas":[1,1,1],"startTime":0,"endTime":3});
+    let v8 = hunin_runtimes::v8::extract(raw.to_string().as_bytes(), "target", Default::default())
+        .unwrap();
+    let source = p
+        .register_source(
+            &run,
+            SourceDefinition {
+                id: "code".into(),
+                target: None,
+                schemas: v8.schemas,
+                clocks: v8.clocks,
+                interpretation: "fixture".into(),
+                metadata: json!({}),
+            },
+        )
+        .unwrap();
+    let before = p.revision().unwrap();
+    source.ready(json!({})).unwrap();
+    source.append_batch("batch", &v8.records).unwrap();
+    source.close(json!({})).unwrap();
+    drop(source);
+    let revision = p.revision().unwrap();
+    let prefix = &id[..8];
+    assert_eq!(
+        read(root, &["history"])["data"]["items"][0]["ref"]["id"],
+        id
+    );
+    assert_eq!(read(root, &["inspect", prefix])["data"]["ref"]["id"], id);
+    assert_eq!(
+        read(root, &["inspect", prefix, "--sources"])["data"]["sources"][0]["id"],
+        "code"
+    );
+    assert_eq!(
+        read(
+            root,
+            &[
+                "inspect",
+                prefix,
+                "--records",
+                "--source",
+                "code",
+                "--schema",
+                "v8.sample"
+            ]
+        )["data"]["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let old = format!("{prefix}@{before}");
+    assert!(
+        !call(root, &["inspect", &old, "--hotspots"])
+            .status
+            .success()
+    );
+    let top = read(root, &["inspect", prefix, "--hotspots", "--limit", "1"]);
+    let group = &top["data"]["sources"][0]["items"][0];
+    assert_eq!(group["total"], 3.);
+    assert_eq!(group["rows"][0]["value"], 2.);
+    assert_eq!(group["rows"][0]["function"], "draw");
+    let stack = read(root, &["inspect", prefix, "--stacks"]);
+    let frames = &stack["data"]["sources"][0]["items"][0]["frames"];
+    assert_eq!(frames[0]["function"], "draw");
+    assert_eq!(frames[1]["function"], "render");
+    let one = read(
+        root,
+        &[
+            "inspect", prefix, "--source", "code", "--record", "sample:0", "--stack",
+        ],
+    );
+    assert_eq!(one["data"]["stack"][0]["function"], "draw");
+    let search = read(root, &["find", "--symbol", "draw", "--run", prefix]);
+    assert!(
+        !search["data"]["items"].as_array().unwrap().is_empty(),
+        "{search}"
+    );
+    let exported = read(root, &["export", prefix]);
+    assert_eq!(exported["data"]["items"][0]["ref"]["id"], id);
+    assert!(
+        !call(root, &["inspect", prefix, "--hotspots", "--sources"])
+            .status
+            .success()
+    );
+    assert!(
+        !call(
+            root,
+            &[
+                "inspect",
+                prefix,
+                "--records",
+                "--source",
+                "absent",
+                "--schema",
+                "v8.sample"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(p.revision().unwrap(), revision);
+}
+
+#[test]
+fn a_conditional_comparison_is_a_report_but_never_passes_a_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let p = Project::create(root, "renderer").unwrap();
+    let investigation = p.create_investigation("i", "frame", json!({})).unwrap();
+    let controller = Controller::new(p.clone());
+    let a = Project::new_id().unwrap();
+    let b = Project::new_id().unwrap();
+    let c = Project::new_id().unwrap();
+    let d = Project::new_id().unwrap();
+    for (id, time) in [(&a, 100), (&b, 75), (&c, 120), (&d, 85)] {
+        let run = p.create_run(&investigation, id, json!({})).unwrap();
+        let key = RequestId {
+            project: p.id().into(),
+            caller: "fixture".into(),
+            id: id.clone(),
+        };
+        controller
+            .accept(
+                &key,
+                &run,
+                Action::Launch,
+                json!({"native_command":1,"language":"rust"}),
+            )
+            .unwrap();
+        let dispatched = controller.dispatch(&key).unwrap();
+        let source = p
+            .register_source(
+                &run,
+                SourceDefinition {
+                    id: "code".into(),
+                    target: None,
+                    schemas: vec![],
+                    clocks: vec![],
+                    interpretation: "fixture".into(),
+                    metadata: json!({}),
+                },
+            )
+            .unwrap();
+        source.close(json!({"complete":true})).unwrap();
+        controller.complete(&key,dispatched.generation,true,json!({"elapsed_ns":time,"source":"code","application_success":true,"collection_complete":true})).unwrap();
+    }
+    let revision = p.revision().unwrap();
+    let mut args = vec!["compare", &a[..8], &b[..8], "--quantity", "capture_elapsed"];
+    let result = read(root, &args);
+    assert_eq!(result["data"]["result"]["ratio"], 0.75);
+    assert_eq!(result["data"]["result"]["status"], "conditional");
+    let groups = read(
+        root,
+        &[
+            "compare",
+            &format!("{a},{c}"),
+            &format!("{b},{d}"),
+            "--quantity",
+            "capture_elapsed",
+        ],
+    );
+    assert_eq!(groups["data"]["result"]["baseline_mean"], 110.);
+    assert_eq!(groups["data"]["result"]["changed_mean"], 80.);
+    args.extend(["--max-increase", "10"]);
+    let output = call(root, &args);
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("inconclusive")
+    );
+    assert_eq!(p.revision().unwrap(), revision);
+}
+
+#[test]
+fn history_paging_keeps_process_local_tokens_out_of_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let p = Project::create(root, "renderer").unwrap();
+    let i = p.create_investigation("i", "runs", json!({})).unwrap();
+    for n in 0..65 {
+        p.create_run(&i, &format!("r{n}"), json!({})).unwrap();
+    }
+    let first = read(root, &["history"]);
+    assert_eq!(first["next_page"], 2);
+    assert!(first.get("cursor").is_none());
+    let second = read(root, &["history", "--page", "2"]);
+    assert_eq!(second["data"]["items"][0]["ref"]["id"], "r64");
+    assert!(second.get("next_page").is_none());
+    assert!(!call(root, &["history", "--page", "3"]).status.success());
+}
