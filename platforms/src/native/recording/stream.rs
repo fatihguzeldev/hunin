@@ -151,9 +151,9 @@ impl Writer {
         &self.area
     }
 
-    #[cfg(target_os = "macos")]
-    pub(in crate::native) fn count(&self, profile: &Profile) -> usize {
-        self.saved + profile.samples.len()
+    #[cfg(any(target_os = "macos", test))]
+    pub(in crate::native) fn attempted(&self, profile: &Profile) -> usize {
+        self.saved + self.lost + profile.samples.len()
     }
 
     pub(in crate::native) fn finish(mut self, mut profile: Profile) -> Result<Recording> {
@@ -200,7 +200,7 @@ impl Recording {
         };
         let mut output = BufWriter::with_capacity(128 * 1024, tempfile::tempfile_in(area)?);
         let tail = std::mem::take(&mut self.profile.samples);
-        chunks(file, self.saved, |chunk| {
+        let rewritten = chunks(file, self.saved, |chunk| {
             crate::capacity::check_space(area)?;
             self.profile.samples = chunk;
             update(&mut self.profile)?;
@@ -208,8 +208,9 @@ impl Recording {
                 .map_err(std::io::Error::from)?;
             output.write_all(b"\n")?;
             Ok(())
-        })?;
+        });
         self.profile.samples = tail;
+        rewritten?;
         if !self.profile.samples.is_empty() {
             update(&mut self.profile)?;
         }
@@ -364,6 +365,25 @@ mod tests {
         }
     }
     #[test]
+    fn full_live_queue_reports_the_entire_dropped_window() {
+        let area = tempfile::tempdir().unwrap();
+        let mut profile = etw::profile::new(Path::new("fixture"), Language::Rust, vec![], 1);
+        let mut writer = Writer::new(area.path());
+        // no waiting receiver on a rendezvous channel guarantees a full queue.
+        let (sender, _receiver) = sync_channel(0);
+        let file = tempfile::tempfile_in(area.path()).unwrap();
+        writer.writer = Some((sender, thread::spawn(move || Ok(file))));
+        for i in 0..=FRAMES / 64 {
+            writer.push(&mut profile, sample(i as u64), true).unwrap();
+        }
+        assert_eq!(writer.attempted(&profile), FRAMES / 64 + 1);
+        let result = writer.finish(profile).unwrap();
+        assert_eq!(result.profile.samples.len(), 1);
+        assert_eq!(result.profile.metadata["dropped_samples"], FRAMES / 64);
+        assert_eq!(result.profile.issues.len(), 1);
+    }
+
+    #[test]
     fn later_windows_resolve_after_a_miss_and_reuse_only_verified_mappings() {
         let area = tempfile::tempdir().unwrap();
         let image = crate::native::Image {
@@ -390,6 +410,14 @@ mod tests {
             writer.push(&mut profile, row, false).unwrap();
         }
         let mut recording = writer.finish(profile).unwrap();
+        let stop = AtomicBool::new(false);
+        let cancelled = recording.resolve(area.path(), Some(&stop), |_| {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            Ok(())
+        });
+        assert!(cancelled.is_err());
+        assert_eq!(recording.profile.samples.len(), 1);
+        assert_eq!(recording.profile.samples[0].timestamp, (2 * batch) as u64);
         let mut calls = 0;
         recording
             .resolve(area.path(), None, |p| {

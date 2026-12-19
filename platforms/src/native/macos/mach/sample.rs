@@ -424,7 +424,7 @@ impl Recorder {
             self.profile.issues.push(format!(
                 "{} of {} Mach stack walks were incomplete",
                 self.partial,
-                self.writer.count(&self.profile)
+                self.writer.attempted(&self.profile)
             ));
         }
         let m = &mut self.profile.metadata;
