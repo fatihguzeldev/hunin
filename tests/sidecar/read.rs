@@ -132,8 +132,6 @@ fn planning_matches_active_definitions_beyond_compact_rows_and_page_boundaries()
     for i in 24..38 {
         refs.push(save(&mut client, i, &format!("clear{i}")));
     }
-    let page = client.ok("hunin_find", browse);
-    assert!(page["cursor"].is_string());
     let view = project.revision().unwrap().to_string();
     for (i, reference) in refs.iter().enumerate() {
         let plan = client.ok(
@@ -168,6 +166,18 @@ fn planning_matches_active_definitions_beyond_compact_rows_and_page_boundaries()
     for i in 38..102 {
         save(&mut client, i, "shared");
     }
+    let page = client.ok("hunin_find", browse);
+    assert!(page["cursor"].is_string(), "{page}");
+    let first_page = page["data"]["items"].as_array().unwrap();
+    let i = (1..38)
+        .find(|&i| {
+            !first_page
+                .iter()
+                .any(|item| item["ref"]["id"] == refs[i]["id"])
+        })
+        .unwrap();
+    let beyond = client.ok("hunin_plan", json!({"target":{"test":format!("case{i}")}}));
+    assert_eq!(beyond["data"]["joint"]["eligible"], true, "{beyond}");
     let shared = json!({"target":{"operation":"shared"}});
     let full = client.ok("hunin_plan", shared.clone());
     assert_eq!(full["status"], "complete", "{full}");
