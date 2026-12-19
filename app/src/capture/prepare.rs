@@ -251,7 +251,22 @@ fn await_readiness(
     process: &mut PreparedProcess,
     stop: &Option<Arc<AtomicBool>>,
 ) -> Result<(), Error> {
-    let ready_by = Instant::now() + Duration::from_secs(10);
+    // a fresh go binary may wait for host approval before the runtime can run.
+    // only helpers that report startup get this gate. never retry a launch.
+    wait_for_gate(stop, Duration::from_secs(60), |wait| {
+        process.await_start(wait)
+    })?;
+    wait_for_gate(stop, Duration::from_secs(10), |wait| {
+        process.await_ready(wait)
+    })
+}
+
+fn wait_for_gate(
+    stop: &Option<Arc<AtomicBool>>,
+    budget: Duration,
+    mut wait_for: impl FnMut(Duration) -> Result<(), hunin_core::execution::ExecutionError>,
+) -> Result<(), Error> {
+    let ready_by = Instant::now() + budget;
     loop {
         check_cancelled(stop)?;
         let remaining = ready_by.saturating_duration_since(Instant::now());
@@ -260,7 +275,7 @@ fn await_readiness(
         } else {
             remaining
         };
-        match process.await_ready(wait) {
+        match wait_for(wait) {
             Err(hunin_core::execution::ExecutionError::Deadline(_)) if wait < remaining => {
                 continue;
             }
@@ -271,4 +286,26 @@ fn await_readiness(
         }
     }
     check_cancelled(stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_interrupts_the_startup_wait_without_retrying() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut polls = 0;
+        let result = wait_for_gate(&Some(cancelled.clone()), Duration::from_secs(60), |wait| {
+            polls += 1;
+            assert!(wait <= Duration::from_millis(50));
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+            Err(hunin_core::execution::ExecutionError::Deadline("waiting"))
+        });
+        assert!(matches!(
+            result,
+            Err(Error::Invalid("owner cancelled measurement"))
+        ));
+        assert_eq!(polls, 1);
+    }
 }
