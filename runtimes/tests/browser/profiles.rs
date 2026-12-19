@@ -295,6 +295,49 @@ fn gecko_large_profile() {
     let area = tempfile::tempdir().unwrap();
     let prepared = gecko_files(area.path());
     let path = area.path().join("gecko.json");
+    // two collection records plus two processes, each with four metadata
+    // rows, four schemas, one string, one frame, one stack and one sample.
+    for expected in [99_999, 100_000, 100_001] {
+        let mut body = synthetic_gecko();
+        body["profile"]["processes"] = json!([body["profile"].clone()]);
+        let field = if expected == 100_001 {
+            &mut body["profile"]["pages"]
+        } else {
+            &mut body["profile"]["threads"][0]["stringTable"]
+        };
+        let dictionary = field.is_array();
+        *field = json!("insert");
+        let body = body["profile"].to_string();
+        let (head, tail) = body.split_once("\"insert\"").unwrap();
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        write!(out, "{head}[").unwrap();
+        if dictionary {
+            write!(out, r#""resize (file:///preview.js:3:2)[1]","#).unwrap();
+        }
+        for i in 0..expected - 26 {
+            if i > 0 {
+                out.write_all(b",").unwrap();
+            }
+            if dictionary {
+                write!(out, r#""string-{i}""#).unwrap();
+            } else {
+                write!(
+                    out,
+                    r#"{{"url":"file:///generated-{i}.html","innerWindowID":{i}}}"#
+                )
+                .unwrap();
+            }
+        }
+        write!(out, "]{tail}").unwrap();
+        out.flush().unwrap();
+        drop(out);
+        gecko_manifest(&prepared);
+        let capture = prepared.extract("target", Limits::profile()).unwrap();
+        assert_eq!(capture.streams.len(), 2);
+        assert_eq!(capture.collection.record_count(), 2);
+        assert_eq!(capture.streams[1].extraction.record_count(), 12);
+        assert_eq!(capture.streams[0].extraction.record_count(), expected - 14);
+    }
     let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
     let mut body = synthetic_gecko();
     body["profile"]["processes"] = json!([body["profile"].clone()]);
