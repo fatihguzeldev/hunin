@@ -116,11 +116,18 @@ impl Record {
     }
 
     pub(super) fn run(self, project: &Project, state: &State, a: &Value) -> Result<RequestOutcome> {
-        if self.identity()? != a["intent"]["files"] {
+        let intent = &a["intent"];
+        let producer = intent["kind"] == "producer";
+        let files = self.identity()?;
+        if !producer && files != intent["files"] {
             return Err("stale_binding: recording inputs changed".into());
         }
         let mut arguments = match &self.program {
             Program::Native(cmd) => json!({"native_command":1,"language":cmd.language}),
+            Program::Runtime { runtime, .. } if producer => {
+                let kind: RuntimeKind = serde_json::from_value(json!(runtime))?;
+                json!({"runtime":format!("{kind:?}"),"http":intent["http"]})
+            }
             Program::Runtime { runtime, .. } => json!({"runtime":runtime}),
         };
         arguments["plan_sha256"] = json!(fingerprint(&a["intent"]));
@@ -155,11 +162,25 @@ impl Record {
         if !accepted.newly_accepted {
             return Ok(accepted.outcome);
         }
+        let peer = state.peer()?;
         let job = controller.dispatch(&accepted.outcome.request)?;
-        control::drive_job(project, state, &job, "running", |stop| {
+        let job = &job;
+        control::drive_job(project, state, job, "running", move |stop| {
             match self.program {
                 Program::Native(command) => {
-                    command.execute(project, &controller, &job, Some(stop), |_| {})?;
+                    let mut published = Ok(());
+                    command.execute(project, &controller, job, Some(stop), |exit| {
+                        if producer {
+                            published = peer.record(
+                                &job.request.id,
+                                &json!({
+                                    "status":"pending","phase":"finalizing","data":exit,
+                                    "receipt":{"request_id":job.request.id,"run":job.run.id}
+                                }),
+                            );
+                        }
+                    })?;
+                    published?;
                 }
                 Program::Runtime {
                     runtime,
@@ -178,12 +199,17 @@ impl Record {
                         workload,
                         xdebug_extension,
                         conditions: json!({}),
-                        environment: Default::default(),
+                        environment: if intent["http"] == true {
+                            [("HUNIN_HTTP_REQUESTS".into(), "1".into())].into()
+                        } else {
+                            Default::default()
+                        },
                         read_paths: vec![],
                         write_paths: vec![],
                     };
-                    let script = matches!(plan.runtime, RuntimeKind::CPython | RuntimeKind::PyPy)
-                        .then_some((directory.as_path(), arguments.as_slice()));
+                    let script = (!producer
+                        && matches!(plan.runtime, RuntimeKind::CPython | RuntimeKind::PyPy))
+                    .then_some((directory.as_path(), arguments.as_slice()));
                     let mut files = vec![
                         ("executable", plan.executable.clone()),
                         ("workload", plan.workload.clone()),
@@ -192,13 +218,32 @@ impl Record {
                     let mut capture = prepare_capture(
                         project.clone(),
                         &controller,
-                        &job,
+                        job,
                         Some(stop),
                         files,
                         |area| Backend::runtime(&plan, area, script, None),
                     )?;
                     capture.release()?;
-                    capture.finish(Duration::from_millis(timeout_ms))?;
+                    let report = capture.finish_for(
+                        Duration::from_millis(timeout_ms),
+                        intent["function"].as_str(),
+                    )?;
+                    if let Some(expected) = intent.get("expected") {
+                        use hunin_core::compare::CheckOutcome;
+                        let check = if report.application_success
+                            && report.application.get("output") == Some(expected)
+                        {
+                            CheckOutcome::Passed
+                        } else {
+                            CheckOutcome::Failed
+                        };
+                        project.record_output_check(
+                            &job.run,
+                            "expected",
+                            &format!("exact json output sha256 {}", fingerprint(expected)),
+                            check,
+                        )?;
+                    }
                 }
             }
             Ok(())

@@ -16,7 +16,7 @@ fn field(k: &str) -> Value {
         "match" => choice("exact fuzzy text"),
         "scope" => choice("history investigations capabilities"),
         "catalog" => choice(
-            "roots projects investigations runs requests receipts groups capabilities history",
+            "roots projects producers investigations runs requests receipts groups capabilities history",
         ),
         "selector" => {
             json!({
@@ -76,6 +76,9 @@ impl Tool {
 
 pub(super) fn nested_field(name: &str, action: &str, key: &str) -> Value {
     match key {
+        "producer" if action == "producer" => json!({"type":"string"}),
+        "expected" if action == "producer" => json!({}),
+        "http" if action == "producer" => json!({"type":"boolean"}),
         "mode" if action == "profile" => choice("hotspots stacks"),
         "limit" if action == "profile" => json!({"type":"integer","minimum":1,"maximum":100}),
         "method" if action == "selection" => json!({"type":"string"}),

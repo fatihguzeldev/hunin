@@ -9,7 +9,7 @@ pub(super) use schema::MAX_WAIT_MS;
 use serde_json::Value;
 pub(super) use validate::validate;
 
-const MEASURE_KINDS: &str = "one_off method observe import profile ordered";
+const MEASURE_KINDS: &str = "one_off method observe import profile producer ordered";
 
 struct Tool {
     name: &'static str,
@@ -22,7 +22,7 @@ struct Tool {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "hunin_find",
-        purpose: "before adding repeated work, blocking a caller or retaining data, look up prior measurements if they could change your edit or test. search by symbol, location, operation or test. browse projects or methods by catalog. reading starts nothing.",
+        purpose: "before adding repeated work, blocking a caller or retaining data, look up prior measurements if they could change your edit or test. search by symbol, location, operation or test. browse projects, producers or methods by catalog. use filters.producer for settings, digest and a request id. reading starts nothing.",
         keys: "selector scope catalog match use target filters mode cursor",
         choices: "",
         required: "",

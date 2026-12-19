@@ -1,5 +1,6 @@
 mod coverage;
 mod plan;
+mod producer;
 mod record;
 mod resolve;
 pub use record::{Program, Record};
@@ -26,6 +27,7 @@ impl Execution<'_> {
         let project = self.store.project();
         let i = &a["intent"];
         let out = match self.resolve(i, false)? {
+            Resolved::Producer => producer::run(self.config, project, state, a)?,
             Resolved::Record(record) => record.run(project, state, a)?,
             Resolved::Observe => {
                 let mut v = control::observe(project, a, state)?;

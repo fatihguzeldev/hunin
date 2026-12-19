@@ -90,6 +90,9 @@ pub(super) fn compare(project: &Project, a: &Value) -> Result<Value> {
                 "baseline": arm,
                 "changed": other,
                 "result": {
+                    "inputs": match c.inputs { crate::DeclaredInputs::Match=>"match",crate::DeclaredInputs::Differ=>"differ",crate::DeclaredInputs::Unknown=>"unknown" },
+                    "method":c.baseline.meaning.method,"population":c.baseline.meaning.population,
+                    "metric":c.baseline.meaning.quantity,"unit":"ns",
                     "difference": c.summary.difference,
                     "ratio": c.summary.ratio,
                     "status": c.summary.status,

@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, serde::Serialize, Clone)]
 #[serde(untagged, deny_unknown_fields)]
 pub(super) enum Producer {
     Probe(Box<ProbePlan>),

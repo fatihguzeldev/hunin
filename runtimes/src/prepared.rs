@@ -17,7 +17,7 @@ mod launch;
 
 pub use launch::{prepare, prepare_with_cache};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RuntimeKind {
     Node,

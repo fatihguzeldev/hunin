@@ -32,6 +32,7 @@ pub fn guide(a: &Value) -> Result<Value> {
                     "records":{"parser":super::import::parser()}
                 }
             },
+            "run":"use hunin_find with catalog producers. repeat with filters.producer set to a name for its digest, request_id and options. pass the project, request_id and intent {kind: producer, producer, digest, input} to hunin_measure. follow lookup.request_id with hunin_open. use lookup.run and action measurements for output and sdk events.",
             "binding":"use an exact producer key in hunin_configure bind with a reviewed proposal or a method definition and case. only probes accept one-off proposals.",
             "capture":"use node, deno, bun, python, pypy, ruby, java, go, php or csharp. PHP also needs xdebug_extension.",
             "records":"retain hunin.records/1 as a JSON array of {id,schema,subject,payload} objects. bind a method with driver kind import and the installed parser name, version and sha256. direct import uses the full parser identity and source role import.",

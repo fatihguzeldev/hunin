@@ -9,6 +9,7 @@ pub(super) enum Resolved {
     Method(Value),
     OneOff(Value),
     Observe,
+    Producer,
     Import,
     Ordered,
     Record(Box<super::Record>),
@@ -79,6 +80,10 @@ impl Execution<'_> {
                     }
                     Ok(Resolved::OneOff(b))
                 }
+            }
+            "producer" => {
+                self.config.producer(i)?;
+                Ok(Resolved::Producer)
             }
             "record" => Ok(Resolved::Record(Box::new(super::Record::from_intent(i)?))),
             "observe" => {

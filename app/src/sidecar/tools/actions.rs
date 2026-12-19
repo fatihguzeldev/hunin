@@ -386,6 +386,16 @@ fn measure(action: &str) -> Result<Fields> {
             },
             "borrowed target observations without ownership transfer",
         ),
+        "producer" => (
+            "kind producer digest input",
+            "collector function expected http",
+            |_| {
+                Ok(
+                    json!({"kind":"producer","producer":"fixture","digest":"digest from hunin_find","input":"baseline"}),
+                )
+            },
+            "run one configured producer. find its digest with catalog producers and filters.producer. sdk accepts collector and function. captures accept function and exact expected json, including null. node supports http. read native exit during finalization with lookup.request_id. open measurements for events and output",
+        ),
         "profile" => (
             "kind ref mode",
             "source limit",

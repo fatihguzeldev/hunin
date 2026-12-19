@@ -94,6 +94,7 @@ impl Server {
             return Ok(reply);
         }
         let mut reply = match name {
+            "find" if a["catalog"] == "producers" => c.producers(a)?,
             "find" if a["catalog"] == "groups" => {
                 let mut groups = vec![];
                 if let Some(s) = State::reader(root, Some(&b))? {
