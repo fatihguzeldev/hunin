@@ -25,40 +25,18 @@ pub(super) fn resolve(db: &Connection, r: &Value) -> Result<Value> {
         ),
         "investigation" => one(
             db,
-            "SELECT json_object(
-                 'id',id,'name',name,'metadata',json(metadata),
-                 'revision',nullif(created_revision,0))
-             FROM investigations WHERE id=?
-               AND coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta))<=?",
+            include_str!("reference/investigation.sql"),
             params![id, view],
         ),
-        "run" => one(
-            db,
-            "SELECT json_object(
-                 'id',id,'investigation',investigation,'conditions',json(conditions),
-                 'revision',nullif(created_revision,0),'created_at_ms',created_at_ms,'label',label)
-             FROM runs WHERE id=?
-               AND coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta))<=?",
-            params![id, view],
-        ),
+        "run" => one(db, include_str!("reference/run.sql"), params![id, view]),
         "target" => one(
             db,
-            "SELECT json_object(
-                 'id',id,'identity',json(identity),'owned',json(iif(owned,'true','false')),
-                 'revision',nullif(created_revision,0))
-             FROM targets WHERE run=? AND id=?
-               AND coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta))<=?",
+            include_str!("reference/target.sql"),
             params![run()?, id, view],
         ),
         "source" => one(
             db,
-            "SELECT json_object(
-                 'id',id,'definition',json(definition),
-                 'revision',nullif(created_revision,0),
-                 'closed',json(iif(cutoff<=?3,'true','false')),'cutoff',iif(cutoff<=?3,cutoff,NULL),
-                 'outcome',json(iif(cutoff<=?3,outcome,NULL)))
-             FROM sources WHERE run=?1 AND id=?2
-               AND coalesce(nullif(created_revision,0),(SELECT migration FROM knowledge_meta))<=?3",
+            include_str!("reference/source.sql"),
             params![run()?, id, view],
         ),
         "source_event" => one(

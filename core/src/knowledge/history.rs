@@ -40,16 +40,7 @@ pub(super) fn leaves(db: &Connection, id: &str, view: u64) -> Result<Vec<Value>>
         )
         .optional()?
         .ok_or_else(unavailable)?;
-    many(
-        db,
-        "SELECT e.body FROM knowledge_entries e
-         WHERE e.root=?1 AND e.revision<=?2 AND NOT EXISTS(
-             SELECT 1 FROM knowledge_edges l JOIN knowledge_entries s ON s.id=l.entry
-             WHERE l.kind='entry' AND l.id=e.id AND l.role='replaces' AND s.revision<=?2
-         )
-         ORDER BY e.id",
-        params![root, view],
-    )
+    many(db, include_str!("history/leaves.sql"), params![root, view])
 }
 
 impl Store {
@@ -73,14 +64,7 @@ impl Store {
         self.history(view, |db| {
             let mut launches = many(
                 db,
-                "SELECT body FROM knowledge_controls c
-                 WHERE json_extract(body,'$.run_id')=?1 AND revision<=?2
-                   AND json_extract(body,'$.action')='launch'
-                   AND revision=(
-                       SELECT max(revision) FROM knowledge_controls
-                       WHERE caller=c.caller AND id=c.id AND revision<=?2
-                   )
-                 LIMIT 2",
+                include_str!("history/launch.sql"),
                 params![run.id, view],
             )?;
             if launches.len() > 1 {
