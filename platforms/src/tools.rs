@@ -234,6 +234,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancellation_reaps_a_running_tool_and_cleans_its_output() {
+        const CHILD: &str = "HUNIN_TEST_WAITING_COMPILER";
+        if let Some(path) = std::env::var_os(CHILD) {
+            fs::write(path, "started").unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("started");
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "tools::tests::cancellation_reaps_a_running_tool_and_cleans_its_output",
+            ])
+            .env(CHILD, &marker);
+        let stop = AtomicBool::new(false);
+        let outcome = std::thread::scope(|scope| {
+            let running = scope.spawn(|| {
+                run_cancellable(
+                    &mut command,
+                    dir.path(),
+                    Duration::from_secs(20),
+                    4096,
+                    Some(&stop),
+                )
+            });
+            while !marker.is_file() && !running.is_finished() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.store(true, Ordering::Release);
+            running.join().unwrap()
+        });
+        assert_eq!(outcome.unwrap_err().message, "owner cancelled preparation");
+        fs::remove_file(marker).unwrap();
+        assert!(dir.path().read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
     fn cancelled_tool_never_starts_or_creates_scratch() {
         let root = tempfile::tempdir().unwrap();
         let result = run_cancellable(
