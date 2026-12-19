@@ -221,6 +221,7 @@ pub(crate) fn prepare_with_cache(
         .map(|path| path.to_string_lossy().into_owned())
         .to_vec();
     Ok(crate::prepared::PreparedRuntime {
+        sdk_output: false,
         artifact_lease: None,
         cache_status: Some(status),
         compiled_source_sha256: Some(digest),

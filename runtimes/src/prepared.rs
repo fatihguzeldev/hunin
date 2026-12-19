@@ -44,6 +44,7 @@ pub struct PreparedRuntime {
     pub artifact_lease: Option<std::fs::File>,
     pub cache_status: Option<&'static str>,
     pub compiled_source_sha256: Option<String>,
+    pub sdk_output: bool,
     pub launch: PreparedLaunch,
     pub profile_path: PathBuf,
     pub report_path: PathBuf,
@@ -75,13 +76,6 @@ impl PreparedRuntime {
         }
     }
 
-    fn sdk_output(&self) -> bool {
-        self.launch
-            .environment
-            .get("HUNIN_SDK_V1")
-            .is_some_and(|v| v == "1")
-    }
-
     fn observes_requests(&self) -> bool {
         self.launch
             .environment
@@ -90,8 +84,7 @@ impl PreparedRuntime {
     }
 
     pub fn schemas(&self) -> Vec<RecordSchema> {
-        self.kind
-            .schemas(self.observes_requests(), self.sdk_output())
+        self.kind.schemas(self.observes_requests(), self.sdk_output)
     }
 }
 

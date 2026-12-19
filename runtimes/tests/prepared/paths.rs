@@ -31,6 +31,7 @@ fn target_configuration_preserves_collector_environment_and_lifecycle_ownership(
     use hunin_runtimes::{PreparedRuntime, RuntimeKind};
     use std::{collections::BTreeMap, path::PathBuf};
     let make = || PreparedRuntime {
+        sdk_output: false,
         kind: RuntimeKind::Node,
         profile_path: PathBuf::from("profile"),
         report_path: PathBuf::from("report"),
@@ -138,6 +139,28 @@ fn interpreted_preparation_requests_factory_owned_nonce_control() {
                         && arg.contains("HUNIN_CONTROL_TOKEN"))
             );
         }
+    }
+}
+
+#[test]
+fn sdk_events_follow_the_prepared_collector_regardless_of_target_environment() {
+    use hunin_runtimes::{PreparedRuntime, RuntimeKind, prepare, sdk};
+
+    let binary = std::env::current_exe().unwrap();
+    let has_events =
+        |runtime: &PreparedRuntime| runtime.schemas().iter().any(|s| s.name == "sdk.event");
+    let area = tempfile::tempdir().unwrap();
+    let mut plain = prepare(RuntimeKind::Node, &binary, &binary, area.path()).unwrap();
+    plain
+        .configure(&[("HUNIN_SDK_V1".into(), "1".into())].into(), &[], &[])
+        .unwrap();
+    assert!(!has_events(&plain));
+
+    for kind in [sdk::Runtime::Node, sdk::Runtime::Python] {
+        let area = tempfile::tempdir().unwrap();
+        let profile = sdk::prepare_profile(kind, &binary, &binary, area.path()).unwrap();
+        assert!(has_events(&profile));
+        assert!(!profile.launch.environment.contains_key("HUNIN_SDK_V1"));
     }
 }
 

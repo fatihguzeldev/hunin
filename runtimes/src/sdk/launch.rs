@@ -163,9 +163,9 @@ pub fn prepare_profile(
     )?;
     let mut prepared = crate::prepare(kind, executable, &entry, area)?;
     configure_node(&mut prepared.launch.args, workload);
+    prepared.sdk_output = true;
     prepared.launch.environment.extend([
         ("HUNIN_PROBE_PATH".into(), as_string(workload)?),
-        ("HUNIN_SDK_V1".into(), "1".into()),
         ("HUNIN_FINALIZE_GATE".into(), "1".into()),
     ]);
     Ok(prepared)

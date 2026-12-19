@@ -30,9 +30,10 @@ pub fn prepare(
     };
     bundles::install(&prepared.launch.directory, library)?;
     prepared.launch.args.push("--sdk-v1".into());
-    prepared.launch.environment.extend([
-        ("HUNIN_SDK_V1".into(), "1".into()),
-        ("HUNIN_FINALIZE_GATE".into(), "1".into()),
-    ]);
+    prepared.sdk_output = true;
+    prepared
+        .launch
+        .environment
+        .insert("HUNIN_FINALIZE_GATE".into(), "1".into());
     Ok(prepared)
 }

@@ -80,6 +80,7 @@ pub fn prepare(
         ("XDEBUG_CONFIG".into(), String::new()),
     ]);
     Ok(crate::prepared::PreparedRuntime {
+        sdk_output: false,
         artifact_lease: None,
         cache_status: None,
         compiled_source_sha256: None,

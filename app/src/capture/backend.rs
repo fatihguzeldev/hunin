@@ -152,9 +152,7 @@ impl Backend {
         schemas: &hunin_core::records::CustomSchemas,
     ) -> Result<(), Error> {
         let launch = match self {
-            Self::Runtime(source) if source.launch.environment.contains_key("HUNIN_SDK_V1") => {
-                &mut source.launch
-            }
+            Self::Runtime(source) if source.sdk_output => &mut source.launch,
             Self::Probe(source) => &mut source.launch,
             Self::Browser(source) if source.sdk_output => &mut source.launch,
             _ if schemas.is_empty() => return Ok(()),

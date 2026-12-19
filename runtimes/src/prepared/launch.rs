@@ -183,6 +183,7 @@ pub fn prepare_with_cache(
         _ => {}
     }
     Ok(PreparedRuntime {
+        sdk_output: false,
         artifact_lease,
         cache_status,
         compiled_source_sha256,

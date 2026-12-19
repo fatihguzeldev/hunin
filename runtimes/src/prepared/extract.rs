@@ -125,7 +125,7 @@ impl PreparedRuntime {
                 extraction.push(entry)?;
             }
         }
-        if self.sdk_output() {
+        if self.sdk_output {
             crate::sdk::project_output(&report_bytes, subject, &mut report, &mut extraction)?;
         }
         extraction.push(record(
