@@ -35,13 +35,10 @@ PATHS = {
     "platforms/tests/fixtures/native_windows.cpp": [WINDOWS],
     "platforms/tests/fixtures/perf-map-replacement.c": [LINUX],
     "platforms/tests/native/linux.rs": [LINUX],
-    "platforms/tests/native/macos.rs": [MACOS],
-    "platforms/tests/native/mach_launch.rs": [MACOS],
-    "platforms/tests/native/mach_symbols.rs": [MACOS],
+    "platforms/tests/native/macos/*": [MACOS],
     "platforms/tests/native/windows.rs": [WINDOWS],
     "platforms/tests/process/lifetimes.rs": [LINUX, MACOS],
-    "platforms/tests/process/windows_lifetimes.rs": [WINDOWS],
-    "platforms/tests/process/windows_process.rs": [WINDOWS],
+    "platforms/tests/process/windows/*": [WINDOWS],
     "runtimes/tests/browser/safari_instrument.rs": [MACOS],
 }
 

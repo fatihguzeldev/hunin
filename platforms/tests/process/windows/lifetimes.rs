@@ -41,7 +41,7 @@ fn fixture(role: &str) -> Command {
         .args([
             "--ignored",
             "--exact",
-            "windows_lifetimes::windows_lifetime_fixture",
+            "windows::lifetimes::windows_lifetime_fixture",
             "--nocapture",
         ])
         .env("HUNIN_LIFETIME_ROLE", role)
@@ -142,7 +142,7 @@ fn prepared_windows_job_reaps_descendant_after_its_leader_finishes() {
         args: [
             "--ignored",
             "--exact",
-            "windows_lifetimes::windows_lifetime_fixture",
+            "windows::lifetimes::windows_lifetime_fixture",
             "--nocapture",
         ]
         .map(str::to_string)

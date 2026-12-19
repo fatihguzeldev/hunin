@@ -14,6 +14,8 @@ class CheckSelection(unittest.TestCase):
             ("platforms/src/os/unix.rs", [LINUX, MACOS]),
             ("platforms/src/native/macos/mach/launch.c", [MACOS]),
             ("platforms/src/native/perf/linux/events.rs", [LINUX]),
+            ("platforms/tests/native/macos/launch.rs", [MACOS]),
+            ("platforms/tests/process/windows/lifetimes.rs", [WINDOWS]),
         ):
             with self.subTest(path=path):
                 self.assertEqual(select([path]), (expected, False))
