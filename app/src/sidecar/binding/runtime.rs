@@ -122,15 +122,8 @@ pub(super) fn probe(config: &Config, item: &Value, workload: PathBuf) -> Result<
     resolve(config, item, workload, &path)
 }
 
-fn resolve(config: &Config, item: &Value, workload: PathBuf, path: &OsStr) -> Result<ProbePlan> {
-    let name = text(item, "runtime")?;
-    let runtime: Runtime = serde_json::from_value(item["runtime"].clone())?;
-    let executable = if runtime == Runtime::Executable {
-        if !executable(&workload) {
-            return Err("expected an executable SDK build".into());
-        }
-        workload.clone()
-    } else if let Some(file) = config.runtimes.get(name) {
+fn loader(config: &Config, path: &OsStr, name: &str, runtime: Runtime) -> Result<PathBuf> {
+    let executable = if let Some(file) = config.runtimes.get(name) {
         if !executable(file) {
             return Err(format!("check configured runtimes.{name}").into());
         }
@@ -144,6 +137,73 @@ fn resolve(config: &Config, item: &Value, workload: PathBuf, path: &OsStr) -> Re
         };
         find(path, names)
             .ok_or_else(|| format!("install {name} on PATH or configure runtimes.{name}"))?
+    };
+    Ok(executable)
+}
+
+impl crate::sidecar::Server {
+    /// inspect paths using the same resolution policy as staged probes. do
+    /// not run a tool, create project state or assume profiler permissions.
+    pub fn host_tools(&self) -> Value {
+        let path = env::var_os("PATH").unwrap_or_default();
+        let mut tools = serde_json::json!({});
+        let mut add = |name: &str, found: Result<PathBuf>| {
+            tools[name] = match found {
+                Ok(p) => serde_json::json!({"path":p}),
+                Err(e) => serde_json::json!({"issue":e.to_string()}),
+            }
+        };
+        for (name, runtime) in [
+            ("node", Runtime::Node),
+            ("bun", Runtime::Bun),
+            ("deno", Runtime::Deno),
+            ("python", Runtime::Python),
+            ("pypy", Runtime::Pypy),
+            ("ruby", Runtime::Ruby),
+            ("php", Runtime::Php),
+            ("java", Runtime::Java),
+            ("dotnet", Runtime::Dotnet),
+        ] {
+            add(name, loader(&self.config, &path, name, runtime));
+        }
+        for name in ["chromium", "firefox"] {
+            add(
+                name,
+                browser(&self.config, &path, name).map(|b| b.executable),
+            );
+        }
+        for name in [
+            "go",
+            "javac",
+            "rustc",
+            #[cfg(windows)]
+            "cl",
+            #[cfg(unix)]
+            "cc",
+            #[cfg(target_os = "linux")]
+            "perf",
+            #[cfg(target_os = "macos")]
+            "safaridriver",
+        ] {
+            add(
+                name,
+                find(&path, &[name]).ok_or_else(|| format!("install {name} on PATH").into()),
+            );
+        }
+        tools
+    }
+}
+
+fn resolve(config: &Config, item: &Value, workload: PathBuf, path: &OsStr) -> Result<ProbePlan> {
+    let name = text(item, "runtime")?;
+    let runtime: Runtime = serde_json::from_value(item["runtime"].clone())?;
+    let executable = if runtime == Runtime::Executable {
+        if !executable(&workload) {
+            return Err("expected an executable SDK build".into());
+        }
+        workload.clone()
+    } else {
+        loader(config, path, name, runtime)?
     };
     let browser = item["browser"]
         .as_str()
