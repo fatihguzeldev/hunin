@@ -22,7 +22,8 @@ fn diagnostic_sample_resolves_only_matching_build_and_cpu_matches_getrusage() {
     let object = dir.join("native.o");
     let binary = dir.join("native");
     let debug = dir.join("native.dSYM");
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native.cpp");
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native/native.cpp");
     tools::require_success(
         tools::run(
             Command::new("clang++")
@@ -189,7 +190,7 @@ fn c_and_rust_share_collection_but_resolve_their_own_builds_and_source() {
         let binary = dir.join("workload");
         let debug = dir.join("workload.dSYM");
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("tests/fixtures/native.{extension}"));
+            .join(format!("tests/fixtures/native/native.{extension}"));
         if language == Language::C {
             let object = dir.join("native.o");
             tools::require_success(

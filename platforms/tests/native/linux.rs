@@ -22,7 +22,7 @@ fn perf_is_armed_before_work_and_resolves_real_matched_code() {
         let dir = temporary.path();
         let binary = dir.join("native");
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("tests/fixtures/native.{extension}"));
+            .join(format!("tests/fixtures/native/native.{extension}"));
         let mut command = Command::new(if language == Language::Rust {
             "rustc"
         } else if language == Language::C {

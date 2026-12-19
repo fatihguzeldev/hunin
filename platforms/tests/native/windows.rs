@@ -21,8 +21,8 @@ fn etw_is_ready_before_work_and_debug_artifacts_must_match() {
     let dir = temporary.path();
     let binary = dir.join("native.exe");
     let pdb = dir.join("native.pdb");
-    let source =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_windows.cpp");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/native/native_windows.cpp");
     compile(&source, &binary, &pdb, dir, true);
     let identity = pe_pdb_identity(&binary).unwrap().0;
     let mut process = OwnedProcess::spawn(
@@ -168,7 +168,8 @@ fn stopping_etw_before_go_preserves_the_borrowed_target() {
     let directory = temporary.path();
     let binary = directory.join("held.exe");
     let pdb = directory.join("held.pdb");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_windows.cpp");
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native/native_windows.cpp");
     compile(&source, &binary, &pdb, directory, true);
     let mut process = OwnedProcess::spawn(
         Command::new(&binary).stdout(Stdio::piped()),
