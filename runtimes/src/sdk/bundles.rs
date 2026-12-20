@@ -10,6 +10,10 @@ use std::{
 type File = (&'static str, &'static str);
 
 pub(super) const JAVASCRIPT: File = ("hunin.mjs", include_str!("../../sdk/javascript/hunin.mjs"));
+const PROJECT: File = (
+    "project.mjs",
+    include_str!("../../sdk/javascript/project.mjs"),
+);
 pub(super) const PYTHON: File = ("hunin.py", include_str!("../../sdk/python/hunin.py"));
 pub(super) const RUBY: File = ("hunin.rb", include_str!("../../sdk/ruby/hunin.rb"));
 pub(super) const PHP: File = ("hunin.php", include_str!("../../sdk/php/hunin.php"));
@@ -24,6 +28,7 @@ const BUNDLES: &[(&str, &[File])] = &[
         "javascript",
         &[
             JAVASCRIPT,
+            PROJECT,
             ("probe.mjs", include_str!("../../sdk/javascript/probe.mjs")),
         ],
     ),
@@ -32,6 +37,11 @@ const BUNDLES: &[(&str, &[File])] = &[
         &[
             JAVASCRIPT,
             JS_TYPES,
+            PROJECT,
+            (
+                "project.d.mts",
+                include_str!("../../sdk/javascript/project.d.mts"),
+            ),
             ("probe.mts", include_str!("../../sdk/javascript/probe.mts")),
         ],
     ),
