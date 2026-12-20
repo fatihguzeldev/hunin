@@ -219,7 +219,7 @@ fn clean(s: &str) -> String {
         .collect()
 }
 
-fn label(v: &Value) -> String {
+pub(crate) fn label(v: &Value) -> String {
     v.as_str().map(clean).unwrap_or_else(|| v.to_string())
 }
 

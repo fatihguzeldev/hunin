@@ -2,7 +2,11 @@ use super::Result;
 use hunin_app::sidecar::{self, Server};
 use hunin_core::project::{Project, ProjectBinding};
 use serde_json::{Value, json};
-use std::{cell::OnceCell, path::PathBuf};
+use std::{
+    cell::OnceCell,
+    io::{self, IsTerminal, Write},
+    path::PathBuf,
+};
 
 #[derive(Debug)]
 pub(crate) struct OperationError(pub Value);
@@ -89,6 +93,37 @@ impl Context {
             eprintln!("request {id}");
         }
         Ok(id)
+    }
+    pub fn choose(&self, field: &str, reply: &Value) -> Result<Option<String>> {
+        if self.json || self.quiet || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+            return Ok(None);
+        }
+        let Some(entries) = reply["data"]["choices"][field]
+            .as_array()
+            .filter(|v| !v.is_empty())
+        else {
+            return Ok(None);
+        };
+        for (i, entry) in entries.iter().enumerate() {
+            eprintln!("  {}. {}", i + 1, crate::reads::label(entry));
+        }
+        eprint!(
+            "select {} [1-{}] > ",
+            field.replace('_', " "),
+            entries.len()
+        );
+        io::stderr().flush()?;
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        let value = line
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|index| entries.get(index))
+            .and_then(Value::as_str)
+            .ok_or("expected one of the listed numbers")?;
+        Ok(Some(value.to_owned()))
     }
     pub fn call(&self, verb: &str, mut args: Value) -> Result<Value> {
         if !args.is_object() {

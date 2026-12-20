@@ -167,14 +167,15 @@ fn a_bound_method_admits_repetitions_once_and_stops_at_changed_files() {
         "quantities":{"rows":{"source":"profile","schema":"python.cprofile","version":2,"derive":"count","where":{},"unit":"count","population":"profile metadata","boundary":"session"}}});
     w.write("method.json", &method.to_string());
     w.ok(&["method", "register", "method.json"]);
-    w.ok(&[
+    let bind = [
         "bind",
         "profile",
         "--case",
         "sample",
         "--producer",
         "profile",
-    ]);
+    ];
+    let original = w.ok(&bind);
     let key = Project::new_id().unwrap();
     let args = [
         "measure",
@@ -195,6 +196,43 @@ fn a_bound_method_admits_repetitions_once_and_stops_at_changed_files() {
     assert_eq!(w.ok(&args)["data"]["trials"], result["data"]["trials"]);
     w.write("prepared.py", "def run(): return 2\n");
     assert!(!w.run(&args[..6]).status.success());
+    let replacement = w.ok(&bind);
+    let first = &original["receipt"]["binding_revision"];
+    let second = &replacement["receipt"]["binding_revision"];
+    assert_ne!(first, second);
+    let ambiguous = w.run(&args[..4]);
+    assert!(!ambiguous.status.success());
+    let response: Value = serde_json::from_slice(&ambiguous.stdout).unwrap();
+    let choices = response["data"]["choices"]["binding_revision"]
+        .as_array()
+        .unwrap();
+    assert!(choices.contains(first) && choices.contains(second));
+    let plan = w.ok(&[
+        "plan",
+        "--method",
+        "profile",
+        "--case",
+        "sample",
+        "--binding-revision",
+        second.as_str().unwrap(),
+    ]);
+    assert_eq!(
+        plan["next"]["arguments"]["intent"]["binding_revision"],
+        *second
+    );
+    let run = |binding: &Value| {
+        w.run(&[
+            "measure",
+            "profile",
+            "--case",
+            "sample",
+            "--binding-revision",
+            binding.as_str().unwrap(),
+        ])
+    };
+    assert!(!run(first).status.success());
+    let updated = run(second);
+    assert!(updated.status.success(), "{updated:?}");
 }
 
 #[test]

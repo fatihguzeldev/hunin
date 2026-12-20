@@ -43,6 +43,9 @@ pub(crate) enum Measure {
         /// name of the registered case
         #[arg(long, requires = "method", required_unless_present = "intent")]
         case: Option<String>,
+        /// select the local binding shown by plan when a case has multiple bindings
+        #[arg(long, requires = "case")]
+        binding_revision: Option<String>,
         /// full measurement intent in a json file, or - for stdin
         #[arg(long)]
         intent: Option<PathBuf>,
@@ -131,6 +134,9 @@ pub(crate) struct Preview {
     method: Option<String>,
     #[arg(long, requires = "method")]
     case: Option<String>,
+    /// select one local binding for this method and case
+    #[arg(long, requires = "case")]
+    binding_revision: Option<String>,
     /// inspect an existing process
     #[arg(long)]
     pid: Option<u32>,
@@ -160,6 +166,7 @@ impl Preview {
         for (k, v) in [
             ("quantity", self.quantity),
             ("case", self.case),
+            ("binding_revision", self.binding_revision),
             ("need", self.need),
         ] {
             if let Some(value) = v {
@@ -194,7 +201,7 @@ fn observations() -> Value {
     ])
 }
 
-fn describe(reply: &Value) -> Result<String> {
+pub(crate) fn describe(reply: &Value) -> Result<String> {
     let mut text = format!(
         "plan   {} · no program started",
         reply["status"].as_str().unwrap_or("unknown")
@@ -229,6 +236,21 @@ fn describe(reply: &Value) -> Result<String> {
         let fields = missing.iter().filter_map(Value::as_str).collect::<Vec<_>>();
         write!(text, "\nneeded   {}", fields.join(", "))?;
     }
+    if let Some(choices) = data["choices"].as_object() {
+        for (key, values) in choices {
+            let flag = if key == "environment" {
+                "executable".into()
+            } else {
+                key.replace('_', "-")
+            };
+            for value in values.as_array().into_iter().flatten() {
+                write!(text, "\n  --{flag} {}", crate::reads::label(value))?;
+            }
+        }
+    }
+    for reason in reply["reasons"].as_array().into_iter().flatten() {
+        write!(text, "\n{}", crate::reads::label(reason))?;
+    }
     if let Some(effects) = data["effects"].as_object() {
         write!(
             text,
@@ -258,17 +280,28 @@ fn millis(s: &str) -> std::result::Result<u64, String> {
         .ok_or_else(|| "expected a positive duration up to 24h".into())
 }
 
-fn planned(cx: &Context, mut args: Value) -> Result<Value> {
+pub(crate) fn incomplete(reply: Value) -> Result<Output> {
+    let text = describe(&reply)?;
+    Ok(Output {
+        value: reply,
+        text,
+        code: 1,
+    })
+}
+
+fn planned(cx: &Context, mut args: Value, options: Options, repeat: u32) -> Result<Output> {
     args["verify_inputs"] = json!(true);
-    let reply = cx.call("plan", args)?;
-    if let Some(intent) = reply.pointer("/next/arguments/intent") {
-        return Ok(intent.clone());
+    let mut reply = cx.call("plan", args.clone())?;
+    if args.get("binding_revision").is_none()
+        && let Some(choice) = cx.choose("binding_revision", &reply)?
+    {
+        args["binding_revision"] = json!(choice);
+        reply = cx.call("plan", args)?;
     }
-    Err(format!(
-        "unable to prepare measurement: {}",
-        reply.get("missing").unwrap_or(&reply["data"])
-    )
-    .into())
+    match reply.pointer("/next/arguments/intent") {
+        Some(intent) => options.submit(cx, intent.clone(), repeat),
+        None => incomplete(reply),
+    }
 }
 
 impl Measure {
@@ -293,23 +326,25 @@ impl Measure {
                 }
                 let schedule = json!({"count":duration/interval+1,"interval_ms":interval});
                 let spec = json!({"target":{"pid":pid,"mode":"observe"},"observations":observations(),"details":{"limits":schedule}});
-                options.submit(cx, planned(cx, spec)?, 1)
+                planned(cx, spec, options, 1)
             }
             Self::Execute {
                 method,
                 case,
+                binding_revision,
                 intent,
                 repeat,
                 options,
             } => {
-                let intent = if let Some(path) = intent {
-                    input(&path)?
-                } else {
-                    let key = method.ok_or("expected a method")?;
-                    let method = crate::manage::method_ref(cx, &key)?;
-                    planned(cx, json!({"method":method,"case":case}))?
-                };
-                options.submit(cx, intent, repeat)
+                if let Some(path) = intent {
+                    return options.submit(cx, input(&path)?, repeat);
+                }
+                let method = crate::manage::method_ref(cx, &method.ok_or("expected a method")?)?;
+                let mut args = json!({"method":method,"case":case});
+                if let Some(id) = binding_revision {
+                    args["binding_revision"] = json!(id);
+                }
+                planned(cx, args, options, repeat)
             }
             Self::Import {
                 artifact,
