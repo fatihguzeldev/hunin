@@ -50,6 +50,31 @@ fn complete(status: &SourceStatus, launch: &Value, spec: &Value) -> bool {
 pub(super) struct Slice {
     pub input: Value,
     pub result: Value,
+    pub probe_conditions: Option<Value>,
+}
+
+// keep the prepared driver distinct from the local binding id and paths.
+// these hashes pin preparation, not what the target loaded during execution.
+fn probe_conditions(launch: &Value, status: &SourceStatus) -> Option<Value> {
+    let args = &launch["arguments"];
+    if args["sdk"] != 1
+        || !args["measurement"].is_null()
+        || launch["result"]["collection_source"] != status.definition.id
+    {
+        return None;
+    }
+    let hashes = &status.definition.producer_metadata()["preparation_artifacts"]["sha256"];
+    let mut conditions = json!({"input":args["input"],"runtime":args["plan"]["runtime"]});
+    for key in ["collector", "function"] {
+        if !args[key].is_null() {
+            conditions[key] = args[key].clone();
+        }
+    }
+    for (role, digest) in hashes.as_object().into_iter().flatten() {
+        let key = if role == "workload" { "driver" } else { role };
+        conditions[key] = json!({"sha256":digest});
+    }
+    Some(conditions)
 }
 
 pub(super) enum MemberFilter {
@@ -114,6 +139,7 @@ impl Calculation<'_> {
         let mut input = json!({"run":{"kind":"run","id":run.id,"view":view},"spec":spec});
         let unobserved = |input| Slice {
             input,
+            probe_conditions: None,
             result: json!({"coverage":"unobserved","reason":"missing producer","value":null,"included":0,"attempted":0}),
         };
         let Some(source) = source else {
@@ -363,6 +389,10 @@ impl Calculation<'_> {
         let result = json!({"value":value,"coverage":coverage,"attempted":attempted,"included":included,
             "reason":problem,"unit":spec["unit"]});
         self.remaining()?;
-        Ok(Slice { input, result })
+        Ok(Slice {
+            input,
+            result,
+            probe_conditions: probe_conditions(launch, &status),
+        })
     }
 }

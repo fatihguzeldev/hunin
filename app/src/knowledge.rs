@@ -237,8 +237,12 @@ impl Calculation<'_> {
         for snapshot in &snapshots {
             self.authorize(snapshot)?;
         }
+        let expected = slice
+            .probe_conditions
+            .as_ref()
+            .unwrap_or(&measurement["conditions"]);
         let conditions = json!({"observed":observed,"declared":run_body["conditions"],"snapshots":snapshots,
-            "expected":measurement["conditions"],"controls":definition["controls"],"variables":definition["variables"],
+            "expected":expected,"controls":definition["controls"],"variables":definition["variables"],
             "application_success":launch["result"]["application_success"],"parser_success":launch["result"]["parser_success"]});
         let mut meaning = json!({"quantity":quantity,"unit":spec["unit"],"method":spec["schema"],
             "version":spec["version"],"aggregation":spec["derive"],"boundary":spec["boundary"],

@@ -239,7 +239,7 @@ fn one_off_checks_output_without_requiring_a_metric() {
 }
 
 #[test]
-fn passing_different_output_expectations_cannot_certify_a_regression_gate() {
+fn one_off_gate_checks_the_oracle_and_driver_content_across_bindings() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("host.json");
     let fixture = tmp.path().join("count.py");
@@ -255,10 +255,10 @@ fn passing_different_output_expectations_cannot_certify_a_regression_gate() {
     let quantity = json!({"source":"probe","schema":"sdk.event","version":1,"field":"value","derive":"value",
         "unit":"count","where":{"kind":"counter","name":"calls","unit":"count"},"population":"all calls","boundary":"batch"});
     let mut runs = Vec::new();
-    for expected in [42, 43] {
+    for (expected, calls) in [(42, 7), (43, 7), (42, 3), (42, 7)] {
         fs::write(
             &fixture,
-            format!("def run(h):\n    h.counter('calls', 1)\n    return {expected}\n"),
+            format!("def run(h):\n    h.counter('calls', {calls})\n    return {expected}\n"),
         )
         .unwrap();
         let preview = call(
@@ -280,6 +280,20 @@ fn passing_different_output_expectations_cannot_certify_a_regression_gate() {
     }
     let view = p.revision().unwrap().to_string();
     let arm = |i: usize| json!({"kind":"run","id":runs[i],"view":view});
+    let driver = |i: usize| {
+        let selected = call(
+            &config,
+            "hunin_open",
+            &json!({"project":project,"lookup":{"run":runs[i]},"action":"select","details":{"quantity":"calls"}}),
+        );
+        let conditions = &selected["data"]["conditions"];
+        assert!(conditions["observed"].get("driver").is_none());
+        conditions["expected"]["driver"]["sha256"].clone()
+    };
+    let baseline = driver(0);
+    assert_eq!(baseline.as_str().unwrap().len(), 64);
+    assert_ne!(baseline, driver(4));
+    assert_eq!(baseline, driver(6));
     for quantity in ["calls", "capture_elapsed"] {
         for (i, preserved) in [(1, true), (2, false)] {
             let comparison = call(
@@ -293,24 +307,35 @@ fn passing_different_output_expectations_cannot_certify_a_regression_gate() {
             );
         }
     }
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_hunin"))
-        .arg("--config")
-        .arg(config)
-        .args([
-            "--json",
-            "compare",
-            &runs[..2].join(","),
-            &runs[2..].join(","),
-            "--quantity",
-            "calls",
-            "--max-increase",
-            "0",
-        ])
-        .output()
-        .unwrap();
-    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let result = &reply["data"]["result"];
-    assert_eq!(result["checks_preserved"], false, "{result}");
-    assert_eq!(result["status"], "conditional");
-    assert_eq!(output.status.code(), Some(4));
+    // changed oracle, changed driver with the same oracle, then identical
+    // contents approved under a different binding.
+    for (start, preserved, status, exit) in [
+        (2, false, "conditional", 4),
+        (4, true, "conditional", 4),
+        (6, true, "compatible", 0),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_hunin"))
+            .arg("--config")
+            .arg(&config)
+            .args([
+                "--json",
+                "compare",
+                &runs[..2].join(","),
+                &runs[start..start + 2].join(","),
+                "--quantity",
+                "calls",
+                "--max-increase",
+                "0",
+            ])
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let result = &reply["data"]["result"];
+        if start == 4 {
+            assert_eq!(result["difference"], -4.0, "{result}");
+        }
+        assert_eq!(result["checks_preserved"], preserved, "{result}");
+        assert_eq!(result["status"], status, "{result}");
+        assert_eq!(output.status.code(), Some(exit), "{reply}");
+    }
 }
