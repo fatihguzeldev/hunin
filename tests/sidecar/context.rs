@@ -51,6 +51,13 @@ fn plans_and_bindings_pin_the_selected_checkout_without_running_the_probe() {
         "hunin_guide",
         &json!({"language":"python","runtime":"python","topic":"execution"}),
     );
+    let mut discovery = guide["data"]["project"]["preview"]["arguments"].clone();
+    discovery["project"] = json!(project);
+    discovery["details"]["context"]["root"] = json!(checkout);
+    assert_eq!(
+        ask("hunin_plan", &discovery)["data"]["choices"]["target"],
+        json!(["api", "worker"])
+    );
     let mut stage = guide["data"]["next"]["arguments"].clone();
     stage["project"] = json!(project);
     stage["request_id"] = json!(id());
@@ -93,6 +100,10 @@ def run(h):
         reject("hunin_measure", &stale)["error"]["code"],
         "stale_binding"
     );
+    let mut frozen = bind_plan.clone();
+    let bind = ask("hunin_plan", &frozen);
+    let binding = ask("hunin_configure", &bind["next"]["arguments"]);
+    frozen["details"]["producer"] = binding["receipt"]["producer"].clone();
     let current = ask("hunin_plan", &preview);
     let mut args = current["next"]["arguments"].clone();
     args["wait_ms"] = json!(2000);
@@ -117,4 +128,23 @@ def run(h):
     assert_eq!(ask("hunin_configure", &release)["status"], "committed");
     assert!(!root.exists());
     assert_eq!(ask("hunin_measure", &args)["receipt"]["run"], *run);
+    // releasing the editable files must keep the approved snapshot and its checkout.
+    let ready = ask("hunin_plan", &frozen);
+    let mut once = ready["next"]["arguments"].clone();
+    once["wait_ms"] = json!(2000);
+    let mut measured = ask("hunin_measure", &once);
+    for _ in 0..12 {
+        if measured["status"] == "terminal" {
+            break;
+        }
+        measured = ask("hunin_measure", &once);
+    }
+    assert_eq!(measured["phase"], "succeeded", "{measured}");
+    assert_ne!(measured["receipt"]["run"], *run);
+    fs::write(checkout.join("worker/src/images.py"), "origin='edited'").unwrap();
+    let changed = stdio::call(client(), "hunin_plan", &frozen);
+    let reply: Value =
+        serde_json::from_str(changed["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(reply["next"].is_null(), "{reply}");
+    assert!(reply.to_string().contains("stale_binding"), "{reply}");
 }
