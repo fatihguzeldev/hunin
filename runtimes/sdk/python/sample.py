@@ -79,10 +79,11 @@ class Sampler:
             except Exception:
                 self.lost += 1
 
-    def invoke(self, run, recorder):
+    def invoke(self, run, create_recorder):
         self.worker.start()
         try:
-            return run(recorder)
+            recorder = create_recorder()
+            return recorder.finish(run(recorder))
         finally:
             self.stopped.set()
             self.worker.join()

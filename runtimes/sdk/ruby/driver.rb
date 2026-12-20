@@ -10,8 +10,15 @@ if ENV["HUNIN_STACK_SAMPLING"] == "1"
 end
 gate("HUNIN_READY", "HUNIN_GO")
 load ARGV.fetch(0)
-h = Hunin.new
-report = h.finish(sampler ? sampler.invoke { run(h) } : run(h))
-sampler&.export
+if sampler
+  report = sampler.invoke do
+    h = Hunin.new
+    h.finish(run(h))
+  end
+  sampler.export
+else
+  h = Hunin.new
+  report = h.finish(run(h))
+end
 File.open(ENV.fetch("HUNIN_SDK_REPORT"), "wx", 0600) { |file| file.write(JSON.generate(report)) }
 gate("HUNIN_WORK_COMPLETE", "HUNIN_EXIT")
