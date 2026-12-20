@@ -43,6 +43,7 @@ if ($huninMonitor !== '') {
     }
 }
 hunin_gate('HUNIN_READY', 'HUNIN_GO');
+if (isset($argv[2])) require $argv[2];
 require $argv[1];
 if ($huninMonitor === '') {
     $recorder = new Hunin();

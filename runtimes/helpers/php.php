@@ -60,6 +60,8 @@ $_huninControlLine('HUNIN_READY');
 $_huninCommand = rtrim((string) fgets(STDIN), "\r\n");
 try {
     if ($_huninCommand === 'HUNIN_GO') {
+        $_huninBootstrap = $argv[$_huninSdkProbe ? 5 : 4] ?? null;
+        if ($_huninBootstrap !== null) require $_huninBootstrap;
         if ($_huninSdkProbe) {
             require $_huninWorkload;
             $_huninRecorder = new Hunin();

@@ -67,6 +67,7 @@ control_line.call('HUNIN_READY')
 command = control_read.call
 begin
   if command == "HUNIN_GO\n"
+    require_relative 'hunin-project' if ARGV.last == '--project'
     if sdk_probe
       load workload
       recorder = Hunin.new

@@ -9,6 +9,7 @@ if ENV["HUNIN_STACK_SAMPLING"] == "1"
   sampler = HuninWallSampler.new
 end
 gate("HUNIN_READY", "HUNIN_GO")
+require_relative 'hunin-project' if ARGV.last == '--project'
 load ARGV.fetch(0)
 if sampler
   report = sampler.invoke do

@@ -102,6 +102,9 @@ def main():
 
     if os.environ.get("HUNIN_CONTROL_PROTOCOL") == "nonce-start-lines":
         control_line("HUNIN_STARTED")
+    project = sys.argv[1] == "--project"
+    if project:
+        del sys.argv[1]
     workload, profile_path, report_path = [Path(p) for p in sys.argv[1:4]]
     if not all(p.is_absolute() for p in [workload, profile_path, report_path]):
         raise ValueError("helper paths must be absolute")
@@ -120,9 +123,13 @@ def main():
     try:
         if command == "HUNIN_GO":
             sys.path.insert(0, str(workload.parent))
+            if project:
+                verify = runpy.run_path(str(Path(__file__).with_name("hunin-project.py")))["verify"]
             if sdk_probe:
                 probe = runpy.run_path(str(workload))["run"]
                 recorder = Hunin()
+            if project:
+                verify(required=False)
             start_before_ns = time.perf_counter_ns()
             profiler.enable()
             work_start_ns = start_after_ns = time.perf_counter_ns()
@@ -152,6 +159,8 @@ def main():
                 stop_ns = time.perf_counter_ns()
             if sdk_probe:
                 output = recorder.finish(output)
+            if project:
+                verify(required=True)
             outcome = "completed"
         elif command not in ["HUNIN_STOP", ""]:
             raise ValueError("invalid prepared-work gate command")

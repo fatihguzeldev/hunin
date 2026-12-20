@@ -164,6 +164,8 @@ async function main() {
   let workEndNs;
   let probe;
   let recorder;
+  const bootstrap = options.indexOf('--bootstrap');
+  if (bootstrap !== -1) await import(pathToFileURL(options[bootstrap + 1]).href);
   if (options.includes('--sdk-v1')) {
     const { createRecorder } = await import('./hunin.mjs');
     probe = (await import(pathToFileURL(workload).href)).run;
