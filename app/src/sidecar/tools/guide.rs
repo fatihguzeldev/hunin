@@ -149,7 +149,7 @@ fn read_example(name: &str) -> Option<(Value, &'static str)> {
                 {"key":"cost","need":"profile","requirements":{"basis":"cpu_samples","group_by":"function"}},
                 {"key":"calls","need":"exact_count","quantity":"encodes","population":"encoder entries","boundary":"preview through save"}
             ]}),
-            "check joint eligibility before collecting observations together. review missing inputs, binding and effects before using next. check actual coverage after measurement.",
+            "check joint eligibility, missing inputs and effects. for project imports request hunin_guide with language and topic execution. for a named workspace use details.custom and verify_inputs.",
         )),
         "hunin_compare" => Some((
             json!({"quantity":"duration",

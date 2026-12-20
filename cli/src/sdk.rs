@@ -108,6 +108,24 @@ impl Sdk {
                     topic,
                     d["entry"].as_str().unwrap_or("")
                 );
+                if topic == "execution" {
+                    writeln!(text, "hunin custom init {} NAME", target.language)?;
+                    writeln!(text, "hunin custom plan NAME")?;
+                    writeln!(text, "hunin custom run NAME")?;
+                    writeln!(
+                        text,
+                        "\nuse --context FILE at init for project inputs. see hunin custom init --help."
+                    )?;
+                    writeln!(text, "{}", d["imports"].as_str().unwrap_or(""))?;
+                    if let Some(build) = d.pointer("/project/build") {
+                        writeln!(
+                            text,
+                            "{} expected output is {}.",
+                            build["instructions"].as_str().unwrap_or(""),
+                            build["output"].as_str().unwrap_or("")
+                        )?;
+                    }
+                }
                 for field in [
                     "build",
                     "example",
@@ -121,6 +139,9 @@ impl Sdk {
                     "remedies",
                     "limits",
                 ] {
+                    if field == "build" && topic == "execution" {
+                        continue;
+                    }
                     if let Some(value) = d.get(field) {
                         writeln!(text, "\n{field}")?;
                         if let Some(s) = value.as_str() {

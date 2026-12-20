@@ -22,7 +22,7 @@ struct Tool {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "hunin_find",
-        purpose: "before adding repeated work, blocking a caller or retaining data, look up prior measurements if they could change your edit or test. search by symbol, location, operation or test. browse projects, producers or methods by catalog. use filters.producer for settings, digest and a request id. reading starts nothing.",
+        purpose: "before adding repeated work, blocking a caller or retaining data, look up prior measurements if they could change your edit or test. search by symbol, location, operation or test. browse projects, producers, custom workspaces or methods by catalog. use filters.producer for settings, digest and a request id. reading starts nothing.",
         keys: "selector scope catalog match use target filters mode cursor",
         choices: "",
         required: "",
@@ -94,7 +94,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hunin_configure",
-        purpose: "create or edit a project, stage SDK files or manage approved local measurement bindings.",
+        purpose: "create or edit a project, stage SDK files, set a workspace context or manage local measurement bindings.",
         keys: "action request_id details",
         choices: "create_project edit_project stage_sdk edit_context release_sdk bind unbind",
         required: "action details",

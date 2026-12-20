@@ -36,7 +36,7 @@ pub fn guide(a: &Value) -> Result<Value> {
             "binding":"use an exact producer key in hunin_configure bind with a reviewed proposal or a method definition and case. only probes accept one-off proposals.",
             "capture":"use node, deno, bun, python, pypy, ruby, java, go, php or csharp. PHP also needs xdebug_extension.",
             "records":"retain hunin.records/1 as a JSON array of {id,schema,subject,payload} objects. bind a method with driver kind import and the installed parser name, version and sha256. direct import uses the full parser identity and source role import.",
-            "discovery":"use verify_inputs to inspect a live process or check a staged probe. SDK loaders use PATH unless overridden by runtimes or browsers. publisher defaults to local for independent contributions."
+            "discovery":"use verify_inputs to inspect a live process or check a staged probe. request topic execution with a language to select a checkout and its dependencies. loaders honor explicit paths, configured tools and supported local environments before PATH. publisher defaults to local for independent contributions."
         }));
     }
     if a.get("language").is_none() {
@@ -47,7 +47,7 @@ pub fn guide(a: &Value) -> Result<Value> {
             return Err("language required".into());
         }
         return Ok(
-            json!({"languages":sdk::languages().collect::<Vec<_>>(),"topics":["host","quickstart","api","records","build","verify","limits","troubleshoot"],"tools":tools::names().collect::<Vec<_>>()}),
+            json!({"languages":sdk::languages().collect::<Vec<_>>(),"topics":["host","quickstart","api","records","build","execution","verify","limits","troubleshoot"],"tools":tools::names().collect::<Vec<_>>()}),
         );
     }
     let language = text(a, "language")?;
@@ -139,6 +139,10 @@ pub fn guide(a: &Value) -> Result<Value> {
         );
         result["expected_output"] = output;
     }
+    if topic == "quickstart" {
+        result["project_help"] =
+            json!("request topic execution for project imports, builds and named measurements");
+    }
     if matches!(topic, "quickstart" | "verify") {
         result["example"] = json!(target.example);
         result["expected_event"] =
@@ -163,7 +167,25 @@ pub fn guide(a: &Value) -> Result<Value> {
         });
     }
     if matches!(topic, "execution" | "build") {
-        result["bind"] = json!({"producer":{"workspace":"W","entry":binding_entry},"instructions":"edit the staged entry. for compiled probes run the build command in the workspace with approved tools. include dependencies. submit the producer to hunin_plan and review bind arguments before hunin_configure. replan with the approved producer. use the returned hunin_measure arguments."});
+        result["bind"] = json!({"producer":{"workspace":"W","entry":binding_entry},"instructions":"edit the staged entry. only build manually for standalone compiled probes. with a project context, use the returned source producer. submit it to hunin_plan and review bind arguments before hunin_configure. replan with the approved producer."});
+    }
+    if topic == "execution" {
+        let mut preview = details.clone();
+        preview.as_object_mut().unwrap().remove("bundle");
+        preview["context"] = json!({"root":"/path/to/checkout"});
+        result["imports"] = json!(imports(lang));
+        result["project"] = json!({
+            "preview":{"name":"hunin_plan","arguments":{"project":"P","verify_inputs":true,"details":preview}},
+            "context":"root is absolute. target selects a subdirectory. directory, sources, inputs and other paths resolve from the selected target. env takes variable names only. declare files whose changes must invalidate the plan in inputs.",
+            "stage":"resolve missing choices. add name and the resolved context to next.arguments.details and use the selected runtime and browser. edit the returned entry outside the checkout. compiled entries build on execution.",
+            "review":{"name":"hunin_plan","arguments":{"project":"P","details":{"custom":"resize"},"verify_inputs":true}},
+            "run":"replace resize with the chosen name. submit the reviewed next arguments to hunin_measure once. checks and schemas go under intent. reuse request_id to recover.",
+            "edit":"use hunin_configure edit_context with name, revision and a complete replacement context. use catalog custom to list names. bind the staged producer to keep a fixed copy."
+        });
+        if matches!(lang, "c" | "cpp" | "go" | "rust" | "java" | "csharp") {
+            result["project"]["build"] = json!({"output":binding_entry,
+                "instructions":"set compiler to a tool path or build to an argv array for a custom build. the command runs in a private copy with HUNIN_PROJECT and HUNIN_WORKSPACE. produce the output there. build_args adds arguments."});
+        }
     }
     if topic == "verify" {
         result["checks"] = json!(
@@ -174,6 +196,40 @@ pub fn guide(a: &Value) -> Result<Value> {
         result["remedies"] = json!({"conflict":"refresh the guide and review the bundle or binding again. retry unchanged requests with the original key.","denied":"request the required grant or fixture access from the host.","invalid_argument":"check the language, runtime, browser, entry and helper files. rebuild compiled probes.","limit":"reduce payloads, return a digest or aggregate with a counter."});
     }
     Ok(result)
+}
+
+fn imports(language: &str) -> &'static str {
+    match language {
+        "python" => {
+            "use the selected interpreter and import the application normally. sources defaults to src when present, then the target root. set executable for a specific virtual environment. modules maps import names to expected files. bootstrap runs before the probe."
+        }
+        "javascript" | "typescript" => {
+            "import { project, projectRequire } from './project.mjs'. await project('src/images.js') loads a target file. projectRequire('images') resolves a package from the target. use a built entry if your runtime needs a transform."
+        }
+        "ruby" => {
+            "require the application from lib or explicit sources. config selects a Gemfile. use bootstrap for initialization."
+        }
+        "php" => {
+            "bootstrap defaults to vendor/autoload.php. use sources for include paths, config for php.ini and xdebug_extension for profiling."
+        }
+        "browser" => {
+            "set bootstrap to a local classic javascript bundle exposing the application to run on the page. use chromium or firefox."
+        }
+        "go" => {
+            "import the package by module path. libraries selects one go.mod or go.work. use a custom build for nonstandard layouts."
+        }
+        "rust" => {
+            "use the library crate by name. libraries selects the package Cargo.toml. dependencies must be available offline."
+        }
+        "java" => {
+            "import public classes. libraries supplies class directories or jars, sources supplies source roots."
+        }
+        "csharp" => "reference the project namespace. libraries selects .csproj or .dll files.",
+        "c" | "cpp" => {
+            "include the public header. sources supplies include directories and libraries supplies link inputs. select artifacts explicitly if the build has multiple targets."
+        }
+        _ => unreachable!("validated sdk language"),
+    }
 }
 
 #[cfg(test)]

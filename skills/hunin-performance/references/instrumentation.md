@@ -6,6 +6,8 @@ where does the application establish the missing fact? a wrapper that sees the t
 
 use hunin's live SDK guidance for the language, runtime and target. check how inputs arrive, where callbacks may run and which values survive export. when authorized, adapt the example in hunin's managed workspace outside the checkout. preserve the real invocation. if an internal hook requires a code change, check its scope first.
 
+for project imports, request the execution guide and preview the checkout. confirm the component, environment and actual module or library before running. declare the fixture files that matter. an input label alone supplies no data. use a named workspace while iterating and a reviewed binding for a fixed probe.
+
 choose the smallest observation that preserves the [required distinction](measurement.md).
 
 - for a total, count at the transition. four retries can yield one counter record with value four. emit a verified zero explicitly. combine worker totals after drain if individual identities are immaterial.
