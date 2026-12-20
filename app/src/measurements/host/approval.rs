@@ -76,6 +76,9 @@ impl Binding {
             "checks": def["checks"],
             "case": case
         });
+        if let Some(digest) = frozen.get("context_sha256") {
+            descriptor["context_sha256"] = digest.clone();
+        }
         if !custom.is_empty() {
             descriptor["custom_schemas"] = custom.declarations();
         }
@@ -163,6 +166,15 @@ impl Grant {
             "cleanup": "release scratch or retain pending recovery",
             "interference": "collector and workload dependent"
         });
+        if let Plan::Probe(plan) = &self.plan
+            && let Some(cx) = &plan.context
+        {
+            effects["preparation"] = json!(if cx.compiler.is_some() {
+                "verify declared inputs and build in private scratch"
+            } else {
+                "verify declared inputs and load project code"
+            });
+        }
         if matches!(self.plan, Plan::Native(_)) {
             effects["timeout_scope"] =
                 json!("spawn through application exit, excluding profile export");

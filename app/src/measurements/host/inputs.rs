@@ -110,6 +110,15 @@ impl Grant {
 
 impl Binding {
     pub(super) fn verify(&self) -> Result<()> {
+        if let Plan::Probe(plan) = &self.grant.plan
+            && let Some(cx) = &plan.context
+        {
+            cx.environment()?;
+            ensure(
+                self.descriptor["context_sha256"] == crate::inputs::context_digest(cx)?,
+                "stale context inputs",
+            )?;
+        }
         for (role, path) in self.grant.files()? {
             let resolved = resolve_file(path, &self.grant.protected_roots)?;
             let (approved, digest) = &self.pinned[&role];

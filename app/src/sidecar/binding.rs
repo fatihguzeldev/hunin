@@ -37,7 +37,16 @@ pub(super) fn files(p: &ProbePlan) -> Result<Value> {
         if !path.is_absolute() || !path.is_file() {
             return Err("stale_binding".into());
         }
-        hashes.push(crate::inputs::file_digest(path)?);
+        // context_digest also pins tools. avoid reading large executables twice.
+        if !p.context.as_ref().is_some_and(|cx| {
+            cx.executable
+                .iter()
+                .chain(&cx.compiler)
+                .chain(&cx.xdebug_extension)
+                .any(|p| p == path)
+        }) {
+            hashes.push(crate::inputs::file_digest(path)?);
+        }
     }
     if let Some(cx) = &p.context {
         cx.environment()?;

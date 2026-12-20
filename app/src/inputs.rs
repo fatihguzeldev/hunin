@@ -95,6 +95,11 @@ pub(crate) fn tree(
 // pin declared files, including resolved symlink destinations. directories
 // identify lookup roots, not a claim to have captured every dynamic import.
 pub(crate) fn context_digest(cx: &hunin_runtimes::context::Context) -> Result<String, Error> {
+    let mut checked = cx.clone();
+    checked.resolve_paths()?;
+    if &checked != cx {
+        return Err(Error::Invalid("expected resolved context paths"));
+    }
     let mut hash = Sha256::new();
     hash.update(serde_json::to_vec(cx)?);
     for path in [&cx.root]

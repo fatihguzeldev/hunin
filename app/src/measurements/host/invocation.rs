@@ -224,6 +224,9 @@ impl Binding {
             Plan::Capture { runtime, .. } => json!({"runtime":format!("{runtime:?}")}),
             Plan::Import(_) => json!({"import":1}),
         };
+        if let Some(digest) = measurement.get("context_sha256") {
+            args["context_sha256"] = digest.clone();
+        }
         args["input"] = json!(request.case);
         args["selectors"] = self.entry["selectors"].clone();
         args["measurement"] = measurement;
