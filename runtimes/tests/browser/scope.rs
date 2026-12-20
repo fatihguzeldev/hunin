@@ -60,6 +60,32 @@ fn shared_isolate_and_shared_gecko_thread_do_not_merge_window_subjects() {
     }
 }
 #[test]
+fn each_firefox_worker_requires_distinct_thread_evidence() {
+    let mut body = gecko();
+    let realms = &mut body["scopeBindings"]["realms"]["realms"];
+    realms[0]["realm"] = json!("first");
+    realms.as_array_mut().unwrap().push(json!({
+        "type":"dedicated-worker","origin":"blob:worker","realm":"second"
+    }));
+    let extract =
+        |body: &Value| browser::extract(body, "collection", Limits::default(), None).unwrap();
+    let short = extract(&body);
+    assert!(!short.collection.capture_complete);
+    assert!(
+        short
+            .collection
+            .warnings
+            .iter()
+            .any(|w| w.contains("worker"))
+    );
+    let threads = body["profile"]["threads"].as_array_mut().unwrap();
+    let mut peer = threads[1].clone();
+    peer["tid"] = json!(10);
+    threads.push(peer);
+    assert!(extract(&body).collection.capture_complete);
+}
+
+#[test]
 fn mixed_window_stacks_and_missing_worker_sources_remain_explicit() {
     let body = gecko();
     let result = browser::extract(&body, "collection", Limits::default(), None).unwrap();

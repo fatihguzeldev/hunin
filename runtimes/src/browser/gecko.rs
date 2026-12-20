@@ -527,6 +527,7 @@ pub(super) fn coverage_warnings(body: &Value, tables: Option<&Tables<'_>>) -> Re
                 .map(|child| (child, depth + 1)),
         );
     }
+    let mut matched = BTreeSet::new();
     for realm in realms
         .iter()
         .filter(|realm| realm["type"] == "dedicated-worker")
@@ -535,14 +536,18 @@ pub(super) fn coverage_warnings(body: &Value, tables: Option<&Tables<'_>>) -> Re
         let mut observed = false;
         if let Some(origin) = origin {
             for thread in &thread_sources {
-                if worker_source_matches(thread, origin, tables)? {
+                let Some(identity) = thread["pid"].as_u64().zip(thread["tid"].as_u64()) else {
+                    continue;
+                };
+                if !matched.contains(&identity) && worker_source_matches(thread, origin, tables)? {
+                    matched.insert(identity);
                     observed = true;
                     break;
                 }
             }
         }
         if !observed {
-            warnings.push("known worker realm has no matching source identity in the global preset; absent thread and sampling silence cannot be distinguished".into());
+            warnings.push("known worker realm has no matching source identity on a distinct thread in the global preset; absent thread and sampling silence cannot be distinguished".into());
         }
     }
     Ok(warnings)
