@@ -2,15 +2,43 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const vm = require('node:vm');
 const { test } = require('node:test');
 const { chromiumEndpoint, launchOptions, watchWorkers } = require(
   '../../helpers/browser/chromium.cjs',
 );
 const { firefox } = require('../../helpers/browser/firefox.cjs');
 const { isWebDriverService, preparedScriptUrl } = require('../../helpers/browser/safari.cjs');
-const { Rpc } = require('../../helpers/browser/rpc.cjs');
+const { Rpc, workloadExpression } = require('../../helpers/browser/rpc.cjs');
 const tools = require('../../helpers/browser/tools.cjs');
 const webdriver = require('../../helpers/browser/webdriver.cjs');
+
+test('page timing encloses the awaited work only and keeps sdk arguments', async () => {
+  let ms = 12;
+  const page = vm.createContext({
+    performance: { now: () => ms },
+    async run(input, schema) {
+      await Promise.resolve();
+      ms += 6;
+      if (input.fail) throw new Error('rejected');
+      return [input.value, schema];
+    },
+  });
+  const success = await vm.runInContext(
+    workloadExpression({ value: 42 }, '{"schema":"test"}'),
+    page,
+  );
+  assert.equal(success.startMs, 12);
+  assert.equal(success.endMs, 18);
+  assert.equal(success.ok, true);
+  assert.deepEqual(success.value, [42, '{"schema":"test"}']);
+  ms = 100;
+  const failure = await vm.runInContext(workloadExpression({ fail: true }), page);
+  assert.equal(failure.startMs, 100);
+  assert.equal(failure.endMs, 106);
+  assert.equal(failure.ok, false);
+  assert.match(failure.error, /rejected/);
+});
 
 test('safari delivers only the verified script bytes without interpreting html delimiters', async (t) => {
   const bytes = Buffer.from('globalThis.title = "</script> π";');

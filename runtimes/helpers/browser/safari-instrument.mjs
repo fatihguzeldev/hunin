@@ -228,9 +228,9 @@ const runtime = `;(() => {
   events=[];sequence=0;pending=null;completion=null;clear(active);lost=0;errors=0;firstLoss=null;started=now();capturing=true;return {active:true,format:'hunin.safari-instrument-v1',start_ms:started,max_events:maxEvents,script_count:scripts.length,function_count:definitions.length,bindings:scripts.map(script=>({script:script.id,transform_id:script.transform_id,instrumented_sha256:script.instrumented_sha256}))};
  },launch(payload){
   if(!capturing)throw Error('observer is not active');
-  const current=generation;
+  const current=generation;let startMs;
   const finish=result=>{if(capturing&&generation===current)completion=result;};
-  g.Promise.resolve().then(()=>g.run(payload)).then(value=>finish({ok:true,value}),error=>finish({ok:false,error:g.String(error.stack||error)}));
+  g.Promise.resolve().then(()=>{startMs=now();return g.run(payload);}).then(value=>finish({startMs,endMs:now(),ok:true,value}),error=>finish({startMs,endMs:now(),ok:false,error:g.String(error?.stack||error)}));
  },drain(ack){
   if(!capturing||ack!==sequence)throw Error('missing Safari event acknowledgement');
   pending=events;events=[];return {sequence:++sequence,events:pending,completion};

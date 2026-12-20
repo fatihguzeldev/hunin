@@ -115,9 +115,20 @@ class Rpc {
   }
 }
 
-function workloadExpression(input) {
-  const contract = process.env.HUNIN_RECORDS;
-  return `globalThis.run(JSON.parse(${JSON.stringify(JSON.stringify(input))})${
+// run inside the page so transport and driver work never enter the elapsed time.
+async function measure(...args) {
+  const now = globalThis.performance.now.bind(globalThis.performance);
+  const startMs = now();
+  try {
+    const value = await globalThis.run(...args);
+    return { startMs, endMs: now(), ok: true, value };
+  } catch (error) {
+    return { startMs, endMs: now(), ok: false, error: String(error?.stack || error) };
+  }
+}
+
+function workloadExpression(input, contract = process.env.HUNIN_RECORDS) {
+  return `(${measure})(JSON.parse(${JSON.stringify(JSON.stringify(input))})${
     contract ? ',' + JSON.stringify(contract) : ''
   })`;
 }

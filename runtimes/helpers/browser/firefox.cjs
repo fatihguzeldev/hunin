@@ -122,10 +122,11 @@ async function firefox(browser, driver, workload, area, started = () => {}) {
           expression,
           target: { context },
           awaitPromise: true,
-          serializationOptions: { maxObjectDepth: 16 },
+          // one extra level for the timing envelope around the original result.
+          serializationOptions: { maxObjectDepth: 17 },
         });
         if (result.type === 'exception') throw new Error(JSON.stringify(result.exceptionDetails));
-        return remoteValue(result.result);
+        return remoteValue(result.result, -1);
       },
       async stop() {
         const { path: saved } = await rpc.call('moz:profiler.stop');

@@ -107,7 +107,7 @@ async function main() {
     emitControl('HUNIN_READY');
     const command = await commands.next();
     let outcome = 'stopped_before_work', output = null, applicationError = null;
-    const workStartNs = process.hrtime.bigint().toString();
+    let workStartNs = null, workEndNs = null;
     if (!command.done && command.value === 'HUNIN_GO') {
       try {
         const payload = preparedDriver ? await preparedDriver.input() : null;
@@ -115,7 +115,18 @@ async function main() {
         if (Buffer.byteLength(encoded) > 4 * 1024 * 1024) {
           throw new Error('prepared browser input exceeds budget');
         }
-        output = await observation.run(payload);
+        const result = await observation.run(payload);
+        const start = Math.round(result.startMs * 1e6);
+        const end = Math.round(result.endMs * 1e6);
+        if (
+          Number.isFinite(result.startMs) && Number.isFinite(result.endMs) &&
+          Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end >= start
+        ) {
+          workStartNs = String(start);
+          workEndNs = String(end);
+        }
+        if (!result.ok) throw new Error(result.error);
+        output = result.value;
         if (Buffer.byteLength(JSON.stringify(output)) > 4 * 1024 * 1024) {
           throw new Error('prepared browser output exceeds budget');
         }
@@ -126,7 +137,6 @@ async function main() {
         applicationError = String(error.stack || error);
       }
     }
-    const workEndNs = process.hrtime.bigint().toString();
     const profile = await observation.stop(
       finalizeGate ? (name, value) => writeNew(path.join(area, name), value) : undefined,
     );
@@ -145,7 +155,7 @@ async function main() {
       runtime: observation.version,
       workStartNs,
       workEndNs,
-      clock: 'driver hrtime; not implicitly any browser profile clock',
+      clock: 'page performance.now() around run through settlement; precision depends on browser',
     });
     if (finalizeGate) {
       emitControl('HUNIN_WORK_COMPLETE');

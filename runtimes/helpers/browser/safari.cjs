@@ -200,10 +200,7 @@ async function safari(browser, driver, workload, area, started = () => {}) {
           if (block.sequence !== sequence + 1) throw new Error('out of order Safari events');
           save(block.events);
           sequence = block.sequence;
-          if (block.completion) {
-            if (!block.completion.ok) throw new Error(block.completion.error);
-            return block.completion.value;
-          }
+          if (block.completion) return block.completion;
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
       },
