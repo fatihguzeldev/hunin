@@ -35,6 +35,21 @@ impl DirectProbe {
         // claim the same host key as other writes before the project can launch.
         // retries read the original outcome without inspecting changed inputs.
         let journal = State::writer(root, Some(&binding))?;
+        if let Some(original) = journal.digest("direct", &id)? {
+            let producer = match self {
+                Self::Sdk(p) => Producer::Probe(p),
+                Self::Native(p) => Producer::Native(p),
+            };
+            if state::request_digest("direct", &producer.direct_request(&id, &input))? != original {
+                return Err("conflict: request key already reserved".into());
+            }
+            let proof = journal
+                .get("submission", &id)?
+                .ok_or("missing submission proof")?;
+            return controller
+                .matching_submission(&id, &serde_json::from_value(proof)?)?
+                .ok_or_else(|| "conflict: request key already reserved".into());
+        }
         let (producer, intent) = match self {
             Self::Sdk(p) => {
                 let intent = p.launch_intent(
@@ -61,7 +76,7 @@ impl DirectProbe {
                 .matching_submission(&id, &proof)?
                 .ok_or_else(|| "conflict: request key already reserved".into())
         };
-        if journal.digest("direct", &id)?.is_some() || journal.digest("measure", &id)?.is_some() {
+        if journal.digest("measure", &id)?.is_some() {
             return replay();
         }
         let args = producer.direct_request(&id, &input);

@@ -122,6 +122,46 @@ fn cli_run_emits_a_replayable_measurement_for_an_sdk_probe() {
 }
 
 #[test]
+fn direct_context_replay_uses_the_original_proof_after_checkout_removal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("checkout");
+    fs::create_dir(&root).unwrap();
+    let script = tmp.path().join("probe.py");
+    fs::write(root.join("photo"), "123").unwrap();
+    fs::write(
+        &script,
+        "def run(h):\n    h.measure('size', len(open('photo').read()), 'bytes')\n    return True\n",
+    )
+    .unwrap();
+    let config = tmp.path().join("settings.json");
+    let mut host = json!({"data_root":tmp.path(),"project":"example",
+        "probe":{"runtime":"python","workload":script,"executable":python::executable(),
+                 "context":{"root":root,"inputs":[root.join("photo")]}}});
+    fs::write(&config, host.to_string()).unwrap();
+    let key = hunin_core::project::Project::new_id().unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_hunin"))
+            .args(["--request-id", &key, "run"])
+            .arg(&config)
+            .arg("image")
+            .output()
+            .unwrap()
+    };
+    let first = run();
+    assert!(first.status.success(), "{first:?}");
+    let result: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(result["events"][0]["measurement"]["value"], 3, "{result}");
+    fs::remove_dir_all(&root).unwrap();
+    let replay = run();
+    assert!(replay.status.success(), "{replay:?}");
+    let again: Value = serde_json::from_slice(&replay.stdout).unwrap();
+    assert_eq!(again["run"], result["run"]);
+    host["probe"]["workload"] = json!(tmp.path().join("other.py"));
+    fs::write(&config, host.to_string()).unwrap();
+    assert!(!run().status.success());
+}
+
+#[test]
 fn idle_and_invalid_requests_create_no_runs() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
