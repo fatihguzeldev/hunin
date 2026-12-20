@@ -224,6 +224,97 @@ fn losing_the_owner_requires_recovery_and_pinned_reconciliation() {
 }
 
 #[test]
+fn a_lost_detach_owner_leaves_two_independently_recoverable_effects() {
+    for action in ["detach", "cancel"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let p = Project::create(root, "demo").unwrap();
+        let binding = p.binding();
+        let config = root.join("settings.json");
+        std::fs::write(&config, json!({"data_root":root}).to_string()).unwrap();
+        let call = |op, args| {
+            crate::sidecar::Server::new(Some(config.clone()), Default::default())
+                .unwrap()
+                .request(op, args)
+        };
+        let mut state = State::writer(root, Some(&binding)).unwrap();
+        let owner = Controller::new(p.clone());
+        let launch = Project::new_id().unwrap();
+        state
+            .reserve("measure", &json!({"request_id":launch}))
+            .unwrap();
+        let attach = owner
+            .submit_known(
+                &launch,
+                RunIntent::Attach {
+                    run: new_run(&p, &json!({})).unwrap(),
+                    arguments: json!({}),
+                },
+            )
+            .unwrap()
+            .outcome;
+        let job = owner.dispatch(&attach.request).unwrap();
+        phase(&p, &state, &job, "observing", &[action]).unwrap();
+        let id = Project::new_id().unwrap();
+        let command = json!({"project":binding,"request_id":id,"action":action,
+            "run":job.run.id,"launch":launch,"wait_ms":0});
+        let reply = call("control", command.clone());
+        assert_eq!(reply["phase"], "unconfirmed", "{reply}");
+        let stop = owner
+            .submit_known(
+                &id,
+                RunIntent::Detach {
+                    run: job.run.clone(),
+                    attachment: job.request,
+                    cancel: action == "cancel",
+                },
+            )
+            .unwrap()
+            .outcome;
+        owner.dispatch(&stop.request).unwrap();
+        drop((owner, p));
+
+        for effect in [&launch, &id] {
+            let recovered = call(
+                "control",
+                json!({"project":binding,"action":"recover",
+                "run":job.run.id,"launch":effect,"request_id":Project::new_id().unwrap()}),
+            );
+            assert_eq!(recovered["phase"], "uncertain", "{recovered}");
+            if effect == &id && action == "cancel" {
+                // the worker's last acknowledgment can itself be uncertain.
+                let prior = call(
+                    "open",
+                    json!({"project":binding,"lookup":{"request_id":id}}),
+                );
+                assert_eq!(prior["phase"], "uncertain", "{prior}");
+                state.record(&id, &prior).unwrap();
+            }
+            let review = json!({"project":binding,"action":"reconcile","run":job.run.id,
+                "launch":effect,"request_id":Project::new_id().unwrap(),"details":{
+                    "generation":recovered["data"]["scope"]["generation"],"view":recovered["view"],
+                    "evidence":{"observer":"gone"},"cleanup_complete":true}});
+            let result = call("control", review.clone());
+            assert_eq!(result["phase"], "succeeded", "{result}");
+            assert_eq!(call("control", review), result);
+            let lookup = call(
+                "open",
+                json!({"project":binding,"lookup":{"request_id":effect}}),
+            );
+            assert_eq!(lookup["phase"], "reconciled", "{lookup}");
+        }
+        let answer = call("control", command);
+        assert_eq!(answer["phase"], "reconciled", "{action} {answer}");
+        let report = Project::open_bound(root, &binding)
+            .unwrap()
+            .storage_report()
+            .unwrap();
+        assert_eq!(report.unresolved, 0);
+        Project::retire(root, &binding, report.revision).unwrap();
+    }
+}
+
+#[test]
 fn queue_and_both_store_locks_share_one_control_deadline() {
     use crate::sidecar::Server;
     use rusqlite::Connection;

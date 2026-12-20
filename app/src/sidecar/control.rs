@@ -112,8 +112,14 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
     let run = text(a, "run")?;
     let launch = text(a, "launch")?;
     let job = controller.lookup_request(launch)?;
-    if job.run.id != run || !matches!(job.action.as_str(), "launch" | "attach") {
-        return Err("launch does not belong to this run".into());
+    // a terminal control can lose its owner independently of the capture it fenced.
+    if job.run.id != run
+        || !matches!(
+            job.action.as_str(),
+            "launch" | "attach" | "stop" | "cancel" | "finalize"
+        )
+    {
+        return Err("effect does not belong to this run".into());
     }
     if action == "reconcile" {
         only(&d, "generation view evidence cleanup_complete")?;

@@ -10,7 +10,7 @@ impl Server {
         id: &str,
         prior: Value,
     ) -> Result<Value> {
-        if (prior["phase"] == "unconfirmed" || prior["status"] == "pending")
+        if matches!(prior["status"].as_str(), Some("pending" | "uncertain"))
             && prior["receipt"]["launch"].is_string()
         {
             return control::recover_live(&self.config.data_root, b, &prior);

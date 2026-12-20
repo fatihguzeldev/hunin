@@ -66,7 +66,7 @@ pub(in crate::sidecar) fn live(
     // no sqlite call starts a fresh timeout. zero permits a single nonblocking attempt.
     let state = loop {
         match admit() {
-            Ok((_, answer)) if answer["status"] == "pending" => {
+            Ok((_, answer)) if answer["status"] == "pending" || answer["phase"] == "uncertain" => {
                 return recover_live(root, binding, &answer);
             }
             Ok((_, answer)) if answer["phase"] != "unconfirmed" => return Ok(answer),
