@@ -29,7 +29,7 @@ fn only_one_case_sensitive_monitor_target_is_allowed() {
 fn monitor_keeps_sdk_output_and_counts_only_calls_during_run() {
     let php = PathBuf::from(env::var_os("HUNIN_PHP").unwrap());
     let xdebug = PathBuf::from(env::var_os("HUNIN_XDEBUG").unwrap());
-    for (target, expected) in [("Step", 3), ("step", 0), ("Task->work", 1)] {
+    for (target, expected) in [("Step", 3), ("step", 0), ("Task->work", 1), ("hrtime", 1)] {
         let area = tempfile::tempdir().unwrap();
         let source = area.path().join("probe.php");
         fs::write(
@@ -39,6 +39,7 @@ function Step() { return 4; }
 class Task { public function work() { return Step() + Step(); } }
 Step();
 function run(Hunin $h) {
+    hrtime(true);
     $h->counter("rows", 17);
     return (new Task())->work() + Step();
 }"#,

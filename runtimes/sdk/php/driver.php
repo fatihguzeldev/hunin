@@ -12,26 +12,31 @@ if ($huninMonitor !== '') {
         throw new RuntimeException('PHP call monitoring requires Xdebug develop mode');
     }
     function hunin_monitor_boundary(): void {}
-    function hunin_monitor(Hunin $recorder, string $function): array {
+    function hunin_monitor(string $function): array {
         xdebug_start_function_monitor([$function, 'hunin_monitor_boundary']);
+        $recorder = new Hunin();
         hunin_monitor_boundary();
         $output = run($recorder);
         hunin_monitor_boundary();
-        xdebug_stop_function_monitor();
         $batch = $recorder->finish($output);
+        xdebug_stop_function_monitor();
         // xdebug buffers one row per hit. drain once and export only the count.
         $rows = xdebug_get_monitored_functions(true);
-        $last = count($rows) - 1;
-        if ($last < 1 || $rows[0]['function'] !== 'hunin_monitor_boundary' ||
-            $rows[$last]['function'] !== 'hunin_monitor_boundary') {
-            throw new RuntimeException('Xdebug function monitor was interrupted');
-        }
-        for ($i = 1; $i < $last; ++$i) {
-            if ($rows[$i]['function'] !== $function) {
+        // the recorder itself can call the requested function, e.g. hrtime.
+        $boundaries = $calls = 0;
+        foreach ($rows as $row) {
+            if ($row['function'] === 'hunin_monitor_boundary') {
+                ++$boundaries;
+            } elseif ($row['function'] !== $function) {
                 throw new RuntimeException('unexpected Xdebug monitor entry');
+            } elseif ($boundaries === 1) {
+                ++$calls;
             }
         }
-        $json = json_encode(['function'=>$function, 'calls'=>$last-1], JSON_THROW_ON_ERROR);
+        if ($boundaries !== 2) {
+            throw new RuntimeException('Xdebug function monitor was interrupted');
+        }
+        $json = json_encode(['function'=>$function, 'calls'=>$calls], JSON_THROW_ON_ERROR);
         $file = fopen(__DIR__ . '/monitor.json', 'xb');
         if (fwrite($file, $json) !== strlen($json) || !fclose($file)) exit(1);
         return $batch;
@@ -39,8 +44,12 @@ if ($huninMonitor !== '') {
 }
 hunin_gate('HUNIN_READY', 'HUNIN_GO');
 require $argv[1];
-$recorder = new Hunin();
-$result = $huninMonitor === '' ? $recorder->finish(run($recorder)) : hunin_monitor($recorder, $huninMonitor);
+if ($huninMonitor === '') {
+    $recorder = new Hunin();
+    $result = $recorder->finish(run($recorder));
+} else {
+    $result = hunin_monitor($huninMonitor);
+}
 $file = fopen(getenv('HUNIN_SDK_REPORT'), 'xb');
 $json = json_encode($result, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 if (fwrite($file, $json) !== strlen($json) || !fclose($file)) exit(1);
