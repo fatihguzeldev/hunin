@@ -42,6 +42,17 @@ pub(crate) fn execution_context(file: Option<&Path>, root: Option<PathBuf>) -> R
     Ok(value)
 }
 
+pub(crate) fn choice_label(reply: &Value, field: &str, value: &Value) -> String {
+    let label = crate::reads::label(value);
+    if field == "binding_revision"
+        && let Some(bindings) = reply["data"]["bindings"].as_array()
+        && let Some(item) = bindings.iter().find(|b| b[field] == *value)
+    {
+        return format!("{label} · {}", crate::reads::label(&item["producer"]));
+    }
+    label
+}
+
 pub(crate) struct Context {
     pub server: Server,
     project_id: Option<String>,
@@ -125,7 +136,7 @@ impl Context {
             return Ok(None);
         };
         for (i, entry) in entries.iter().enumerate() {
-            eprintln!("  {}. {}", i + 1, crate::reads::label(entry));
+            eprintln!("  {}. {}", i + 1, choice_label(reply, field, entry));
         }
         eprint!(
             "select {} [1-{}] > ",

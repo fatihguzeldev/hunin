@@ -244,7 +244,11 @@ pub(crate) fn describe(reply: &Value) -> Result<String> {
                 key.replace('_', "-")
             };
             for value in values.as_array().into_iter().flatten() {
-                write!(text, "\n  --{flag} {}", crate::reads::label(value))?;
+                write!(
+                    text,
+                    "\n  --{flag} {}",
+                    crate::context::choice_label(reply, key, value)
+                )?;
             }
         }
     }

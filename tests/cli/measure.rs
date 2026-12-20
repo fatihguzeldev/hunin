@@ -18,16 +18,17 @@ impl Workspace {
         }}}).to_string()).unwrap();
         Self(dir)
     }
-    fn command(&self, args: &[&str]) -> Command {
+    fn cli(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_hunin"));
         command
             .current_dir(self.0.path())
-            .args([
-                "--config",
-                self.0.path().join("host.json").to_str().unwrap(),
-                "--json",
-            ])
-            .args(args);
+            .arg("--config")
+            .arg(self.0.path().join("host.json"));
+        command
+    }
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.cli();
+        command.arg("--json").args(args);
         command
     }
     fn run(&self, args: &[&str]) -> Output {
@@ -143,12 +144,7 @@ fn attach_observes_a_borrowed_process_and_rejects_an_imprecise_schedule() {
     for key in ["resident", "cpu"] {
         assert_eq!(observed["observations"][key]["coverage"], "observed");
     }
-    let human = Command::new(env!("CARGO_BIN_EXE_hunin"))
-        .arg("--config")
-        .arg(w.0.path().join("host.json"))
-        .args(args)
-        .output()
-        .unwrap();
+    let human = w.cli().args(args).output().unwrap();
     let text = String::from_utf8(human.stdout).unwrap();
     for expected in ["cpu time", "resident memory", "peak observed", "3"] {
         assert!(text.contains(expected), "{text}");
@@ -207,6 +203,16 @@ fn a_bound_method_admits_repetitions_once_and_stops_at_changed_files() {
         .as_array()
         .unwrap();
     assert!(choices.contains(first) && choices.contains(second));
+    let human = w.cli().args(&args[..4]).output().unwrap();
+    assert!(!human.status.success());
+    let text = String::from_utf8(human.stdout).unwrap();
+    for id in [first, second] {
+        let revision = id.as_str().unwrap();
+        assert!(
+            text.contains(&format!("--binding-revision {revision} · profile")),
+            "{text}"
+        );
+    }
     let plan = w.ok(&[
         "plan",
         "--method",
