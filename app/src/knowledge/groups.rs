@@ -24,19 +24,16 @@ fn meaning(cell: &Value) -> Result<MeasurementMeaning> {
             .map(str::to_owned)
             .ok_or_else(|| invalid("meaning"))
     };
-    let spec = &cell["inputs"][0]["spec"];
+    let input = &cell["inputs"][0];
     Ok(MeasurementMeaning {
         quantity: text("quantity")?,
         unit: text("unit")?,
+        // the full selection defines membership, including explicit record restrictions.
         method: json!([
-            m["method"],
-            m["version"],
+            input["spec"],
+            input["field"],
             m["driver"],
-            spec["where"],
-            spec["field"],
-            cell["inputs"][0]["field"],
-            m["schema_digest"],
-            m["evidence"]
+            m["schema_digest"]
         ])
         .to_string(),
         population: json!([m["population"], m["boundary"]]).to_string(),

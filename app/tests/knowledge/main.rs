@@ -1,6 +1,7 @@
 mod artifacts;
 mod calculations;
 mod save;
+mod selections;
 mod transfer;
 
 use hunin_app::knowledge::{Calculation, select_ad_hoc};
