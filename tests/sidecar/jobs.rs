@@ -46,7 +46,7 @@ struct Fixture {
     intent: Value,
 }
 impl Fixture {
-    fn new(fail: usize) -> Self {
+    fn setup(fail: usize) -> (tempfile::TempDir, Value) {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let workload = dir.join("trial.py");
@@ -55,7 +55,7 @@ impl Fixture {
             format!(
                 r#"from pathlib import Path
 import time
-def run(h):
+def run(h=None):
     log=Path(__file__).with_name('starts')
     with log.open('a') as f:
         f.write('x')
@@ -65,7 +65,8 @@ def run(h):
     time.sleep(0.02)
     if len(log.read_text())=={fail}:
         raise ValueError('stop')
-    h.record("sample",{{"ok":True}})
+    if h is not None:
+        h.record("sample",{{"ok":True}})
     return True
 "#
             ),
@@ -73,9 +74,36 @@ def run(h):
         .unwrap();
         let exe = python::executable();
         let config = dir.join("host.json");
-        fs::write(&config,json!({"data_root":dir,"project":"jobs","producers":{"fixed":{"runtime":"python","executable":exe,"workload":workload}}}).to_string()).unwrap();
+        fs::write(
+            &config,
+            json!({"data_root":dir,"project":"jobs","producers":{
+                "fixed":{"runtime":"python","executable":exe,"workload":workload},
+                "capture":{"capture":"python","executable":exe,"workload":workload}
+            }})
+            .to_string(),
+        )
+        .unwrap();
         let p = Project::create(dir, "jobs").unwrap();
-        let project = json!(p.binding());
+        (root, json!(p.binding()))
+    }
+    fn capture() -> Self {
+        let (root, project) = Self::setup(0);
+        let producer = invoke(
+            &root.path().join("host.json"),
+            "hunin_find",
+            &json!({"project":project,"catalog":"producers","filters":{"producer":"capture"}}),
+        );
+        assert_eq!(producer["status"], "complete", "{producer}");
+        let intent = json!({"kind":"producer","producer":"capture","digest":producer["data"]["digest"],"input":"sample"});
+        Self {
+            root,
+            project,
+            intent,
+        }
+    }
+    fn new(fail: usize) -> Self {
+        let (root, project) = Self::setup(fail);
+        let config = root.path().join("host.json");
         let preview = invoke(
             &config,
             "hunin_plan",
@@ -98,6 +126,18 @@ def run(h):
         fs::read(self.root.path().join("starts"))
             .unwrap_or_default()
             .len()
+    }
+    fn hold_first(&self, a: &Value) -> std::path::PathBuf {
+        let gate = self.root.path().join("gate");
+        fs::write(&gate, "hold").unwrap();
+        let started = self.call("hunin_measure", a.clone());
+        assert_ne!(started["status"], "error", "{started}");
+        let end = Instant::now() + Duration::from_secs(15);
+        while self.starts() == 0 {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5))
+        }
+        gate
     }
     fn until(&self, id: &Value, phase: &str) -> Value {
         let until = Instant::now() + Duration::from_secs(20);
@@ -213,18 +253,42 @@ fn ordered_failure_is_a_barrier_and_children_cannot_escape() {
 }
 
 #[test]
+fn ordered_capture_keeps_its_output_requirement_when_an_annotation_uses_the_same_name() {
+    let f = Fixture::capture();
+    let mut group = f.ordered(2);
+    group["intent"]["trials"][0]["intent"]["expected"] = json!(false);
+    let gate = f.hold_first(&group);
+    let first = &group["intent"]["trials"][0]["request_id"];
+    let running = f.until(first, "running");
+    let run = &running["receipt"]["run"];
+    let published = f.call(
+        "hunin_publish",
+        json!({"action":"context","run":run,
+        "details":{"id":"expected","subject":"test","value":"review"}}),
+    );
+    fs::remove_file(gate).unwrap();
+    assert_eq!(published["status"], "committed", "{published}");
+    f.until(&group["request_id"], "stopped");
+    let result = f.until(first, "succeeded");
+    assert_eq!(result["data"]["application_success"], true);
+    let check = &result["checks"]["outputs"]["checks"][0];
+    assert_eq!(check["mechanism"], "computed", "{result}");
+    assert_eq!(check["outcome"], "failed", "{result}");
+    let opened = f.call(
+        "hunin_open",
+        json!({"action":"measurements","lookup":{"run":run}}),
+    );
+    assert_eq!(opened["data"]["output_check"], "failed", "{opened}");
+    assert_eq!(f.call("hunin_measure", group)["phase"], "stopped");
+    assert_eq!(f.starts(), 1);
+}
+
+#[test]
 fn stop_admission_then_resume_only_unstarted_trials() {
     let f = Fixture::new(0);
-    let gate = f.root.path().join("gate");
-    fs::write(&gate, "hold").unwrap();
     let a = f.ordered(3);
     let id = &a["request_id"];
-    f.call("hunin_measure", a.clone());
-    let end = Instant::now() + Duration::from_secs(15);
-    while f.starts() == 0 {
-        assert!(Instant::now() < end);
-        std::thread::sleep(Duration::from_millis(5))
-    }
+    let gate = f.hold_first(&a);
     let stop = f.call(
         "hunin_control",
         json!({"request_id":key(),"action":"stop_admission","coordination":id}),

@@ -337,12 +337,25 @@ pub(super) fn open(project: &Project, a: &Value) -> Result<Value> {
                     serde_json::from_value::<Option<_>>(result["application_report"].clone())?
                 {
                     let report = project.record(&reference, Some(view))?.payload;
-                    let checks = project.output_checks(&r, view)?;
-                    let check = checks
-                        .iter()
-                        .find(|(k, _)| k.starts_with("exact json output sha256 "))
-                        .map(|(_, v)| *v)
-                        .unwrap_or(hunin_core::compare::CheckOutcome::Missing);
+                    let check =
+                        if launch.arguments["intent"]["checks"][0]["mode"] == "output_equals" {
+                            let outputs =
+                                crate::knowledge::Calculation::new(project).outputs(&r, view)?;
+                            let computed = &outputs["checks"][0];
+                            match computed["outcome"].as_str() {
+                                Some("failed") => "failed",
+                                Some("missing") if report.get("output").is_none() => "failed",
+                                Some("passed")
+                                    if computed["mechanism"] == "computed"
+                                        && computed["conflict"] == false =>
+                                {
+                                    "passed"
+                                }
+                                _ => "missing",
+                            }
+                        } else {
+                            "missing"
+                        };
                     let error = ["applicationError", "application_error", "failure"]
                         .iter()
                         .find_map(|k| report.get(*k));

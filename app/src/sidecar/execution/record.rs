@@ -167,6 +167,15 @@ impl Record {
             Program::Runtime { runtime, .. } => json!({"runtime":runtime}),
         };
         arguments["plan_sha256"] = json!(fingerprint(&a["intent"]));
+        // pin the requirement at admission. a completed application report is
+        // sufficient to recompute its verdict, even after the owner exits.
+        if let Some(expected) = intent.get("expected") {
+            arguments["intent"] = json!({"checks":[{
+                "mode":"output_equals",
+                "scope":format!("exact json output sha256 {}", fingerprint(expected)),
+                "expected":expected
+            }]});
+        }
         let mut conditions = json!({});
         if let Some(label) = &self.input {
             conditions["input"] = json!(label);
@@ -200,15 +209,13 @@ impl Record {
         }
         let job = controller.dispatch(&accepted.outcome.request)?;
         let job = &job;
-        let mut output_check = None;
-        let check_slot = &mut output_check;
         let peer = state.peer()?;
         let stage = if matches!(self.program, Program::Runtime { .. }) {
             "preparing"
         } else {
             "running"
         };
-        let outcome = control::drive_job(project, state, job, stage, move |stop| {
+        control::drive_job(project, state, job, stage, move |stop| {
             match self.program {
                 Program::Native(command) => {
                     command.execute(project, &controller, job, Some(stop), |_| {})?;
@@ -249,34 +256,14 @@ impl Record {
                     capture.release()?;
                     let released = std::time::Instant::now();
                     control::phase(project, &peer, job, "running", &["cancel"])?;
-                    let report = capture.finish_for(
+                    capture.finish_for(
                         Duration::from_millis(timeout_ms).saturating_sub(released.elapsed()),
                         intent["function"].as_str(),
                     )?;
-                    if let Some(expected) = intent.get("expected") {
-                        use hunin_core::compare::CheckOutcome;
-                        let check = if report.application_success
-                            && report.application.get("output") == Some(expected)
-                        {
-                            CheckOutcome::Passed
-                        } else {
-                            CheckOutcome::Failed
-                        };
-                        *check_slot = Some((fingerprint(expected), check));
-                    }
                 }
             }
             Ok(())
-        })?;
-        if let Some((digest, check)) = output_check {
-            project.record_output_check(
-                &job.run,
-                "expected",
-                &format!("exact json output sha256 {digest}"),
-                check,
-            )?;
-        }
-        Ok(outcome)
+        })
     }
 }
 
