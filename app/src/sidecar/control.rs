@@ -146,7 +146,14 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
     only(&d, "")?;
     if action == "recover" {
         let mut answer = response(&job);
-        if answer["status"] != "pending" && refresh_launch(project, state, &job).is_err() {
+        if answer["status"] == "pending" {
+            // The recovery snapshot is complete. Only the original request can advance.
+            answer["status"] = json!("committed");
+            answer["next"] = json!({
+                "name":"hunin_open",
+                "arguments":{"project":project.binding(),"lookup":{"request_id":launch}}
+            });
+        } else if refresh_launch(project, state, &job).is_err() {
             answer["limits"]["launch_receipt"] = json!("unconfirmed");
         }
         answer["view"] = json!(project.revision()?);

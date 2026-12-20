@@ -68,6 +68,9 @@ fn detached_observation_can_be_sampled_and_closed_from_another_session() {
     };
     let timed = invoke(&dir, &["wait", key, "--timeout", "0"], 124);
     assert_eq!(timed["phase"], "observing");
+    let snapshot = Project::new_id().unwrap();
+    let recover = ["recover", key, "--request-id", &snapshot];
+    let live = invoke(&dir, &recover, 0);
     invoke(&dir, &["request", "sample", key], 0);
     invoke(&dir, &["detach", key], 0);
     let end = invoke(&dir, &["wait", key, "--timeout", "10"], 0);
@@ -75,6 +78,22 @@ fn detached_observation_can_be_sampled_and_closed_from_another_session() {
     assert_eq!(end["data"]["ownership"], "borrowed");
     assert!(end["data"]["series_count"].as_u64().unwrap() >= 2);
     assert_eq!(invoke(&dir, &["status", key], 0), end);
+
+    // Recovery completed while the observed request was still running.
+    assert_eq!(live["status"], "committed", "{live}");
+    assert_eq!(live["receipt"]["request_id"], snapshot);
+    assert_eq!(live["data"]["request"]["status"], "pending");
+    assert_eq!(invoke(&dir, &recover, 0), live);
+    assert_eq!(
+        invoke(&dir, &["wait", &snapshot, "--timeout", "0"], 0),
+        live
+    );
+    assert_eq!(live["next"]["name"], "hunin_open");
+    let next = live["next"]["arguments"]["lookup"]["request_id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(next, end["receipt"]["request_id"]);
+    assert_eq!(invoke(&dir, &["status", next], 0), end);
 }
 
 #[test]
