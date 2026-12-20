@@ -251,6 +251,62 @@ fn perf_shares_one_ring_per_cpu_without_dropping_workers() {
 }
 
 #[test]
+#[ignore = "requires clang, perf_event_open and two schedulable cpus"]
+fn perf_samples_workers_pinned_outside_the_leader_mask() {
+    let area = tempfile::tempdir().unwrap();
+    let binary = area.path().join("affinity");
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native/affinity.c");
+    tools::require_success(
+        tools::run(
+            Command::new("clang")
+                .arg("-pthread")
+                .arg(source)
+                .arg("-o")
+                .arg(&binary),
+            area.path(),
+            Duration::from_secs(20),
+            65536,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut process = OwnedProcess::spawn(
+        Command::new(&binary).stdout(Stdio::piped()),
+        OwnedScope::ProcessGroup,
+    )
+    .unwrap();
+    let mut line = String::new();
+    BufReader::new(process.take_stdout().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let mut fields = line.split_whitespace().map(|v| v.parse::<u32>().unwrap());
+    let worker = fields.next().unwrap();
+    let first = fields.next().unwrap();
+    let last = fields.next().unwrap();
+    assert_ne!(first, last, "disjoint masks need two schedulable cpus");
+    let leader = process.instance().pid;
+    let collector =
+        PerfCollector::start(process.instance(), Language::C, 250, 100000, 128).unwrap();
+    process.release(b"go\n").unwrap();
+    assert!(process.wait(Duration::from_secs(5)).unwrap().success());
+    let profile = collector.stop().unwrap();
+    for (tid, cpu) in [(leader, first), (worker, last)] {
+        assert!(
+            profile
+                .samples
+                .iter()
+                .any(|sample| sample.thread_id == u64::from(tid) && sample.cpu == Some(cpu)),
+            "no samples for tid {tid} on cpu {cpu}, observed cpus {}",
+            profile.metadata["cpus"]
+        );
+    }
+    assert_eq!(profile.metadata["cpus"], serde_json::json!([first, last]));
+    assert_eq!(profile.metadata["event_count"], 2);
+    assert_eq!(profile.metadata["ring_count"], 2);
+}
+
+#[test]
 #[ignore = "requires clang, perf_event_open and llvm-symbolizer"]
 fn direct_launch_retains_profile_and_nonzero_status_after_exit() {
     let area = tempfile::tempdir().unwrap();

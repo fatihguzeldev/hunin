@@ -2,6 +2,7 @@ use super::ring::Ring;
 use crate::native::perf::{SAMPLE_TYPE, data_pages};
 use crate::process::{Error, ErrorKind, Result};
 use std::{
+    collections::BTreeMap,
     fs,
     io::Read,
     mem,
@@ -89,6 +90,49 @@ pub(super) struct Configuration {
     pub(super) read_format: u64,
 }
 
+fn threads_by_cpu(pid: u32) -> Result<BTreeMap<usize, Vec<i32>>> {
+    let mut targets = BTreeMap::<usize, Vec<i32>>::new();
+    let mut count = 0;
+    for entry in fs::read_dir(format!("/proc/{pid}/task"))? {
+        let tid = entry?
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| Error::invalid("invalid task id"))?;
+        let mut affinity: libc::cpu_set_t = unsafe { mem::zeroed() };
+        if unsafe { libc::sched_getaffinity(tid, mem::size_of_val(&affinity), &mut affinity) } != 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let allowed = unsafe { libc::CPU_COUNT(&affinity) };
+        if allowed == 0 {
+            return Err(Error::new(
+                ErrorKind::CollectorFailure,
+                format!("tid {tid} has no schedulable cpu"),
+            ));
+        }
+        count += allowed;
+        if count > 4096 {
+            return Err(Error::new(
+                ErrorKind::LimitExceeded,
+                "perf collection exceeds 4096 thread/cpu events",
+            ));
+        }
+        for cpu in 0..libc::CPU_SETSIZE as usize {
+            if unsafe { libc::CPU_ISSET(cpu, &affinity) } {
+                targets.entry(cpu).or_default().push(tid);
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Err(Error::new(
+            ErrorKind::ProcessGone,
+            "target has no observable threads",
+        ));
+    }
+    Ok(targets)
+}
+
 impl Events {
     pub(super) fn open(
         pid: u32,
@@ -110,22 +154,8 @@ impl Events {
                 "unsupported perf page size",
             ));
         }
-        let mut affinity: libc::cpu_set_t = unsafe { mem::zeroed() };
-        if unsafe {
-            libc::sched_getaffinity(pid as i32, mem::size_of_val(&affinity), &mut affinity)
-        } != 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let cpus: Vec<_> = (0..libc::CPU_SETSIZE as usize)
-            .filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &affinity) })
-            .collect();
-        if cpus.is_empty() {
-            return Err(Error::new(
-                ErrorKind::CollectorFailure,
-                "target has no schedulable cpu",
-            ));
-        }
+        let targets = threads_by_cpu(pid)?;
+        let cpus: Vec<_> = targets.keys().copied().collect();
         let page = page as usize;
         let data_size = page * data_pages(cpus.len(), page)?;
         let mut rings = Vec::with_capacity(cpus.len());
@@ -151,41 +181,21 @@ impl Events {
             sample_max_stack: requested_stack,
             ..Attr::default()
         };
-        for entry in fs::read_dir(format!("/proc/{}/task", pid))? {
-            let entry = entry?;
-            let tid: i32 = entry
-                .file_name()
-                .to_str()
-                .and_then(|s| s.parse().ok())
-                .ok_or_else(|| Error::invalid("invalid task id"))?;
-            if events.len() + cpus.len() > 4096 {
-                return Err(Error::new(
-                    ErrorKind::LimitExceeded,
-                    "perf collection exceeds 4096 thread/cpu events",
-                ));
-            }
-            for (index, &cpu) in cpus.iter().enumerate() {
+        for (cpu, tids) in targets {
+            // the first eligible thread on each cpu owns its ring.
+            let first = events.len();
+            for tid in tids {
                 let fd = attr.open(tid, cpu as i32, events.is_empty())?;
-                // the first thread owns the mappings in cpu order. redirect
-                // subsequent threads before enabling any producer.
-                if let Some(owner) = events.get(index) {
+                if let Some(owner) = events.get(first) {
                     let set_output = libc::_IO(b'$' as u32, 5);
                     if unsafe { libc::ioctl(fd.as_raw_fd(), set_output, owner.as_raw_fd()) } < 0 {
                         return Err(std::io::Error::last_os_error().into());
                     }
-                    events.push(fd);
-                    continue;
+                } else {
+                    rings.push(Ring::map(&fd, page, data_size)?);
                 }
-
-                rings.push(Ring::map(&fd, page, data_size)?);
                 events.push(fd);
             }
-        }
-        if rings.is_empty() {
-            return Err(Error::new(
-                ErrorKind::ProcessGone,
-                "target has no observable threads",
-            ));
         }
 
         let config = Configuration {

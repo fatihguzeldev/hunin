@@ -171,6 +171,7 @@ impl PerfCollector {
                     "loss_accounting": if config.read_format == 0 { "inline records only, final losses may be unreported" } else { "inline records and final event counters" },
                     "ring_count": config.cpus.len(), "event_count": config.event_count,
                     "ring_data_bytes_per_cpu": config.data_size, "cpus": config.cpus,
+                    "cpu_scope": "per-thread affinity at setup, inherited by new threads; execution outside those masks is unobserved",
                     "callchain": "frame_pointer", "sample_max_stack": config.requested_stack,
                     "kernel_perf_event_max_stack": config.kernel_stack_limit,
                     "mapping_page_size": config.page, "pid": target.pid,
