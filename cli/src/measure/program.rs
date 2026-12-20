@@ -20,6 +20,9 @@ pub(crate) struct Command {
     /// workload label. program arguments go after --
     #[arg(long)]
     input: Option<String>,
+    /// execution context as a json object, or - for stdin
+    #[arg(long, value_name = "FILE", requires = "command")]
+    context: Option<PathBuf>,
     /// path to the php xdebug extension
     #[arg(long)]
     xdebug_extension: Option<PathBuf>,
@@ -123,7 +126,15 @@ impl Command {
                 xdebug_extension: self.xdebug_extension.map(std::path::absolute).transpose()?,
             }
         };
+        let context = match self.context.as_deref() {
+            Some(file) => Some(serde_json::from_value(crate::context::execution_context(
+                Some(file),
+                None,
+            )?)?),
+            None => None,
+        };
         Ok(Record {
+            context,
             program,
             input: self.input,
             investigation,
@@ -138,6 +149,9 @@ impl Command {
             } => format!("{} ({runtime})", workload.display()),
         };
         let reply = cx.server.plan_record(request)?;
+        if reply["status"] == "incomplete" {
+            return super::incomplete(reply);
+        }
         let metrics = reply["data"]["metrics"]
             .as_array()
             .ok_or("missing metrics")?
@@ -161,6 +175,9 @@ impl Command {
         let request = self.resolve(investigation)?;
         let project = cx.binding()?;
         let reply = cx.server.record(project, cx.key()?, request)?;
+        if reply["status"] == "incomplete" {
+            return super::incomplete(reply);
+        }
         cx.finish(reply, detach)
     }
 }

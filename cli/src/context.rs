@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     cell::OnceCell,
     io::{self, IsTerminal, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[derive(Debug)]
@@ -24,6 +24,23 @@ impl std::fmt::Display for OperationError {
 }
 
 impl std::error::Error for OperationError {}
+
+pub(crate) fn execution_context(file: Option<&Path>, root: Option<PathBuf>) -> Result<Value> {
+    let mut value = file
+        .map(crate::input)
+        .transpose()?
+        .unwrap_or_else(|| json!({}));
+    if !value.is_object() {
+        return Err("expected a json object for --context".into());
+    }
+    let root = match (root, value.get("root")) {
+        (Some(path), _) => path,
+        (_, Some(path)) => PathBuf::from(path.as_str().ok_or("expected a path for root")?),
+        _ => std::env::current_dir()?,
+    };
+    value["root"] = serde_json::to_value(std::path::absolute(root)?)?;
+    Ok(value)
+}
 
 pub(crate) struct Context {
     pub server: Server,

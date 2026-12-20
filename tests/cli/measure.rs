@@ -249,3 +249,48 @@ fn import_uses_a_retained_artifact() {
     let result = w.ok(&["import", id, "--schemas", "schemas.json"]);
     assert_eq!(result["phase"], "succeeded", "{result}");
 }
+
+#[test]
+fn plan_and_record_share_the_selected_directory_and_checked_inputs() {
+    let w = Workspace::new();
+    fs::create_dir(w.0.path().join("worker")).unwrap();
+    w.write("worker/photo.txt", "fixture");
+    w.write("photo.txt", "wrong file");
+    w.write(
+        "context.json",
+        r#"{"target":"worker","inputs":["photo.txt"]}"#,
+    );
+    w.write(
+        "worker.py",
+        r#"from pathlib import Path
+assert Path("photo.txt").read_text() == "fixture"
+Path("finished").write_text("done")
+"#,
+    );
+    let python = python::executable();
+    let mut args = [
+        "plan",
+        "--context",
+        "context.json",
+        "--runtime",
+        "python",
+        "--",
+        python.to_str().unwrap(),
+        "worker.py",
+    ];
+    let preview = w.ok(&args);
+    assert_eq!(preview["status"], "complete", "{preview}");
+    let output = w.0.path().join("worker/finished");
+    assert!(!output.exists());
+    args[0] = "record";
+    let report = w.ok(&args);
+    assert_eq!(report["phase"], "succeeded", "{report}");
+    assert_eq!(fs::read_to_string(&output).unwrap(), "done");
+    assert!(!w.0.path().join("finished").exists());
+    fs::remove_file(output).unwrap();
+    fs::remove_file(w.0.path().join("worker/photo.txt")).unwrap();
+    for command in ["record", "plan"] {
+        args[0] = command;
+        assert!(!w.run(&args).status.success());
+    }
+}
