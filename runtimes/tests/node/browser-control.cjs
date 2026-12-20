@@ -63,6 +63,29 @@ test('browser acquisition brackets only the page command, even when output fails
   assert.equal(failed.report.workEndNs, null);
 });
 
+test('project setup runs only after release and failure never starts the profiler', async () => {
+  const events = [];
+  const observer = {
+    evaluate() {
+      events.push('bootstrap');
+      throw new Error('invalid project script');
+    },
+    start() {
+      events.push('start');
+    },
+  };
+  const skipped = await capture('HUNIN_STOP', observer, null, null, 'source');
+  assert.equal(skipped.report.outcome, 'stopped_before_work');
+  assert.deepEqual(events, []);
+  const { profile, report } = await capture('HUNIN_GO', observer, null, null, 'source');
+  assert.deepEqual(events, ['bootstrap']);
+  assert.equal(profile, undefined);
+  assert.equal(report.outcome, 'application_failed');
+  assert.match(report.applicationError, /invalid project script/);
+  assert.equal(report.workStartNs, null);
+  assert.equal(report.workEndNs, null);
+});
+
 test('page timing encloses the awaited work only and keeps sdk arguments', async () => {
   let ms = 12;
   const page = vm.createContext({
