@@ -1,3 +1,4 @@
+mod custom;
 mod discover;
 mod file_import;
 mod manage;

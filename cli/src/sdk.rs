@@ -40,7 +40,7 @@ enum Command {
 }
 
 #[derive(Args)]
-struct Target {
+pub(crate) struct Target {
     language: String,
     #[arg(long)]
     runtime: Option<String>,
@@ -49,7 +49,7 @@ struct Target {
 }
 
 impl Target {
-    fn details(&self) -> Value {
+    pub(crate) fn details(&self) -> Value {
         let mut v = json!({"language":self.language});
         if let Some(runtime) = &self.runtime {
             v["runtime"] = json!(runtime);
@@ -59,6 +59,16 @@ impl Target {
         }
         v
     }
+}
+
+pub(crate) fn stage(cx: &Context, mut details: Value) -> Result<Value> {
+    let resolved = sdk::describe(
+        details["language"].as_str().ok_or("expected a language")?,
+        details["runtime"].as_str(),
+        details["browser"].as_str(),
+    )?;
+    details["bundle"] = json!(resolved.bundle);
+    cx.call("configure", json!({"action":"stage_sdk","details":details}))
 }
 
 impl Sdk {
@@ -123,14 +133,7 @@ impl Sdk {
                 Ok(Output::new(v, text))
             }
             Some(Command::Stage(target)) => {
-                let mut d = target.details();
-                let resolved = sdk::describe(
-                    &target.language,
-                    target.runtime.as_deref(),
-                    target.browser.as_deref(),
-                )?;
-                d["bundle"] = json!(resolved.bundle);
-                let v = cx.call("configure", json!({"action":"stage_sdk","details":d}))?;
+                let v = stage(cx, target.details())?;
                 if v["status"] != "committed" {
                     return Ok(Output::from(v));
                 }

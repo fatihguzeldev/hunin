@@ -15,7 +15,7 @@ pub(crate) enum Measure {
     Plan(Preview),
     /// launch one native program or runtime workload under a profiler
     #[command(
-        after_help = "examples:\n  hunin record --language rust -- ./renderer scene.obj\n  hunin record --runtime python -- python3 workload.py arg\n  hunin record --runtime node -- node prepared.mjs\n\nonly python and pypy run ordinary scripts. other runtimes need prepared workloads.\nchild stdio is isolated. custom measurements can use hunin sdk and hunin run."
+        after_help = "examples:\n  hunin record --language rust -- ./renderer scene.obj\n  hunin record --runtime python -- python3 workload.py arg\n  hunin record --runtime node -- node prepared.mjs\n\nonly python and pypy run ordinary scripts. other runtimes need prepared workloads.\nchild stdio is isolated. for custom measurements, see hunin custom init --help."
     )]
     Record {
         #[command(flatten)]

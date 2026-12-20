@@ -1,5 +1,6 @@
 //! terminal presentation and parsing. all durable effects go through the application.
 mod context;
+mod custom;
 mod discover;
 mod manage;
 mod measure;
@@ -55,6 +56,9 @@ enum Command {
     Requests(requests::Requests),
     /// scaffold a probe, read a guide or manage private sdk workspaces
     Sdk(sdk::Sdk),
+    /// measure project code with a named script kept outside the checkout
+    #[command(subcommand)]
+    Custom(custom::Custom),
     #[command(flatten)]
     Discover(discover::Discover),
     #[command(flatten)]
@@ -167,6 +171,7 @@ fn dispatch(cli: Cli, serve: Serve) -> Result<Output> {
     let cx = Context::new(cli.project, cli.config, cli.request_id, cli.json, cli.quiet)?;
     match command {
         Command::Sdk(c) => c.run(&cx),
+        Command::Custom(c) => c.run(&cx),
         Command::Discover(c) => c.run(&cx),
         Command::Requests(c) => c.run(&cx),
         Command::Manage(c) => c.run(&cx),
@@ -186,6 +191,8 @@ pub fn main(serve: Serve) -> u8 {
   project create NAME         start a project outside your checkout
   plan                        preview measurements without running them
   record --language rust -- ./program
+  custom init python resize   create a project measurement
+  custom run resize           run it after editing the script
   attach PID --duration 10s   observe cpu and resident memory
   history                     browse retained runs
   inspect RUN --hotspots      rank observed weights
