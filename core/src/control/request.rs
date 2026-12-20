@@ -69,6 +69,24 @@ impl RequestId {
 }
 
 impl Controller {
+    /// at most two matches suffice to distinguish a unique abbreviation.
+    pub fn request_ids(&self, prefix: &str) -> Result<Vec<String>> {
+        if prefix.is_empty() || prefix.len() > 32 || !prefix.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(Error::Invalid(
+                "expected a request id or its unique prefix".into(),
+            ));
+        }
+        self.project.with_connection(|db| {
+            self.project.check_store(db)?;
+            let mut statement =
+                db.prepare("SELECT id FROM control_requests WHERE caller=? AND id GLOB ? LIMIT 2")?;
+            Ok(statement
+                .query_map(params![super::CALLER, format!("{prefix}*")], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     /// verify intent and outcome from the same row without changing ownership.
     pub fn matching_submission(
         &self,

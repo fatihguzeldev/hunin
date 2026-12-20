@@ -1,6 +1,7 @@
 mod receipts;
 use super::{execution::Execution, host::Config, *};
 use hunin_core::{
+    control::Controller,
     knowledge::{Indexer, Store},
     project::ProjectBinding,
 };
@@ -235,6 +236,19 @@ impl Server {
                 return Ok(r);
             }
         }
+        // direct probes have a project request but no host reservation.
+        if a.get("ref").is_none()
+            && a["action"].as_str().is_none_or(|t| t == "detail")
+            && lookup.as_object().is_some_and(|o| o.len() == 1)
+            && let Some(id) = lookup["request_id"].as_str()
+        {
+            let project = self.reader(b)?;
+            if let Ok(job) = Controller::new(project.clone()).recorded_request(id)
+                && job.action == "launch"
+            {
+                return execution::report(&project, &job, &job.arguments["intent"]);
+            }
+        }
         Ok(crate::read::open(root, b, a)?)
     }
     pub(super) fn write(
@@ -344,8 +358,16 @@ impl Server {
         if self.select(Some(binding.project_id()))? != *binding {
             return Err("stale_binding".into());
         }
-        State::reader(&self.config.data_root, Some(binding))?
-            .ok_or("request not found")?
-            .request_id(prefix)
+        let mut ids = Controller::new(self.reader(binding)?).request_ids(prefix)?;
+        if let Some(state) = State::reader(&self.config.data_root, Some(binding))? {
+            ids.extend(state.request_ids(prefix)?);
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        match ids.as_slice() {
+            [id] => Ok(id.clone()),
+            [] => Err("request not found".into()),
+            _ => Err("ambiguous request id, supply a longer prefix".into()),
+        }
     }
 }

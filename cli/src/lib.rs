@@ -135,7 +135,14 @@ fn dispatch(cli: Cli, serve: Serve) -> Result<Output> {
             ));
         }
         Command::Run { probe, input } => {
-            let value = run::execute(&probe, input, cli.request_id, cli.quiet)?;
+            let value = run::execute(
+                &probe,
+                input,
+                cli.request_id,
+                cli.quiet,
+                cli.project.as_deref(),
+                cli.config.as_deref(),
+            )?;
             let mut output = Output::from(value);
             if output.value["state"] != "succeeded"
                 || output.value["collection_complete"] == false

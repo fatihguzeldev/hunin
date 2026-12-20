@@ -24,7 +24,32 @@ fn cli_run_emits_a_replayable_measurement_for_an_sdk_probe() {
     });
     fs::write(&config, host.to_string()).unwrap();
 
+    let rejected = Command::new(cli)
+        .args(["-p", "other", "run"])
+        .arg(&config)
+        .arg("image")
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success(), "{rejected:?}");
+    let other = dir.path().join("other.json");
+    fs::write(
+        &other,
+        json!({"data_root":dir.path(), "project":"other"}).to_string(),
+    )
+    .unwrap();
+    let rejected = Command::new(cli)
+        .arg("--config")
+        .arg(other)
+        .arg("run")
+        .arg(&config)
+        .arg("image")
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success(), "{rejected:?}");
+    assert!(!dir.path().join("projects").exists());
+
     let out = Command::new(cli)
+        .args(["-p", "cli"])
         .arg("run")
         .arg(&config)
         .arg("image")
@@ -43,6 +68,19 @@ fn cli_run_emits_a_replayable_measurement_for_an_sdk_probe() {
     assert_eq!(result["events"][0]["measurement"]["value"], 4096);
 
     producer::fixture(&config, dir.path(), "cli", host["probe"].clone());
+    let key = request["request_id"].as_str().unwrap();
+    for id in [key, &key[..10]] {
+        let output = Command::new(cli)
+            .arg("--config")
+            .arg(&config)
+            .args(["-p", "cli", "--json", "status", id])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(status["receipt"]["run"], result["run"], "{status}");
+        assert_eq!(status["phase"], "succeeded", "{status}");
+    }
     let replay = measure(&config, request);
     assert_eq!(replay["status"], "complete", "{replay}");
     assert_eq!(replay["data"]["run"], result["run"]);

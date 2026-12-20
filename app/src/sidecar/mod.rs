@@ -38,6 +38,18 @@ pub fn is_live_control(args: &Value) -> bool {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+pub fn check_destination(
+    settings: &std::path::Path,
+    root: &std::path::Path,
+    project: &str,
+) -> Result<()> {
+    let host = host::Config::load(Some(settings))?;
+    if !host.allowed(project) || host.data_root != root {
+        return Err("probe destination conflicts with the supplied host settings".into());
+    }
+    Ok(())
+}
+
 fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
     a[k].as_str()
         .filter(|s| !s.trim().is_empty())

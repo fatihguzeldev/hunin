@@ -26,10 +26,18 @@ pub(super) fn execute(
     input: String,
     key: Option<String>,
     quiet: bool,
+    project_id: Option<&str>,
+    settings: Option<&Path>,
 ) -> Result<Value> {
     let config: Config = serde_json::from_slice(&std::fs::read(path)?)?;
     if !config.data_root.is_absolute() {
         return Err("expected an absolute data_root".into());
+    }
+    if project_id.is_some_and(|id| id != config.project) {
+        return Err("selected project conflicts with the probe project".into());
+    }
+    if let Some(path) = settings {
+        hunin_app::sidecar::check_destination(path, &config.data_root, &config.project)?;
     }
     let project = Project::create(config.data_root, &config.project)?;
     let binding = project.binding();
