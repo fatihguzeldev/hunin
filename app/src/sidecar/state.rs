@@ -166,13 +166,24 @@ impl State {
         Ok(file)
     }
 
-    pub fn purge(&mut self, keep: &str) -> Result<()> {
-        let tx = self.db.transaction()?;
+    // the retired directory is already gone. only journal cleanup can be retried.
+    pub fn finish_purge(&self, key: &str, receipt: Value) -> Value {
+        let mut reply = json!({"status":"committed","receipt":receipt});
+        if self.purge(key, &reply).is_ok() {
+            return reply;
+        }
+        reply["limits"]["host_cleanup"] = json!("pending");
+        self.acknowledge(key, reply)
+    }
+
+    fn purge(&self, keep: &str, reply: &Value) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
         tx.execute(
             "DELETE FROM requests WHERE scope=? AND id<>?",
             params![self.scope, keep],
         )?;
         tx.execute("DELETE FROM objects WHERE scope=?", params![self.scope])?;
+        self.record(keep, reply)?;
         tx.commit()?;
         Ok(())
     }

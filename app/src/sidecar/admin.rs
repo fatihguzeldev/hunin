@@ -71,9 +71,9 @@ pub(super) fn admin(
                 return Err("retirement identity conflict".into());
             }
             Project::purge_retired(root, b, view()?)?;
-            state.purge(key)?;
             receipt["retirement"] = json!(retired);
-            view()?
+            receipt["revision"] = json!(view()?);
+            return Ok(state.finish_purge(key, receipt));
         }
         _ => return Err("unknown administrative action".into()),
     };
@@ -84,6 +84,55 @@ pub(super) fn admin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deleted_project_stays_committed_when_journal_cleanup_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cfg = root.join("host.json");
+        std::fs::write(&cfg, json!({"data_root":root}).to_string()).unwrap();
+        let server = || crate::sidecar::Server::new(Some(cfg.clone()), Default::default()).unwrap();
+        let project = Project::create(root, "fixture").unwrap();
+        let b = project.binding();
+        let revision = project.revision().unwrap();
+        drop(project);
+        let retirement = Project::new_id().unwrap();
+        let retire = json!({"project":b, "action":"retire_project","request_id":retirement,"details":{"revision":revision}});
+        assert_eq!(server().request("maintain", retire)["status"], "committed");
+        let conn = rusqlite::Connection::open(root.join("sidecar.sqlite")).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER refuse_cleanup BEFORE DELETE ON requests
+            BEGIN SELECT RAISE(ABORT, 'journal cleanup failed'); END;",
+        )
+        .unwrap();
+        let id = Project::new_id().unwrap();
+        let request = json!({"project":b, "action":"purge_retired","request_id":id,
+            "details":{"revision":revision,"retirement":retirement}});
+        let first = server().request("maintain", request.clone());
+        assert!(matches!(
+            Project::purge_retired(root, &b, revision),
+            Err(hunin_core::project::Error::NotFound(_))
+        ));
+        assert_eq!(first["status"], "committed", "{first}");
+        assert_eq!(first["limits"]["host_cleanup"], "pending");
+        conn.execute_batch("DROP TRIGGER refuse_cleanup").unwrap();
+        let lookup = json!({"project":b,"lookup":{"action":"purge_retired","request_id":id}});
+        assert_eq!(server().request("open", lookup.clone()), first);
+        let replacement = Project::create(root, "fixture").unwrap().binding();
+        let retry = server().request("maintain", request);
+        assert_eq!(first["receipt"], retry["receipt"]);
+        assert!(retry["limits"].is_null());
+        assert_eq!(server().request("open", lookup), retry);
+        assert!(Project::open_read_only(root, &replacement).is_ok());
+        assert!(
+            State::reader(root, Some(&b))
+                .unwrap()
+                .unwrap()
+                .receipt(&retirement)
+                .unwrap()
+                .is_none()
+        );
+    }
+
     #[test]
     fn purge_requires_a_distinct_reviewed_retirement_and_cannot_affect_a_replacement() {
         let dir = tempfile::tempdir().unwrap();

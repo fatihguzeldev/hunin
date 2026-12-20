@@ -290,6 +290,13 @@ impl Server {
             }
         }
         if let Some(mut prior) = s.reserve(name, a)? {
+            if name == "maintain"
+                && action == "purge_retired"
+                && prior["status"] == "committed"
+                && prior["limits"]["host_cleanup"] == "pending"
+            {
+                return Ok(s.finish_purge(id, prior["receipt"].take()));
+            }
             if name == "measure"
                 && let Some(ms) = a["wait_ms"].as_u64().filter(|ms| *ms > 0)
                 && matches!(prior["status"].as_str(), Some("pending" | "accepted"))
@@ -338,7 +345,9 @@ impl Server {
             }
         })();
         let mut r = match result {
-            Ok(v) if name == "measure" => return Ok(v),
+            Ok(v) if name == "measure" || (name == "maintain" && action == "purge_retired") => {
+                return Ok(v);
+            }
             Ok(v) => v,
             Err(e) => error(e),
         };
