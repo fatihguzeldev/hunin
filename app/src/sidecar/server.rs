@@ -129,6 +129,16 @@ impl Server {
             return Ok(reply);
         }
         let mut reply = match name {
+            "find" if a["catalog"] == "custom" => {
+                super::only(a, "project catalog cursor")?;
+                let mut names = State::reader(root, Some(&b))?
+                    .map(|s| s.custom_names(a["cursor"].as_str().unwrap_or("")))
+                    .transpose()?
+                    .unwrap_or_default();
+                let cursor = (names.len() > 64).then(|| names[63].clone());
+                names.truncate(64);
+                json!({"status":"complete","data":{"custom":names},"cursor":cursor})
+            }
             "find" if a["catalog"] == "producers" => c.producers(a)?,
             "find" if a["catalog"] == "groups" || groups::continuation(a).is_some() => {
                 self.groups(&b, a)?
@@ -265,17 +275,24 @@ impl Server {
                 .ok_or("conflict: request reservation changed")?;
             return self.resolve(&s, b, id, prior);
         }
+        let mut queued = None;
         if name == "measure" && s.receipt(id)?.is_none() {
             let store = Store::new(Project::open_read_only(root, b)?);
             if a["intent"]["kind"] == "profile" {
                 jobs::profile::validate(&store, &a["intent"])?;
             } else {
-                Execution {
+                let execution = Execution {
                     config: c,
                     store: &store,
                     state: Some(&s),
+                };
+                if a["intent"]["kind"] == "custom" {
+                    let pin = execution.pin_custom(&a["intent"])?;
+                    let args = queued.insert(a.clone());
+                    args["custom_inputs"] = pin;
+                } else {
+                    execution.validate(&a["intent"], true)?;
                 }
-                .validate(&a["intent"], true)?;
             }
         }
         if let Some(mut prior) = s.reserve(name, a)? {
@@ -314,7 +331,7 @@ impl Server {
                 if a["intent"]["kind"] != "profile" {
                     Project::open_bound(root, b)?;
                 }
-                return jobs::submit(self, &s, a);
+                return jobs::submit(self, &s, queued.as_ref().unwrap_or(a));
             }
             let store = self.writer(b)?;
             let p = store.project();
@@ -323,7 +340,21 @@ impl Server {
                 "control" if action == "continue" => jobs::control(self, &s, a),
                 "control" => control::control(p, a, &s),
                 "configure" if matches!(action, "stage_sdk" | "release_sdk") => {
-                    workspace::stage(p, a, &s)
+                    if a["action"] == "stage_sdk" && a["details"].get("context").is_some() {
+                        let preview = binding::context::preview(c, &a["details"])?;
+                        if preview["status"] != "complete" {
+                            return Ok(preview);
+                        }
+                        let mut stage = a.clone();
+                        stage["details"]["context"] = preview["data"]["context"].clone();
+                        stage["details"]["runtime"] = preview["data"]["runtime"].clone();
+                        workspace::stage(p, &stage, &s)
+                    } else {
+                        workspace::stage(p, a, &s)
+                    }
+                }
+                "configure" if action == "edit_context" => {
+                    workspace::edit_context(c, &s, &a["details"])
                 }
                 "configure" => binding::configure(c, &store, &s, a),
                 "save" => {

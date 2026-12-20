@@ -1,4 +1,5 @@
 mod coverage;
+mod custom;
 mod plan;
 mod producer;
 mod record;
@@ -56,6 +57,7 @@ impl Execution<'_> {
         let project = self.store.project();
         let i = &a["intent"];
         let out = match self.resolve(i, false)? {
+            Resolved::Custom => self.run_custom(a)?,
             Resolved::Producer(p) => producer::run(p, project, state, a)?,
             Resolved::Record(record) => record.run(project, state, a)?,
             Resolved::Observe => {

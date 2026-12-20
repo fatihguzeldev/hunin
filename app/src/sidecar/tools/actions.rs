@@ -402,6 +402,12 @@ fn measure(action: &str) -> Result<Fields> {
             },
             "request and run identity for the approved case",
         ),
+        "custom" => (
+            "kind name input",
+            "collector function schemas quantities checks investigation selectors release lifetime digest",
+            |_| Ok(json!({"kind":"custom","name":"resize-test","input":"image-set"})),
+            "execute the current named SDK workspace once in its selected project context",
+        ),
         "one_off" => (
             "kind producer binding_revision input",
             "boundary collector function verified schemas checks quantities build runtime population variable target run investigation selectors lifetime release quantity need requirements observations limits label",
@@ -535,13 +541,23 @@ fn configure(action: &str) -> Result<Fields> {
         ),
         "stage_sdk" => (
             "language bundle",
-            "runtime browser",
+            "runtime browser context name",
             |_| {
                 Ok(
                     json!({"language":"javascript","runtime":"node","bundle":hunin_runtimes::sdk::bundle_digest("javascript")?}),
                 )
             },
             "editable workspace and helper identity",
+        ),
+        "edit_context" => (
+            "name context revision",
+            "",
+            |_| {
+                Ok(
+                    json!({"name":"resize-test","revision":"local revision","context":{"root":"/project"}}),
+                )
+            },
+            "change the local launch context for future uses of a named workspace",
         ),
         "release_sdk" => (
             "workspace",

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 pub(super) enum Resolved<'a> {
     Method(Value),
     OneOff(Value),
+    Custom,
     Observe,
     Producer(&'a Producer),
     Import,
@@ -81,6 +82,12 @@ impl Execution<'_> {
                     Ok(Resolved::OneOff(b))
                 }
             }
+            "custom" => {
+                if verify {
+                    self.pin_custom(i)?;
+                }
+                Ok(Resolved::Custom)
+            }
             "producer" => {
                 let producer = self.config.producer(i)?;
                 if verify {
@@ -120,9 +127,11 @@ impl Execution<'_> {
                     if !hunin_core::control::is_sidecar_request_id(key) || !keys.insert(key) {
                         return Err("invalid or duplicate trial key".into());
                     }
-                    if t["intent"]["kind"] == "ordered" || t["intent"]["release"] == "manual" {
+                    if matches!(t["intent"]["kind"].as_str(), Some("ordered" | "custom"))
+                        || t["intent"]["release"] == "manual"
+                    {
                         return Err(
-                            "ordered trials must be independent automatic measurements".into()
+                            "ordered trials require independent automatic measurements; bind a custom workspace before repeating it".into()
                         );
                     }
                     tools::validate(

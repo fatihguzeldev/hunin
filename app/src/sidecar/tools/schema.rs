@@ -16,7 +16,7 @@ fn field(k: &str) -> Value {
         "match" => choice("exact fuzzy text"),
         "scope" => choice("history investigations capabilities"),
         "catalog" => choice(
-            "roots projects producers investigations runs requests receipts groups capabilities history",
+            "roots projects producers custom investigations runs requests receipts groups capabilities history",
         ),
         "selector" => {
             json!({
@@ -96,6 +96,7 @@ pub(super) fn nested_field(name: &str, action: &str, key: &str) -> Value {
         "offset" | "line" | "column" | "generation" => json!({"type":"integer","minimum":0}),
         "length" if action == "value" => json!({"type":"integer","minimum":1,"maximum":45000}),
         "version" | "length" => json!({"type":"integer","minimum":1}),
+        "revision" if action == "edit_context" => json!({"type":"string"}),
         "view" | "revision" | "since" => json!({"type":"string","pattern":"^(0|[1-9][0-9]*)$"}),
         "outcome" if action == "check" => choice("passed failed missing"),
         "outcome" => choice("complete incomplete failed"),
@@ -105,9 +106,11 @@ pub(super) fn nested_field(name: &str, action: &str, key: &str) -> Value {
         "cleanup_complete" | "verified" => json!({"type":"boolean"}),
         "facts" | "missing" | "entries" | "order" | "inputs" | "requires" | "refs" | "clocks"
         | "checks" => json!({"type":"array"}),
-        "schemas" | "filter" | "time" | "spec" | "coverage" | "definition" | "artifact"
-        | "schedule" | "quantities" | "scratch" | "from" | "to" | "corrects" | "denominator"
-        | "numerator" | "oracle" | "sources" | "additions" => json!({"type":"object"}),
+        "context" | "schemas" | "filter" | "time" | "spec" | "coverage" | "definition"
+        | "artifact" | "schedule" | "quantities" | "scratch" | "from" | "to" | "corrects"
+        | "denominator" | "numerator" | "oracle" | "sources" | "additions" => {
+            json!({"type":"object"})
+        }
         "subject" if action == "snapshot" => json!({"type":"object"}),
         "producer" | "previous" | "input" | "range" | "metadata" | "evidence" | "parser"
         | "limits" | "investigation" | "conditions" | "value" | "identity" | "request"

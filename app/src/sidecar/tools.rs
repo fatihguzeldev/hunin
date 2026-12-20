@@ -9,7 +9,7 @@ pub(super) use schema::MAX_WAIT_MS;
 use serde_json::Value;
 pub(super) use validate::validate;
 
-const MEASURE_KINDS: &str = "one_off method observe import profile producer ordered";
+const MEASURE_KINDS: &str = "one_off custom method observe import profile producer ordered";
 
 struct Tool {
     name: &'static str,
@@ -39,7 +39,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "hunin_plan",
         purpose: "describe what to observe, compare available methods or preview a run. verify_inputs requests a host check. no execution.",
-        keys: "target runtime quantity population boundary need requirements observations proposal method case key from_run trials details verify_inputs",
+        keys: "target runtime quantity population boundary need requirements observations proposal method case binding_revision key from_run trials details verify_inputs",
         choices: "",
         required: "",
         read: true,
@@ -96,7 +96,7 @@ const TOOLS: &[Tool] = &[
         name: "hunin_configure",
         purpose: "create or edit a project, stage SDK files or manage approved local measurement bindings.",
         keys: "action request_id details",
-        choices: "create_project edit_project stage_sdk release_sdk bind unbind",
+        choices: "create_project edit_project stage_sdk edit_context release_sdk bind unbind",
         required: "action details",
         read: false,
     },

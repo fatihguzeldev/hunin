@@ -91,7 +91,29 @@ impl Execution<'_> {
     }
 
     fn plan_at(&self, a: &Value, view: u64) -> Result<Value> {
-        let p = needs::proposal(a)?;
+        if a["details"].get("context").is_some() || a["details"].get("custom").is_some() {
+            only(a, "project details verify_inputs")?;
+            let d = &a["details"];
+            if d.get("custom").is_some() {
+                only(d, "custom")?;
+                return self.preview_custom(text(d, "custom")?, a["verify_inputs"] == true);
+            }
+            only(d, "language runtime browser context")?;
+            if a["verify_inputs"] != true {
+                return Ok(json!({"status":"incomplete","missing":["verify_inputs"]}));
+            }
+            return binding::context::preview(self.config, d);
+        }
+        let mut request = a.clone();
+        let revision = request.as_object_mut().unwrap().remove("binding_revision");
+        let p = needs::proposal(&request)?;
+        if revision.is_some()
+            && (p.get("method").is_none()
+                || p.get("case").is_none()
+                || p["details"].get("producer").is_some())
+        {
+            return Err("select a method and case for binding_revision".into());
+        }
         let project = self.store.project();
         let b = project.binding();
         if let Some(from) = p.get("from_run") {
@@ -177,12 +199,33 @@ impl Execution<'_> {
                     verify,
                 );
             }
-            let found = self
+            let mut bindings = self
                 .state
-                .map(|s| s.method(&m["ref"], text(&p, "case")?))
+                .map(|s| {
+                    s.methods(
+                        &m["ref"],
+                        text(&p, "case")?,
+                        revision.as_ref().and_then(Value::as_str),
+                    )
+                })
                 .transpose()?
-                .flatten();
-            let Some(found) = found else {
+                .unwrap_or_default();
+            if bindings.len() > 1 {
+                let ids = bindings
+                    .iter()
+                    .take(64)
+                    .map(|b| &b["binding_revision"])
+                    .collect::<Vec<_>>();
+                v["status"] = json!("incomplete");
+                v["missing"] = json!(["binding_revision"]);
+                v["data"]["choices"] = json!({"binding_revision":ids});
+                v["data"]["more_bindings"] = json!(bindings.len() > 64);
+                return Ok(v);
+            }
+            let Some(found) = bindings.pop() else {
+                if revision.is_some() {
+                    return Err("stale_binding".into());
+                }
                 v["missing"] = json!(["binding"]);
                 v["data"]["bind"] =
                     json!({"definition":m["ref"],"case":p["case"],"missing":["producer"]});
