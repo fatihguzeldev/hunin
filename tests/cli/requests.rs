@@ -79,7 +79,7 @@ fn detached_observation_can_be_sampled_and_closed_from_another_session() {
     assert!(end["data"]["series_count"].as_u64().unwrap() >= 2);
     assert_eq!(invoke(&dir, &["status", key], 0), end);
 
-    // Recovery completed while the observed request was still running.
+    // recovery completed while the observed request was still running.
     assert_eq!(live["status"], "committed", "{live}");
     assert_eq!(live["receipt"]["request_id"], snapshot);
     assert_eq!(live["data"]["request"]["status"], "pending");

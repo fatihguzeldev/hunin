@@ -147,7 +147,7 @@ pub(super) fn control(project: &Project, a: &Value, state: &State) -> Result<Val
     if action == "recover" {
         let mut answer = response(&job);
         if answer["status"] == "pending" {
-            // The recovery snapshot is complete. Only the original request can advance.
+            // only the original request can advance after this snapshot.
             answer["status"] = json!("committed");
             answer["next"] = json!({
                 "name":"hunin_open",
