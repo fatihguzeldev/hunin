@@ -96,8 +96,8 @@ impl Offline {
 }
 
 impl Project {
-    /// host-only. discard one reviewed, inactive capture area, including any
-    /// unimported output. a changed inventory or new project revision requires review.
+    /// host-only. discard one reviewed capture area or the verified staging file
+    /// of an already imported profile. never discard a pending replay.
     pub fn discard_scratch(
         root: impl AsRef<Path>,
         binding: &ProjectBinding,
@@ -106,10 +106,16 @@ impl Project {
     ) -> Result<()> {
         let offline = Offline::acquire(root.as_ref(), binding)?;
         offline.check(&offline.path, binding, expected)?;
-        if !area.name.starts_with("capture-") || !storage::scratch(&offline.path)?.contains(area) {
+        if !storage::scratch(&offline.path)?.contains(area) {
             return Err(Error::Conflict("unknown or changed capture area".into()));
         }
-        fs::remove_dir_all(offline.path.join("tmp").join(&area.name))?;
+        let path = offline.path.join("tmp").join(&area.name);
+        if area.name.starts_with("capture-") {
+            fs::remove_dir_all(path)?;
+        } else {
+            let db = discovery::open_reader(&offline.path)?;
+            crate::records::Seal::discard_imported(&db, &path)?;
+        }
         Ok(())
     }
 }

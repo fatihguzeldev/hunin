@@ -4,6 +4,78 @@ use hunin_core::query::{Query, QueryLimits};
 use serde_json::json;
 
 #[test]
+fn discard_only_the_reviewed_seal_of_a_completed_import_after_an_interruption() {
+    use hunin_core::{
+        control::{Controller, RunIntent},
+        records::Spool,
+    };
+    use std::fs;
+
+    for complete in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let project = Project::create(root, "demo").unwrap();
+        let binding = project.binding();
+        let (run, source) = prepared_source(&project);
+        let controller = Controller::new(project.clone());
+        let launch = controller
+            .submit_known(
+                &Project::new_id().unwrap(),
+                RunIntent::Launch {
+                    run: run.clone(),
+                    arguments: json!({}),
+                },
+            )
+            .unwrap()
+            .outcome;
+        controller.dispatch(&launch.request).unwrap();
+        source.ready(json!({})).unwrap();
+        let row = record("one", 1);
+        let mut spool = Spool::new(&project.directory().join("tmp")).unwrap();
+        spool.push(&row).unwrap();
+        let seal = spool.seal(&source).unwrap();
+        if complete {
+            source.append_batch("extraction-0", &[row]).unwrap();
+        }
+        source
+            .close(json!({"profile_import_complete":complete}))
+            .unwrap();
+        // the owner exits between source closure and removing the staging file.
+        drop((spool, source, controller, project));
+
+        let reopened = Project::open_bound(root, &binding).unwrap();
+        assert!(seal.available(&reopened).unwrap());
+        Controller::new(reopened.clone())
+            .reconcile(&launch.request, json!({"owner":"gone"}), true)
+            .unwrap();
+        let report = reopened.storage_report().unwrap();
+        assert_eq!(report.unresolved, 0);
+        let area = &report.scratch[0];
+        let path = reopened.directory().join("tmp").join(&area.name);
+        drop(reopened);
+        let discard = || Project::discard_scratch(root, &binding, report.revision, area);
+        assert!(Project::retire(root, &binding, report.revision).is_err());
+        if !complete {
+            assert!(discard().is_err());
+            assert!(path.exists());
+            continue;
+        }
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, vec![0; original.len()]).unwrap();
+        assert!(discard().is_err());
+        assert!(path.exists());
+        fs::write(&path, original).unwrap();
+        discard().unwrap();
+        assert!(!path.exists());
+        let reopened = Project::open_read_only(root, &binding).unwrap();
+        let retained = reopened.source(&run, "source").unwrap();
+        assert_eq!(retained.published_profile_rows(report.revision).unwrap(), 1);
+        drop((retained, reopened));
+        Project::retire(root, &binding, report.revision).unwrap();
+    }
+}
+
+#[test]
 fn project_binding_source_lifetimes_and_exact_values_survive_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let a = Project::create(dir.path(), "a").unwrap();

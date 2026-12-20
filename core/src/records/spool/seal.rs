@@ -1,5 +1,5 @@
 //! link an immutable, framed export to one source before publishing its first batch.
-use super::{Digest, Spool};
+use super::{Digest, Sha256, Spool};
 use crate::{
     project::{Error, Project, Result},
     records::SourceHandle,
@@ -44,6 +44,34 @@ impl Seal {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             r => Ok(r?),
         }
+    }
+    /// only while holding the exclusive project lease and after matching inventory.
+    pub(crate) fn discard_imported(db: &rusqlite::Connection, path: &Path) -> Result<()> {
+        let id = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix("sealed-"))
+            .ok_or_else(|| Error::Conflict("unknown or changed capture area".into()))?;
+        let body: Option<String> = db
+            .query_row(include_str!("imported_seal.sql"), [id], |row| row.get(0))
+            .optional()?;
+        let body =
+            body.ok_or_else(|| Error::Conflict("no completed import for this seal".into()))?;
+        let seal: Self = serde_json::from_str(&body)?;
+        let changed = || Error::Conflict("sealed recording changed".into());
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_file() || metadata.len() != seal.bytes {
+            return Err(changed());
+        }
+        let mut digest = Sha256::new();
+        let size = std::io::copy(
+            &mut fs::File::open(path)?.take(seal.bytes.saturating_add(1)),
+            &mut digest,
+        )?;
+        if size != seal.bytes || format!("{:x}", digest.finalize()) != seal.sha256 {
+            return Err(changed());
+        }
+        Ok(fs::remove_file(path)?)
     }
     /// make a private snapshot before accepting any rows, even when another
     /// process could modify the retained file between verification and replay.
