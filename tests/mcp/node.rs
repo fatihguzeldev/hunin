@@ -49,8 +49,23 @@ fn profile_and_compare_across_restarts() {
     );
     let result = &elapsed["result"];
     assert_eq!(result["unit"], "ns");
-    assert!(result["baseline_mean"].as_f64().unwrap() > 0.0);
-    assert!(result["changed_mean"].as_f64().unwrap() > 0.0);
+    for (run, field) in [(&a, "baseline_mean"), (&b, "changed_mean")] {
+        let saved = tool("measurements", json!({"run":run}));
+        let work = saved["capture_elapsed_ns"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let controller = saved["controller_elapsed_ns"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        assert!(work > 0 && controller > work);
+        assert_eq!(result[field].as_f64(), Some(work as f64));
+        assert_eq!(result["method"], saved["elapsed_scope"]);
+        assert_eq!(saved["elapsed_scope"], "workload load through completion");
+    }
     assert!(result["ratio"].as_f64().unwrap() > 0.0);
     assert_eq!(same["inputs"], "match");
     assert_eq!(same["checks_preserved"], true);

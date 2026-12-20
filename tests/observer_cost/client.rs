@@ -176,6 +176,7 @@ impl Client {
             "server_memory_after":after.memory,
             "target_cpu_ns":reply["cpu_ns"].as_str().unwrap().parse::<u64>().unwrap(),
             "capture_ns":reply["capture_elapsed_ns"].as_str().unwrap().parse::<u64>().unwrap(),
+            "controller_ns":reply["controller_elapsed_ns"].as_str().unwrap().parse::<u64>().unwrap(),
             "probe_ns":reply["report"]["duration_ns"].as_u64().unwrap(),
         });
         (metrics, lookup, reply)

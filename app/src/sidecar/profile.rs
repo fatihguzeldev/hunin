@@ -100,7 +100,7 @@ pub(super) fn python(
     let mut response = json!({"run":run,"application_success":result["application_success"],
         "collection_complete":result["collection_complete"],"thread_coverage":metadata["thread_coverage"],
         "total":total,"next_offset":(next<total).then_some(next),(key):items,
-        "scope":"cProfile aggregates in elapsed seconds, including imports and setup. total includes descendants. counts include recursive calls. caller costs describe edges. no per-invocation chronology, thread identity or process cpu attribution."});
+        "scope":"cProfile aggregates in elapsed seconds, including workload imports and profiler boundary calls. total includes descendants. counts include recursive calls. caller costs describe edges. no per-invocation chronology, thread identity or process cpu attribution."});
     if let Some(id) = callee {
         response["function_id"] = json!(id);
         response["unresolved_edges_in_profile"] = json!(unresolved);
@@ -234,7 +234,7 @@ pub(super) fn hotspots(project: &Project, run: &str, limit: usize) -> Result<Val
     Ok(json!({
         "run":run,"source":profile.source.id(),"collection_complete":result["collection_complete"],
         "application_success":result["application_success"],"total_samples":total,"hotspots":rows,
-        "scope":"node main isolate, sampled leaves grouped by function and location, including setup, runtime and idle samples. counts do not measure calls or elapsed time."
+        "scope":"node main isolate, sampled leaves grouped by function and location, including workload loading, runtime and idle samples. counts do not measure calls or elapsed time."
     }))
 }
 
@@ -360,6 +360,7 @@ pub(super) fn open(project: &Project, a: &Value) -> Result<Value> {
                         .iter()
                         .find_map(|k| report.get(*k));
                     json!({"run":run,"state":launch.state,"cpu_ns":result["cpu_ns"],"capture_elapsed_ns":result["elapsed_ns"],
+                    "elapsed_scope":result["elapsed_scope"],"controller_elapsed_ns":result["controller_elapsed_ns"],"cpu_scope":result["cpu_scope"],
                     "preparation":result["preparation"],"finalization_ms":result["finalization_ms"],
                     "output":report["output"],"output_present":report.get("output").is_some(),"output_check":check,
                     "application_success":result["application_success"],"application_error":error,"collection_complete":result["collection_complete"],

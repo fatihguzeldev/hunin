@@ -394,6 +394,7 @@ pub fn read(
         response["state"] = json!(launch.state);
         response["input"] = launch.arguments["input"].clone();
         response["profile"] = json!(true);
+        response["capture_elapsed_ns"] = response["elapsed_ns"].clone();
         response["profile_pending"] = json!(launch.state == "dispatched");
         return Ok(response);
     }
@@ -457,7 +458,15 @@ pub fn read(
     }
     response["input"] = launch.arguments["input"].clone();
     response["source"] = json!(source);
-    response["cpu_ns"] = result["cpu_ns"].clone();
+    for key in [
+        "cpu_ns",
+        "cpu_scope",
+        "elapsed_scope",
+        "controller_elapsed_ns",
+        "warnings",
+    ] {
+        response[key] = result[key].clone();
+    }
     response["preparation"] = result["preparation"].clone();
     response["finalization_ms"] = result["finalization_ms"].clone();
     response["capture_elapsed_ns"] = result["elapsed_ns"].clone();

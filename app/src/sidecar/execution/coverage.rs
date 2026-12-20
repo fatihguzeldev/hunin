@@ -58,6 +58,11 @@ pub(in crate::sidecar) fn coverage(answer: &mut Value, intent: &Value) {
                 _ => false,
             };
             results[key] = json!({"need":need,"coverage":if available{"observed"}else{"unknown"},"source":if matches!(need,"snapshot"|"delta")&&intent["kind"]!="observe"{&data["resource_sources"]}else{source.unwrap_or(&Value::Null)}});
+            if available && need == "elapsed" {
+                results[key]["value"] = data["elapsed_ns"].clone();
+                results[key]["unit"] = json!("ns");
+                results[key]["scope"] = data["elapsed_scope"].clone();
+            }
             if available && need == "exact_count" {
                 results[key]["value"] = quality["matches"].clone();
                 results[key]["function"] = quality["function"].clone();
@@ -74,6 +79,21 @@ pub(in crate::sidecar) fn coverage(answer: &mut Value, intent: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elapsed_requires_a_workload_interval_even_when_the_controller_completed() {
+        let mut answer = json!({"data":{"controller_elapsed_ns":"200","elapsed_scope":"page run","elapsed_ns":null}});
+        let intent = json!({"need":"elapsed"});
+        coverage(&mut answer, &intent);
+        assert_eq!(answer["observations"]["result"]["coverage"], "unknown");
+        answer["data"]["elapsed_ns"] = json!("0");
+        coverage(&mut answer, &intent);
+        let result = &answer["observations"]["result"];
+        assert_eq!(result["coverage"], "observed");
+        assert_eq!(result["value"], "0");
+        assert_eq!(result["unit"], "ns");
+        assert_eq!(result["scope"], "page run");
+    }
 
     #[test]
     fn only_a_complete_monitor_can_report_the_named_total_including_zero() {

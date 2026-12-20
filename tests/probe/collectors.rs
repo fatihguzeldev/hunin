@@ -131,6 +131,21 @@ fn collector_replay(runtime: &str, exe: &str, file: &str, code: &str, modes: [&s
         assert!(timing.get("cache").is_none());
         assert!(body["finalization_ms"].is_u64());
         assert_eq!(body["report"]["output"], 42);
+        let elapsed = body["capture_elapsed_ns"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let controller = body["controller_elapsed_ns"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        assert!(controller >= elapsed, "{body}");
+        assert_eq!(body["elapsed_scope"], "sdk callback through return");
+        if matches!(mode, "wall" | "monitor") {
+            assert_eq!(body["report"]["duration_ns"], elapsed);
+        }
         assert_eq!(body["events"][0]["measurement"]["value"], 1);
         let evidence = &body["evidence_quality"];
         assert_eq!(
