@@ -78,6 +78,7 @@ pub(super) fn configure(connection: &Connection) -> Result<()> {
         "PRAGMA temp_store=MEMORY;
          PRAGMA foreign_keys=ON;
          PRAGMA synchronous=FULL;
+         PRAGMA wal_autocheckpoint=10000;
          PRAGMA trusted_schema=OFF;
          PRAGMA cache_size=-8192;",
     )?;

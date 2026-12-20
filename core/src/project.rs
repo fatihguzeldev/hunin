@@ -267,6 +267,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn project_writers_use_full_sync_and_the_same_checkpoint_interval() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let project = Project::create(root.path(), "p")?;
+        let reopened = Project::open_bound(root.path(), &project.binding())?;
+        let index = Project::open_for_index(project.directory(), &project.binding())?;
+        for writer in [project, reopened, index] {
+            writer.with_connection(|db| {
+                let setting = |name| db.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+                assert_eq!(setting("synchronous")?, 2);
+                assert_eq!(setting("wal_autocheckpoint")?, 10_000);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn revision_exhaustion_and_deep_values_leave_no_mutation() {
         let directory = tempfile::tempdir().unwrap();
         let project = Project::create(directory.path(), "p").unwrap();
