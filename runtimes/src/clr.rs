@@ -16,6 +16,7 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
         crate::profile::Document::bytes(bytes, limits)?,
         subject,
         limits,
+        None,
     )
 }
 
@@ -23,6 +24,7 @@ pub(crate) fn extract_doc(
     mut doc: crate::profile::Document<'_>,
     subject: &str,
     limits: Limits,
+    report: Option<&Value>,
 ) -> Result<Extraction> {
     let mut frames = doc.rows("frames")?;
     let mut stacks = doc.rows("stacks")?;
@@ -42,6 +44,13 @@ pub(crate) fn extract_doc(
         json!({"format":"hunin-eventpipe-v1","meaning":"EventPipe sampled thread time and runtime events; not scheduler-confirmed process cpu ownership"}),
     );
     extraction.schemas = schemas();
+    let window = report.and_then(|report| clock.work_window(report));
+    if window.is_none() && report.is_some_and(|r| r["outcome"] != "stopped_before_work") {
+        extraction.capture_complete = false;
+        extraction
+            .warnings
+            .push("eventpipe work window unavailable on the recorded clock".into());
+    }
     doc.stream(&mut extraction)?;
     extraction.clocks = clocks();
     let frame_map = Index::new(doc.area)?;
@@ -89,14 +98,15 @@ pub(crate) fn extract_doc(
     validate_depths(&stack_map, doc.area)?;
     let identities = Index::new(doc.area)?;
     for value in events.iter()? {
-        let value = value?;
+        let mut value = value?;
         let event = object(&value)?;
         let id = unsigned(event, "id")?;
         if !identities.insert(id, ())? {
             return Err(Error("duplicate EventPipe event identity".into()));
         }
-        let time = clock.time(event)?;
+        let (ticks, time) = clock.time(event)?;
         let stack = nullable_unsigned(event, "stack")?;
+        value["during_work"] = json!(window.as_ref().map(|range| range.contains(&ticks)));
         let mut observed = record(format!("event:{id}"), "eventpipe.event", subject, value);
         observed.time = Some(time);
         if let Some(stack) = stack {

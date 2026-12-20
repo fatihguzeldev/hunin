@@ -198,6 +198,12 @@ pub fn schemas() -> Vec<RecordSchema> {
                 ),
                 ("thread", FieldType::Signed, None, "recorded thread id"),
                 (
+                    "during_work",
+                    nullable(FieldType::Boolean),
+                    None,
+                    "timestamp inside the prepared workload interval, null without aligned bounds",
+                ),
+                (
                     "time_qpc",
                     FieldType::Signed,
                     Some("source ticks"),

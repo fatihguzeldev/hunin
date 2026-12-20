@@ -62,13 +62,14 @@ internal static class HuninTrace
             {
                 if (command == "HUNIN_GO")
                 {
-                    var assembly = Assembly.LoadFrom(WorkloadAssembly);
                     workStart = Stopwatch.GetTimestamp();
+                    var assembly = Assembly.LoadFrom(WorkloadAssembly);
                     var run = assembly.GetTypes()
                         .Select(type => type.GetMethod("Run", BindingFlags.Static | BindingFlags.Public, null, Type.EmptyTypes, null))
                         .Where(method => method != null).SingleOrDefault()
                         ?? throw new InvalidOperationException("fixture must expose exactly one public static parameterless Run()");
                     output = run.Invoke(null, null);
+                    workEnd = Stopwatch.GetTimestamp();
                     outcome = "completed";
                 }
                 else if (command is not ("HUNIN_STOP" or null or ""))
@@ -76,12 +77,12 @@ internal static class HuninTrace
             }
             catch (Exception error)
             {
+                if (workStart != null) workEnd = Stopwatch.GetTimestamp();
                 outcome = "application_failed";
                 applicationError = error.ToString();
             }
             finally
             {
-                if (workStart != null) workEnd = Stopwatch.GetTimestamp();
                 session.Stop();
                 await copying;
                 file.Flush(true);
@@ -91,7 +92,7 @@ internal static class HuninTrace
         WriteNew(report, new { outcome, output, application_error = applicationError,
             runtime = new { clr = Environment.Version.ToString(), pid = Environment.ProcessId },
             work_start_qpc = workStart, work_end_qpc = workEnd, helper_frequency = Stopwatch.Frequency,
-            coverage = "acknowledged in-process EventPipe session before gate; runtime startup excluded" });
+            coverage = "eventpipe session includes setup and rundown; work spans assembly load through invocation" });
         if (finalizeGate)
         {
             ControlLine("HUNIN_WORK_COMPLETE");

@@ -78,6 +78,9 @@ impl Index {
         Ok(serde_json::from_slice(&bytes)?)
     }
     pub fn add(&self, id: &str, r: &Record, stacks: bool) -> Result<()> {
+        if !hunin_runtimes::in_work_profile(r) {
+            return Ok(());
+        }
         let p = &r.payload;
         let schema = r.schema.as_str();
         match schema {
@@ -108,10 +111,9 @@ impl Index {
                 }
                 return Ok(());
             }
-            "v8.sample" | "native.sample" | "pprof.sample" | "jfr.sample" if stacks => {
-                return self.save(id, "path", r);
-            }
-            "eventpipe.event" if stacks && p["stack"].is_number() => {
+            "v8.sample" | "native.sample" | "pprof.sample" | "jfr.sample" | "eventpipe.event"
+                if stacks =>
+            {
                 return self.save(id, "path", r);
             }
             _ if stacks => return Ok(()),
@@ -170,7 +172,7 @@ impl Index {
             "ruby.event" if matches!(p["event"].as_str(), Some("call" | "c_call" | "b_call")) => {
                 ("ruby call events", 1.)
             }
-            "eventpipe.event" if !p["stack"].is_null() => ("eventpipe events with stacks", 1.),
+            "eventpipe.event" => ("eventpipe thread samples", 1.),
             "xdebug.cost" => (
                 "xdebug 10ns ticks",
                 p["time_10ns"].as_f64().ok_or("missing cost")?,

@@ -24,6 +24,8 @@ fn eventpipe_retains_exact_ticks_frames_stack_edges_payload_and_loss() {
         .unwrap();
     assert_eq!(event.payload["payload"]["counter"], json!(u64::MAX));
     assert_eq!(event.payload["future_event"], "retained");
+    assert!(event.payload["during_work"].is_null());
+    assert!(!hunin_runtimes::in_work_profile(event));
     let time = event.time.as_ref().unwrap();
     assert_eq!((time.start, time.uncertainty), (100, 100));
     assert_eq!(event.function.as_deref(), Some("Preview.Resize"));
@@ -264,6 +266,11 @@ fn real_coreclr_samples_match_portable_pdb_and_survive_input_removal() {
         record.schema == "eventpipe.event"
             && record.payload["provider"] == "Microsoft-DotNETCore-SampleProfiler"
     }) {
+        let timestamp = event.payload["time_qpc"].as_i64().unwrap();
+        assert_eq!(
+            event.payload["during_work"],
+            (work_start..work_end).contains(&timestamp)
+        );
         let mut stack = event.payload["stack"].as_u64();
         let mut observed = false;
         while let Some(id) = stack {
@@ -272,8 +279,7 @@ fn real_coreclr_samples_match_portable_pdb_and_survive_input_removal() {
             stack = caller;
         }
         if observed {
-            let timestamp = event.payload["time_qpc"].as_i64().unwrap();
-            assert!((work_start..=work_end).contains(&timestamp));
+            assert!(hunin_runtimes::in_work_profile(event));
             workload_samples += 1;
         }
     }

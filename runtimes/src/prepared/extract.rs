@@ -96,9 +96,12 @@ impl PreparedRuntime {
                 subject,
                 limits,
             )?,
-            RuntimeKind::CoreCLR => {
-                clr::extract_doc(document(&["frames", "stacks", "events"])?, subject, limits)?
-            }
+            RuntimeKind::CoreCLR => clr::extract_doc(
+                document(&["frames", "stacks", "events"])?,
+                subject,
+                limits,
+                Some(&report),
+            )?,
         };
         if let Some(file) = export {
             let (bytes, sha256) = file.finish()?;

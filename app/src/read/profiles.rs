@@ -303,6 +303,45 @@ mod tests {
     }
 
     #[test]
+    fn eventpipe_rankings_and_paths_count_only_workload_thread_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::create(dir.path(), "p").unwrap();
+        let index = Index::open(&project).unwrap();
+        let sampler = "Microsoft-DotNETCore-SampleProfiler";
+        for (name, provider, during_work) in [
+            ("before", sampler, false),
+            ("jit", "Microsoft-Windows-DotNETRuntime", true),
+            ("inside", sampler, true),
+        ] {
+            let event = row(
+                name,
+                "eventpipe.event",
+                Some(name),
+                json!({
+                    "stack": 0, "provider":provider, "during_work":during_work
+                }),
+            );
+            index.add("stacks", &event, true).unwrap();
+            index.add("s", &event, false).unwrap();
+        }
+        let ranking = index.rankings("s", 10, &mut || Ok(())).unwrap();
+        assert_eq!(ranking[0]["total"], 1.);
+        assert_eq!(ranking[0]["rows"][0]["function"], "inside");
+        let (count, path): (u64, Vec<u8>) = index
+            .query_row(
+                "select count(*),min(body) from pending where kind='path'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(
+            serde_json::from_slice::<Record>(&path).unwrap().id,
+            "inside"
+        );
+    }
+
+    #[test]
     fn native_cost_is_weighted_once_per_sample_and_includes_unresolved_work() {
         let samples = [
             row(

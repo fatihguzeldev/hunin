@@ -73,6 +73,18 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// keep raw diagnostics queryable without counting them as workload observations.
+pub fn in_work_profile(row: &Record) -> bool {
+    match row.schema.as_str() {
+        "eventpipe.event" => {
+            row.payload["during_work"] == true
+                && row.payload["provider"] == "Microsoft-DotNETCore-SampleProfiler"
+                && row.payload["stack"].is_u64()
+        }
+        _ => true,
+    }
+}
+
 #[derive(Debug)]
 pub struct Extraction {
     /// producer export completeness within its declared scope; resolution diagnostics are separate.
