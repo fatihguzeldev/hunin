@@ -229,3 +229,52 @@ fn custom_build_requires_private_fresh_output_and_honors_cancellation() {
     assert_eq!(out, build.join(PROBE));
     assert!(compiled::prepare(&cx, "c", &entry, &area, None).is_err());
 }
+
+#[test]
+fn only_a_single_static_library_from_the_selected_cmake_tree_is_automatic() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let build = root.join("build");
+    let reply = build.join(".cmake/api/v1/reply");
+    fs::create_dir_all(&reply).unwrap();
+    fs::write(build.join("libsize.a"), "").unwrap();
+    let discover = || {
+        let mut cx = Context {
+            root: root.to_owned(),
+            ..Default::default()
+        };
+        compiled::discover(&mut cx, "cpp").map(|_| cx.libraries)
+    };
+    let model = |targets: usize| {
+        fs::write(
+            reply.join("model.json"),
+            json!({"paths":{"source":root,"build":build},
+            "configurations":[{"targets":vec![json!({"jsonFile":"size.json"});targets]}]})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let artifact = |path: &str| {
+        fs::write(
+            reply.join("size.json"),
+            json!({"type":"STATIC_LIBRARY","artifacts":[{"path":path}]}).to_string(),
+        )
+        .unwrap();
+    };
+    model(1);
+    artifact("libsize.a");
+    assert!(discover().unwrap().is_empty());
+    fs::write(
+        reply.join("index-test.json"),
+        json!({"objects":[{"kind":"codemodel","version":{"major":2},"jsonFile":"model.json"}]})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(discover().unwrap(), [build.join("libsize.a")]);
+    model(2);
+    assert!(discover().is_err());
+    model(1);
+    fs::write(root.join("other.a"), "").unwrap();
+    artifact("../other.a");
+    assert!(discover().is_err());
+}

@@ -1,5 +1,6 @@
 //! build the sdk entry in per-capture scratch. the project's own compiler
 //! owns dependency resolution. a probe binary is never reused across builds.
+mod cmake;
 mod go;
 mod managed;
 mod rust;
@@ -57,13 +58,18 @@ pub fn discover(cx: &mut Context, language: &str) -> Result<()> {
         return Err(Error("expected source directories".into()));
     }
     match language {
-        "c" | "cpp" if cx.sources.is_empty() => {
-            let include = cx.root.join("include");
-            cx.sources.push(if include.is_dir() {
-                include
-            } else {
-                cx.root.clone()
-            });
+        "c" | "cpp" => {
+            if cx.libraries.is_empty() {
+                cmake::discover(cx)?;
+            }
+            if cx.sources.is_empty() {
+                let include = cx.root.join("include");
+                cx.sources.push(if include.is_dir() {
+                    include
+                } else {
+                    cx.root.clone()
+                });
+            }
         }
         "java" | "csharp" => managed::discover(cx, language)?,
         "go" | "rust" => {
