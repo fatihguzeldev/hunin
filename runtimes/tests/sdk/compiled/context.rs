@@ -1,0 +1,185 @@
+use super::*;
+use hunin_runtimes::context::{Context, compiled};
+
+fn project(lang: &str, files: &[(&str, &str)], edit: impl FnOnce(String) -> String, libs: &[&str]) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library code");
+    let probe = temp.path().join("sdk");
+    let area = temp.path().join("capture");
+    fs::create_dir(&area).unwrap();
+    for (file, value) in files {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, value).unwrap();
+    }
+    let mut cx = Context {
+        root: root.clone(),
+        compiler: Some(executable(compiled::compiler(lang))),
+        libraries: libs.iter().map(PathBuf::from).collect(),
+        ..Default::default()
+    };
+    cx.resolve_paths().unwrap();
+    compiled::discover(&mut cx, lang).unwrap();
+    let target = sdk::describe(lang, None, None).unwrap();
+    sdk::scaffold(lang, &probe).unwrap();
+    let entry = probe.join(target.entry);
+    fs::write(&entry, edit(fs::read_to_string(&entry).unwrap())).unwrap();
+    let output = compiled::prepare(&cx, lang, &entry, &area, None).unwrap();
+    assert!(output.starts_with(&area));
+    let runtime = match lang {
+        "java" => Runtime::Java,
+        "csharp" => Runtime::Dotnet,
+        _ => Runtime::Executable,
+    };
+    let tool = if runtime == Runtime::Executable {
+        output.clone()
+    } else {
+        executable(target.runtime.unwrap())
+    };
+    let mut job = sdk::prepare(runtime, &tool, &output, &area).unwrap();
+    compiled::configure(&cx, lang, &mut job.launch).unwrap();
+    job.launch.directory = cx.cwd().to_owned();
+    let mut child = PreparedProcess::spawn(&job.launch).unwrap();
+    let timeout = Duration::from_secs(20);
+    child.await_ready(timeout).unwrap();
+    child.release().unwrap();
+    assert!(child.wait_for_work(timeout).unwrap());
+    child.finish().unwrap();
+    assert!(child.wait(timeout).unwrap().success);
+    let result = job.extract("target", Limits::default()).unwrap();
+    assert_eq!(result.records[0].payload["value"].as_f64(), Some(37.0));
+    assert_eq!(probe.read_dir().unwrap().count(), target.files.len());
+    assert!(!root.join("bin").exists());
+    assert!(!root.join("obj").exists());
+    assert!(!root.join("target").exists());
+    assert!(!root.join("Cargo.lock").exists());
+    assert!(!root.join("go.sum").exists());
+    assert!(!root.join("go.work.sum").exists());
+    for (name, body) in files {
+        assert_eq!(&fs::read_to_string(root.join(name)).unwrap(), body);
+    }
+}
+
+#[test]
+#[ignore = "requires cargo"]
+fn rust_library_with_transitive_dependency() {
+    project(
+        "rust",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname='image'\nversion='0.1.0'\nedition='2024'\n[dependencies]\nsize={path='size'}\n",
+            ),
+            ("src/lib.rs", "pub fn bytes() -> f64 { size::bytes() }"),
+            (
+                "size/Cargo.toml",
+                "[package]\nname='size'\nversion='0.1.0'\n",
+            ),
+            ("size/src/lib.rs", "pub fn bytes() -> f64 { 37.0 }"),
+        ],
+        |s| s.replace("4096.0", "image::bytes()"),
+        &[],
+    );
+}
+
+#[test]
+#[ignore = "requires go"]
+fn go_replacement() {
+    project(
+        "go",
+        &[
+            (
+                "go.mod",
+                "module example.org/app\ngo 1.23.0\nrequire example.org/size v0.0.0\nreplace example.org/size => ./size\n",
+            ),
+            ("size/go.mod", "module example.org/size\ngo 1.23.0\n"),
+            (
+                "size/size.go",
+                "package size\nfunc Bytes() float64 {return 37}\n",
+            ),
+        ],
+        |s| {
+            s.replace("package main", "package main\nimport \"example.org/size\"")
+                .replace("4096", "size.Bytes()")
+        },
+        &[],
+    );
+}
+
+#[test]
+#[ignore = "requires go"]
+fn go_workspace() {
+    project(
+        "go",
+        &[
+            ("go.work", "go 1.23.0\nuse ./size\n"),
+            ("size/go.mod", "module example.org/size\ngo 1.23.0\n"),
+            (
+                "size/size.go",
+                "package size\nfunc Bytes() float64 {return 37}\n",
+            ),
+        ],
+        |s| {
+            s.replace("package main", "package main\nimport \"example.org/size\"")
+                .replace("4096", "size.Bytes()")
+        },
+        &[],
+    );
+}
+
+#[test]
+#[ignore = "requires cc and c++"]
+fn headers_and_link_inputs() {
+    for lang in ["c", "cpp"] {
+        let file = format!("image.{lang}");
+        project(
+            lang,
+            &[
+                ("include/image.h", "int bytes(void);"),
+                (&file, "int bytes(void) { return 37; }"),
+            ],
+            |s| {
+                s.replace(
+                    "#include \"hunin.h\"",
+                    "#include \"hunin.h\"\n#include <image.h>",
+                )
+                .replace("4096", "bytes()")
+            },
+            &[&file],
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires java and javac"]
+fn java_source_tree() {
+    project(
+        "java",
+        &[(
+            "src/main/java/image/Size.java",
+            "package image; public class Size {public static int bytes() { return 37; }}",
+        )],
+        |s| s.replace("4096", "image.Size.bytes()"),
+        &[],
+    );
+}
+
+#[test]
+#[ignore = "requires dotnet"]
+fn csharp_project_reference() {
+    project(
+        "csharp",
+        &[
+            (
+                "Image.csproj",
+                r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#,
+            ),
+            (
+                "Image.cs",
+                "public static class Image { public static int Bytes() => 37; }",
+            ),
+        ],
+        |s| s.replace("4096", "Image.Bytes()"),
+        &[],
+    );
+}
