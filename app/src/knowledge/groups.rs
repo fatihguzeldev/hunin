@@ -5,7 +5,7 @@ use super::{
 };
 use crate::measurements::{condition_key, condition_value};
 use hunin_core::{
-    compare::{self, MeasurementMeaning, Series, Trial},
+    compare::{self, ComparisonStatus, MeasurementMeaning, Series, Trial},
     project::Result,
 };
 use serde_json::{Value, json};
@@ -84,6 +84,33 @@ fn distinct(cells: &[Value]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn required_controls(cells: &[Value]) -> BTreeSet<&str> {
+    cells
+        .iter()
+        .filter_map(|cell| cell["conditions"]["controls"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+fn control_status(cells: &[Value], key: &str) -> &'static str {
+    let mut first = None;
+    let mut missing = false;
+    for cell in cells {
+        let conditions = &cell["conditions"];
+        missing |= conditions["observed"].get(key).is_none();
+        for scope in ["expected", "declared", "observed"] {
+            if let Some(value) = conditions[scope].get(key) {
+                if first.is_some_and(|v| v != value) {
+                    return "different";
+                }
+                first = Some(value);
+            }
+        }
+    }
+    if missing { "unobserved" } else { "matched" }
 }
 
 impl Calculation<'_> {
@@ -228,25 +255,10 @@ impl Calculation<'_> {
                 .collect::<Vec<_>>();
             let cells = indices.iter().map(|&i| cells[i].take()).collect::<Vec<_>>();
             let mut group = json!({"case":serde_json::from_str::<Value>(&case)?,"controls":{}});
-            for k in controls {
-                let mut missing = false;
-                let mut values = BTreeSet::new();
-                for cell in &cells {
-                    let c = &cell["conditions"];
-                    missing |= c["observed"].get(k).is_none();
-                    for scope in ["expected", "declared", "observed"] {
-                        if let Some(value) = c[scope].get(k) {
-                            values.insert(value.to_string());
-                        }
-                    }
-                }
-                group["controls"][k] = json!(if values.len() > 1 {
-                    "different"
-                } else if missing {
-                    "unobserved"
-                } else {
-                    "matched"
-                });
+            let mut keys = required_controls(&cells);
+            keys.extend(controls.iter().map(String::as_str));
+            for key in keys {
+                group["controls"][key] = json!(control_status(&cells, key));
             }
             group["trials"] = Value::Array(
                 cells
@@ -354,7 +366,18 @@ fn comparison(inputs: &[Value], cells: &[Value], split: usize, view: u64) -> Res
     let mut result = json!({"attempted":cells.len(),"included":a.trials.len()+b.trials.len(),
             "excluded":excluded,"incomplete":!excluded.is_empty(),"status":"incomplete"});
     if !a.trials.is_empty() && !b.trials.is_empty() {
-        let summary = compare::compare(&a, &b).map_err(|e| invalid(e.0))?;
+        let mut summary = compare::compare(&a, &b).map_err(|e| invalid(e.0))?;
+        for key in required_controls(cells) {
+            let status = control_status(cells, key);
+            if status != "matched" {
+                summary
+                    .conditions
+                    .push(format!("required control {key} is {status}"));
+                if summary.status == ComparisonStatus::Compatible {
+                    summary.status = ComparisonStatus::Conditional;
+                }
+            }
+        }
         result["status"] = json!(summary.status);
         result["baseline_mean"] = json!(summary.baseline_mean);
         result["changed_mean"] = json!(summary.changed_mean);

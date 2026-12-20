@@ -23,6 +23,7 @@ mod python;
 mod approval;
 mod artifacts;
 mod background;
+mod controls;
 mod custom;
 mod jobs;
 mod journey;
