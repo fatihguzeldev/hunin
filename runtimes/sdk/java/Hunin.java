@@ -25,6 +25,7 @@ public final class Hunin {
                 status.put(line.substring(1), s);
             }
         }
+        origin = System.nanoTime();
     }
 
     private static void quote(StringBuilder out, String text) {
@@ -178,7 +179,7 @@ public final class Hunin {
     private final ArrayList<Event> events = new ArrayList<>();
     private final HashMap<String, Event> counters = new HashMap<>();
     private long dropped;
-    private final long origin = System.nanoTime();
+    private final long origin;
 
     private void add(String kind, String name, Number value, String unit) {
         if (events.size() >= 1024) {

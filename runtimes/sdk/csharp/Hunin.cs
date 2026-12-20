@@ -25,6 +25,7 @@ public sealed class Hunin {
         if (!string.IsNullOrEmpty(declarations))
             foreach (var line in declarations.Split('\n'))
                 status.Add(line.Substring(1), new Status { many = line[0] == '+' });
+        origin = Stopwatch.GetTimestamp();
     }
     private bool Fail() {
         invalid = true;
@@ -110,7 +111,7 @@ public sealed class Hunin {
     private readonly List<object[]> events = new();
     private readonly Dictionary<string, object[]> counters = new();
     private long dropped;
-    private readonly long origin = Stopwatch.GetTimestamp();
+    private readonly long origin;
 
     private static long Elapsed(long start) => Stopwatch.GetElapsedTime(start).Ticks * 100;
     private void Add(string kind, string name, object value, string unit) {
@@ -151,9 +152,10 @@ public sealed class Hunin {
         Gate("HUNIN_READY", "HUNIN_GO");
         var h = new Hunin();
         var output = work(h);
+        var elapsed = Elapsed(h.origin);
         h.finished = true;
         var report =
-            new Dictionary<string, object> { ["version"] = 1, ["duration_ns"] = Elapsed(h.origin),
+            new Dictionary<string, object> { ["version"] = 1, ["duration_ns"] = elapsed,
                                              ["dropped"] = h.dropped, ["events"] = h.events,
                                              ["output"] = output };
         if (h.invalid)
