@@ -49,6 +49,19 @@ fn profile_with_measurement(runtime: &str, env: &str, language: &str, file: &str
     assert_eq!(quality["matches"], 0);
     let sources = open(&path, "sources", json!({"run":data["run"]}));
     assert!(sources["data"]["sources"].as_array().unwrap().len() >= 2);
+    let reports = open(
+        &path,
+        "records",
+        json!({"run":data["run"],"source":data["source"],"schema":"prepared.report"}),
+    );
+    let report = &reports["data"]["records"][0]["payload"];
+    let elapsed = if runtime == "node" {
+        let nanos = |key: &str| report[key].as_str().unwrap().parse::<u64>().unwrap();
+        nanos("workEndNs") - nanos("workStartNs")
+    } else {
+        report["work_end_ns"].as_u64().unwrap() - report["work_start_ns"].as_u64().unwrap()
+    };
+    assert_eq!(data["capture_elapsed_ns"], elapsed.to_string(), "{data}");
     let records = open(
         &path,
         "records",
