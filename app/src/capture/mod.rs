@@ -40,6 +40,19 @@ pub enum BeginCapture {
     Existing(Box<RequestOutcome>),
 }
 
+// the source keeps full diagnostics. bound the launch receipt so repeated
+// warnings cannot prevent persistence of the actual application outcome.
+pub(crate) fn bound_warnings(warnings: &mut Vec<String>) {
+    if warnings.len() > 32 {
+        let omitted = warnings.len() - 32;
+        warnings.truncate(32);
+        warnings.push(format!("{omitted} more warnings"));
+    }
+    for warning in warnings {
+        warning.truncate(warning.floor_char_boundary(2048));
+    }
+}
+
 pub struct CaptureReport {
     pub request: RequestOutcome,
     pub target: TargetRef,

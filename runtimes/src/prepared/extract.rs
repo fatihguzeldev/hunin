@@ -116,6 +116,16 @@ impl PreparedRuntime {
                 return Err(Error("invalid http observations".into()));
             };
             http.insert("retained_requests".into(), json!(rows.len()));
+            if http["dropped_requests"].as_u64() != Some(0)
+                || rows
+                    .iter()
+                    .any(|row| row["dropped_calls"].as_u64() != Some(0) || row["complete"] != true)
+            {
+                extraction.capture_complete = false;
+                extraction.warnings.push(
+                    "http observations incomplete: check dropped requests, calls and unfinished responses".into(),
+                );
+            }
             for row in rows {
                 let id = row["id"]
                     .as_u64()

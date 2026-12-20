@@ -87,6 +87,35 @@ fn absent_output_does_not_satisfy_a_null_expectation() {
 
 #[test]
 #[ignore = "requires HUNIN_NODE"]
+fn http_loss_reaches_the_capture_without_changing_the_application_result() {
+    for count in [64, 65] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("workload.cjs"),format!(r#"
+            const {{Server}} = require('node:http');
+            const {{EventEmitter}} = require('node:events');
+            exports.run = () => {{
+                const server = new Server((req, res) => res.emit('finish'));
+                for (let i = 0; i < {count}; i++)
+                    server.emit('request', {{method:'GET'}}, Object.assign(new EventEmitter(), {{statusCode:200}}));
+                return {count};
+            }};
+        "#)).unwrap();
+        let cap = call(
+            &dir,
+            "capture",
+            json!({"input":"batch","http":true,"expected":count}),
+        );
+        let data = &cap["data"];
+        assert_eq!(data["application_success"], true, "{cap}");
+        assert_eq!(data["http"]["retained_requests"], 64);
+        assert_eq!(data["http"]["dropped_requests"], count - 64);
+        assert_eq!(data["collection_complete"], count == 64, "{cap}");
+        assert_eq!(data["warnings"].to_string().contains("http"), count != 64);
+    }
+}
+
+#[test]
+#[ignore = "requires HUNIN_NODE"]
 fn retained_http_calls_are_request_scoped_and_opt_in() {
     let dir = tempfile::tempdir().unwrap();
     for (name, source) in [

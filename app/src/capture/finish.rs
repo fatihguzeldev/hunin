@@ -95,6 +95,7 @@ impl Capture {
                 "controller release to helper completion acknowledgment, including producer drain/export and excluding final held exit",
             )
         };
+        super::bound_warnings(&mut self.warnings);
         let mut result = json!({
             "preparation":self.timing,
             "finalization_ms":finalizing.elapsed().as_millis(),
@@ -102,6 +103,7 @@ impl Capture {
             "application_success": application_success,
             "application_report": application_reference,
             "collection_complete": collection_complete,
+            "warnings": self.warnings,
             "target": self.target,
             "targets": targets,
             "collection_source": self.code.id(),

@@ -224,16 +224,7 @@ impl NativeCommand {
         if report.cleanup_pending {
             report.collection_complete = false;
         }
-        // raw profile records keep the full issues. bound the control reply so
-        // repeated warnings cannot prevent persisting the actual exit status.
-        if report.warnings.len() > 32 {
-            let omitted = report.warnings.len() - 32;
-            report.warnings.truncate(32);
-            report.warnings.push(format!("{omitted} more warnings"));
-        }
-        for warning in &mut report.warnings {
-            warning.truncate(warning.floor_char_boundary(2048));
-        }
+        crate::capture::bound_warnings(&mut report.warnings);
         finish_launch(
             controller,
             dispatched,
