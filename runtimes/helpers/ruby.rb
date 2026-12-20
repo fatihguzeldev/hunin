@@ -63,19 +63,28 @@ application_error = nil
 outcome = 'stopped_before_work'
 work_start_ns = nil
 work_end_ns = nil
-trace.enable
 control_line.call('HUNIN_READY')
 command = control_read.call
 begin
   if command == "HUNIN_GO\n"
-    work_start_ns = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
-    load workload
     if sdk_probe
+      load workload
       recorder = Hunin.new
-      output = recorder.finish(run(recorder))
-    else
-      output = HuninWorkload.run
     end
+    trace.enable(target_thread: nil) do
+      work_start_ns = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+      begin
+        if sdk_probe
+          output = run(recorder)
+        else
+          load workload
+          output = HuninWorkload.run
+        end
+      ensure
+        work_end_ns = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+      end
+    end
+    output = recorder.finish(output) if sdk_probe
     outcome = 'completed'
   elsif command && command != "HUNIN_STOP\n"
     raise 'invalid prepared-work gate command'
@@ -83,9 +92,6 @@ begin
 rescue Exception => error
   application_error = "#{error.class}: #{error.message}"
   outcome = 'application_failed'
-ensure
-  work_end_ns = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) if work_start_ns
-  trace.disable
 end
 
 begin

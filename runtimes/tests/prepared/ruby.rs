@@ -6,8 +6,19 @@ use std::{fs, path::PathBuf};
 #[test]
 #[ignore = "requires HUNIN_RUBY absolute runtime"]
 fn real_ruby_vm_events_record_calls_independently_of_operation_markers() {
-    let (bytes, _) = run("HUNIN_RUBY", "preview.rb");
+    let (bytes, report) = run("HUNIN_RUBY", "preview.rb");
     let extracted = ruby::extract(&bytes, "ruby-process", Limits::default()).unwrap();
+    let work = report["work_start_ns"].as_u64().unwrap()..=report["work_end_ns"].as_u64().unwrap();
+    for record in extracted
+        .records
+        .iter()
+        .filter(|r| r.schema == "ruby.event")
+    {
+        assert!(
+            work.contains(&record.payload["timestamp_ns"].as_u64().unwrap()),
+            "{record:?}"
+        );
+    }
     assert_eq!(
         extracted
             .records

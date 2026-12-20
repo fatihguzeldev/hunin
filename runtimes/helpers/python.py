@@ -109,9 +109,7 @@ def main():
     if sdk_probe:
         from hunin import Hunin
     profiler = cProfile.Profile()
-    start_before_ns = time.perf_counter_ns()
-    profiler.enable()
-    start_after_ns = time.perf_counter_ns()
+    start_before_ns = start_after_ns = stop_ns = None
     control_line("HUNIN_READY")
     command = control_read().rstrip("\r\n")
     output = None
@@ -121,38 +119,45 @@ def main():
     work_end_ns = None
     try:
         if command == "HUNIN_GO":
-            work_start_ns = time.perf_counter_ns()
             sys.path.insert(0, str(workload.parent))
             if sdk_probe:
                 probe = runpy.run_path(str(workload))["run"]
                 recorder = Hunin()
-                output = recorder.finish(probe(recorder))
-            elif sys.argv[4:5] == ["--script"]:
-                sys.argv = [str(workload), *sys.argv[5:]]
-                try:
-                    runpy.run_path(str(workload), run_name="__main__")
-                except SystemExit as exit_result:
-                    if exit_result.code not in (None, 0):
-                        raise
-            else:
-                spec = importlib.util.spec_from_file_location("hunin_prepared_workload", workload)
-                module = importlib.util.module_from_spec(spec)
-                sys.modules[spec.name] = module
-                # load this file even when a same-size edit still matches cached bytecode.
-                code = compile(workload.read_bytes(), str(workload), "exec", dont_inherit=True)
-                exec(code, module.__dict__)
-                output = module.run()
+            start_before_ns = time.perf_counter_ns()
+            profiler.enable()
+            work_start_ns = start_after_ns = time.perf_counter_ns()
+            try:
+                if sdk_probe:
+                    output = probe(recorder)
+                elif sys.argv[4:5] == ["--script"]:
+                    sys.argv = [str(workload), *sys.argv[5:]]
+                    try:
+                        runpy.run_path(str(workload), run_name="__main__")
+                    except SystemExit as exit_result:
+                        if exit_result.code not in (None, 0):
+                            raise
+                else:
+                    spec = importlib.util.spec_from_file_location(
+                        "hunin_prepared_workload", workload
+                    )
+                    module = importlib.util.module_from_spec(spec)
+                    sys.modules[spec.name] = module
+                    # load this file even when a same-size edit still matches cached bytecode.
+                    code = compile(workload.read_bytes(), str(workload), "exec", dont_inherit=True)
+                    exec(code, module.__dict__)
+                    output = module.run()
+            finally:
+                work_end_ns = time.perf_counter_ns()
+                profiler.disable()
+                stop_ns = time.perf_counter_ns()
+            if sdk_probe:
+                output = recorder.finish(output)
             outcome = "completed"
         elif command not in ["HUNIN_STOP", ""]:
             raise ValueError("invalid prepared-work gate command")
     except BaseException:
         outcome = "application_failed"
         application_error = traceback.format_exc()
-    finally:
-        if work_start_ns is not None:
-            work_end_ns = time.perf_counter_ns()
-        profiler.disable()
-    stop_ns = time.perf_counter_ns()
     with profile_path.open("x") as stream:
         export(profiler, stream)
         stream.flush()

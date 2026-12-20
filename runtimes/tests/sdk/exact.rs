@@ -50,6 +50,18 @@ fn sdk_capture(kind: RuntimeKind, runtime: &str, language: &str, schema: &str) {
         .extract("probe", hunin_runtimes::Limits::default())
         .unwrap();
     assert!(result.capture_complete, "{:?}", result.warnings);
+    if kind != RuntimeKind::PHP {
+        assert!(
+            !result.records.iter().any(|r| {
+                r.schema == schema
+                    && matches!(
+                        r.function.as_deref(),
+                        Some("__init__" | "initialize" | "finish")
+                    )
+            }),
+            "recorder setup and export must stay outside the profile"
+        );
+    }
     let entry = result
         .records
         .iter()

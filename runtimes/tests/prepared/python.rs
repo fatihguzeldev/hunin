@@ -4,6 +4,39 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 #[test]
+#[ignore = "requires selected HUNIN_PYTHON and HUNIN_PYPY"]
+fn python_attributes_only_the_applications_readline() {
+    for (kind, key) in [
+        (RuntimeKind::CPython, "HUNIN_PYTHON"),
+        (RuntimeKind::PyPy, "HUNIN_PYPY"),
+    ] {
+        let exe = PathBuf::from(std::env::var_os(key).unwrap());
+        let area = tempfile::tempdir().unwrap();
+        let path = area.path().join("work.py");
+        std::fs::write(
+            &path,
+            "def run():\n    with open(__file__) as f: return f.readline()",
+        )
+        .unwrap();
+        let prepared = prepare(kind, &exe, &path, area.path()).unwrap();
+        let (profile, report) = run_to_exit(&prepared, "python");
+        assert_eq!(report["output"], "def run():\n");
+        let calls: u64 = profile
+            .records
+            .iter()
+            .filter(|r| {
+                r.schema == "python.cprofile-function"
+                    && r.function
+                        .as_deref()
+                        .is_some_and(|f| f.contains("readline"))
+            })
+            .map(|r| r.payload["calls"].as_u64().unwrap())
+            .sum();
+        assert_eq!(calls, 1, "{key}");
+    }
+}
+
+#[test]
 #[ignore = "requires HUNIN_PYTHON absolute selected runtime"]
 fn python_loads_the_selected_source_even_with_matching_cached_bytecode() {
     let exe = PathBuf::from(std::env::var_os("HUNIN_PYTHON").unwrap());
