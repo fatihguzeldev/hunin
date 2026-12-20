@@ -14,6 +14,7 @@ fn run(project: &Project, investigation: &Reference, id: &str, input: Value) -> 
         id,
         input,
         json!({"browser_kind":"Safari","conditions":{}}),
+        "page run through promise settlement",
     )
 }
 fn capture(
@@ -22,6 +23,7 @@ fn capture(
     id: &str,
     input: Value,
     arguments: Value,
+    scope: &str,
 ) -> Reference {
     let run = project.create_run(investigation, id, input).unwrap();
     let controller = Controller::new(project.clone());
@@ -62,7 +64,7 @@ fn capture(
             .unwrap();
         source.close(json!({"complete":true})).unwrap();
     }
-    controller.complete(&key,effect.generation,true,json!({"cpu_ns":"123","elapsed_ns":"456","cpu_scope":"selected process counters","elapsed_scope":"controller interval","resource_sources":["resources"],"collection_source":"code","source":"code","collection_complete":true,"application_success":true})).unwrap();
+    controller.complete(&key,effect.generation,true,json!({"cpu_ns":"123","elapsed_ns":"456","cpu_scope":"selected process counters","elapsed_scope":scope,"controller_elapsed_ns":"999","resource_sources":["resources"],"collection_source":"code","source":"code","collection_complete":true,"application_success":true})).unwrap();
     project
         .record_output_check(&run, "ok", "sorted output digest", CheckOutcome::Passed)
         .unwrap();
@@ -129,6 +131,25 @@ fn shared_process_measurements_and_undeclared_inputs_stay_conditional_after_reop
         compare(&captures, CaptureMetric::CaptureElapsed).status,
         ComparisonStatus::Compatible
     );
+    let wider = capture(
+        &project,
+        &inv,
+        "wider",
+        json!({"input":"fixed"}),
+        json!({"browser_kind":"Safari","conditions":{}}),
+        "controller release through completion",
+    );
+    let mismatch = compare_runs(
+        &project,
+        &captures[..2],
+        &[wider],
+        CaptureMetric::CaptureElapsed,
+    )
+    .unwrap();
+    assert_eq!(mismatch.summary.baseline_mean, 456.);
+    assert_eq!(mismatch.summary.status, ComparisonStatus::Incompatible);
+    assert_eq!(mismatch.summary.ratio, None);
+    assert_eq!(mismatch.summary.difference, None);
     let missing = compare(&undeclared, CaptureMetric::CaptureElapsed);
     assert_eq!(missing.status, ComparisonStatus::Conditional);
     assert!(
@@ -153,6 +174,7 @@ fn capture_families_keep_instrumentation_scope_and_reject_imported_cpu() {
                     &format!("{prefix}{index}"),
                     json!({"input":"fixed"}),
                     args.clone(),
+                    "sdk callback through return",
                 )
             })
             .collect::<Vec<_>>();

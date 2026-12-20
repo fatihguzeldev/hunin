@@ -40,6 +40,8 @@ fn default_timeout_ms() -> u64 {
     60_000
 }
 
+pub(crate) const ELAPSED_SCOPE: &str = "command spawn through reap";
+
 #[derive(Default, Serialize)]
 struct Report {
     application_success: Option<bool>,
@@ -47,6 +49,7 @@ struct Report {
     signal: Option<i32>,
     timed_out: Option<bool>,
     elapsed_ns: Option<String>,
+    elapsed_scope: &'static str,
     collection_complete: bool,
     target: Option<TargetRef>,
     source: Option<String>,
@@ -139,7 +142,10 @@ impl NativeCommand {
         let key = &dispatched.request;
         let mut area = None;
         let mut source = None;
-        let mut report = Report::default();
+        let mut report = Report {
+            elapsed_scope: ELAPSED_SCOPE,
+            ..Report::default()
+        };
         let capture = (|| -> Result<(), Error> {
             check_cancelled(&stop)?;
             let _grant = crate::capacity::Grant::acquire()?;
@@ -185,7 +191,7 @@ impl NativeCommand {
                         json!({"request_id":key.id,"run":dispatched.run.id,"state":dispatched.state,
                         "profile_pending":true,"application_success":report.application_success,
                         "exit_code":report.exit_code,"signal":report.signal,"timed_out":report.timed_out,
-                        "elapsed_ns":report.elapsed_ns}),
+                        "elapsed_ns":report.elapsed_ns,"elapsed_scope":report.elapsed_scope}),
                     );
                 },
             )?;

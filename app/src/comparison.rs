@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 pub enum CaptureMetric {
     /// delta of user and system counters across the observed process population.
     ProcessCpu,
-    /// controller release through the helper's completion acknowledgment, including exporter work.
+    /// elapsed time within the recorded workload or native command boundary.
     CaptureElapsed,
 }
 
@@ -184,7 +184,7 @@ fn recorded_trial(
             "capture elapsed time",
             "elapsed_ns",
             "elapsed_scope",
-            "one controller interval",
+            "one elapsed interval",
         ),
     };
     let value = result[key]
@@ -218,11 +218,18 @@ fn recorded_trial(
         (
             Value::Null,
             format!("one direct {language} command"),
-            "command spawn through reap".to_owned(),
+            crate::direct::ELAPSED_SCOPE.to_owned(),
         )
     } else {
         let family = if args["sdk"] == 1 {
-            qualifications.insert("SDK capture includes instrumentation and export work");
+            qualifications.insert(match metric {
+                CaptureMetric::ProcessCpu => {
+                    "sdk process cpu includes instrumentation and export work"
+                }
+                CaptureMetric::CaptureElapsed => {
+                    "sdk elapsed time includes in-work instrumentation"
+                }
+            });
             args["plan"]["runtime"].as_str()
         } else {
             ["runtime", "browser_kind", "native"]
@@ -271,7 +278,7 @@ fn recorded_trial(
                 resources.len()
             ),
             CaptureMetric::CaptureElapsed => {
-                format!("one {family} controller interval on {platform}")
+                format!("one {family} execution on {platform}")
             }
         };
         (host, population, string(scope)?.to_owned())
