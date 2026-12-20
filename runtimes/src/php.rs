@@ -15,7 +15,13 @@ pub fn extract(bytes: &[u8], subject: &str, limits: Limits) -> Result<Extraction
     if bytes.len() > limits.max_input_bytes {
         return Err(Error("xdebug input exceeds byte budget".into()));
     }
-    extract_reader(bytes, subject, limits, None)
+    extract_reader(bytes, subject, limits, None, None)
+}
+
+enum Phase {
+    Before,
+    Work,
+    After,
 }
 
 pub(crate) fn extract_reader(
@@ -23,6 +29,7 @@ pub(crate) fn extract_reader(
     subject: &str,
     limits: Limits,
     area: Option<&std::path::Path>,
+    helper: Option<&str>,
 ) -> Result<Extraction> {
     let mut extraction = Extraction::new(
         limits,
@@ -41,6 +48,7 @@ pub(crate) fn extract_reader(
     let mut callee_function = None;
     let mut pending = None;
     let mut caller_cost = None;
+    let mut phase = Phase::Before;
     let mut buffer = String::new();
     for index in 0usize.. {
         buffer.clear();
@@ -179,11 +187,28 @@ pub(crate) fn extract_reader(
             call.function = Some(callee.clone());
             call
         } else {
+            // xdebug 3.5.3 writes self costs in return order. only the helper's
+            // own marker returns count, never the later call list of {main}.
+            let mut during_work = helper.map(|_| matches!(phase, Phase::Work));
+            if helper == Some(file.as_str()) {
+                match function.as_str() {
+                    "huninWorkStart" if matches!(phase, Phase::Before) => phase = Phase::Work,
+                    "huninWorkEnd" if matches!(phase, Phase::Work) => {
+                        phase = Phase::After;
+                        during_work = Some(false);
+                    }
+                    "huninWorkStart" | "huninWorkEnd" => {
+                        return Err(Error("out-of-order xdebug work boundaries".into()));
+                    }
+                    _ => {}
+                }
+            }
             let mut cost = record(
                 format!("cost:{}", index + 1),
                 "xdebug.cost",
                 subject,
                 json!({
+                    "during_work": during_work,
                     "file": file,
                     "function": function,
                     "line": position,
@@ -197,6 +222,9 @@ pub(crate) fn extract_reader(
         };
         observed.location = Some(format!("{file}:{position}"));
         extraction.push(observed)?;
+    }
+    if helper.is_some() && !matches!(phase, Phase::After) {
+        return Err(Error("missing xdebug work boundary".into()));
     }
     header.finish(subject, &mut extraction)?;
     Ok(extraction)
@@ -244,4 +272,43 @@ fn resolve_name(
     } else {
         Ok(value.into())
     }
+}
+
+#[test]
+fn work_boundaries_keep_user_calls_with_the_same_names_as_gate_calls() {
+    let profile = b"version: 1
+creator: xdebug 3.5.3 (PHP 8.5.4)
+positions: line
+events: Time_(10ns) Memory_(bytes)
+fl=(1) php:internal
+fn=(1) php::fgets
+10 500 0
+fl=(2) helper.php
+fn=huninWorkStart
+3 1 0
+fl=(1)
+fn=(1)
+10 5 0
+fl=(2)
+fn=huninWorkEnd
+4 1 0
+fl=(1)
+fn=(1)
+10 600 0
+summary: 1107 0
+";
+    let extract =
+        |bytes: &[u8]| extract_reader(bytes, "php", Limits::default(), None, Some("helper.php"));
+    let raw = extract(profile).unwrap();
+    let costs: Vec<_> = raw
+        .records
+        .iter()
+        .filter(|r| r.schema == "xdebug.cost" && crate::in_work_profile(r))
+        .map(|r| r.payload["time_10ns"].as_u64().unwrap())
+        .collect();
+    assert_eq!(costs, [5]);
+    let missing = std::str::from_utf8(profile)
+        .unwrap()
+        .replace("huninWorkEnd", "other");
+    assert!(extract(missing.as_bytes()).is_err());
 }

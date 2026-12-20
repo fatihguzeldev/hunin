@@ -76,6 +76,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// keep raw diagnostics queryable without counting them as workload observations.
 pub fn in_work_profile(row: &Record) -> bool {
     match row.schema.as_str() {
+        "xdebug.cost" => row.payload["during_work"] == true,
         "eventpipe.event" => {
             row.payload["during_work"] == true
                 && row.payload["provider"] == "Microsoft-DotNETCore-SampleProfiler"

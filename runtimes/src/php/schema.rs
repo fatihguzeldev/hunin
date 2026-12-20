@@ -74,6 +74,12 @@ pub fn schemas() -> Vec<RecordSchema> {
             "xdebug.cost",
             "per-entry exclusive profile costs at the supplied declaration line",
             &[
+                (
+                    "during_work",
+                    FieldType::Nullable(Box::new(FieldType::Boolean)),
+                    None,
+                    "self cost returned between helper boundaries, null without boundaries",
+                ),
                 ("file", FieldType::String, None, "supplied source file"),
                 (
                     "function",

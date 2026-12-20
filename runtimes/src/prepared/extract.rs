@@ -90,11 +90,14 @@ impl PreparedRuntime {
                 subject,
                 limits,
                 Some(area),
+                report["work_helper"].as_str(),
             )?,
-            RuntimeKind::PHP => php::extract(
-                &bounded_file(&self.profile_path, limits.max_input_bytes)?,
+            RuntimeKind::PHP => php::extract_reader(
+                bounded_file(&self.profile_path, limits.max_input_bytes)?.as_slice(),
                 subject,
                 limits,
+                None,
+                report["work_helper"].as_str(),
             )?,
             RuntimeKind::CoreCLR => clr::extract_doc(
                 document(&["frames", "stacks", "events"])?,

@@ -70,7 +70,18 @@ fn sdk_capture(kind: RuntimeKind, runtime: &str, language: &str, schema: &str) {
     match kind {
         RuntimeKind::CPython | RuntimeKind::PyPy => assert_eq!(entry.payload["calls"], 1),
         RuntimeKind::CRuby => assert_eq!(entry.payload["event"], "call"),
-        RuntimeKind::PHP => assert!(entry.payload["time_10ns"].is_u64()),
+        RuntimeKind::PHP => {
+            assert!(entry.payload["time_10ns"].is_u64());
+            assert!(hunin_runtimes::in_work_profile(entry));
+            for name in ["Hunin->__construct", "Hunin->finish", "huninWriteReport"] {
+                let helper = result
+                    .records
+                    .iter()
+                    .find(|r| r.schema == schema && r.function.as_deref() == Some(name))
+                    .expect("retained helper cost");
+                assert!(!hunin_runtimes::in_work_profile(helper), "{name}");
+            }
+        }
         _ => unreachable!(),
     }
     let event = result

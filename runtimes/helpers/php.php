@@ -1,6 +1,10 @@
 <?php
 declare(strict_types=1);
 
+// xdebug writes a self cost on return for each function, including these boundaries.
+function huninWorkStart(): void {}
+function huninWorkEnd(): void {}
+
 function huninWriteReport(string $path, array $data): void
 {
     $encoded = json_encode(
@@ -56,16 +60,25 @@ $_huninControlLine('HUNIN_READY');
 $_huninCommand = rtrim((string) fgets(STDIN), "\r\n");
 try {
     if ($_huninCommand === 'HUNIN_GO') {
+        if ($_huninSdkProbe) {
+            require $_huninWorkload;
+            $_huninRecorder = new Hunin();
+        }
         $_huninWorkStart = hrtime(true);
-        require $_huninWorkload;
-        if (!function_exists('run')) {
-            throw new RuntimeException('prepared php fixture must expose run()');
+        huninWorkStart();
+        try {
+            if ($_huninSdkProbe) {
+                $_huninOutput = run($_huninRecorder);
+            } else {
+                require $_huninWorkload;
+                $_huninOutput = run();
+            }
+        } finally {
+            huninWorkEnd();
+            $_huninWorkEnd = hrtime(true);
         }
         if ($_huninSdkProbe) {
-            $_huninRecorder = new Hunin();
-            $_huninOutput = $_huninRecorder->finish(run($_huninRecorder));
-        } else {
-            $_huninOutput = run();
+            $_huninOutput = $_huninRecorder->finish($_huninOutput);
         }
         $_huninOutcome = 'completed';
     } elseif ($_huninCommand !== 'HUNIN_STOP' && $_huninCommand !== '') {
@@ -74,10 +87,6 @@ try {
 } catch (Throwable $_huninError) {
     $_huninOutcome = 'application_failed';
     $_huninApplicationError = (string) $_huninError;
-} finally {
-    if ($_huninWorkStart !== null) {
-        $_huninWorkEnd = hrtime(true);
-    }
 }
 
 huninWriteReport($_huninReport, [
@@ -86,8 +95,9 @@ huninWriteReport($_huninReport, [
     'application_error' => $_huninApplicationError,
     'runtime' => ['php' => PHP_VERSION, 'xdebug' => phpversion('xdebug'), 'pid' => getmypid()],
     'profile_path' => $_huninActualProfile, 'helper_clock' => 'hrtime(true)',
+    'work_helper' => $_huninWorkStart === null ? null : __FILE__,
     'work_start_ns' => $_huninWorkStart, 'work_end_ns' => $_huninWorkEnd,
-    'coverage' => 'startup through process shutdown; profile finalizes only at owned exit',
+    'coverage' => 'raw costs span startup through exit; scoped costs returned between helper boundaries',
 ]);
 if ($_huninFinalizeGate) {
     $_huninControlLine('HUNIN_WORK_COMPLETE');

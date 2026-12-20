@@ -19,6 +19,8 @@ fn xdebug_keeps_exact_self_costs_compressed_names_and_call_counts() {
         .unwrap();
     assert_eq!(cost.payload["time_10ns"], json!(u64::MAX));
     assert_eq!(cost.payload["file"], "/fixture/a: b.php");
+    assert!(cost.payload["during_work"].is_null());
+    assert!(!hunin_runtimes::in_work_profile(cost));
     assert_eq!(cost.location.as_deref(), Some("/fixture/a: b.php:4"));
     assert!(cost.time.is_none());
     let call = extracted
@@ -229,12 +231,27 @@ fn real_php_records_known_calls_and_reopens_without_the_cachegrind_input() {
     }
     let extraction = prepared.extract("php-process", Limits::default()).unwrap();
     assert!(extraction.warnings.is_empty());
+    let gates: Vec<_> = extraction
+        .records
+        .iter()
+        .filter(|r| r.schema == "xdebug.cost" && r.function.as_deref() == Some("php::fgets"))
+        .collect();
+    assert_eq!(gates.len(), 2);
+    assert!(gates.iter().all(|r| !hunin_runtimes::in_work_profile(r)));
+    assert!(extraction.records.iter().any(|r| {
+        r.schema == "xdebug.cost"
+            && r.function
+                .as_deref()
+                .is_some_and(|f| f.starts_with("require::"))
+            && hunin_runtimes::in_work_profile(r)
+    }));
     let expected = extraction.records.len();
     assert_eq!(
         extraction
             .records
             .iter()
             .filter(|record| record.schema == "xdebug.cost"
+                && hunin_runtimes::in_work_profile(record)
                 && record.function.as_deref() == Some("resize"))
             .count(),
         7
