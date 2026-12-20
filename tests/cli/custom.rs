@@ -111,7 +111,18 @@ def run(h):
     assert_eq!(plan["status"], "complete", "{plan}");
     assert!(!starts.exists());
     let key = Project::new_id().unwrap();
-    let args = ["custom", "run", "resize", "--request-id", &key];
+    let digest = plan["next"]["arguments"]["intent"]["digest"]
+        .as_str()
+        .unwrap();
+    let args = [
+        "custom",
+        "run",
+        "resize",
+        "--plan-digest",
+        digest,
+        "--request-id",
+        &key,
+    ];
     let first = ok(&args);
     assert_eq!(first["phase"], "succeeded", "{first}");
     let metric = &first["data"]["measurements"]["events"][0]["measurement"];
@@ -119,15 +130,7 @@ def run(h):
     assert_eq!(metric["value"].as_f64(), Some(6.0));
     assert!(!first.to_string().contains("test setting"));
     fs::write(&module, "def resize(image): return image * 3").unwrap();
-    let stale = command(&args[..3])
-        .arg("--plan-digest")
-        .arg(
-            plan["next"]["arguments"]["intent"]["digest"]
-                .as_str()
-                .unwrap(),
-        )
-        .output()
-        .unwrap();
+    let stale = command(&args[..5]).output().unwrap();
     assert!(!stale.status.success(), "{stale:?}");
     let mut mcp = stdio::cli();
     mcp.arg(&host).env("IMAGE_MODE", "test setting");
@@ -151,4 +154,63 @@ def run(h):
     assert_eq!(fs::read_dir(&checkout).unwrap().count(), 2);
     assert_eq!(fs::read_dir(worker.join("src")).unwrap().count(), 1);
     assert_eq!(fs::read_dir(worker).unwrap().count(), 3);
+}
+
+#[test]
+fn revise_the_checkout_even_when_the_old_directory_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    Project::create(root, "test").unwrap();
+    let config = root.join("host.json");
+    fs::write(
+        &config,
+        json!({"data_root":root, "runtimes":{"python":python::executable()}}).to_string(),
+    )
+    .unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_hunin"))
+            .current_dir(root)
+            .arg("--config")
+            .arg(&config)
+            .args(["--json", "custom"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let ok = |args: &[&str]| -> Value {
+        let out = invoke(args);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    fs::create_dir(root.join("before")).unwrap();
+    let init = ok(&["init", "python", "resize", "--root", "before"]);
+    assert_eq!(ok(&["list"])["data"]["custom"], json!(["resize"]));
+    let revision = ok(&["plan", "resize"]);
+    let previous = revision["data"]["revision"].as_str().unwrap();
+    fs::rename(root.join("before"), root.join("after")).unwrap();
+    assert!(!invoke(&["plan", "resize"]).status.success());
+    fs::write(root.join("checkout.json"), r#"{"root":"after"}"#).unwrap();
+    let key = Project::new_id().unwrap();
+    let args = [
+        "configure",
+        "resize",
+        "--context",
+        "checkout.json",
+        "--revision",
+        previous,
+        "--request-id",
+        &key,
+    ];
+    let updated = ok(&args);
+    assert_eq!(updated["status"], "committed", "{updated}");
+    assert_eq!(updated["data"]["revision"], ok(&args)["data"]["revision"]);
+    assert!(!invoke(&args[..6]).status.success());
+    let plan = ok(&["plan", "resize"]);
+    assert_eq!(plan["data"]["workspace"], init["data"]["workspace"]);
+    assert_ne!(plan["data"]["revision"], previous);
+    assert_eq!(plan["data"]["revision"], updated["data"]["revision"]);
+    fs::rename(root.join("after"), root.join("again")).unwrap();
+    fs::write(root.join("checkout.json"), r#"{"root":"again"}"#).unwrap();
+    assert_eq!(ok(&args[..4])["status"], "committed");
+    assert_eq!(ok(&["plan", "resize"])["status"], "complete");
 }

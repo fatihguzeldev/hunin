@@ -98,6 +98,9 @@ impl Context {
         };
         Ok(json!({"kind":kind,"id":id,"view":view}))
     }
+    pub fn has_request_id(&self) -> bool {
+        self.request_id.is_some()
+    }
     pub fn key(&self) -> Result<String> {
         let id = match &self.request_id {
             Some(key) => key.clone(),

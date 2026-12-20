@@ -9,8 +9,23 @@ use std::{
 
 #[derive(Subcommand)]
 pub(crate) enum Custom {
+    /// list named measurements available locally for this project
+    List {
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// create an editable measurement for the selected project
     Init(Init),
+    /// replace a measurement's execution context while keeping its script
+    Configure {
+        name: String,
+        /// replacement json object or - for stdin (root defaults to current directory)
+        #[arg(long, value_name = "FILE")]
+        context: PathBuf,
+        /// context revision from custom plan, required with --request-id
+        #[arg(long)]
+        revision: Option<String>,
+    },
     /// check a named measurement without building or running it
     Plan { name: String },
     /// run the current measurement once with your account's permissions
@@ -117,7 +132,57 @@ impl Init {
 impl Custom {
     pub(crate) fn run(self, cx: &Context) -> Result<Output> {
         match self {
+            Self::List { cursor } => {
+                let mut args = json!({"catalog":"custom"});
+                if let Some(cursor) = cursor {
+                    args["cursor"] = json!(cursor);
+                }
+                let reply = cx.call("find", args)?;
+                let names = reply["data"]["custom"]
+                    .as_array()
+                    .ok_or("missing measurements")?;
+                let mut text = names.iter().map(label).collect::<Vec<_>>().join("\n");
+                if names.is_empty() {
+                    text.push_str("no custom measurements · hunin custom init --help");
+                }
+                if let Some(cursor) = reply["cursor"].as_str() {
+                    write!(text, "\nmore · hunin custom list --cursor {cursor}")?;
+                }
+                Ok(Output::new(reply, text))
+            }
             Self::Init(args) => args.run(cx),
+            Self::Configure {
+                name,
+                context,
+                revision,
+            } => {
+                // retries must keep the revision that the first request expected.
+                let revision = match revision {
+                    Some(value) => json!(value),
+                    None if cx.has_request_id() => {
+                        return Err("use --revision from custom plan with --request-id".into());
+                    }
+                    None => {
+                        let plan = cx.call("plan", json!({"details":{"custom":name}}))?;
+                        plan["data"]
+                            .get("revision")
+                            .ok_or("missing context revision")?
+                            .clone()
+                    }
+                };
+                let context = execution_context(Some(&context), None)?;
+                let reply = cx.call("configure", json!({
+                    "action":"edit_context","details":{"name":name,"revision":revision,"context":context}
+                }))?;
+                if reply["status"] != "committed" {
+                    return measure::incomplete(reply);
+                }
+                let text = format!(
+                    "updated {name} · revision {}",
+                    label(&reply["data"]["revision"])
+                );
+                Ok(Output::new(reply, text))
+            }
             Self::Plan { name } => plan(cx, &name),
             Self::Run {
                 name,
