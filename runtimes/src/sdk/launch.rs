@@ -154,20 +154,14 @@ pub fn prepare_profile(
         return exact::prepare(kind, executable, workload, area, None);
     }
     bundles::install(area, bundles::JAVASCRIPT)?;
-    let entry = bundles::install(
-        area,
-        (
-            "profile.cjs",
-            include_str!("../../sdk/javascript/profile.cjs"),
-        ),
-    )?;
-    let mut prepared = crate::prepare(kind, executable, &entry, area)?;
+    let mut prepared = crate::prepare(kind, executable, workload, area)?;
     configure_node(&mut prepared.launch.args, workload);
+    prepared.launch.args.push("--sdk-v1".into());
     prepared.sdk_output = true;
-    prepared.launch.environment.extend([
-        ("HUNIN_PROBE_PATH".into(), as_string(workload)?),
-        ("HUNIN_FINALIZE_GATE".into(), "1".into()),
-    ]);
+    prepared
+        .launch
+        .environment
+        .insert("HUNIN_FINALIZE_GATE".into(), "1".into());
     Ok(prepared)
 }
 

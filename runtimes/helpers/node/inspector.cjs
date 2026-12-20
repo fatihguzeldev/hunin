@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const inspector = require('node:inspector');
 const readline = require('node:readline');
 const path = require('node:path');
-const { fileURLToPath } = require('node:url');
+const { fileURLToPath, pathToFileURL } = require('node:url');
 // the inspector returns one snapshot. serialize its tables in blocks so
 // writing it never requires a second snapshot-sized javascript string.
 function writeDurable(filename, value, profile = false) {
@@ -94,7 +94,7 @@ async function main() {
   if (process.env.HUNIN_CONTROL_PROTOCOL === 'nonce-start-lines') {
     controlLine('HUNIN_STARTED');
   }
-  const [workloadPath, profilePath, reportPath, observer] = process.argv.slice(2);
+  const [workloadPath, profilePath, reportPath, ...options] = process.argv.slice(2);
   for (const value of [workloadPath, profilePath, reportPath]) {
     if (!value || !path.isAbsolute(value)) throw new Error('helper paths must be absolute');
   }
@@ -147,44 +147,58 @@ async function main() {
   }
   await post('Profiler.enable');
   await post('Profiler.setSamplingInterval', { interval: 1000 });
-  const startBeforeNs = process.hrtime.bigint().toString();
-  await post('Profiler.start');
-  const startAfterNs = process.hrtime.bigint().toString();
   const input = readline.createInterface({ input: process.stdin });
   cleanup.input = input;
   const commands = input[Symbol.asyncIterator]();
   controlLine('HUNIN_READY');
   const first = await commands.next();
   const command = first.done ? 'EOF' : first.value;
-  let outcome = 'stopped_before_work';
-  let output = null;
-  let applicationError = null;
+  if (command !== 'HUNIN_GO') {
+    session.disconnect();
+    if (command === 'HUNIN_STOP' || command === 'EOF') return;
+    throw new Error('invalid prepared-work gate command');
+  }
+  const observe = !process.versions.deno && !process.versions.bun && options.includes('--http');
+  const finishRequests = observe ? require('./requests.cjs')(workload) : null;
   let workStartNs = null;
-  let workEndNs = null;
-  let finishRequests;
+  let workEndNs;
+  let probe;
+  let recorder;
+  if (options.includes('--sdk-v1')) {
+    const { createRecorder } = await import('./hunin.mjs');
+    probe = (await import(pathToFileURL(workload).href)).run;
+    if (typeof probe !== 'function') throw new Error('probe must export run()');
+    // freeze the recorder clock while the inspector starts and drains its snapshot.
+    const now = () =>
+      workStartNs === null ? 0 : Number((workEndNs ?? process.hrtime.bigint()) - workStartNs);
+    recorder = createRecorder(now, process.env.HUNIN_RECORDS);
+  }
+  let output = null;
+  let outcome = 'completed';
+  let failure;
+  const startBeforeNs = process.hrtime.bigint().toString();
+  await post('Profiler.start');
+  workStartNs = process.hrtime.bigint();
   try {
-    if (command === 'HUNIN_GO') {
-      workStartNs = process.hrtime.bigint().toString();
-      if (!process.versions.deno && !process.versions.bun && observer === '--http') {
-        finishRequests = require('./requests.cjs')(workload);
-      }
+    if (recorder) {
+      output = await probe(recorder.hunin);
+    } else {
       const module = require(workload);
       if (typeof module.run !== 'function') throw new Error('prepared workload must export run()');
       output = await module.run();
-      outcome = 'completed';
-    } else if (!['HUNIN_STOP', 'EOF'].includes(command)) {
-      throw new Error('invalid prepared-work gate command');
     }
   } catch (error) {
     outcome = 'application_failed';
-    applicationError = String(error && error.stack || error);
+    failure = error;
   } finally {
-    if (workStartNs !== null) workEndNs = process.hrtime.bigint().toString();
+    workEndNs = process.hrtime.bigint();
   }
-  const http = finishRequests?.();
   const stopBeforeNs = process.hrtime.bigint().toString();
   const { profile } = await post('Profiler.stop');
   const stopAfterNs = process.hrtime.bigint().toString();
+  const http = finishRequests?.();
+  const applicationError = outcome === 'completed' ? null : String(failure?.stack || failure);
+  if (recorder && outcome === 'completed') output = recorder.finish(output);
   if (captureScripts) {
     if (bunInspector) await debugPost('Debugger.enable');
     for (const node of profile.nodes) {
@@ -220,7 +234,7 @@ async function main() {
       source: scriptSource,
     });
   }
-  if (captureScripts && command === 'HUNIN_GO' && !scripts.length) {
+  if (captureScripts && !scripts.length) {
     throw new Error('runtime exposed no matching executed workload script');
   }
   session.disconnect();
@@ -246,11 +260,11 @@ async function main() {
     sourceClock: 'v8 profile microseconds; not implicitly the helper hrtime clock',
     helperClock: 'process.hrtime nanoseconds',
     startBeforeNs,
-    startAfterNs,
+    startAfterNs: workStartNs.toString(),
     stopBeforeNs,
     stopAfterNs,
-    workStartNs,
-    workEndNs,
+    workStartNs: workStartNs.toString(),
+    workEndNs: workEndNs.toString(),
   });
   if (finalizeGate) {
     controlLine('HUNIN_WORK_COMPLETE');
@@ -262,7 +276,7 @@ async function main() {
   }
   input.close();
   process.stdin.pause();
-  if (applicationError) process.exitCode = 1;
+  if (outcome !== 'completed') process.exitCode = 1;
 }
 
 main().catch((error) => {
