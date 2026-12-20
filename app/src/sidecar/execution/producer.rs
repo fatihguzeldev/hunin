@@ -7,14 +7,66 @@ use crate::{
         Result, State, binding,
         host::{Config, Producer},
         only,
-        state::fingerprint,
+        state::{self, fingerprint},
         text,
     },
 };
 use hunin_core::{control::RequestOutcome, project::Project};
 use serde_json::{Value, json};
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum DirectProbe {
+    Sdk(Box<crate::probe::ProbePlan>),
+    Native(crate::direct::NativeCommand),
+}
+
+impl DirectProbe {
+    pub fn measure(
+        self,
+        root: &std::path::Path,
+        project: &Project,
+        id: String,
+        input: String,
+    ) -> Result<RequestOutcome> {
+        let binding = project.binding();
+        let controller = hunin_core::control::Controller::new(project.clone());
+        controller.request_key(&id)?;
+        let producer = match self {
+            Self::Sdk(p) => Producer::Probe(p),
+            Self::Native(p) => Producer::Native(p),
+        };
+        // claim the same host key as other writes before the project can launch.
+        // retries read the original outcome without inspecting changed inputs.
+        let journal = State::writer(root, Some(&binding))?;
+        let args = producer.direct_request(&id, &input);
+        if let Some(digest) = journal.digest("direct", &id)? {
+            if digest != state::request_digest("direct", &args)? {
+                return Err("conflict: request key already reserved".into());
+            }
+            return Ok(controller.recorded_request(&id)?);
+        }
+        let digest = producer.digest()?;
+        let prior = journal.reserve_with("direct", &args, |s| {
+            s.put("input", &id, &json!(digest))?;
+            Ok(None)
+        })?;
+        if prior.is_some() {
+            return Ok(controller.recorded_request(&id)?);
+        }
+        Ok(match producer {
+            Producer::Probe(p) => p.measure(project, binding, id, input)?,
+            Producer::Native(p) => p.measure(project, binding, id, input)?,
+            _ => unreachable!(),
+        })
+    }
+}
+
 impl Producer {
+    fn direct_request(&self, id: &str, input: &str) -> Value {
+        json!({"request_id":id,"plan":self,"input":input})
+    }
+
     fn recording(&self) -> Result<Record> {
         let program = match self {
             Self::Native(n) if n.executable.is_absolute() => Program::Native(n.clone()),
@@ -63,6 +115,27 @@ impl Producer {
 }
 
 impl Config {
+    pub(in crate::sidecar) fn direct_replay(
+        &self,
+        journal: &State,
+        id: &str,
+        i: &Value,
+    ) -> Result<bool> {
+        let Some(original) = journal.digest("direct", id)? else {
+            return Ok(false);
+        };
+        let producer = self.producer(i)?;
+        let args = producer.direct_request(id, text(i, "input")?);
+        if i.get("collector").is_some()
+            || i.get("function").is_some()
+            || state::request_digest("direct", &args)? != original
+            || journal.get("input", id)?.as_ref() != Some(&i["digest"])
+        {
+            return Err("conflict: request key already reserved".into());
+        }
+        Ok(true)
+    }
+
     pub(in crate::sidecar) fn producers(&self, a: &Value) -> Result<Value> {
         only(a, "project catalog filters")?;
         let Some(filter) = a.get("filters") else {

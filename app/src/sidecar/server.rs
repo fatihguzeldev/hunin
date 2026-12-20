@@ -2,7 +2,6 @@ mod groups;
 mod receipts;
 use super::{execution::Execution, host::Config, *};
 use hunin_core::{
-    control::Controller,
     knowledge::{Indexer, Store},
     project::ProjectBinding,
 };
@@ -230,19 +229,6 @@ impl Server {
                 return Ok(r);
             }
         }
-        // direct probes have a project request but no host reservation.
-        if a.get("ref").is_none()
-            && a["action"].as_str().is_none_or(|t| t == "detail")
-            && lookup.as_object().is_some_and(|o| o.len() == 1)
-            && let Some(id) = lookup["request_id"].as_str()
-        {
-            let project = self.reader(b)?;
-            if let Ok(job) = Controller::new(project.clone()).recorded_request(id)
-                && job.action == "launch"
-            {
-                return execution::report(&project, &job, &job.arguments["intent"]);
-            }
-        }
         Ok(crate::read::open(root, b, a)?)
     }
     pub(super) fn write(
@@ -270,6 +256,15 @@ impl Server {
         let mut s = State::writer(root, Some(b))?;
         // a rejected group must never leave executable unstarted children.
         // existing submissions resolve before any current file inspection.
+        if name == "measure"
+            && a["intent"]["kind"] == "producer"
+            && c.direct_replay(&s, id, &a["intent"])?
+        {
+            let prior = s
+                .receipt(id)?
+                .ok_or("conflict: request reservation changed")?;
+            return self.resolve(&s, b, id, prior);
+        }
         if name == "measure" && s.receipt(id)?.is_none() {
             let store = Store::new(Project::open_read_only(root, b)?);
             if a["intent"]["kind"] == "profile" {
@@ -361,16 +356,8 @@ impl Server {
         if self.select(Some(binding.project_id()))? != *binding {
             return Err("stale_binding".into());
         }
-        let mut ids = Controller::new(self.reader(binding)?).request_ids(prefix)?;
-        if let Some(state) = State::reader(&self.config.data_root, Some(binding))? {
-            ids.extend(state.request_ids(prefix)?);
-        }
-        ids.sort_unstable();
-        ids.dedup();
-        match ids.as_slice() {
-            [id] => Ok(id.clone()),
-            [] => Err("request not found".into()),
-            _ => Err("ambiguous request id, supply a longer prefix".into()),
-        }
+        State::reader(&self.config.data_root, Some(binding))?
+            .ok_or("request not found")?
+            .request_id(prefix)
     }
 }

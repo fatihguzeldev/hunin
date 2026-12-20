@@ -1,8 +1,5 @@
 use super::{Path, PathBuf, Result, Value, json};
-use hunin_app::{
-    direct::NativeCommand,
-    probe::{ProbePlan, read},
-};
+use hunin_app::{probe::read, sidecar::DirectProbe};
 use hunin_core::project::Project;
 use serde::Deserialize;
 
@@ -11,14 +8,7 @@ use serde::Deserialize;
 struct Config {
     data_root: PathBuf,
     project: String,
-    probe: Plan,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Plan {
-    Sdk(Box<ProbePlan>),
-    Native(NativeCommand),
+    probe: DirectProbe,
 }
 
 pub(super) fn execute(
@@ -39,7 +29,7 @@ pub(super) fn execute(
     if let Some(path) = settings {
         hunin_app::sidecar::check_destination(path, &config.data_root, &config.project)?;
     }
-    let project = Project::create(config.data_root, &config.project)?;
+    let project = Project::create(&config.data_root, &config.project)?;
     let binding = project.binding();
     let key = match key {
         Some(key) => key,
@@ -51,9 +41,8 @@ pub(super) fn execute(
             json!({"project":binding,"request_id":key,"input":input})
         );
     }
-    let outcome = match config.probe {
-        Plan::Sdk(plan) => plan.measure(&project, binding, key, input)?,
-        Plan::Native(plan) => plan.measure(&project, binding, key, input)?,
-    };
+    let outcome = config
+        .probe
+        .measure(&config.data_root, &project, key, input)?;
     Ok(read(&project, &outcome.run.id, None, None)?)
 }

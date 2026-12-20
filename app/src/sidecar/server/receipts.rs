@@ -1,6 +1,7 @@
 //! a host reservation proves admission only. complete a missing answer from
 //! the project only when the operation, binding and original intent agree.
 use super::*;
+use hunin_core::control::Controller;
 
 impl Server {
     pub(in crate::sidecar) fn resolve(
@@ -14,6 +15,14 @@ impl Server {
             && prior["receipt"]["launch"].is_string()
         {
             return control::recover_live(&self.config.data_root, b, &prior);
+        }
+        if prior["status"] == "uncertain"
+            && prior["receipt"]["kind"] == "direct"
+            && let Ok(project) = self.reader(b)
+            && let Ok(job) = Controller::new(project.clone()).recorded_request(id)
+            && job.action == "launch"
+        {
+            return execution::report(&project, &job, &job.arguments["intent"]);
         }
         if prior["status"] == "uncertain"
             && prior["receipt"]["kind"] == "save"
@@ -33,8 +42,8 @@ impl Server {
             && let Some(proof) = s.get("submission", id)?
             && let Ok(digest) = serde_json::from_value(proof)
             && let Ok(project) = self.reader(b)
-            && let Ok(Some(outcome)) = hunin_core::control::Controller::new(project.clone())
-                .matching_submission(id, &digest)
+            && let Ok(Some(outcome)) =
+                Controller::new(project.clone()).matching_submission(id, &digest)
         {
             let mut reply = control::response(&outcome);
             if prior["receipt"]["kind"] == "control"
@@ -61,8 +70,7 @@ impl Server {
             && s.digest("measure", id)?.is_some()
             && let Some(phase) = s.get("phase", id)?
             && let Ok(project) = self.reader(b)
-            && let Ok(job) =
-                hunin_core::control::Controller::new(project.clone()).recorded_request(id)
+            && let Ok(job) = Controller::new(project.clone()).recorded_request(id)
             && job.action == "launch"
             && control::matches_dispatch(&phase, &job)
             && matches!(

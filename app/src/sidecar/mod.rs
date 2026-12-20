@@ -26,7 +26,7 @@ pub use reply::{MAX_BYTES, error, tool_error};
 use serde_json::{Value, json};
 use state::State;
 
-pub use execution::{Program, Record};
+pub use execution::{DirectProbe, Program, Record};
 pub use jobs::{owner, success as trial_succeeded};
 pub use server::Server;
 pub use tools::{Operation, names, operations};

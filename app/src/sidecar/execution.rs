@@ -3,6 +3,7 @@ mod plan;
 mod producer;
 mod record;
 mod resolve;
+pub use producer::DirectProbe;
 pub use record::{Program, Record};
 
 use super::{Result, State, binding, control, host::Config, import, text};

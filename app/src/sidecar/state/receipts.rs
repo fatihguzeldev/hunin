@@ -104,7 +104,11 @@ impl State {
 }
 
 impl State {
-    pub fn request_ids(&self, prefix: &str) -> Result<Vec<String>> {
+    pub fn request_id(&self, prefix: &str) -> Result<String> {
+        if prefix.is_empty() || prefix.len() > 32 || !prefix.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("expected a request id or its unique prefix".into());
+        }
         let mut statement = self
             .db
             .prepare("SELECT id FROM requests WHERE scope=? AND id GLOB ? LIMIT 2")?;
@@ -113,7 +117,11 @@ impl State {
                 r.get::<_, String>(0)
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(ids)
+        match ids.as_slice() {
+            [id] => Ok(id.clone()),
+            [] => Err("request not found".into()),
+            _ => Err("ambiguous request id, supply a longer prefix".into()),
+        }
     }
 }
 

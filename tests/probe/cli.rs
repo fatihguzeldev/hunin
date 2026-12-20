@@ -67,12 +67,24 @@ fn cli_run_emits_a_replayable_measurement_for_an_sdk_probe() {
     assert_eq!(result["request_id"], request["request_id"]);
     assert_eq!(result["events"][0]["measurement"]["value"], 4096);
 
-    producer::fixture(&config, dir.path(), "cli", host["probe"].clone());
     let key = request["request_id"].as_str().unwrap();
+    let settings = dir.path().join("host.json");
+    producer::fixture(&settings, dir.path(), "cli", host["probe"].clone());
+    let create = |id: &str| {
+        Command::new(cli)
+            .arg("--config")
+            .arg(&settings)
+            .args(["--json", "--request-id", id, "request", "create-run"])
+            .output()
+            .unwrap()
+    };
+    let rejected = create(key);
+    let conflict: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(conflict["error"]["code"], "conflict", "{conflict}");
     for id in [key, &key[..10]] {
         let output = Command::new(cli)
             .arg("--config")
-            .arg(&config)
+            .arg(&settings)
             .args(["-p", "cli", "--json", "status", id])
             .output()
             .unwrap();
@@ -81,9 +93,32 @@ fn cli_run_emits_a_replayable_measurement_for_an_sdk_probe() {
         assert_eq!(status["receipt"]["run"], result["run"], "{status}");
         assert_eq!(status["phase"], "succeeded", "{status}");
     }
-    let replay = measure(&config, request);
+    let mut changed = request.clone();
+    changed["input"] = json!("other");
+    assert_eq!(measure(&settings, changed)["error"]["code"], "conflict");
+    let replay = measure(&settings, request.clone());
     assert_eq!(replay["status"], "complete", "{replay}");
     assert_eq!(replay["data"]["run"], result["run"]);
+    let other = hunin_core::project::Project::new_id().unwrap();
+    let reserved = create(&other);
+    assert!(reserved.status.success(), "{reserved:?}");
+    let rejected = Command::new(cli)
+        .args(["--request-id", &other, "run"])
+        .arg(&config)
+        .arg("image")
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success(), "{rejected:?}");
+    fs::remove_file(work.join("probe.py")).unwrap();
+    let retried = Command::new(cli)
+        .args(["--request-id", key, "run"])
+        .arg(&config)
+        .arg("image")
+        .output()
+        .unwrap();
+    assert!(retried.status.success(), "{retried:?}");
+    let prior: Value = serde_json::from_slice(&retried.stdout).unwrap();
+    assert_eq!(prior["run"], result["run"]);
 }
 
 #[test]
