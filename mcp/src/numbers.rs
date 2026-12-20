@@ -155,6 +155,15 @@ pub fn decode(v: &mut Value) -> Result<()> {
 }
 
 pub fn encode(v: &mut Value) -> Result<()> {
+    // a suggested call is a standalone wire request. keep its number paths
+    // relative to the arguments the client will actually send.
+    if let Some(args) = v.pointer_mut("/next/arguments") {
+        encode_envelope(args)?;
+    }
+    encode_envelope(v)
+}
+
+fn encode_envelope(v: &mut Value) -> Result<()> {
     let mut tags = vec![];
     walk(v, &mut vec![], &mut tags, true, false)?;
     if !tags.is_empty() {
@@ -180,6 +189,19 @@ mod tests {
         assert_eq!(wire, initial);
         assert!(decode(&mut json!({"view":"07"})).is_err());
         assert!(decode(&mut json!({"clock":"A","start":"-0"})).is_err());
+    }
+
+    #[test]
+    fn prepared_arguments_can_be_sent_without_the_enclosing_reply() {
+        let args = json!({"details":{"conditions":{"n":u64::MAX,"f":2.0,"text":"2.0"}}});
+        let mut response =
+            json!({"next":{"name":"hunin_control","arguments":args},"data":{"n":i64::MIN}});
+        encode(&mut response).unwrap();
+        let mut request = response["next"]["arguments"].take();
+        decode(&mut request).unwrap();
+        assert_eq!(request, args);
+        decode(&mut response).unwrap();
+        assert_eq!(response["data"]["n"], i64::MIN);
     }
 
     #[test]
