@@ -131,6 +131,7 @@ pub fn prepare(runtime: Runtime, executable: &Path, workload: &Path, area: &Path
     }
     Ok(Probe {
         observation: Observation::Metrics,
+        compiled_entry: None,
         launch,
         report,
         runtime,

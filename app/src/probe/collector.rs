@@ -221,6 +221,11 @@ impl ProbePlan {
             }
             Browser => return Err(Error::Invalid("missing browser configuration")),
         };
+        if language.is_some()
+            && let Backend::Probe(probe) = &mut backend
+        {
+            probe.compiled_entry = Some(work.to_owned());
+        }
         if let Some(cx) = &self.context {
             let launch = backend.apply_context(cx)?;
             if let Some(lang) = language {

@@ -108,6 +108,17 @@ pub(crate) fn prepare_capture(
             timing["cache"] = json!(runtime.cache_status);
             timing["compiled_source_sha256"] = json!(snapshot);
         }
+        if let Backend::Probe(probe) = &backend
+            && let Some(entry) = &probe.compiled_entry
+        {
+            for (role, path) in &artifacts {
+                if hashes[role] != file_digest(path)? {
+                    return Err(Error::Invalid("probe inputs changed during compilation"));
+                }
+            }
+            timing["compiled_artifacts_sha256"] = json!({"entry":file_digest(entry)?});
+            timing["compiled_source_sha256"] = json!(hashes["workload"]);
+        }
         if let Backend::Native(native) = &mut backend {
             native.stop = stop.clone();
         }

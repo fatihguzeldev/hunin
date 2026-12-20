@@ -219,7 +219,10 @@ impl ProbePlan {
         }
         if self.runtime == Runtime::Executable
             && self.workload != self.executable
-            && self.context.is_none()
+            && self
+                .context
+                .as_ref()
+                .is_none_or(|cx| cx.compiler.as_ref() != Some(&self.executable))
         {
             return Err(Error::Invalid("compiled probe must match its executable"));
         }
@@ -229,7 +232,25 @@ impl ProbePlan {
             "scope":"one prepared process, resources and project instrumentation"
         });
         if let Some(cx) = &self.context {
+            if cx
+                .executable
+                .as_ref()
+                .is_some_and(|p| p != &self.executable)
+                || cx
+                    .xdebug_extension
+                    .as_ref()
+                    .is_some_and(|p| Some(p) != self.xdebug_extension.as_ref())
+            {
+                return Err(Error::Invalid("probe and context use different tools"));
+            }
             arguments["plan"] = json!({"runtime":self.runtime,"profile":self.profile});
+            if intent.is_null() {
+                // a direct host request has no binding or named workspace identity.
+                arguments["plan_sha256"] = json!(format!(
+                    "{:x}",
+                    <sha2::Sha256 as sha2::Digest>::digest(serde_json::to_vec(self)?)
+                ));
+            }
             arguments["context_sha256"] = json!(crate::inputs::context_digest(cx)?);
         }
         if ["schemas", "quantities", "checks"]
@@ -388,7 +409,16 @@ impl ProbePlan {
             dispatched,
             stop.clone(),
             artifacts,
-            |area| self.prepare_runtime(collector, function, area, stop.as_deref()),
+            |area| {
+                let backend = self.prepare_runtime(collector, function, area, stop.as_deref())?;
+                if let Some(cx) = &self.context
+                    && cx.compiler.is_some()
+                    && dispatched.arguments["context_sha256"] != crate::inputs::context_digest(cx)?
+                {
+                    return Err(Error::Invalid("context inputs changed during compilation"));
+                }
+                Ok(backend)
+            },
         )
     }
 }

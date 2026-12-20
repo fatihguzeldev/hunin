@@ -50,6 +50,7 @@ pub struct Probe {
     observation: Observation,
     pub launch: PreparedLaunch,
     pub report: PathBuf,
+    pub compiled_entry: Option<PathBuf>,
     runtime: Runtime,
 }
 
