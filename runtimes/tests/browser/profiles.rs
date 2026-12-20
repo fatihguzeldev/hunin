@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn browser_input_failure_keeps_the_report_without_a_profile_or_elapsed_time() {
+    let area = tempfile::tempdir().unwrap();
+    let binary = std::env::current_exe().unwrap();
+    let prepared = browser::prepare(
+        browser::BrowserKind::Firefox,
+        &binary,
+        &binary,
+        Some(&binary),
+        &binary,
+        area.path(),
+    )
+    .unwrap();
+    std::fs::write(
+        &prepared.profile_path,
+        br#"{"kind":"firefox","notStarted":true}"#,
+    )
+    .unwrap();
+    let mut report = json!({"outcome":"application_failed","applicationError":"no input","workStartNs":null,"workEndNs":null});
+    std::fs::write(&prepared.report_path, report.to_string()).unwrap();
+    let result = prepared.extract("target", Limits::default()).unwrap();
+    assert!(!result.collection.capture_complete);
+    assert!(result.streams.is_empty());
+    assert_eq!(result.collection.records[0].payload, report);
+    report["outcome"] = json!("completed");
+    std::fs::write(&prepared.report_path, report.to_string()).unwrap();
+    assert!(prepared.extract("target", Limits::default()).is_err());
+}
+
+#[test]
 fn process_local_tables_clocks_and_unknown_metadata_remain_structured() {
     let mut input = synthetic_gecko();
     input["profile"]["customOptional"] = json!({"counter":u64::MAX});

@@ -95,6 +95,38 @@ impl PreparedBrowser {
         if serde_json::from_value::<BrowserKind>(body["kind"].clone()).ok() != Some(self.kind) {
             return Err(Error("unexpected browser collector".into()));
         }
+        if body["notStarted"] == true {
+            if !matches!(
+                report["outcome"].as_str(),
+                Some("stopped_before_work" | "application_failed")
+            ) || !report["workStartNs"].is_null()
+                || !report["workEndNs"].is_null()
+            {
+                return Err(Error(
+                    "browser report conflicts with unstarted profile".into(),
+                ));
+            }
+            let mut collection =
+                Extraction::new(limits, json!({"interpretation":"browser-collection-v2"}));
+            collection.schemas = collection_schemas();
+            if self.sdk_output {
+                collection.schemas.push(crate::sdk::event_schema());
+            }
+            collection.capture_complete = false;
+            collection
+                .warnings
+                .push("browser workload did not start".into());
+            collection.push(record(
+                "prepared-report".into(),
+                "prepared.report",
+                subject,
+                report,
+            ))?;
+            return Ok(BrowserExtraction {
+                collection,
+                streams: vec![],
+            });
+        }
         let tables = if self.kind == BrowserKind::Firefox && body.get("profileFile").is_some() {
             Some(export::decode(area, &body, "gecko.json", limits, |file| {
                 gecko::Tables::read(file, area)
