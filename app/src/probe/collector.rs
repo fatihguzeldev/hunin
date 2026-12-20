@@ -39,7 +39,7 @@ impl Collector {
             ),
             Self::Costs => (
                 "Xdebug time and allocation costs",
-                "instruments the entire request including setup",
+                "instruments the entire request. rankings use only costs between workload markers",
             ),
             Self::Monitor => (
                 "one PHP function's observed call count",

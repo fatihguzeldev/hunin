@@ -60,14 +60,14 @@ const TIMER: Signal = signal(
     "elapsed",
     "launch.timer",
     "ns",
-    "release through completion acknowledgment, includes producer drain",
+    "workload interval, or the native command interval. inspect elapsed_scope before comparison",
 );
 const V8: Signal = profile(
     "v8.sample",
     "samples",
     "cpu_samples",
     FUNCTIONS,
-    "setup frames, unresolved locations and short calls may affect samples",
+    "runtime frames, unresolved locations and short calls may affect samples",
 );
 const WALL: Signal = profile(
     "wall.stack",
@@ -137,14 +137,14 @@ const DOTNET: &[Signal] = &[
         "events",
         "eventpipe.event",
         "events",
-        "recorded EventPipe events and thread ids, inspect loss and disabled providers",
+        "raw eventpipe events include setup and teardown. use during_work to restrict the interval",
     ),
     profile(
         "eventpipe.stack",
         "samples",
         "thread_samples",
         FUNCTIONS,
-        "no scheduler-confirmed CPU ownership",
+        "sampleprofiler stacks during work, no scheduler-confirmed cpu ownership",
     ),
 ];
 const GO: &[Signal] = &[profile(

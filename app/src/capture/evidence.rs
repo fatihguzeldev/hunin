@@ -17,7 +17,7 @@ pub(crate) fn summarize(
                 "cpu",
                 "v8.sample",
                 "samples",
-                "sampled leaf, including runtime and setup",
+                "sampled leaves during workload execution, including runtime and idle samples",
             ),
             CPython | PyPy => (
                 "calls",
@@ -35,7 +35,7 @@ pub(crate) fn summarize(
                 "costs",
                 "xdebug.cost",
                 "cost_rows",
-                "Xdebug self-cost entries, including setup, not call counts",
+                "xdebug self-cost entries between workload markers, excluding request setup and teardown",
             ),
             HotSpot => ("jfr", "jfr.sample", "samples", "JFR execution sample leaf"),
             Go => (
@@ -47,8 +47,8 @@ pub(crate) fn summarize(
             CoreCLR => (
                 "eventpipe",
                 "eventpipe.event",
-                "events",
-                "EventPipe samples and runtime events, event stack leaf when available",
+                "samples",
+                "eventpipe thread samples with stacks during work, including blocked threads",
             ),
         },
         Backend::Probe(probe) => match probe.observation() {
@@ -68,13 +68,13 @@ pub(crate) fn summarize(
                 "browser",
                 "v8.sample",
                 "samples",
-                "sampled leaves across recorded Chromium targets, including setup",
+                "sampled leaves across recorded chromium targets, may include profiler control and transport",
             ),
             BrowserKind::Firefox => (
                 "browser",
                 "gecko.table-row",
                 "samples",
-                "first named frame per Firefox sample across recorded processes, including other windows",
+                "first named frame per firefox sample across recorded processes, may include other windows and profiler control",
             ),
             #[cfg(target_os = "macos")]
             BrowserKind::Safari => (
@@ -170,7 +170,7 @@ struct Counter {
 }
 impl Counter {
     fn add(&mut self, row: &Record, schema: &str, function: Option<&str>) {
-        if row.schema != schema {
+        if row.schema != schema || !hunin_runtimes::in_work_profile(row) {
             return;
         }
         let n = match schema {
@@ -254,6 +254,43 @@ mod tests {
             operation: None,
             payload,
         }
+    }
+
+    #[test]
+    fn profile_coverage_uses_the_same_work_boundaries_as_function_rankings() {
+        let events = [
+            item(
+                "eventpipe.event",
+                "fold",
+                json!({"during_work":false,"provider":"Microsoft-DotNETCore-SampleProfiler","stack":1}),
+            ),
+            item(
+                "eventpipe.event",
+                "fold",
+                json!({"during_work":true,"provider":"Microsoft-Windows-DotNETRuntime","stack":2}),
+            ),
+            item(
+                "eventpipe.event",
+                "fold",
+                json!({"during_work":true,"provider":"Microsoft-DotNETCore-SampleProfiler","stack":null}),
+            ),
+            item(
+                "eventpipe.event",
+                "fold",
+                json!({"during_work":true,"provider":"Microsoft-DotNETCore-SampleProfiler","stack":3}),
+            ),
+        ];
+        assert_eq!(
+            count(&events[..3], "eventpipe.event", Some("fold"))["status"],
+            "empty"
+        );
+        assert_eq!(
+            count(&events, "eventpipe.event", Some("fold"))["matches"],
+            1
+        );
+        let costs =
+            [false, true].map(|during| item("xdebug.cost", "fgets", json!({"during_work":during})));
+        assert_eq!(count(&costs, "xdebug.cost", Some("fgets"))["matches"], 1);
     }
 
     #[test]
