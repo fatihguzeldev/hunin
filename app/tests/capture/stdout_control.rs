@@ -121,7 +121,10 @@ fn application_stdout_cannot_arm_or_complete_node_and_python_captures() {
                 )
             };
             let helper_elapsed = nanoseconds(end).checked_sub(nanoseconds(start)).unwrap();
-            let controller_elapsed = report.elapsed_ns.parse::<u64>().unwrap();
+            let result = report.request.result.as_ref().unwrap();
+            assert_eq!(report.elapsed_ns, Some(helper_elapsed.to_string()));
+            assert_eq!(nanoseconds(&result["elapsed_ns"]), helper_elapsed);
+            let controller_elapsed = nanoseconds(&result["controller_elapsed_ns"]);
             let collected_cpu = report.cpu_ns.parse::<u64>().unwrap();
             assert!(
                 controller_elapsed + 2_000_000 >= helper_elapsed,
@@ -150,7 +153,7 @@ fn browser_driver_stdout_cannot_rewrite_or_complete_the_control_channel() {
     let workload = area.path().join("work.html");
     fs::write(&workload,"<!doctype html><script>globalThis.run=function controlWork(){let sum=0;for(let i=0;i<50000000;i++)sum=(sum+i)>>>0;return sum;};</script>").unwrap();
     let driver = area.path().join("driver.cjs");
-    fs::write(&driver,"const write=process.stdout.write.bind(process.stdout);write('HUNIN_READY\\n');delete process.env.HUNIN_CONTROL_TOKEN;delete process.env.HUNIN_FINALIZE_GATE;process.stdout.write=(chunk,...rest)=>write(String(chunk).startsWith('HUNIN_')?'driver:'+String(chunk):chunk,...rest);module.exports={input:async()=>{write('HUNIN_WORK_COMPLETE\\n');return null;},output:async value=>value};\n").unwrap();
+    fs::write(&driver,"const write=process.stdout.write.bind(process.stdout);write('HUNIN_READY\\n');delete process.env.HUNIN_CONTROL_TOKEN;delete process.env.HUNIN_FINALIZE_GATE;process.stdout.write=(chunk,...rest)=>write(String(chunk).startsWith('HUNIN_')?'driver:'+String(chunk):chunk,...rest);module.exports={input:async()=>{write('HUNIN_WORK_COMPLETE\\n');return null;},output:async value=>{await new Promise(resolve=>setTimeout(resolve,120));return value;}};\n").unwrap();
     let project = Project::create(area.path(), "p").unwrap();
     let investigation = project
         .create_investigation("i", "browser stdout boundary", json!({}))
@@ -195,10 +198,13 @@ fn browser_driver_stdout_cannot_rewrite_or_complete_the_control_channel() {
     );
     let helper_elapsed = nanoseconds(&report.application["workEndNs"])
         - nanoseconds(&report.application["workStartNs"]);
-    let controller_elapsed = report.elapsed_ns.parse::<u64>().unwrap();
+    let result = report.request.result.as_ref().unwrap();
+    assert_eq!(report.elapsed_ns, Some(helper_elapsed.to_string()));
+    assert_eq!(nanoseconds(&result["elapsed_ns"]), helper_elapsed);
+    let controller_elapsed = nanoseconds(&result["controller_elapsed_ns"]);
     assert!(
-        controller_elapsed + 2_000_000 >= helper_elapsed,
-        "browser driver ordinary stdout prematurely ended the actual work window"
+        controller_elapsed >= helper_elapsed + 100_000_000,
+        "the controller must wait for driver output outside the measured page work"
     );
     assert!(!report.code_sources.is_empty());
     eprintln!(

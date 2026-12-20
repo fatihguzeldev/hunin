@@ -61,7 +61,7 @@ pub struct CaptureReport {
     pub resource_sources: Vec<String>,
     pub code_sources: Vec<String>,
     pub application: Value,
-    pub elapsed_ns: String,
+    pub elapsed_ns: Option<String>,
     pub cpu_ns: String,
     pub collection_complete: bool,
     pub application_success: bool,

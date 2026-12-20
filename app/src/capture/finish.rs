@@ -3,9 +3,39 @@ use super::{
     native, retention::Retained,
 };
 use crate::Error;
-use hunin_core::execution::ExecutionOutcome;
-use serde_json::json;
+use hunin_core::execution::{ExecutionBoundary, ExecutionOutcome};
+use hunin_runtimes::{RuntimeKind, prepared::javascript_elapsed_ns};
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
+
+impl Backend {
+    fn elapsed(&self, report: &Value, controller_ns: Option<u64>) -> (Option<u64>, &'static str) {
+        match self {
+            Self::Native(_) => (
+                controller_ns,
+                "controller release through native work completion signal",
+            ),
+            Self::Probe(_) => (
+                report["duration_ns"].as_u64(),
+                "sdk callback through return",
+            ),
+            Self::Browser(_) => (
+                javascript_elapsed_ns(report),
+                "page run through promise settlement",
+            ),
+            Self::Runtime(runtime) => {
+                let scope = if runtime.sdk_output {
+                    "sdk callback through return"
+                } else if runtime.kind == RuntimeKind::Go {
+                    "run through return after package initialization"
+                } else {
+                    "workload load through completion"
+                };
+                (runtime.kind.work_elapsed_ns(report), scope)
+            }
+        }
+    }
+}
 
 impl Capture {
     pub fn finish(self, timeout: Duration) -> Result<CaptureReport, Error> {
@@ -61,11 +91,18 @@ impl Capture {
             sum.checked_add(resource.cpu_ns()?)
                 .ok_or(Error::Invalid("process population cpu sum overflow"))
         })?;
-        let elapsed = execution
-            .measured_elapsed
-            .unwrap_or(execution.elapsed)
-            .as_nanos()
-            .to_string();
+        let controller_ns = match execution.measurement_end {
+            Some(ExecutionBoundary::CompletionAcknowledgment) => execution
+                .measured_elapsed
+                .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok()),
+            _ => None,
+        };
+        let (elapsed, elapsed_scope) = self.backend.elapsed(&application, controller_ns);
+        if elapsed.is_none() {
+            self.warnings
+                .push("capture elapsed unavailable: missing or invalid workload interval".into());
+        }
+        let elapsed = elapsed.map(|ns| ns.to_string());
         let targets = self
             .resources
             .iter()
@@ -84,16 +121,10 @@ impl Capture {
         if execution.cleanup_pending {
             self.controller.interrupted(&self.request)?;
         }
-        let (cpu_scope, elapsed_scope) = if matches!(self.backend, Backend::Native(_)) {
-            (
-                "target process user and system counter delta from pre-release acquisition to held completion acquisition; all threads excluding children",
-                "controller release to native workload completion acknowledgment; excludes observer finalization and held process exit",
-            )
+        let cpu_scope = if matches!(self.backend, Backend::Native(_)) {
+            "target process counters from pre-release acquisition to held completion, all threads excluding children"
         } else {
-            (
-                "sum of explicit pre-work process instances, all threads excluding children; no implicit operation/page ownership",
-                "controller release to helper completion acknowledgment, including producer drain/export and excluding final held exit",
-            )
+            "selected process counters from pre-release acquisition to held completion, including profiler overhead and export, excluding children outside the selection"
         };
         super::bound_warnings(&mut self.warnings);
         let mut result = json!({
@@ -113,6 +144,7 @@ impl Capture {
             "cpu_scope": cpu_scope,
             "elapsed_ns": elapsed,
             "elapsed_scope": elapsed_scope,
+            "controller_elapsed_ns": controller_ns.map(|ns| ns.to_string()),
             "cleanup_pending": execution.cleanup_pending,
             "temporary_area": self.retained_area,
             "source_inputs_retained_for_retry": false

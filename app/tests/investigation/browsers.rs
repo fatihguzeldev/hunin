@@ -108,7 +108,7 @@ fn check_firefox_export(
     assert_eq!(counts.len(), report.code_sources.len());
     assert!(raw_bytes > 0);
     eprintln!(
-        "firefox-export passes={passes} raw_bytes={raw_bytes} rows={stored} elapsed_ns={}",
+        "firefox-export passes={passes} raw_bytes={raw_bytes} rows={stored} elapsed_ns={:?}",
         report.elapsed_ns
     );
     for (source, rows) in counts {
