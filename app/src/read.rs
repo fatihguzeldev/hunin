@@ -16,7 +16,7 @@ pub mod profiles;
 mod records;
 pub mod stack;
 
-struct ProjectRead<'a>(&'a ProjectBinding);
+pub(crate) struct ProjectRead<'a>(pub(crate) &'a ProjectBinding);
 impl Access for ProjectRead<'_> {
     fn generation(&self, b: &ProjectBinding) -> Option<u64> {
         (self.0 == b).then_some(1)

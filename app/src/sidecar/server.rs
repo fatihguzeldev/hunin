@@ -1,3 +1,4 @@
+mod groups;
 mod receipts;
 use super::{execution::Execution, host::Config, *};
 use hunin_core::{
@@ -130,15 +131,8 @@ impl Server {
         }
         let mut reply = match name {
             "find" if a["catalog"] == "producers" => c.producers(a)?,
-            "find" if a["catalog"] == "groups" => {
-                let mut groups = vec![];
-                if let Some(s) = State::reader(root, Some(&b))? {
-                    for g in s.list("group")? {
-                        let id = text(&g, "request_id")?;
-                        groups.push(s.receipt(id)?);
-                    }
-                }
-                complete(json!({"groups":groups}))
+            "find" if a["catalog"] == "groups" || groups::continuation(a).is_some() => {
+                self.groups(&b, a)?
             }
             "find" => crate::read::find(root, &b, a)?,
             "open" => self.open(c, &b, a)?,

@@ -88,13 +88,16 @@ impl State {
         Ok(body.map(|s| serde_json::from_str(&s)).transpose()?)
     }
 
-    pub fn list(&self, kind: &str) -> Result<Vec<Value>> {
+    pub fn group_ids(&self, before: Option<i64>, limit: usize) -> Result<Vec<(i64, String)>> {
         let mut s = self.db.prepare(
-            "SELECT body FROM objects WHERE scope=? AND kind=? ORDER BY rowid DESC LIMIT 64",
+            "SELECT rowid,id FROM objects WHERE scope=? AND kind='group' AND rowid < ?
+             ORDER BY rowid DESC LIMIT ?",
         )?;
-        s.query_map(params![self.scope, kind], |r| r.get::<_, String>(0))?
-            .map(|s| Ok(serde_json::from_str(&s?)?))
-            .collect()
+        Ok(s.query_map(
+            params![self.scope, before.unwrap_or(i64::MAX), limit],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn peer(&self) -> Result<Self> {
