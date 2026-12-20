@@ -38,8 +38,23 @@ pub fn discover(cx: &mut Context, language: &str) -> Result<()> {
     if compiler(language).is_empty() {
         return Err(Error("not a compiled sdk language".into()));
     }
+    if !cx.modules.is_empty() || cx.bootstrap.is_some() || cx.config.is_some() {
+        return Err(Error(
+            "loader settings cannot be used by a compiled sdk target".into(),
+        ));
+    }
+    #[cfg(windows)]
+    for path in cx.libraries.iter_mut().chain(&mut cx.sources) {
+        *path = tool_path(path)?;
+    }
     if !cx.build.is_empty() {
         return Ok(());
+    }
+    if !cx.sources.is_empty() && !matches!(language, "c" | "cpp" | "java") {
+        return Err(Error("use libraries to select a compiled project".into()));
+    }
+    if cx.sources.iter().any(|p| !p.is_dir()) {
+        return Err(Error("expected source directories".into()));
     }
     match language {
         "c" | "cpp" if cx.sources.is_empty() => {
@@ -72,7 +87,54 @@ pub fn discover(cx: &mut Context, language: &str) -> Result<()> {
         }
         _ => {}
     }
+    let metadata: &[&str] = match language {
+        "go" => &["go.mod", "go.sum", "go.work", "go.work.sum"],
+        "rust" => &[
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+        ],
+        "java" => &[
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
+            "gradle.lockfile",
+        ],
+        "csharp" => &[
+            "packages.lock.json",
+            "global.json",
+            "Directory.Build.props",
+            "Directory.Packages.props",
+        ],
+        _ => &["CMakeLists.txt", "Makefile"],
+    };
+    for file in metadata {
+        let path = cx.root.join(file);
+        if path.is_file() && !cx.inputs.contains(&path) && !cx.libraries.contains(&path) {
+            cx.inputs.push(path);
+        }
+    }
     Ok(())
+}
+
+// compilers such as mingw reject verbatim windows paths. use a shorter spelling
+// only if it still identifies the exact file or directory selected by the host.
+#[cfg(windows)]
+fn tool_path(path: &Path) -> Result<PathBuf> {
+    let Some(raw) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) else {
+        return Ok(path.to_owned());
+    };
+    let short = match raw.strip_prefix(r"UNC\") {
+        Some(share) => PathBuf::from(format!(r"\\{share}")),
+        None => PathBuf::from(raw),
+    };
+    if !short.is_absolute()
+        || short.canonicalize().map_err(io)? != path.canonicalize().map_err(io)?
+    {
+        return Err(Error("unusable windows compiler path".into()));
+    }
+    Ok(short)
 }
 
 struct Build<'a> {
@@ -142,6 +204,10 @@ pub fn prepare(
     area: &Path,
     stop: Option<&AtomicBool>,
 ) -> Result<PathBuf> {
+    #[cfg(windows)]
+    let (short_entry, short_area) = (tool_path(entry)?, tool_path(area)?);
+    #[cfg(windows)]
+    let (entry, area) = (short_entry.as_path(), short_area.as_path());
     let target = sdk::describe(language, None, None)?;
     let tool = cx
         .compiler

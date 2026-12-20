@@ -183,3 +183,49 @@ fn csharp_project_reference() {
         &[],
     );
 }
+
+#[test]
+fn ambiguous_builds_need_an_explicit_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("A.csproj"), "").unwrap();
+    fs::write(root.join("B.csproj"), "").unwrap();
+    let mut cx = Context {
+        root: root.to_owned(),
+        ..Default::default()
+    };
+    assert!(compiled::discover(&mut cx, "csharp").is_err());
+    cx.libraries = vec![root.join("B.csproj")];
+    compiled::discover(&mut cx, "csharp").unwrap();
+    assert_eq!(cx.libraries, [root.join("B.csproj")]);
+    cx.libraries.clear();
+    fs::create_dir_all(root.join("target/classes")).unwrap();
+    fs::create_dir_all(root.join("build/classes/java/main")).unwrap();
+    assert!(compiled::discover(&mut cx, "java").is_err());
+}
+
+#[test]
+#[ignore = "requires cc"]
+fn custom_build_requires_private_fresh_output_and_honors_cancellation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let area = temp.path().join("capture");
+    fs::create_dir(&area).unwrap();
+    sdk::scaffold("c", &root).unwrap();
+    let cx = Context {
+        root: root.clone(),
+        compiler: Some(executable("cc")),
+        build: vec!["cc".into(), "probe.c".into(), "-o".into(), PROBE.into()],
+        ..Default::default()
+    };
+    assert!(compiled::prepare(&cx, "c", &root.join("probe.c"), &area, None).is_err());
+    let build = area.join("private copy");
+    sdk::scaffold("c", &build).unwrap();
+    let entry = build.join("probe.c");
+    let flag = std::sync::atomic::AtomicBool::new(true);
+    assert!(compiled::prepare(&cx, "c", &entry, &area, Some(&flag)).is_err());
+    assert!(!build.join(PROBE).exists());
+    let out = compiled::prepare(&cx, "c", &entry, &area, None).unwrap();
+    assert_eq!(out, build.join(PROBE));
+    assert!(compiled::prepare(&cx, "c", &entry, &area, None).is_err());
+}
