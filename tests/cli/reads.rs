@@ -320,6 +320,7 @@ fn a_conditional_comparison_is_a_report_but_never_passes_a_gate() {
     args.extend(["--max-increase", "10"]);
     let output = call(root, &args);
     assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("command spawn through reap"));
     assert!(
         String::from_utf8(output.stdout)
             .unwrap()

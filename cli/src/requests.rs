@@ -262,6 +262,11 @@ impl Context {
         for (key, label) in [("elapsed_ns", "capture elapsed"), ("cpu_ns", "process cpu")] {
             if let Some(n) = d[key].as_u64().or_else(|| d[key].as_str()?.parse().ok()) {
                 let _ = write!(text, "\n{label:<18}{:.3} ms", n as f64 / 1e6);
+                if key == "elapsed_ns"
+                    && let Some(scope) = d["elapsed_scope"].as_str()
+                {
+                    let _ = write!(text, " ({scope})");
+                }
             }
         }
         if let Some(t) = d["trials"].as_array() {

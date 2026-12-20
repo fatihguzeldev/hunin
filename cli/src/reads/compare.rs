@@ -124,6 +124,11 @@ impl Compare {
                 }
             }
         } else {
+            if self.quantity == "capture_elapsed"
+                && let Some(scope) = data["result"]["method"].as_str()
+            {
+                writeln!(text, "  {scope}")?;
+            }
             report(&mut text, &data["result"])?;
         }
         let mut code = 0;
