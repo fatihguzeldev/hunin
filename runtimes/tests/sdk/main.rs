@@ -1,6 +1,7 @@
 //! end-to-end recorder conformance. run with the named loaders and build tools on PATH.
 mod compiled;
 mod exact;
+mod project;
 mod scripts;
 use hunin_core::{execution::PreparedProcess, records::CustomSchemas};
 use hunin_runtimes::{
