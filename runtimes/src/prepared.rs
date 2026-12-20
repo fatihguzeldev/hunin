@@ -12,6 +12,8 @@ use crate::{clr, jfr, php, pprof, python, ruby, schema, v8};
 pub(crate) mod cache;
 pub use cache::BuildCache;
 mod configure;
+mod elapsed;
+pub use elapsed::javascript_elapsed_ns;
 mod extract;
 mod go;
 mod java;
