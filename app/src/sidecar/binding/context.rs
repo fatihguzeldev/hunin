@@ -86,7 +86,7 @@ fn targets(root: &Path, lang: &str) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-fn environments(root: &Path, runtime: &str) -> Vec<PathBuf> {
+pub(in crate::sidecar) fn environments(root: &Path, runtime: &str) -> Vec<PathBuf> {
     let names: &[&str] = if runtime == "pypy" {
         &["pypy3", "pypy", "python"]
     } else {
@@ -154,11 +154,28 @@ pub(in crate::sidecar) fn preview(config: &Config, d: &Value) -> Result<Value> {
     if let Some(browser) = browser {
         runtime::browser(config, &path, browser)?;
     }
+    if language == "browser"
+        && (cx.config.is_some()
+            || !cx.sources.is_empty()
+            || !cx.modules.is_empty()
+            || !cx.libraries.is_empty())
+    {
+        return Err("browser contexts use bootstrap for a local javascript bundle".into());
+    }
     let builds = matches!(
         rt,
         sdk::Runtime::Executable | sdk::Runtime::Java | sdk::Runtime::Dotnet
     );
     if builds {
+        if !cx.build.is_empty()
+            && cx.compiler.is_some()
+            && cx
+                .compiler
+                .as_ref()
+                .is_some_and(|p| p.as_os_str() != std::ffi::OsStr::new(&cx.build[0]))
+        {
+            return Err("specify the build tool only once".into());
+        }
         if cx.compiler.is_none() {
             let cmd = cx
                 .build

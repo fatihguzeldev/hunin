@@ -168,7 +168,12 @@ impl Backend {
         let launch = match self {
             Self::Runtime(v) => &mut v.launch,
             Self::Probe(v) => &mut v.launch,
-            Self::Browser(v) => &mut v.launch,
+            Self::Browser(v) => {
+                if let Some(path) = &cx.bootstrap {
+                    v.configure_project(path)?;
+                }
+                &mut v.launch
+            }
             Self::Native(_) => return Err(Error::Invalid("unexpected native context")),
         };
         launch.directory = cx.cwd().to_owned();
