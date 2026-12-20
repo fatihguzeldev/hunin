@@ -36,7 +36,7 @@ impl Execution<'_> {
                 v["missing"] = json!([e.to_string()]);
                 return Ok(v);
             }
-            details["digest"] = json!(workspace::fingerprint(state, source)?);
+            details["digest"] = json!(workspace::binding_digest(state, source)?);
         } else if !source
             .as_str()
             .is_some_and(|s| self.config.producers.contains_key(s))

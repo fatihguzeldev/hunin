@@ -45,6 +45,9 @@ impl Execution<'_> {
             }
         };
         item["digest"] = json!(tree);
+        item["scope"] = json!(
+            "declared input files and selected tools; dynamic dependencies are not exhaustively tracked"
+        );
         item["collectors"] = json!(
             plan.collectors()
                 .iter()
@@ -58,6 +61,12 @@ impl Execution<'_> {
     }
 
     pub(in crate::sidecar) fn pin_custom(&self, i: &Value) -> Result<Value> {
+        if let Some(lifetime) = i.get("lifetime")
+            && lifetime != "background"
+            && lifetime != "foreground"
+        {
+            return Err("invalid lifetime".into());
+        }
         only(
             i,
             "kind name input collector function schemas quantities checks selectors release investigation lifetime digest",

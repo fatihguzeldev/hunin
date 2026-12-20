@@ -98,7 +98,7 @@ pub(super) fn stage(project: &Project, a: &Value, state: &State) -> Result<Value
     }
     if let Some(name) = d.get("name") {
         item["name"] = name.clone();
-        item["revision"] = json!(Project::new_id()?);
+        item["revision"] = json!(format!("ctx_{}", Project::new_id()?));
     }
     if !state.try_put("workspace", &id, &item)? {
         return Err("workspace identity conflict".into());
@@ -139,7 +139,7 @@ pub(super) fn edit_context(c: &super::host::Config, state: &State, d: &Value) ->
         return Ok(v);
     }
     item["context"] = v["data"]["context"].clone();
-    item["revision"] = json!(Project::new_id()?);
+    item["revision"] = json!(format!("ctx_{}", Project::new_id()?));
     state.replace_workspace(&item, revision)?;
     Ok(complete(
         json!({"name":item["name"],"revision":item["revision"],"context":item["context"]}),
@@ -218,6 +218,24 @@ pub(super) fn fingerprint(state: &State, producer: &Value) -> Result<String> {
     tree(&root, None)
 }
 
+// the editable tree may be identical across a change of checkout or runtime.
+fn review(item: &Value, digest: &str) -> Result<String> {
+    if let Some(cx) = item.get("context") {
+        let identity = crate::inputs::context_digest(&serde_json::from_value(cx.clone())?)?;
+        return Ok(super::state::fingerprint(&json!([
+            item["revision"],
+            identity,
+            digest
+        ])));
+    }
+    Ok(digest.to_owned())
+}
+
+pub(super) fn binding_digest(state: &State, producer: &Value) -> Result<String> {
+    let (item, root) = workspace(state, producer)?;
+    review(&item, &tree(&root, None)?)
+}
+
 pub(super) fn private_copy(
     project: &Project,
     workload: &Path,
@@ -244,13 +262,14 @@ pub(super) fn snapshot(
     let runtime = text(&item, "runtime")?.to_owned();
     let root = location(&item)?;
     let area = area(project, "bound-")?;
-    if tree(&root, Some(area.path()))? != expected {
+    let copied = tree(&root, Some(area.path()))?;
+    if review(&item, &copied)? != expected {
         return Err("conflict: workspace changed after review".into());
     }
     let workload = area.path().join(text(producer, "entry")?);
     let key = workload.to_str().ok_or("invalid snapshot path")?;
     item["path"] = json!(area.path());
-    item["digest"] = json!(expected);
+    item["digest"] = json!(copied);
     if !state.try_put("snapshot", key, &item)? {
         return Err("snapshot identity conflict".into());
     }

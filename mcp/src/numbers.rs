@@ -40,6 +40,7 @@ fn walk(
                                 | "custom"
                                 | "output"
                                 | "conditions"
+                                | "context"
                                 | "identity"
                                 | "value"
                         );
@@ -189,6 +190,14 @@ mod tests {
         assert_eq!(wire, initial);
         assert!(decode(&mut json!({"view":"07"})).is_err());
         assert!(decode(&mut json!({"clock":"A","start":"-0"})).is_err());
+    }
+
+    #[test]
+    fn context_paths_and_workspace_revisions_are_strings() {
+        let mut wire = json!({"details":{"revision":"ctx_19a","context":{"modules":{"revision":"123.py","view":"007"}}}});
+        let initial = wire.clone();
+        decode(&mut wire).unwrap();
+        assert_eq!(wire, initial);
     }
 
     #[test]
