@@ -328,7 +328,11 @@ fn recorded_trial(
         value: value as f64,
         conditions,
         complete_coverage: result["collection_complete"] == true,
-        required_output_checks: if args.get("measurement").is_some() {
+        required_output_checks: if args.get("measurement").is_some()
+            || args["intent"]["checks"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+        {
             calculation.capture_checks(run, revision)?
         } else {
             project.output_checks(run, revision)?

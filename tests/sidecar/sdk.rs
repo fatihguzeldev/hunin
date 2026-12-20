@@ -202,6 +202,19 @@ fn guide_to_frozen_measurement_replay_and_reopened_rows() {
     );
 }
 
+fn one_off(config: &Path, project: &Value, intent: &Value) -> Value {
+    let args = json!({"project":project,"request_id":Project::new_id().unwrap(),"intent":intent,"wait_ms":2000});
+    let mut reply = call(config, "hunin_measure", &args);
+    for _ in 0..5 {
+        if reply["status"] == "terminal" {
+            break;
+        }
+        reply = call(config, "hunin_measure", &args);
+    }
+    assert_eq!(reply["data"]["application_success"], true, "{reply}");
+    reply
+}
+
 #[test]
 fn one_off_checks_output_without_requiring_a_metric() {
     let tmp = tempfile::tempdir().unwrap();
@@ -217,18 +230,87 @@ fn one_off_checks_output_without_requiring_a_metric() {
         &json!({"project":project,"boundary":"last batch","runtime":"python","details":{"input":"remainder","producer":"sum","checks":[{"scope":"total","mode":"output_equals","expected":24}]}}),
     );
     let binding = call(&config, "hunin_configure", &preview["next"]["arguments"]);
-    let args = json!({"project":project,"request_id":Project::new_id().unwrap(),"intent":binding["data"]["intent"],"wait_ms":2000});
-    let mut reply = call(&config, "hunin_measure", &args);
-    for _ in 0..5 {
-        if reply["status"] == "terminal" {
-            break;
-        }
-        reply = call(&config, "hunin_measure", &args);
-    }
-    assert_eq!(reply["data"]["application_success"], true, "{reply}");
+    let reply = one_off(&config, &json!(project), &binding["data"]["intent"]);
     assert_eq!(
         reply["checks"]["outputs"]["checks"][0]["outcome"], "failed",
         "{reply}"
     );
     assert_eq!(reply["checks"]["outputs"]["quantities"], json!({}));
+}
+
+#[test]
+fn passing_different_output_expectations_cannot_certify_a_regression_gate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("host.json");
+    let fixture = tmp.path().join("count.py");
+    let p = Project::create(tmp.path(), "batch").unwrap();
+    let project = json!(p.binding());
+    let producer = json!({"runtime":"python","executable":python::executable(),"workload":fixture});
+    fs::write(
+        &config,
+        json!({"data_root":tmp.path(),"project":"batch","producers":{"batch":producer}})
+            .to_string(),
+    )
+    .unwrap();
+    let quantity = json!({"source":"probe","schema":"sdk.event","version":1,"field":"value","derive":"value",
+        "unit":"count","where":{"kind":"counter","name":"calls","unit":"count"},"population":"all calls","boundary":"batch"});
+    let mut runs = Vec::new();
+    for expected in [42, 43] {
+        fs::write(
+            &fixture,
+            format!("def run(h):\n    h.counter('calls', 1)\n    return {expected}\n"),
+        )
+        .unwrap();
+        let preview = call(
+            &config,
+            "hunin_plan",
+            &json!({"project":project,"boundary":"batch","runtime":"python",
+            "details":{"input":"fixed","producer":"batch","quantities":{"calls":quantity},
+            "checks":[{"scope":"total","mode":"output_equals","expected":expected}]}}),
+        );
+        let binding = call(&config, "hunin_configure", &preview["next"]["arguments"]);
+        for _ in 0..2 {
+            let reply = one_off(&config, &project, &binding["data"]["intent"]);
+            assert_eq!(
+                reply["checks"]["outputs"]["checks"][0]["outcome"], "passed",
+                "{reply}"
+            );
+            runs.push(reply["receipt"]["run"].as_str().unwrap().to_owned());
+        }
+    }
+    let view = p.revision().unwrap().to_string();
+    let arm = |i: usize| json!({"kind":"run","id":runs[i],"view":view});
+    for quantity in ["calls", "capture_elapsed"] {
+        for (i, preserved) in [(1, true), (2, false)] {
+            let comparison = call(
+                &config,
+                "hunin_compare",
+                &json!({"project":project,"quantity":quantity,"baseline":[arm(0)],"changed":[arm(i)]}),
+            );
+            assert_eq!(
+                comparison["data"]["result"]["checks_preserved"], preserved,
+                "{comparison}"
+            );
+        }
+    }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_hunin"))
+        .arg("--config")
+        .arg(config)
+        .args([
+            "--json",
+            "compare",
+            &runs[..2].join(","),
+            &runs[2..].join(","),
+            "--quantity",
+            "calls",
+            "--max-increase",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = &reply["data"]["result"];
+    assert_eq!(result["checks_preserved"], false, "{result}");
+    assert_eq!(result["status"], "conditional");
+    assert_eq!(output.status.code(), Some(4));
 }

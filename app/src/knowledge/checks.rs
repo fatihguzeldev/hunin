@@ -5,6 +5,7 @@ use hunin_core::{
     query::{Context, Origin, QueryLimits},
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Calculation<'_> {
@@ -31,7 +32,12 @@ impl Calculation<'_> {
                 let r = json!({"kind":"record","run":run.id,"source":report["source"],"id":report["id"],"view":view});
                 let record = self.read(&r)?;
                 let output = record["payload"].get("output").cloned();
-                (r, output, Value::Null)
+                let reason = if launch["result"]["application_success"] == true {
+                    Value::Null
+                } else {
+                    json!("application did not succeed")
+                };
+                (r, output, reason)
             } else {
                 (Value::Null, None, json!("missing report"))
             };
@@ -47,8 +53,18 @@ impl Calculation<'_> {
             } else {
                 "failed"
             };
-            checks.push(json!({"scope":check["scope"],"outcome":outcome,"reason":reason,"input":input,
-                "expectation":launch["arguments"]["measurement"]["definition"],"mechanism":"computed"}));
+            let mut expectation = launch["arguments"]["measurement"]["definition"].clone();
+            if expectation.is_null() {
+                // one-off checks have no method entry. bind the rule to its declared
+                // record contract, without using the actual output or run identity.
+                let rule = json!([check, input["schema_digest"], input["field"]]);
+                let digest = Sha256::digest(serde_json::to_vec(&rule)?);
+                expectation = json!({"sha256":format!("{digest:x}")});
+            }
+            checks.push(
+                json!({"scope":check["scope"],"outcome":outcome,"reason":reason,"input":input,
+                "expectation":expectation,"mechanism":"computed"}),
+            );
         }
         checks.extend(self.independent(run, view)?);
         let mut scopes = BTreeMap::new();
@@ -140,16 +156,16 @@ impl Calculation<'_> {
         view: u64,
     ) -> Result<BTreeMap<String, CheckOutcome>> {
         let launch = self.launch(run, view)?;
-        let reference = &launch["arguments"]["measurement"]["definition"];
-        let entry = self.read(reference)?;
-        let checks = self.checks(run, &launch, &entry["body"]["definition"], view)?;
+        let definition = self.definition(&launch)?;
+        let checks = self.checks(run, &launch, &definition, view)?;
         Ok(trial_checks(&checks))
     }
 }
 pub(super) fn trial_checks(checks: &[Value]) -> BTreeMap<String, CheckOutcome> {
     let mut required_output_checks = BTreeMap::new();
     for check in checks {
-        let scope = json!([check["scope"], check["expectation"]["id"]]).to_string();
+        let expectation = &check["expectation"];
+        let scope = json!([check["scope"], expectation["id"], expectation["sha256"]]).to_string();
         let verdict = match check["outcome"].as_str() {
             Some("failed") => CheckOutcome::Failed,
             Some("passed") if check["mechanism"] == "computed" && check["conflict"] == false => {

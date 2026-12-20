@@ -150,6 +150,15 @@ impl Calculation<'_> {
         self.charge(serde_json::to_vec(&launch)?.len())?;
         Ok(launch)
     }
+    fn definition(&mut self, launch: &Value) -> Result<Value> {
+        let args = &launch["arguments"];
+        let reference = &args["measurement"]["definition"];
+        if reference.is_null() {
+            Ok(args["intent"].clone())
+        } else {
+            Ok(self.read(reference)?["body"]["definition"].take())
+        }
+    }
     /// supplying a quantity descriptor selects a concrete source on an ad hoc run.
     /// otherwise the accepted capability definition owns source and quantity.
     pub fn select(
@@ -163,12 +172,7 @@ impl Calculation<'_> {
         let run_body = self.read(&json!({"kind":"run","id":run.id,"view":view}))?;
         let launch = self.launch(run, view)?;
         let measurement = &launch["arguments"]["measurement"];
-        let reference = &measurement["definition"];
-        let definition = if reference.is_null() {
-            launch["arguments"]["intent"].clone()
-        } else {
-            self.read(reference)?["body"]["definition"].take()
-        };
+        let definition = self.definition(&launch)?;
         let spec = adhoc.unwrap_or(&definition["quantities"][quantity]);
         if adhoc.is_some() {
             let mut portable = spec.clone();
@@ -248,7 +252,7 @@ impl Calculation<'_> {
         }
         slice.input["case"] = measurement["case"].clone();
         slice.input["request"] = launch["request"].clone();
-        slice.input["definition"] = reference.clone();
+        slice.input["definition"] = measurement["definition"].clone();
         slice.input["ad_hoc"] = json!(adhoc.is_some());
         Ok(
             json!({"method":spec["derive"],"version":1,"view":view,"inputs":[slice.input],
@@ -278,13 +282,8 @@ impl Calculation<'_> {
     pub fn quantities(&mut self, run: &Reference, view: u64) -> Result<Value> {
         self.authorize(&json!({"kind":"run","id":run.id,"view":view}))?;
         let launch = self.launch(run, view)?;
-        let reference = &launch["arguments"]["measurement"]["definition"];
         let mut values = json!({});
-        let definition = if reference.is_null() {
-            launch["arguments"]["intent"].clone()
-        } else {
-            self.read(reference)?["body"]["definition"].take()
-        };
+        let definition = self.definition(&launch)?;
         if let Some(quantities) = definition["quantities"].as_object() {
             for key in quantities.keys() {
                 values[key] = self.select(run, key, None, view)?;
@@ -296,12 +295,7 @@ impl Calculation<'_> {
     pub fn outputs(&mut self, run: &Reference, view: u64) -> Result<Value> {
         let quantities = self.quantities(run, view)?;
         let launch = self.launch(run, view)?;
-        let reference = &launch["arguments"]["measurement"]["definition"];
-        let definition = if reference.is_null() {
-            launch["arguments"]["intent"].clone()
-        } else {
-            self.read(reference)?["body"]["definition"].take()
-        };
+        let definition = self.definition(&launch)?;
         let checks = self.checks(run, &launch, &definition, view)?;
         let mut result = json!({"quantities":quantities,"checks":checks});
         if let Some(schemas) = definition.get("schemas") {
