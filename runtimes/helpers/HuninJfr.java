@@ -119,19 +119,31 @@ public class HuninJfr {
             else throw new IOException("invalid prepared class manifest");
         }
         BufferedReader commands=new BufferedReader(new InputStreamReader(System.in));
-        Object output=null;String outcome="stopped_before_work",failure=null;Long workStart=null,workEnd=null;
+        Object output=null;String outcome="completed",failure=null;
         try(Recording recording=new Recording()) {
             recording.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(10)).withStackTrace();
+            controlLine(controlOutput,"HUNIN_READY",controlToken);
+            String command=commands.readLine();
+            if(command==null||"HUNIN_STOP".equals(command))return;
+            if(!"HUNIN_GO".equals(command))throw new IllegalArgumentException("invalid gate command");
             recording.start();long readyNs=System.nanoTime();
             if(recording.getState()!=RecordingState.RUNNING)throw new IllegalStateException("recording did not start");
-            controlLine(controlOutput,"HUNIN_READY",controlToken);String command=commands.readLine();
+            long workStart=System.nanoTime(),workEnd;
+            Throwable error=null;
             try {
-                if("HUNIN_GO".equals(command)) {
-                    workStart=System.nanoTime();output=Class.forName(workload).getMethod("run").invoke(null);outcome="completed";
-                } else if(command!=null&&!"HUNIN_STOP".equals(command))throw new IllegalArgumentException("invalid gate command");
-            } catch(Throwable error){outcome="application_failed";Throwable cause=error instanceof InvocationTargetException&&error.getCause()!=null?error.getCause():error;failure=cause.toString();}
-            finally{if(workStart!=null)workEnd=System.nanoTime();}
-            recording.stop();recording.dump(raw);
+                output=Class.forName(workload).getMethod("run").invoke(null);
+            } catch(Throwable thrown) {
+                error=thrown;
+            } finally {
+                workEnd=System.nanoTime();
+                recording.stop();
+            }
+            if(error!=null) {
+                outcome="application_failed";
+                Throwable cause=error instanceof InvocationTargetException&&error.getCause()!=null?error.getCause():error;
+                failure=cause.toString();
+            }
+            recording.dump(raw);
             Map<String,Long> unsupported=new TreeMap<>();
             try(RecordingFile file=new RecordingFile(raw);
                 BufferedWriter writer=Files.newBufferedWriter(profile,StandardOpenOption.CREATE_NEW)) {

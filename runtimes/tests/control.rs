@@ -239,5 +239,12 @@ fn go_only_releases_work_for_an_exact_gate_command() {
         assert_eq!(result["outcome"], expected, "{command:?}");
         assert_eq!(status.success(), expected != "failed");
         assert_eq!(result["output"] == 42, expected == "completed");
+        assert_eq!(result["work_start_ns"].is_u64(), expected == "completed");
+        assert_eq!(result["work_end_ns"].is_u64(), expected == "completed");
+        let profile = area.join(format!("profile-{i}"));
+        assert_eq!(
+            fs::metadata(profile).unwrap().len() > 0,
+            expected == "completed"
+        );
     }
 }

@@ -67,9 +67,6 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	if err = pprof.StartCPUProfile(profile); err != nil {
-		panic(err)
-	}
 	input := bufio.NewReader(os.Stdin)
 	huninControlLine("HUNIN_READY")
 	command, gateErr := huninCommand(input)
@@ -77,27 +74,30 @@ func main() {
 	var output any
 	var failure any
 	origin := time.Now()
-	var workStart, workEnd int64
+	var workStart, workEnd any
 	switch {
 	case gateErr != nil:
 		outcome, failure = "failed", gateErr.Error()
 	case command == "HUNIN_GO":
+		if err = pprof.StartCPUProfile(profile); err != nil {
+			panic(err)
+		}
 		outcome = "completed"
-		workStart = time.Since(origin).Nanoseconds()
 		func() {
 			defer func() {
+				workEnd = time.Since(origin).Nanoseconds()
+				pprof.StopCPUProfile()
 				if e := recover(); e != nil {
 					outcome = "failed"
 					failure = fmt.Sprint(e)
 				}
 			}()
+			workStart = time.Since(origin).Nanoseconds()
 			output = run()
 		}()
-		workEnd = time.Since(origin).Nanoseconds()
 	case command != "" && command != "HUNIN_STOP":
 		outcome, failure = "failed", "invalid prepared-work gate command"
 	}
-	pprof.StopCPUProfile()
 	if err = profile.Sync(); err != nil {
 		panic(err)
 	}
