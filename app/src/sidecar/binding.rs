@@ -22,7 +22,10 @@ pub(super) fn verify_runtime(config: &Config, state: &State, producer: &Value) -
     runtime::probe(config, &item, workload).map(drop)
 }
 
-fn files(p: &ProbePlan) -> Result<Value> {
+pub(super) fn files(p: &ProbePlan) -> Result<Value> {
+    if !runtime::executable(&p.executable) {
+        return Err("stale_binding".into());
+    }
     let mut paths = vec![&p.executable, &p.workload];
     paths.extend(p.xdebug_extension.iter());
     if let Some(b) = &p.browser {

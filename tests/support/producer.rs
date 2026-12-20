@@ -71,20 +71,20 @@ pub fn finish(config: &Path, mut receipt: Value) -> Value {
 }
 
 pub fn start(config: &Path, mut options: Value) -> Value {
-    let prepared = discover(config);
-    let key = options
-        .as_object_mut()
-        .unwrap()
-        .remove("request_id")
-        .unwrap_or(prepared["request_id"].clone());
-    let project = options
-        .as_object_mut()
-        .unwrap()
-        .remove("project")
-        .unwrap_or(prepared["project"].clone());
+    // retries must use their original arguments, even after input removal.
+    if options.get("digest").is_none() {
+        let prepared = discover(config);
+        for key in ["project", "request_id", "digest"] {
+            if options.get(key).is_none() {
+                options[key] = prepared[key].clone();
+            }
+        }
+    }
+    let fields = options.as_object_mut().unwrap();
+    let key = fields.remove("request_id").unwrap();
+    let project = fields.remove("project").unwrap();
     options["kind"] = json!("producer");
-    options["producer"] = prepared["producer"].clone();
-    options["digest"] = prepared["digest"].clone();
+    options["producer"] = json!("fixture");
     invoke(
         config,
         "hunin_measure",

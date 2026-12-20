@@ -99,6 +99,8 @@ fn idle_and_invalid_requests_create_no_runs() {
     );
     let prepared = discover(&path);
     assert_eq!(prepared["request_id"].as_str().unwrap().len(), 32);
+    assert_eq!(prepared["missing"], json!(["producer inputs"]));
+    assert!(prepared.get("digest").is_none());
     let mut req =
         json!({"project":prepared["project"],"request_id":prepared["request_id"],"input":"x"});
     req["workload"] = json!("not allowed");
@@ -126,7 +128,7 @@ fn typescript_probe_replay_pagination_and_loss() {
     );
     let prepare = || {
         let r = discover(&config);
-        json!({"project":r["project"],"request_id":r["request_id"],"input":"test"})
+        json!({"project":r["project"],"request_id":r["request_id"],"input":"test","digest":r["digest"]})
     };
     fs::write(
         &workload,

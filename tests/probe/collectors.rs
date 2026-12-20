@@ -113,6 +113,7 @@ fn collector_replay(runtime: &str, exe: &str, file: &str, code: &str, modes: [&s
         let key = discover(&config);
         let retry = json!({"project":key["project"],"request_id":key["request_id"]});
         let mut args = retry.clone();
+        args["digest"] = key["digest"].clone();
         args["input"] = json!("one");
         args["function"] = json!("fold");
         args["collector"] = json!(mode);

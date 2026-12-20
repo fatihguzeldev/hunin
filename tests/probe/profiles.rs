@@ -110,6 +110,7 @@ fn native_launch_persists_hot_frames_and_never_replays_after_exit() {
     assert!(prepared["probe"].get("arguments").is_none());
     let request = json!({"project":prepared["project"],"request_id":prepared["request_id"]});
     let mut args = request.clone();
+    args["digest"] = prepared["digest"].clone();
     args["input"] = json!("label");
     args["arguments"] = json!(["ignored"]);
     assert_eq!(measure(&config, args.clone())["status"], "error");

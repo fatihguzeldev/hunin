@@ -284,6 +284,52 @@ fn ordered_capture_keeps_its_output_requirement_when_an_annotation_uses_the_same
 }
 
 #[test]
+fn ordered_capture_verifies_workloads_at_planning_admission_and_each_start() {
+    let f = Fixture::capture();
+    let script = f.root.path().join("trial.py");
+    let original = fs::read(&script).unwrap();
+    let preview = || {
+        f.call(
+            "hunin_plan",
+            json!({"verify_inputs":true,
+        "trials":[{"intent":f.intent},{"intent":f.intent}]}),
+        )
+    };
+    let plan = preview();
+    assert_eq!(plan["data"]["effects"]["readiness"], "verified", "{plan}");
+    let group = &plan["next"]["arguments"];
+    let mut mixed = group.clone();
+    mixed["intent"]["trials"][1]["intent"]["digest"] = json!("0".repeat(64));
+    let rejected = f.call("hunin_measure", mixed);
+    assert_eq!(rejected["error"]["code"], "stale_binding", "{rejected}");
+    fs::remove_file(&script).unwrap();
+    assert_eq!(preview()["status"], "incomplete");
+    let mut changed = original.clone();
+    changed.extend_from_slice(b"\n# changed\n");
+    fs::write(&script, &changed).unwrap();
+    assert_eq!(preview()["status"], "incomplete");
+    let rejected = f.call("hunin_measure", group.clone());
+    assert_eq!(rejected["error"]["code"], "stale_binding", "{rejected}");
+    assert_eq!(f.starts(), 0);
+    fs::write(&script, original).unwrap();
+    let gate = f.hold_first(group);
+    fs::write(&script, changed).unwrap();
+    fs::remove_file(gate).unwrap();
+    let result = f.until(&group["request_id"], "stopped");
+    let trials = &group["intent"]["trials"];
+    f.until(&trials[0]["request_id"], "succeeded");
+    let second = f.call(
+        "hunin_open",
+        json!({"lookup":{"request_id":trials[1]["request_id"]}}),
+    );
+    assert_eq!(second["error"]["code"], "stale_binding", "{second}");
+    assert!(second["receipt"].get("run").is_none());
+    fs::remove_file(script).unwrap();
+    assert_eq!(f.call("hunin_measure", group.clone()), result);
+    assert_eq!(f.starts(), 1);
+}
+
+#[test]
 fn stop_admission_then_resume_only_unstarted_trials() {
     let f = Fixture::new(0);
     let a = f.ordered(3);

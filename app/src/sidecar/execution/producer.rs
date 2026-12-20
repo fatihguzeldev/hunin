@@ -4,7 +4,7 @@ use super::{Program, Record, control};
 use crate::{
     probe::ProbeInput,
     sidecar::{
-        Result, State,
+        Result, State, binding,
         host::{Config, Producer},
         only,
         state::fingerprint,
@@ -13,6 +13,54 @@ use crate::{
 };
 use hunin_core::{control::RequestOutcome, project::Project};
 use serde_json::{Value, json};
+
+impl Producer {
+    fn recording(&self) -> Result<Record> {
+        let program = match self {
+            Self::Native(n) if n.executable.is_absolute() => Program::Native(n.clone()),
+            Self::Capture {
+                capture,
+                executable,
+                workload,
+                xdebug_extension,
+            } => Program::Runtime {
+                runtime: serde_json::to_value(capture)?
+                    .as_str()
+                    .ok_or("expected runtime name")?
+                    .to_owned(),
+                executable: executable.clone(),
+                workload: workload.clone(),
+                directory: workload.parent().ok_or("invalid workload")?.to_owned(),
+                arguments: vec![],
+                xdebug_extension: xdebug_extension.clone(),
+                timeout_ms: 60_000,
+            },
+            _ => return Err("expected a recording producer".into()),
+        };
+        Ok(Record {
+            input: None,
+            investigation: None,
+            program,
+        })
+    }
+
+    fn digest(&self) -> Result<String> {
+        match self {
+            Self::Probe(plan) => Ok(fingerprint(&binding::files(plan)?)),
+            _ => self.recording()?.producer_digest(),
+        }
+    }
+
+    pub(super) fn verify(&self, intent: &Value) -> Result<()> {
+        let digest = self
+            .digest()
+            .map_err(|_| "stale_binding: cannot verify producer inputs")?;
+        if text(intent, "digest")? != digest {
+            return Err("stale_binding: producer settings or inputs changed".into());
+        }
+        Ok(())
+    }
+}
 
 impl Config {
     pub(in crate::sidecar) fn producers(&self, a: &Value) -> Result<Value> {
@@ -39,7 +87,12 @@ impl Config {
             }
         };
         data["producer"] = json!(name);
-        data["digest"] = json!(fingerprint(&serde_json::to_value(producer)?));
+        // keep the catalog readable when an input is missing. only a
+        // complete snapshot can authorize a new execution.
+        match producer.digest() {
+            Ok(digest) => data["digest"] = json!(digest),
+            Err(_) => data["missing"] = json!(["producer inputs"]),
+        }
         data["request_id"] = json!(Project::new_id()?);
         Ok(super::super::complete(data))
     }
@@ -48,9 +101,6 @@ impl Config {
             .producers
             .get(text(i, "producer")?)
             .ok_or("unknown producer")?;
-        if text(i, "digest")? != fingerprint(&serde_json::to_value(producer)?) {
-            return Err("stale_binding: producer settings changed".into());
-        }
         if text(i, "input")?.len() > 256 {
             return Err("input exceeds 256 bytes".into());
         }
@@ -79,20 +129,25 @@ impl Config {
             }
             Producer::Import { .. } => return Err("use import for retained artifacts".into()),
         }
+        let digest = text(i, "digest")?;
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid producer digest".into());
+        }
         Ok(producer)
     }
 }
 
 pub(super) fn run(
-    config: &Config,
+    producer: &Producer,
     project: &Project,
     state: &State,
     a: &Value,
 ) -> Result<RequestOutcome> {
     let i = &a["intent"];
     let input = text(i, "input")?.to_owned();
-    let program = match config.producer(i)? {
+    let mut record = match producer {
         Producer::Probe(plan) => {
+            producer.verify(i)?;
             return control::probe(
                 project,
                 a,
@@ -109,6 +164,7 @@ pub(super) fn run(
             );
         }
         Producer::Native(n) => {
+            producer.verify(i)?;
             let controller = hunin_core::control::Controller::new(project.clone());
             let accepted = n.submit(
                 &controller,
@@ -136,29 +192,9 @@ pub(super) fn run(
                 published
             });
         }
-        Producer::Capture {
-            capture,
-            executable,
-            workload,
-            xdebug_extension,
-        } => Program::Runtime {
-            runtime: serde_json::to_value(capture)?
-                .as_str()
-                .ok_or("expected runtime name")?
-                .to_owned(),
-            executable: executable.clone(),
-            workload: workload.clone(),
-            directory: workload.parent().ok_or("invalid workload")?.to_owned(),
-            arguments: vec![],
-            xdebug_extension: xdebug_extension.clone(),
-            timeout_ms: 60_000,
-        },
+        Producer::Capture { .. } => producer.recording()?,
         Producer::Import { .. } => return Err("expected executable producer".into()),
     };
-    Record {
-        input: Some(input),
-        investigation: None,
-        program,
-    }
-    .run(project, state, a)
+    record.input = Some(input);
+    record.run(project, state, a)
 }

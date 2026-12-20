@@ -1,15 +1,15 @@
 use super::Execution;
 use crate::{
     needs, read,
-    sidecar::{Result, State, binding, control, import, only, text, tools},
+    sidecar::{Result, State, binding, control, host::Producer, import, only, text, tools},
 };
 use serde_json::{Value, json};
 
-pub(super) enum Resolved {
+pub(super) enum Resolved<'a> {
     Method(Value),
     OneOff(Value),
     Observe,
-    Producer,
+    Producer(&'a Producer),
     Import,
     Ordered,
     Record(Box<super::Record>),
@@ -52,7 +52,7 @@ impl Execution<'_> {
         self.resolve(i, verify).map(drop)
     }
 
-    pub(super) fn resolve(&self, i: &Value, verify: bool) -> Result<Resolved> {
+    pub(super) fn resolve(&self, i: &Value, verify: bool) -> Result<Resolved<'_>> {
         let kind = text(i, "kind")?;
         if i.get("lifetime")
             .is_some_and(|v| v != "background" && v != "foreground")
@@ -82,8 +82,11 @@ impl Execution<'_> {
                 }
             }
             "producer" => {
-                self.config.producer(i)?;
-                Ok(Resolved::Producer)
+                let producer = self.config.producer(i)?;
+                if verify {
+                    producer.verify(i)?;
+                }
+                Ok(Resolved::Producer(producer))
             }
             "record" => Ok(Resolved::Record(Box::new(super::Record::from_intent(i)?))),
             "observe" => {
@@ -110,6 +113,7 @@ impl Execution<'_> {
                     }
                 }
                 let mut keys = std::collections::BTreeSet::new();
+                let mut verified = std::collections::BTreeSet::new();
                 for t in trials {
                     only(t, "request_id intent")?;
                     let key = text(t, "request_id")?;
@@ -125,7 +129,14 @@ impl Execution<'_> {
                         "hunin_measure",
                         &json!({"project":self.store.project().binding(),"request_id":key,"intent":t["intent"]}),
                     )?;
-                    self.validate(&t["intent"], verify)?;
+                    let intent = &t["intent"];
+                    // share one file snapshot across repetitions in this preview
+                    // or admission only. each owner checks again before starting.
+                    let check_inputs = verify
+                        && (intent["kind"] != "producer"
+                            || verified
+                                .insert((text(intent, "producer")?, text(intent, "digest")?)));
+                    self.validate(intent, check_inputs)?;
                 }
                 Ok(Resolved::Ordered)
             }

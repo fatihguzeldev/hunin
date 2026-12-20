@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn executable(path: &Path) -> bool {
+pub(super) fn executable(path: &Path) -> bool {
     if !path.is_absolute() {
         return false;
     }

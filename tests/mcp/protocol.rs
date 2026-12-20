@@ -139,12 +139,61 @@ fn oversized_tool_error_is_bounded_and_the_connection_survives() {
 }
 
 #[test]
+fn producer_digest_covers_native_and_sdk_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("host.json");
+    let exe = dir.path().join("tool.exe");
+    let script = dir.path().join("work.py");
+    std::fs::write(&exe, "build a").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(&script, "source a").unwrap();
+    for (settings, file) in [
+        (
+            json!({"runtime":"python","executable":exe,"workload":script}),
+            &script,
+        ),
+        (
+            json!({"language":"rust","executable":exe,"directory":dir.path()}),
+            &exe,
+        ),
+    ] {
+        producer::fixture(&path, dir.path(), "example", settings);
+        let prepared = producer::discover(&path);
+        let mut intent =
+            json!({"kind":"producer","producer":"fixture","digest":prepared["digest"],"input":"a"});
+        if let Some(collector) = prepared.get("default_collector") {
+            intent["collector"] = collector.clone();
+        }
+        let plan = || {
+            producer::invoke(
+                &path,
+                "hunin_plan",
+                json!({"project":prepared["project"],"trials":[{"intent":intent}],"verify_inputs":true}),
+            )
+        };
+        assert_eq!(plan()["data"]["effects"]["readiness"], "verified");
+        std::fs::write(file, "replacement").unwrap();
+        assert_eq!(plan()["status"], "incomplete");
+        assert_ne!(prepared["digest"], producer::discover(&path)["digest"]);
+    }
+    assert_eq!(producer::runs(&path)["data"]["items"], json!([]));
+}
+
+#[test]
 fn producer_settings_are_checked_again_before_dispatch() {
     let dir = tempfile::tempdir().unwrap();
     let path = node_settings(&dir);
+    std::fs::write(dir.path().join("workload.cjs"), "").unwrap();
+    std::fs::write(dir.path().join("work.py"), "").unwrap();
+    std::fs::write(dir.path().join("work"), "").unwrap();
     let names = producer::invoke(&path, "hunin_find", json!({"catalog":"producers"}));
     assert_eq!(names["data"]["producers"], json!(["fixture"]));
     let prepared = producer::discover(&path);
+    assert!(prepared["digest"].is_string());
     producer::fixture(
         &path,
         dir.path(),

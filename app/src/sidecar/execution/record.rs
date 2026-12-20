@@ -142,6 +142,13 @@ impl Record {
         Ok(identity)
     }
 
+    pub(super) fn producer_digest(&mut self) -> Result<String> {
+        let files = self
+            .identity(None)
+            .map_err(|_| "stale_binding: cannot verify recording inputs")?;
+        Ok(fingerprint(&json!([self.program, files])))
+    }
+
     pub(super) fn from_intent(i: &Value) -> Result<Self> {
         Ok(serde_json::from_value(i["record"].clone())?)
     }
@@ -154,8 +161,11 @@ impl Record {
     ) -> Result<RequestOutcome> {
         let intent = &a["intent"];
         let producer = intent["kind"] == "producer";
-        let files = self.identity(None)?;
-        if !producer && files != intent["files"] {
+        if producer {
+            if self.producer_digest()? != intent["digest"] {
+                return Err("stale_binding: recording inputs changed".into());
+            }
+        } else if self.identity(None)? != intent["files"] {
             return Err("stale_binding: recording inputs changed".into());
         }
         let mut arguments = match &self.program {
