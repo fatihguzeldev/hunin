@@ -167,16 +167,16 @@ fn revise_the_checkout_even_when_the_old_directory_is_gone() {
         json!({"data_root":root, "runtimes":{"python":python::executable()}}).to_string(),
     )
     .unwrap();
-    let invoke = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_hunin"))
-            .current_dir(root)
+    let command = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hunin"));
+        cmd.current_dir(root)
             .arg("--config")
             .arg(&config)
-            .args(["--json", "custom"])
-            .args(args)
-            .output()
-            .unwrap()
+            .arg("custom")
+            .args(args);
+        cmd
     };
+    let invoke = |args: &[&str]| command(args).arg("--json").output().unwrap();
     let ok = |args: &[&str]| -> Value {
         let out = invoke(args);
         assert!(out.status.success(), "{out:?}");
@@ -188,7 +188,14 @@ fn revise_the_checkout_even_when_the_old_directory_is_gone() {
     let revision = ok(&["plan", "resize"]);
     let previous = revision["data"]["revision"].as_str().unwrap();
     fs::rename(root.join("before"), root.join("after")).unwrap();
-    assert!(!invoke(&["plan", "resize"]).status.success());
+    let missing = command(&["plan", "resize"]).output().unwrap();
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stdout).contains(&format!(
+            "hunin custom configure resize --context FILE --revision {previous}"
+        )),
+        "{missing:?}"
+    );
     fs::write(root.join("checkout.json"), r#"{"root":"after"}"#).unwrap();
     let key = Project::new_id().unwrap();
     let args = [

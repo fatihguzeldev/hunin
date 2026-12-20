@@ -223,7 +223,14 @@ fn plan(cx: &Context, name: &str) -> Result<Output> {
         json!({"details":{"custom":name},"verify_inputs":true}),
     )?;
     if reply["status"] != "complete" {
-        return measure::incomplete(reply);
+        let mut out = measure::incomplete(reply)?;
+        if let Some(revision) = out.value["data"]["revision"].as_str() {
+            write!(
+                out.text,
+                "\nupdate context · hunin custom configure {name} --context FILE --revision {revision}"
+            )?;
+        }
+        return Ok(out);
     }
     let data = &reply["data"];
     let mut text = format!("{name} · no program started");
