@@ -52,18 +52,33 @@ pub(super) struct Slice {
     pub result: Value,
 }
 
+pub(super) enum MemberFilter {
+    Page(std::ops::Range<usize>),
+    Corrected(u64),
+}
+
 impl Calculation<'_> {
     /// return one page of exact record references after verifying the whole
     /// pinned slice, including the membership digest and coverage.
     pub fn members(&mut self, body: &Value, offset: usize, limit: usize) -> Result<Vec<Value>> {
-        if !(1..=256).contains(&limit) || offset.checked_add(limit).is_none() {
-            return Err(invalid("member range"));
-        }
-        self.member_page = Some((offset..offset + limit, Vec::new()));
+        let end = offset
+            .checked_add(limit)
+            .filter(|_| (1..=256).contains(&limit))
+            .ok_or_else(|| invalid("member range"))?;
+        self.verified_members(body, MemberFilter::Page(offset..end))
+    }
+
+    pub(super) fn verified_members(
+        &mut self,
+        body: &Value,
+        filter: MemberFilter,
+    ) -> Result<Vec<Value>> {
+        self.members = Some((filter, Vec::new()));
         let result = self.verify_scalar(body);
-        let (_, rows) = self.member_page.take().unwrap();
+        let (_, rows) = self.members.take().unwrap();
         result.map(|_| rows)
     }
+
     pub(super) fn slice(
         &mut self,
         run: &Reference,
@@ -133,6 +148,16 @@ impl Calculation<'_> {
         let control = self.remaining()?;
         let project = self.store.project().clone();
         self.authorize(&json!({"kind":"source","run":run.id,"id":source,"view":view}))?;
+        // intersect the bounded correction index with the original membership
+        // during replay so both operations use exactly the same row semantics.
+        let corrected = match &self.members {
+            Some((MemberFilter::Corrected(at), _)) if !check => self
+                .store
+                .corrected_records(&run.id, source, *at)?
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            _ => BTreeSet::new(),
+        };
         let large = self.large;
         let read = |mut row: hunin_core::records::Record, bytes| {
             if self.authorization.is_some() {
@@ -170,10 +195,13 @@ impl Calculation<'_> {
             members.update((encoded.len() as u64).to_be_bytes());
             members.update(encoded);
             if !check
-                && let Some((range, page)) = &mut self.member_page
-                && range.contains(&count)
+                && let Some((filter, rows)) = &mut self.members
+                && match filter {
+                    MemberFilter::Page(range) => range.contains(&count),
+                    MemberFilter::Corrected(_) => corrected.contains(&row.id),
+                }
             {
-                page.push(reference.clone());
+                rows.push(reference.clone());
             }
             if count == 0 {
                 first = reference;

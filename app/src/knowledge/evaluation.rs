@@ -1,4 +1,4 @@
-use super::{Calculation, assess, invalid, limit};
+use super::{Calculation, assess, invalid, limit, selection::MemberFilter};
 use hunin_core::project::{Reference, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -133,12 +133,12 @@ impl Calculation<'_> {
                 }
                 work.extend(node["inputs"].as_array().unwrap().iter().cloned());
             } else {
-                self.verify_scalar(&node)?;
-                cells.push(node);
+                let members = self.verified_members(&node, MemberFilter::Corrected(view))?;
+                cells.push((node, members));
             }
         }
         let mut assessments = vec![];
-        for cell in cells {
+        for (cell, members) in cells {
             let input = &cell["inputs"][0];
             let run = Reference {
                 project: self.store.project().id().into(),
@@ -177,31 +177,9 @@ impl Calculation<'_> {
                     corrections.push(reference.clone());
                 }
             }
-            if let Some(source) = input["source"]["id"].as_str() {
-                let corrected = self.store.corrected_records(&run.id, source, view)?;
-                for id in corrected {
-                    let record = json!({"kind":"record","run":run.id,"source":source,"id":id,"view":cell["view"]});
-                    let row = match self.read(&record) {
-                        Err(hunin_core::project::Error::NotFound(_)) => continue,
-                        v => v?,
-                    };
-                    let spec = &input["spec"];
-                    if spec.get("subject").is_none_or(|s| *s == row["subject"])
-                        && spec.get("operation").is_none_or(|s| *s == row["operation"])
-                        && spec["records"]
-                            .as_array()
-                            .is_none_or(|r| r.contains(&record))
-                        && row["schema"] == spec["schema"]
-                        && row["schema_version"] == spec["version"]
-                        && spec["where"]
-                            .as_object()
-                            .unwrap()
-                            .iter()
-                            .all(|(k, v)| row["payload"].get(k) == Some(v))
-                        && self.corrected(&record, view)?
-                    {
-                        corrections.push(record);
-                    }
+            for record in members {
+                if self.corrected(&record, view)? {
+                    corrections.push(record);
                 }
             }
             let mut contract = required.clone();

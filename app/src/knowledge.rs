@@ -30,7 +30,7 @@ type Authorization<'a> = dyn Fn(&Value) -> Result<()> + 'a;
 pub struct Calculation<'a> {
     authorization: Option<&'a Authorization<'a>>,
     store: Store,
-    member_page: Option<(std::ops::Range<usize>, Vec<Value>)>,
+    members: Option<(selection::MemberFilter, Vec<Value>)>,
     control: QueryControl,
     deadline: Instant,
     cells: usize,
@@ -77,7 +77,7 @@ impl Calculation<'_> {
         Self {
             store: Store::new(project.clone()),
             authorization: None,
-            member_page: None,
+            members: None,
             control,
             deadline,
             cells: 0,

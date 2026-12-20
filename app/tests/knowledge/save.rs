@@ -230,6 +230,7 @@ fn reopening_a_member_page_verifies_all_rows_and_never_broadens_the_scope() {
     assert_eq!(subset["result"]["value"], 3);
     assert_eq!(calc.members(&subset, 0, 256).unwrap(), page);
     assert!(calc.members(&subset, 0, 257).is_err());
+    assert!(calc.members(&subset, usize::MAX, 1).is_err());
     q["records"][0] = page[1].clone();
     assert!(select_ad_hoc(&p, &run, "duration", &q, view).is_err());
     q["records"][0] = page[0].clone();

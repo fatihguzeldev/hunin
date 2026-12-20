@@ -29,7 +29,8 @@ fn trace(p: &Project, i: &Reference, name: &str, target: &str) -> Reference {
             ..record(n)
         }
     });
-    s.append_batch("batch", &rows).unwrap();
+    s.append_batch("first", &rows[..2]).unwrap();
+    s.append_batch("last", &rows[2..]).unwrap();
     s.close(json!({"outcome":"complete","schemas":{"event":{"retained":3,"dropped":0,"complete":true}}})).unwrap();
     run
 }
@@ -74,4 +75,48 @@ fn different_record_scopes_cannot_produce_a_regression_ratio() {
         assert!(result["ratio"].is_null());
         assert!(result["difference"].is_null());
     }
+}
+
+#[test]
+fn only_corrections_to_pinned_custom_members_reach_a_saved_count() {
+    use hunin_app::knowledge::save;
+    use hunin_core::knowledge::Store;
+    let (_dir, p, i) = project();
+    let run = trace(&p, &i, "first", "display");
+    let at = p.revision().unwrap();
+    let cell = count(&p, &run, at, json!({"subject":"b"}));
+    assert_eq!(cell["result"]["value"], 2);
+    let store = Store::new(p.clone());
+    let id = || Project::new_id().unwrap();
+    let saved = save(
+        &store,
+        &p.binding(),
+        &id(),
+        json!({"entries":[{"version":1,"kind":"selection","body":cell}]}),
+    )
+    .unwrap();
+    let selection = json!({"kind":"entry","id":saved["entries"][0]["id"],"view":saved["revision"]});
+    let row = |key| json!({"kind":"record","run":"first","source":"trace","id":key,"view":at});
+    let correct = |key| {
+        let association = json!({
+            "version":1, "kind":"association",
+            "body":{"relation":"correction","reason":"reclassified"},
+            "links":[{"role":"on","ref":row("3")},{"role":"corrects_record","ref":row(key)}]
+        });
+        store
+            .write(&p.binding(), &id(), json!({"entries":[association]}))
+            .unwrap();
+        p.revision().unwrap()
+    };
+    let evaluate = |view| {
+        Calculation::new(&p)
+            .evaluate(&selection, &Value::Null, &["cost"], view)
+            .unwrap()["corrections"]
+            .clone()
+    };
+    let outside = correct("1");
+    let member = correct("2");
+    assert_eq!(evaluate(outside), json!([]));
+    assert_eq!(evaluate(member), json!([row("2")]));
+    assert_eq!(store.resolve(&selection).unwrap()["body"], cell);
 }
