@@ -84,6 +84,40 @@ fn finish(mut child: Child) {
 }
 
 #[test]
+fn a_failed_source_close_keeps_both_detach_effects_recoverable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let p = Project::create(root, "p").unwrap();
+    let binding = p.binding();
+    let instance = inspect_process(std::process::id()).unwrap();
+    let mut owner = start(&p, &key(), &instance);
+    let attach = owner.attachment().request.clone();
+    let db = rusqlite::Connection::open(p.directory().join("project.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_close BEFORE UPDATE OF closed ON sources
+        BEGIN SELECT RAISE(ABORT, 'close failed'); END;",
+    )
+    .unwrap();
+    let stop = owner.stop(key()).unwrap();
+    db.execute_batch("DROP TRIGGER fail_close").unwrap();
+    drop((db, owner, p));
+
+    let reopened = Project::open_bound(root, &binding).unwrap();
+    let controller = Controller::new(reopened.clone());
+    for request in [attach, stop.request] {
+        let outcome = controller.lookup(&request).unwrap();
+        assert_eq!(outcome.state, "uncertain", "{outcome:?}");
+        controller
+            .reconcile(&request, json!({"observer":"gone"}), true)
+            .unwrap();
+    }
+    let report = reopened.storage_report().unwrap();
+    assert_eq!((report.open_sources, report.unresolved), (0, 0));
+    drop((controller, reopened));
+    Project::retire(root, &binding, report.revision).unwrap();
+}
+
+#[test]
 fn detach_and_cancel_replay_without_waiting_or_reopening_the_target() {
     let dir = tempfile::tempdir().unwrap();
     let p = Project::create(dir.path(), "p").unwrap();

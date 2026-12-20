@@ -233,6 +233,9 @@ impl Observation {
             report["cleanup_pending"] == false,
         )?;
         self.ended = true;
+        if report["cleanup_pending"] == true {
+            self.controller.interrupted(&control.request)?;
+        }
         Ok(self.controller.complete(
             &control.request,
             control.generation,
