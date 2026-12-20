@@ -169,7 +169,7 @@ pub(super) fn phase(
     let controls=actions.iter().map(|action|json!({"name":"hunin_control","arguments":{"project":binding,"action":action,"run":run,"launch":launch}})).collect::<Vec<_>>();
     state.record(launch,&json!({
         "status":"pending","receipt":{"request_id":launch,"run":run},"phase":stage,
-        "control":controls[0],"data":{"controls":controls},
+        "control":controls.first(),"data":{"controls":controls},
         "next":{"name":"hunin_open","arguments":{"project":binding,"lookup":{"request_id":launch}}}
     }))
 }

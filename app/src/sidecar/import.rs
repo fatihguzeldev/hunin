@@ -2,7 +2,7 @@
 //! parser and retained artifact before using this path.
 mod decode;
 mod stream;
-use super::{Result, only, text};
+use super::{Result, State, control, only, text};
 use crate::{
     knowledge::artifact::artifact_bytes,
     measurements::{Decoder, validate_outputs},
@@ -68,7 +68,7 @@ pub(super) fn validate(store: &Store, intent: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(store: &Store, a: &Value) -> Result<RequestOutcome> {
+pub(super) fn run(store: &Store, state: &State, a: &Value) -> Result<RequestOutcome> {
     let mut intent = a["intent"].clone();
     validate(store, &intent)?;
     intent["schemas"] = CustomSchemas::parse(&intent["schemas"])?.declarations();
@@ -109,6 +109,7 @@ pub(super) fn run(store: &Store, a: &Value) -> Result<RequestOutcome> {
         return Ok(accepted.outcome);
     }
     let launch = controller.dispatch(&accepted.outcome.request)?;
+    control::phase(project, state, &launch, "running", &[])?;
     Ok(decoder.import(
         project,
         &controller,
@@ -127,6 +128,60 @@ mod tests {
         artifact::{Import, Retention},
     };
     use hunin_core::project::Project;
+
+    #[test]
+    fn retained_import_survives_a_lost_terminal_receipt() {
+        use crate::sidecar::{Server, execution::Execution};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let config = root.join("host.json");
+        std::fs::write(&config, json!({"data_root":root}).to_string()).unwrap();
+        let server = Server::new(Some(config), Default::default()).unwrap();
+        let p = Project::create(root, "p").unwrap();
+        let b = p.binding();
+        let store = Store::new(p.clone());
+        let bytes = br#"[{"id":"1","schema":"frame","subject":"renderer","payload":{"n":1}}]"#;
+        let saved = Import::new(bytes, FORMAT, Retention::Retained)
+            .retain(&store, &b, &Project::new_id().unwrap(), || Ok(bytes))
+            .unwrap();
+        let key = Project::new_id().unwrap();
+        let args = json!({"request_id":key,"project":b,"intent":{"kind":"import","parser":parser(),
+            "artifact":{"kind":"entry","id":saved["entries"][0]["id"],"view":saved["revision"]},
+            "schemas":{"frame":{"$many":{"n":"unsigned"}}}}});
+        let mut state = State::writer(root, Some(&b)).unwrap();
+        state.reserve("measure", &args).unwrap();
+        std::fs::File::create(state.owner_path(&key).unwrap()).unwrap();
+        state
+            .record(
+                &key,
+                &json!({"status":"accepted","receipt":{"request_id":key}}),
+            )
+            .unwrap();
+        // drop the worker's final answer after the project has committed.
+        let result = Execution {
+            config: &server.config,
+            store: &store,
+            state: Some(&state),
+        }
+        .run(&args)
+        .unwrap();
+        assert_eq!(result["phase"], "succeeded", "{result}");
+        let view = p.revision().unwrap();
+        let lookup = json!({"project":b,"lookup":{"request_id":key}});
+        for found in [
+            server.request("open", lookup.clone()),
+            server.request("measure", args),
+        ] {
+            assert_eq!(found["phase"], "succeeded", "{found}");
+            assert_eq!(found["receipt"], result["receipt"]);
+            assert_eq!(found["limits"]["host_receipt"], "unconfirmed");
+        }
+        assert_eq!(p.revision().unwrap(), view);
+        state
+            .put("phase", &key, &json!({"run":"foreign","generation":1}))
+            .unwrap();
+        assert_eq!(server.request("open", lookup)["status"], "uncertain");
+    }
 
     #[test]
     fn imports_are_pinned_and_atomic() {
@@ -161,8 +216,10 @@ mod tests {
                 json!({"kind":"entry","id":receipt["entries"][0]["id"],"view":receipt["revision"]});
             let a = json!({"request_id":Project::new_id().unwrap(),"intent":{"kind":"import","parser":parser(),"artifact":reference,
                 "schemas":{"frame":{"$many":{"n":"unsigned"}}},"quantities":{"frames":{"source":"import","schema":"frame","where":{},"population":"frames","boundary":"file","unit":"count","derive":"count"}}}});
-            let out = run(&store, &a).unwrap();
-            assert_eq!(run(&store, &a).unwrap().run, out.run);
+            let mut state = State::writer(tmp.path(), Some(&p.binding())).unwrap();
+            state.reserve("measure", &a).unwrap();
+            let out = run(&store, &state, &a).unwrap();
+            assert_eq!(run(&store, &state, &a).unwrap().run, out.run);
             let result = out.result.unwrap();
             assert_eq!(result["parser_success"], success, "{result}");
             assert!(result.get("application_success").is_none());

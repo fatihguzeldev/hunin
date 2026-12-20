@@ -63,7 +63,7 @@ impl Execution<'_> {
                 coverage(&mut v, i);
                 return Ok(v);
             }
-            Resolved::Import => import::run(self.store, a)?,
+            Resolved::Import => import::run(self.store, state, a)?,
             Resolved::OneOff(b) => {
                 let plan = binding::approved(self.config, state, &b)?;
                 let input = ProbeInput {
