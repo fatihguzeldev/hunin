@@ -34,9 +34,14 @@ pub(super) fn find(path: &OsStr, names: &[&str]) -> Option<PathBuf> {
     env::split_paths(path)
         .filter(|dir| dir.is_absolute())
         .flat_map(|dir| {
-            names
-                .iter()
-                .map(move |name| dir.join(format!("{name}{}", env::consts::EXE_SUFFIX)))
+            names.iter().map(move |name| {
+                let path = dir.join(name);
+                #[cfg(windows)]
+                if !name.to_ascii_lowercase().ends_with(".exe") {
+                    return dir.join(format!("{name}.exe"));
+                }
+                path
+            })
         })
         .find(|file| executable(file))
 }

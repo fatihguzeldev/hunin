@@ -43,71 +43,87 @@ impl Record {
     fn identity(&mut self, replay: Option<&Value>) -> Result<Value> {
         let mut identity = json!({});
         if let Some(cx) = self.context.as_mut() {
-            if let Some(files) = replay {
-                identity["context_sha256"] = files["context_sha256"].clone();
-            } else {
-                cx.resolve_paths()?;
-                if cx.compiler.is_some() || !cx.build.is_empty() || !cx.build_args.is_empty() {
-                    return Err("record takes an existing program; select a compiled SDK workspace to build".into());
-                }
-                let interpreter = match &mut self.program {
-                    Program::Native(cmd) => {
-                        cmd.directory = cx.cwd().to_owned();
-                        &mut cmd.executable
-                    }
-                    Program::Runtime {
-                        runtime,
-                        executable,
-                        directory,
-                        xdebug_extension,
-                        ..
-                    } => {
-                        let kind: RuntimeKind = serde_json::from_value(json!(runtime))?;
-                        *directory = cx.cwd().to_owned();
-                        if let Some(extension) = &cx.xdebug_extension {
-                            if xdebug_extension.as_ref().is_some_and(|p| p != extension) {
-                                return Err("conflicting xdebug extension".into());
-                            }
-                            *xdebug_extension = Some(extension.clone());
-                        }
-                        let name = match kind {
-                            RuntimeKind::CPython => "python",
-                            RuntimeKind::PyPy => "pypy",
-                            RuntimeKind::Node => "node",
-                            RuntimeKind::Bun => "bun",
-                            RuntimeKind::Deno => "deno",
-                            RuntimeKind::CRuby => "ruby",
-                            RuntimeKind::PHP => "php",
-                            _ => "",
-                        };
-                        if !name.is_empty() {
-                            hunin_runtimes::context::loader::discover(cx, name)?;
-                        }
-                        executable
-                    }
-                };
-                if let Some(exe) = &cx.executable {
-                    if interpreter.is_absolute() && interpreter != exe {
-                        return Err("executable conflicts with the context".into());
-                    }
-                    *interpreter = exe.clone();
-                }
-                cx.environment()?;
-                identity["context_sha256"] = json!(crate::inputs::context_digest(cx)?);
+            cx.resolve_paths()?;
+            if cx.compiler.is_some() || !cx.build.is_empty() || !cx.build_args.is_empty() {
+                return Err(
+                    "record takes an existing program; select a compiled SDK workspace to build"
+                        .into(),
+                );
             }
+            let needs_loader = !cx.sources.is_empty()
+                || !cx.modules.is_empty()
+                || !cx.libraries.is_empty()
+                || cx.bootstrap.is_some()
+                || cx.config.is_some();
+            let interpreter = match &mut self.program {
+                Program::Native(cmd) => {
+                    if needs_loader || cx.executable.is_some() || cx.xdebug_extension.is_some() {
+                        return Err(
+                            "supply the native command after -- and omit loader settings".into(),
+                        );
+                    }
+                    cmd.directory = cx.cwd().to_owned();
+                    &mut cmd.executable
+                }
+                Program::Runtime {
+                    runtime,
+                    executable,
+                    directory,
+                    xdebug_extension,
+                    ..
+                } => {
+                    let kind: RuntimeKind = serde_json::from_value(json!(runtime))?;
+                    *directory = cx.cwd().to_owned();
+                    if let Some(extension) = &cx.xdebug_extension {
+                        if xdebug_extension.as_ref().is_some_and(|p| p != extension) {
+                            return Err("conflicting xdebug extension".into());
+                        }
+                        *xdebug_extension = Some(extension.clone());
+                    }
+                    let name = match kind {
+                        RuntimeKind::CPython => "python",
+                        RuntimeKind::PyPy => "pypy",
+                        RuntimeKind::Node => "node",
+                        RuntimeKind::Bun => "bun",
+                        RuntimeKind::Deno => "deno",
+                        RuntimeKind::CRuby => "ruby",
+                        RuntimeKind::PHP => "php",
+                        _ => "",
+                    };
+                    if matches!(name, "python" | "pypy")
+                        && cx.executable.is_none()
+                        && executable.is_relative()
+                    {
+                        let mut choices = super::binding::context::environments(&cx.root, name);
+                        if choices.len() > 1 {
+                            return Err(
+                                "choose a Python interpreter with context.executable".into()
+                            );
+                        }
+                        cx.executable = choices.pop();
+                    }
+                    if !name.is_empty() {
+                        hunin_runtimes::context::loader::discover(cx, name)?;
+                    } else if needs_loader {
+                        return Err("use a compiled SDK workspace for build or link inputs".into());
+                    }
+                    executable
+                }
+            };
+            if let Some(exe) = &cx.executable {
+                if interpreter.is_absolute() && interpreter != exe {
+                    return Err("executable conflicts with the context".into());
+                }
+                *interpreter = exe.clone();
+            }
+            cx.environment()?;
+            identity["context_sha256"] = json!(crate::inputs::context_digest(cx)?);
         }
         let program = match &mut self.program {
             Program::Native(cmd) => &mut cmd.executable,
             Program::Runtime { executable, .. } => executable,
         };
-        if program.is_relative()
-            && program.components().count() == 1
-            && !(replay.is_some()
-                && self
-                    .context
-                    .as_ref()
-                    .is_some_and(|cx| cx.executable.is_some()))
-        {
+        if program.is_relative() && program.components().count() == 1 {
             // pin both search order and bytes. the owner independently
             // resolves the same bare name before allocating a run.
             let resolved = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -382,7 +398,9 @@ impl Server {
             && let Some(prior) = state.replay_input("measure", &mut a)?
         {
             let files = &a["intent"]["files"];
-            if &request.identity(Some(files))? != files {
+            // the journal already checked the complete submitted context. recover
+            // that request even when the checkout was edited or removed.
+            if request.context.is_none() && &request.identity(Some(files))? != files {
                 return Err("conflict: recording inputs changed".into());
             }
             self.resolve(&state, &binding, &key, prior)?
@@ -398,6 +416,33 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_does_not_redirect_a_native_command_or_drop_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let mut record: Record = serde_json::from_value(json!({
+            "context":{"root":dir.path(),"executable":exe},
+            "program":{"native":{"language":"rust","executable":"worker","directory":dir.path(),"arguments":[],"timeout_ms":100}}
+        })).unwrap();
+        assert!(
+            record
+                .identity(None)
+                .unwrap_err()
+                .to_string()
+                .contains("native command")
+        );
+        let cx = record.context.as_mut().unwrap();
+        cx.executable = None;
+        cx.sources.push(dir.path().into());
+        assert!(
+            record
+                .identity(None)
+                .unwrap_err()
+                .to_string()
+                .contains("loader settings")
+        );
+    }
 
     #[test]
     fn owner_rejects_a_replaced_script_before_allocating_a_run() {
