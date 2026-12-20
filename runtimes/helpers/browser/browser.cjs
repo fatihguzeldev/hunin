@@ -42,7 +42,32 @@ function seal(area, descriptor, name) {
   }
 }
 
-async function capture(command, observation, preparedDriver, save) {
+// use a real classic script so the browser records the exact bundle bytes.
+// keep the blob available to the debugger for the life of the disposable page.
+async function loadProject(source) {
+  const entry = globalThis.run;
+  const script = document.createElement('script');
+  script.src = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+  let failure;
+  const onError = (event) => {
+    failure = new Error(event.message);
+  };
+  globalThis.addEventListener('error', onError);
+  try {
+    await new Promise((resolve, reject) => {
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('project script failed to load'));
+      document.head.appendChild(script);
+    });
+  } finally {
+    globalThis.removeEventListener('error', onError);
+  }
+  if (failure) throw failure;
+  if (globalThis.run !== entry) throw new Error('project script replaced the probe');
+  return true;
+}
+
+async function capture(command, observation, preparedDriver, save, project) {
   const report = {
     outcome: 'stopped_before_work',
     output: null,
@@ -65,6 +90,10 @@ async function capture(command, observation, preparedDriver, save) {
       throw new Error('prepared browser input exceeds budget');
     }
     payload = JSON.parse(encoded);
+    if (project !== undefined) {
+      const loaded = await observation.evaluate(`(${loadProject})(${JSON.stringify(project)})`);
+      if (loaded !== true) throw new Error('project script failed to initialize');
+    }
   } catch (error) {
     failed(error);
     return { report };
@@ -113,11 +142,19 @@ async function capture(command, observation, preparedDriver, save) {
 
 async function main() {
   if (!controlToken) throw new Error('missing launch token');
-  const [kind, browser, driver, workload, area] = process.argv.slice(2).map((value) =>
+  const [kind, browser, driver, workload, area, digest] = process.argv.slice(2).map((value) =>
     browserPath(value)
   );
   for (const filename of [browser, workload, area]) {
     if (!path.isAbsolute(filename)) throw new Error('browser paths must be absolute');
+  }
+  let project;
+  if (digest !== undefined) {
+    const bytes = fs.readFileSync(path.join(area, 'project.js'));
+    if (crypto.createHash('sha256').update(bytes).digest('hex') !== digest) {
+      throw new Error('browser bootstrap identity changed');
+    }
+    project = bytes.toString('utf8');
   }
   let preparedDriver;
   if (process.env.HUNIN_BROWSER_DRIVER) {
@@ -180,6 +217,7 @@ async function main() {
       observation,
       preparedDriver,
       finalizeGate ? (name, value) => writeNew(path.join(area, name), value) : undefined,
+      project,
     );
     if (profile && kind === 'chromium') {
       if (finalizeGate) {

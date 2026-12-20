@@ -120,7 +120,10 @@ async function firefox(browser, driver, workload, area, started = () => {}) {
           throw new Error('firefox profiler did not acknowledge running');
         }
       },
-      async run() {
+      run() {
+        return this.evaluate(expression);
+      },
+      async evaluate(expression) {
         const result = await rpc.call('script.evaluate', {
           expression,
           target: { context },

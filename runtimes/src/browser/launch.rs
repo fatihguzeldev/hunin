@@ -149,6 +149,32 @@ pub fn prepare(
 }
 
 impl PreparedBrowser {
+    /// stage a standalone classic bundle in private scratch. the driver loads
+    /// it into the selected page after release, before starting the profiler.
+    pub fn configure_project(&mut self, path: &Path) -> Result<()> {
+        if !matches!(self.kind, BrowserKind::Chromium | BrowserKind::Firefox) {
+            return Err(Error(
+                "browser bootstrap requires chromium or firefox".into(),
+            ));
+        }
+        if !path.is_absolute() {
+            return Err(Error("browser bootstrap path must be absolute".into()));
+        }
+        let path = path.canonicalize().map_err(|e| Error(e.to_string()))?;
+        // match the source identity budget of both browser collectors.
+        let bytes = bounded_file(&path, 512 * 1024)?;
+        let source = std::str::from_utf8(&bytes)
+            .map_err(|_| Error("browser bootstrap must be utf8 javascript".into()))?;
+        let area = self
+            .profile_path
+            .parent()
+            .ok_or_else(|| Error("missing browser area".into()))?;
+        crate::artifact::stage_helpers(area, &[("project.js", source)])
+            .map_err(|e| Error(e.to_string()))?;
+        self.launch.args.push(crate::source_maps::digest(&bytes));
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     pub fn instrument_safari_script(
         &mut self,

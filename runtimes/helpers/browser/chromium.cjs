@@ -199,7 +199,10 @@ async function chromium(browser, workload, area, started = () => {}) {
         await rpc.call('Profiler.start', {}, sessionId);
         sessions[0].ready = true;
       },
-      async run() {
+      run() {
+        return this.evaluate(expression);
+      },
+      async evaluate(expression) {
         const result = await rpc.call('Runtime.evaluate', {
           expression,
           awaitPromise: true,
