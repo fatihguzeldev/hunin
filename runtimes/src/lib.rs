@@ -4,6 +4,7 @@ mod artifact;
 pub use artifact::{Export, open_regular};
 pub mod browser;
 pub mod clr;
+pub mod context;
 pub mod jfr;
 pub mod php;
 pub mod pprof;
