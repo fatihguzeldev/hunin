@@ -5,6 +5,34 @@ use std::path::PathBuf;
 
 #[test]
 #[ignore = "requires HUNIN_PYTHON absolute selected runtime"]
+fn python_loads_the_selected_source_even_with_matching_cached_bytecode() {
+    let exe = PathBuf::from(std::env::var_os("HUNIN_PYTHON").unwrap());
+    let work = tempfile::tempdir().unwrap();
+    let script = work.path().join("work.py");
+    let cached = std::process::Command::new(&exe)
+        .current_dir(work.path())
+        .args(["-c", r#"
+import os, py_compile
+from pathlib import Path
+source = Path('work.py')
+source.write_bytes(b'def run(): return 41')
+stamp = source.stat().st_mtime_ns
+py_compile.compile(str(source), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+source.write_bytes(b'def run(): return 42')
+os.utime(source, ns=(stamp, stamp))
+import work
+assert work.run() == 41
+"#])
+        .output().unwrap();
+    assert!(cached.status.success(), "{cached:?}");
+    let area = tempfile::tempdir().unwrap();
+    let prepared = prepare(RuntimeKind::CPython, &exe, &script, area.path()).unwrap();
+    let (_, report) = run_to_exit(&prepared, "python");
+    assert_eq!(report["output"], 42, "{report}");
+}
+
+#[test]
+#[ignore = "requires HUNIN_PYTHON absolute selected runtime"]
 fn real_python_profile_keeps_the_complete_caller_graph() {
     let (bytes, _) = run("HUNIN_PYTHON", "preview.py");
     let extracted = python::extract(&bytes, "python-process", Limits::default()).unwrap();

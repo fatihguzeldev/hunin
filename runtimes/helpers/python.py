@@ -138,7 +138,9 @@ def main():
                 spec = importlib.util.spec_from_file_location("hunin_prepared_workload", workload)
                 module = importlib.util.module_from_spec(spec)
                 sys.modules[spec.name] = module
-                spec.loader.exec_module(module)
+                # load this file even when a same-size edit still matches cached bytecode.
+                code = compile(workload.read_bytes(), str(workload), "exec", dont_inherit=True)
+                exec(code, module.__dict__)
                 output = module.run()
             outcome = "completed"
         elif command not in ["HUNIN_STOP", ""]:
