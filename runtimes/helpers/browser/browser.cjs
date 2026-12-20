@@ -3,7 +3,6 @@
 const controlWrite = process.stdout.write.bind(process.stdout);
 const controlToken = process.env.HUNIN_CONTROL_TOKEN;
 const finalizeGate = process.env.HUNIN_FINALIZE_GATE === '1';
-if (!controlToken) throw new Error('missing launch token');
 const emitControl = (marker) => controlWrite(`${marker} ${controlToken}\n`);
 
 const fs = require('node:fs');
@@ -43,7 +42,77 @@ function seal(area, descriptor, name) {
   }
 }
 
+async function capture(command, observation, preparedDriver, save) {
+  const report = {
+    outcome: 'stopped_before_work',
+    output: null,
+    applicationError: null,
+    runtime: observation.version,
+    workStartNs: null,
+    workEndNs: null,
+    clock: 'page performance.now() around run through settlement; precision depends on browser',
+  };
+  if (command !== 'HUNIN_GO') return { report };
+  let payload;
+  const failed = (error) => {
+    report.outcome = 'application_failed';
+    report.applicationError = String(error?.stack || error);
+  };
+  try {
+    const input = preparedDriver ? await preparedDriver.input() : null;
+    const encoded = JSON.stringify(input);
+    if (Buffer.byteLength(encoded) > 4 * 1024 * 1024) {
+      throw new Error('prepared browser input exceeds budget');
+    }
+    payload = JSON.parse(encoded);
+  } catch (error) {
+    failed(error);
+    return { report };
+  }
+
+  await observation.start(payload);
+  let result, profile, exportError;
+  try {
+    const measured = await observation.run();
+    if (typeof measured?.ok !== 'boolean') throw new Error('missing browser workload result');
+    result = measured;
+  } catch (error) {
+    failed(error);
+  } finally {
+    try {
+      profile = await observation.stop(save);
+    } catch (error) {
+      exportError = error;
+    }
+  }
+  if (result) {
+    const start = Math.round(result.startMs * 1e6);
+    const end = Math.round(result.endMs * 1e6);
+    if (
+      Number.isFinite(result.startMs) && Number.isFinite(result.endMs) &&
+      Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end >= start
+    ) {
+      report.workStartNs = String(start);
+      report.workEndNs = String(end);
+    }
+    try {
+      if (!result.ok) throw new Error(result.error);
+      const output = result.value;
+      if (Buffer.byteLength(JSON.stringify(output)) > 4 * 1024 * 1024) {
+        throw new Error('prepared browser output exceeds budget');
+      }
+      report.output = preparedDriver ? await preparedDriver.output(output) : output;
+      report.outcome = 'completed';
+    } catch (error) {
+      failed(error);
+    }
+  }
+  if (exportError) throw exportError;
+  return { profile, report };
+}
+
 async function main() {
+  if (!controlToken) throw new Error('missing launch token');
   const [kind, browser, driver, workload, area] = process.argv.slice(2).map((value) =>
     browserPath(value)
   );
@@ -106,57 +175,21 @@ async function main() {
     });
     emitControl('HUNIN_READY');
     const command = await commands.next();
-    let outcome = 'stopped_before_work', output = null, applicationError = null;
-    let workStartNs = null, workEndNs = null;
-    if (!command.done && command.value === 'HUNIN_GO') {
-      try {
-        const payload = preparedDriver ? await preparedDriver.input() : null;
-        const encoded = JSON.stringify(payload);
-        if (Buffer.byteLength(encoded) > 4 * 1024 * 1024) {
-          throw new Error('prepared browser input exceeds budget');
-        }
-        const result = await observation.run(payload);
-        const start = Math.round(result.startMs * 1e6);
-        const end = Math.round(result.endMs * 1e6);
-        if (
-          Number.isFinite(result.startMs) && Number.isFinite(result.endMs) &&
-          Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end >= start
-        ) {
-          workStartNs = String(start);
-          workEndNs = String(end);
-        }
-        if (!result.ok) throw new Error(result.error);
-        output = result.value;
-        if (Buffer.byteLength(JSON.stringify(output)) > 4 * 1024 * 1024) {
-          throw new Error('prepared browser output exceeds budget');
-        }
-        if (preparedDriver) output = await preparedDriver.output(output);
-        outcome = 'completed';
-      } catch (error) {
-        outcome = 'application_failed';
-        applicationError = String(error.stack || error);
-      }
-    }
-    const profile = await observation.stop(
+    const { profile, report } = await capture(
+      command.value,
+      observation,
+      preparedDriver,
       finalizeGate ? (name, value) => writeNew(path.join(area, name), value) : undefined,
     );
-    if (kind === 'chromium') {
+    if (profile && kind === 'chromium') {
       if (finalizeGate) {
         profile.profiles.forEach((entry, i) => seal(area, entry, `chromium-${i}.json`));
       }
-    } else {
+    } else if (profile) {
       seal(area, profile, kind === 'firefox' ? 'gecko.json' : 'safari.json');
     }
-    writeNew(path.join(area, 'browser-profile.json'), profile);
-    writeNew(path.join(area, 'browser-report.json'), {
-      outcome,
-      output,
-      applicationError,
-      runtime: observation.version,
-      workStartNs,
-      workEndNs,
-      clock: 'page performance.now() around run through settlement; precision depends on browser',
-    });
+    writeNew(path.join(area, 'browser-profile.json'), profile ?? { kind, notStarted: true });
+    writeNew(path.join(area, 'browser-report.json'), report);
     if (finalizeGate) {
       emitControl('HUNIN_WORK_COMPLETE');
       const finish = await commands.next();
@@ -164,7 +197,7 @@ async function main() {
         throw new Error('invalid browser finalization command');
       }
     }
-    if (applicationError) process.exitCode = 1;
+    if (report.applicationError) process.exitCode = 1;
   } finally {
     input.close();
     process.stdin.pause();
@@ -172,7 +205,11 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  process.stderr.write(String(error.stack || error) + '\n');
-  process.exitCode = 1;
-});
+module.exports = { capture };
+
+if (require.main === module) {
+  main().catch((error) => {
+    process.stderr.write(String(error.stack || error) + '\n');
+    process.exitCode = 1;
+  });
+}

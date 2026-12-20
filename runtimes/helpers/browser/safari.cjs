@@ -157,9 +157,8 @@ async function safari(browser, driver, workload, area, started = () => {}) {
       transform_id: s.metadata.transform_id,
       instrumented_sha256: s.metadata.instrumented_sha256,
     }));
-    const acknowledged = await execute(
-      'if(typeof globalThis.run!=="function" || !globalThis.__HuninObservation) throw new Error("prepared Safari source missing"); return globalThis.__HuninObservation.start(arguments[0]);',
-      [{ bindings, max_events: 100000 }],
+    await execute(
+      'if(typeof globalThis.run!=="function" || !globalThis.__HuninObservation) throw new Error("prepared Safari source missing");',
     );
     const candidates = execFileSync('/bin/ps', ['-axo', 'pid=,comm='], {
       timeout: 2000,
@@ -176,7 +175,7 @@ async function safari(browser, driver, workload, area, started = () => {}) {
     if (candidates.length !== 1) {
       throw new Error('Safari primary process identity is ambiguous or absent');
     }
-    let sequence = 0, count = 0, file;
+    let sequence = 0, count = 0, file, acknowledged;
     const save = (events) => {
       if (file === undefined) {
         file = fs.openSync(path.join(area, 'safari.json'), 'wx', 0o600);
@@ -191,8 +190,16 @@ async function safari(browser, driver, workload, area, started = () => {}) {
       processes: [{ id: candidates[0], type: 'shared Safari application', owned: false }],
       targets: [{ sessionId: session.sessionId, preparedUrl }],
       version: session.capabilities,
-      async run(payload) {
-        await execute('globalThis.__HuninObservation.launch(arguments[0]);', [payload]);
+      async start(payload) {
+        acknowledged = await execute(
+          `const observer = globalThis.__HuninObservation;
+          const ack = observer.start(arguments[0]);
+          observer.launch(arguments[1]);
+          return ack;`,
+          [{ bindings, max_events: 100000 }, payload],
+        );
+      },
+      async run() {
         for (;;) {
           const block = await execute('return globalThis.__HuninObservation.drain(arguments[0]);', [
             sequence,

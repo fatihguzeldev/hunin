@@ -107,17 +107,20 @@ async function firefox(browser, driver, workload, area, started = () => {}) {
     if (remoteValue(ready.result) !== true) {
       throw new Error('prepared page must expose globalThis.run');
     }
-    await rpc.call('moz:profiler.start', { preset: 'web-developer', activeContext: context });
-    if (!(await rpc.call('moz:profiler.isActive')).active) {
-      throw new Error('firefox profiler did not acknowledge running');
-    }
+    let expression;
     return {
       pid: caps['moz:processID'],
       processes: [{ id: caps['moz:processID'], type: 'browser' }],
       targets: [{ context }],
       version: caps,
-      async run(input) {
-        const expression = workloadExpression(input);
+      async start(input) {
+        expression = workloadExpression(input);
+        await rpc.call('moz:profiler.start', { preset: 'web-developer', activeContext: context });
+        if (!(await rpc.call('moz:profiler.isActive')).active) {
+          throw new Error('firefox profiler did not acknowledge running');
+        }
+      },
+      async run() {
         const result = await rpc.call('script.evaluate', {
           expression,
           target: { context },
@@ -187,7 +190,7 @@ async function firefox(browser, driver, workload, area, started = () => {}) {
           targets: [{ context }],
           scopeBindings,
           scope:
-            'global profiler in fresh owned browser; samples are not attributed to one tab by activeContext',
+            'global profiler in fresh owned browser includes profiler acknowledgement and command transport; samples are not attributed to one tab by activeContext',
         };
       },
       async close() {

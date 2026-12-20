@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { test } = require('node:test');
+const { capture } = require('../../helpers/browser/browser.cjs');
 const { chromiumEndpoint, launchOptions, watchWorkers } = require(
   '../../helpers/browser/chromium.cjs',
 );
@@ -12,6 +13,55 @@ const { isWebDriverService, preparedScriptUrl } = require('../../helpers/browser
 const { Rpc, workloadExpression } = require('../../helpers/browser/rpc.cjs');
 const tools = require('../../helpers/browser/tools.cjs');
 const webdriver = require('../../helpers/browser/webdriver.cjs');
+
+test('browser acquisition brackets only the page command, even when output fails', async () => {
+  const events = [];
+  const observer = {
+    start(payload) {
+      assert.deepEqual(payload, { value: 4 });
+      events.push('start');
+    },
+    run() {
+      events.push('run');
+      return { ok: true, startMs: 1.5, endMs: 3.75, value: 42 };
+    },
+    stop() {
+      events.push('stop');
+      return { kind: 'test' };
+    },
+  };
+  const driver = {
+    input() {
+      events.push('input');
+      return { value: 4 };
+    },
+    output(value) {
+      events.push('output');
+      assert.equal(value, 42);
+      throw new Error('output failed');
+    },
+  };
+  const skipped = await capture('HUNIN_STOP', observer, driver);
+  assert.equal(skipped.profile, undefined);
+  assert.equal(skipped.report.outcome, 'stopped_before_work');
+  assert.deepEqual(events, []);
+  const { profile, report } = await capture('HUNIN_GO', observer, driver);
+  assert.deepEqual(events, ['input', 'start', 'run', 'stop', 'output']);
+  assert.equal(profile.kind, 'test');
+  assert.equal(report.workStartNs, '1500000');
+  assert.equal(report.workEndNs, '3750000');
+  assert.match(report.applicationError, /output failed/);
+  events.length = 0;
+  driver.input = () => {
+    throw new Error('input failed');
+  };
+  const failed = await capture('HUNIN_GO', observer, driver);
+  assert.deepEqual(events, []);
+  assert.equal(failed.profile, undefined);
+  assert.equal(failed.report.outcome, 'application_failed');
+  assert.equal(failed.report.workStartNs, null);
+  assert.equal(failed.report.workEndNs, null);
+});
 
 test('page timing encloses the awaited work only and keeps sdk arguments', async () => {
   let ms = 12;
@@ -197,6 +247,8 @@ for (const fail of [false, true]) {
       __dirname,
       () => events.push('started'),
     );
+    assert.deepEqual(events, ['context', 'started']);
+    await observation.start(null);
     assert.deepEqual(events, ['context', 'started', 'arming']);
     events.length = 0;
     if (fail) await assert.rejects(observation.close(), /shutdown control/);
@@ -204,6 +256,43 @@ for (const fail of [false, true]) {
     assert.deepEqual(events, ['rpc.close', 'delete', 'kill', 'stdout', 'stderr', 'unref']);
   });
 }
+
+test('chromium starts existing workers at work and new workers before resume', async () => {
+  const calls = [];
+  const rpc = {
+    call(method, _, id) {
+      if (method === 'Runtime.getIsolateId') return { id };
+      if (method === 'Profiler.start') calls.push('start ' + id);
+      if (method === 'Runtime.runIfWaitingForDebugger') calls.push('resume ' + id);
+    },
+  };
+  const failures = [];
+  const sessions = [];
+  const workers = watchWorkers(rpc, sessions, failures, new Set());
+  const attach = (id) =>
+    rpc.attached({
+      sessionId: id,
+      waitingForDebugger: true,
+      targetInfo: { targetId: id, type: 'worker' },
+    });
+  attach('before');
+  await workers.ready();
+  assert.deepEqual(calls, ['resume before']);
+  await workers.start();
+  attach('during');
+  await workers.ready();
+  await workers.stop();
+  await attach('after');
+  assert.deepEqual(calls, [
+    'resume before',
+    'start before',
+    'start during',
+    'resume during',
+    'resume after',
+  ]);
+  assert.deepEqual(failures, []);
+  assert.deepEqual(sessions.map((s) => s.ready), [true, true]);
+});
 
 test('chromium releases workers even when the session budget is exhausted', async () => {
   const sessions = Array(128).fill({});
@@ -214,7 +303,7 @@ test('chromium releases workers even when the session budget is exhausted', asyn
     },
   };
   const failures = [];
-  const arming = watchWorkers(rpc, sessions, failures, new Set());
+  const workers = watchWorkers(rpc, sessions, failures, new Set());
   for (const id of ['first', 'second']) {
     await rpc.attached({
       sessionId: id,
@@ -227,7 +316,7 @@ test('chromium releases workers even when the session budget is exhausted', asyn
     ['Runtime.runIfWaitingForDebugger', 'second'],
   ]);
   assert.deepEqual(failures, ['worker source budget exceeded']);
-  assert.equal(arming.length, 0);
+  assert.deepEqual(await workers.ready(), []);
   assert.equal(sessions.length, 128);
 });
 
@@ -241,9 +330,9 @@ test('partial worker setup releases the worker and preserves the failure', async
   };
   const sessions = [];
   const failures = [];
-  const arming = watchWorkers(rpc, sessions, failures, new Set());
+  const workers = watchWorkers(rpc, sessions, failures, new Set());
   rpc.attached({ sessionId: 'session', targetInfo: { targetId: 'target', type: 'worker' } });
-  await Promise.all(arming);
+  await workers.ready();
   assert.deepEqual(calls, ['Runtime.enable', 'Runtime.runIfWaitingForDebugger']);
   assert.deepEqual(failures, ['target: Error: no worker']);
   assert.equal(sessions[0].ready, undefined);

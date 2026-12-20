@@ -53,7 +53,17 @@ function launchOptions(profileDirectory, platform) {
 
 function watchWorkers(rpc, sessions, sourceFailures, identityOnlyTargets) {
   const arming = [];
+  const prepared = [];
+  let phase = 'preparing';
   let overflow = false;
+  async function startWorker(identity) {
+    try {
+      await rpc.call('Profiler.start', {}, identity.sessionId);
+      identity.ready = true;
+    } catch (error) {
+      sourceFailures.push(`${identity.targetId}: ${String(error)}`);
+    }
+  }
   async function resume(identity, admitted) {
     try {
       await rpc.call('Runtime.runIfWaitingForDebugger', {}, identity.sessionId);
@@ -74,6 +84,10 @@ function watchWorkers(rpc, sessions, sourceFailures, identityOnlyTargets) {
       parentSessionId,
       targetInfo: target.targetInfo,
     };
+    if (phase === 'stopped') {
+      if (target.waitingForDebugger) return resume(identity, false);
+      return;
+    }
     if (sessions.length >= 128) {
       if (!overflow) sourceFailures.push('worker source budget exceeded');
       overflow = true;
@@ -88,8 +102,9 @@ function watchWorkers(rpc, sessions, sourceFailures, identityOnlyTargets) {
         await rpc.call('Debugger.enable', {}, identity.sessionId);
         await rpc.call('Profiler.enable', {}, identity.sessionId);
         await rpc.call('Profiler.setSamplingInterval', { interval: 1000 }, identity.sessionId);
-        await rpc.call('Profiler.start', {}, identity.sessionId);
-        identity.ready = true;
+        if (phase === 'preparing') prepared.push(identity);
+        else if (phase === 'recording') await startWorker(identity);
+        else sourceFailures.push(`${identity.targetId}: work ended during worker setup`);
       } catch (error) {
         sourceFailures.push(`${identity.targetId}: ${String(error)}`);
       } finally {
@@ -97,7 +112,18 @@ function watchWorkers(rpc, sessions, sourceFailures, identityOnlyTargets) {
       }
     })());
   };
-  return arming;
+  return {
+    ready: () => Promise.all(arming),
+    async start() {
+      phase = 'recording';
+      for (const identity of prepared) await startWorker(identity);
+      await Promise.all(arming);
+    },
+    stop() {
+      phase = 'stopped';
+      return Promise.all(arming);
+    },
+  };
 }
 
 async function chromium(browser, workload, area, started = () => {}) {
@@ -136,7 +162,7 @@ async function chromium(browser, workload, area, started = () => {}) {
     const sessions = [{ targetId, sessionId, type: 'page', selected: true }];
     const sourceFailures = [];
     const identityOnlyTargets = new Set();
-    const arming = watchWorkers(rpc, sessions, sourceFailures, identityOnlyTargets);
+    const workers = watchWorkers(rpc, sessions, sourceFailures, identityOnlyTargets);
     await rpc.call('Target.setAutoAttach', {
       autoAttach: true,
       waitForDebuggerOnStart: true,
@@ -158,18 +184,22 @@ async function chromium(browser, workload, area, started = () => {}) {
     );
     await rpc.call('Profiler.enable', {}, sessionId);
     await rpc.call('Profiler.setSamplingInterval', { interval: 1000 }, sessionId);
-    await rpc.call('Profiler.start', {}, sessionId);
-    sessions[0].ready = true;
-    await Promise.all(arming);
+    await workers.ready();
     sessions[0].targetInfo = (await rpc.call('Target.getTargetInfo', { targetId })).targetInfo;
     const processes = (await rpc.call('SystemInfo.getProcessInfo')).processInfo;
+    let expression;
     return {
       pid: child.child.pid,
       processes,
       targets: sessions,
       version,
-      async run(input) {
-        const expression = workloadExpression(input);
+      async start(input) {
+        expression = workloadExpression(input);
+        await workers.start();
+        await rpc.call('Profiler.start', {}, sessionId);
+        sessions[0].ready = true;
+      },
+      async run() {
         const result = await rpc.call('Runtime.evaluate', {
           expression,
           awaitPromise: true,
@@ -179,9 +209,11 @@ async function chromium(browser, workload, area, started = () => {}) {
         return result.result.value;
       },
       async stop(save) {
-        await Promise.all(arming);
+        const pendingWorkers = workers.stop();
         const profiles = [];
         for (const identity of sessions) {
+          // end the selected page immediately even if a worker is still attaching.
+          if (!identity.selected) await pendingWorkers;
           if (!identity.ready) continue;
           try {
             const { profile } = await rpc.call('Profiler.stop', {}, identity.sessionId);
@@ -297,7 +329,7 @@ async function chromium(browser, workload, area, started = () => {}) {
             device_authentication: deviceAuthentication,
           },
           scope:
-            'profiler target sessions may share an isolate with other pages; context projection requires captured isolate/script/execution-context identity; browser/renderer resources have broader process scope; stopped or unarmed workers are explicit source failures',
+            'per-target profile intervals include debugger transport and sequential stop skew; profiler target sessions may share an isolate with other pages; context projection requires captured isolate/script/execution-context identity; browser/renderer resources have broader process scope; stopped or unarmed workers are explicit source failures',
         };
       },
       async close() {
