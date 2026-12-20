@@ -205,7 +205,7 @@ fn unresolved_dispatch_blocks_retirement_until_reconciled() {
         .unwrap()
         .outcome
         .request;
-    c.dispatch(&key).unwrap();
+    let generation = c.dispatch(&key).unwrap().generation;
     let rev = p.revision().unwrap();
     drop((p, c));
     assert!(Project::retire(root.path(), &binding, rev).is_err());
@@ -214,11 +214,31 @@ fn unresolved_dispatch_blocks_retirement_until_reconciled() {
     drop(p);
     assert!(Project::retire(root.path(), &binding, rev).is_err());
     let p = Project::open_bound(root.path(), &binding).unwrap();
-    Controller::new(p.clone())
-        .reconcile(&key, json!({"exited":true}), true)
+    let controller = Controller::new(p.clone());
+    let review = |cleanup_complete| RunIntent::Reconcile {
+        request: key.clone(),
+        generation,
+        view: p.revision().unwrap(),
+        evidence: json!({"exited":cleanup_complete}),
+        cleanup_complete,
+    };
+    let first = Project::new_id().unwrap();
+    let pending = review(false);
+    controller.submit_known(&first, pending.clone()).unwrap();
+    let report = p.storage_report().unwrap();
+    assert_eq!(report.unresolved, 1);
+    assert_eq!(report.effects[0].id, key.id);
+    controller
+        .submit_known(&Project::new_id().unwrap(), review(true))
         .unwrap();
+    let prior = controller.submit_known(&first, pending).unwrap();
+    assert!(!prior.newly_accepted);
+    assert_eq!(prior.outcome.result.unwrap()["cleanup_pending"], true);
+    let report = p.storage_report().unwrap();
+    assert_eq!(report.unresolved, 0);
+    assert!(report.effects.is_empty());
     let rev = p.revision().unwrap();
-    drop(p);
+    drop((p, controller));
     Project::retire(root.path(), &binding, rev).unwrap();
     Project::purge_retired(root.path(), &binding, rev).unwrap();
 }

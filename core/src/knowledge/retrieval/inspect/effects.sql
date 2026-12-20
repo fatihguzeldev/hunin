@@ -13,6 +13,7 @@ SELECT json_object(
 )
 FROM knowledge_controls c
 WHERE json_extract(c.body, '$.run_id') = ?1 AND c.revision <= ?2
+  AND json_extract(c.body, '$.action') != 'reconcile'
   AND c.revision = (
       SELECT max(revision) FROM knowledge_controls
       WHERE caller = c.caller AND id = c.id AND revision <= ?2

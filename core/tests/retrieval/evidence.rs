@@ -97,20 +97,44 @@ fn run_details_and_export_keep_the_cleanup_state_at_the_cited_view() {
         .unwrap()
         .outcome
         .request;
-    owner.dispatch(&key).unwrap();
+    let generation = owner.dispatch(&key).unwrap().generation;
     let grant = Grant::default();
     let reader = store.reader([0; 32], &grant);
     let run = json!({"kind":"run","id":"run"});
     assert!(reader.open(&run).unwrap()["effects"][0]["cleanup_pending"].is_null());
 
     owner.interrupted(&key).unwrap();
+    owner
+        .submit_known(
+            &Project::new_id().unwrap(),
+            RunIntent::Reconcile {
+                request: key.clone(),
+                generation,
+                view: project.revision().unwrap(),
+                evidence: json!({"process":"waiting"}),
+                cleanup_complete: false,
+            },
+        )
+        .unwrap();
     let pending = json!({"kind":"run","id":"run","view":project.revision().unwrap()});
     let resume = reader.resume(&json!({"investigation":"task"})).unwrap();
+    assert_eq!(resume["effects"]["items"].as_array().unwrap().len(), 1);
     assert_eq!(resume["effects"]["items"][0]["cleanup_pending"], true);
     owner
         .reconcile(&key, json!({"process":"absent"}), true)
         .unwrap();
     let settled = json!({"kind":"run","id":"run","view":project.revision().unwrap()});
+    assert_eq!(
+        reader.resume(&json!({"investigation":"task"})).unwrap()["effects"]["items"],
+        json!([])
+    );
+    assert_eq!(
+        reader.open(&run).unwrap()["effects"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(
         reader.open(&pending).unwrap()["effects"][0]["cleanup_pending"],
         true

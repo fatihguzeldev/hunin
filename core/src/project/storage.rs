@@ -52,8 +52,9 @@ pub struct StorageReport {
     pub scratch: Vec<ScratchArea>,
 }
 
-pub(super) const UNRESOLVED: &str = "state IN ('accepted','dispatched','uncertain')
-    OR json_extract(result,'$.cleanup_pending')=1";
+// reconciliation receipts snapshot the reviewed effect. only the effect owns cleanup.
+pub(super) const UNRESOLVED: &str = "action != 'reconcile' AND (
+    state IN ('accepted','dispatched','uncertain') OR json_extract(result,'$.cleanup_pending')=1)";
 
 fn file_size(path: &Path) -> Result<u64> {
     match fs::symlink_metadata(path) {

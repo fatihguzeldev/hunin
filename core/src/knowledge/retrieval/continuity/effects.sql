@@ -4,6 +4,7 @@ WHERE revision = (
     SELECT max(revision) FROM knowledge_controls
     WHERE caller = c.caller AND id = c.id AND revision <= ?2
 )
+AND json_extract(body, '$.action') != 'reconcile'
 AND (
     json_extract(body, '$.state') IN ('accepted', 'dispatched', 'uncertain')
     OR json_extract(body, '$.result.cleanup_pending') = 1
