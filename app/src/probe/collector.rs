@@ -158,11 +158,46 @@ impl ProbePlan {
         collector: Collector,
         function: Option<&str>,
         area: &Path,
+        stop: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Backend, Error> {
         use Collector::*;
-        let exe = &self.executable;
-        let work = &self.workload;
-        Ok(match collector {
+        use hunin_runtimes::context::compiled;
+        let mut exe = &self.executable;
+        let mut work = &self.workload;
+        let output;
+        let copy;
+        let mut language = None;
+        if let Some(cx) = &self.context
+            && cx.compiler.is_some()
+        {
+            let lang = match work.extension().and_then(|v| v.to_str()) {
+                Some("rs") => "rust",
+                Some("go") => "go",
+                Some("cpp") => "cpp",
+                Some("c") => "c",
+                Some("java") => "java",
+                Some("cs") => "csharp",
+                _ => return Err(Error::Invalid("unknown compiled sdk entry")),
+            };
+            if !cx.build.is_empty() {
+                let root = area.join("build");
+                std::fs::create_dir(&root)?;
+                crate::inputs::tree(
+                    work.parent().ok_or(Error::Invalid("invalid workspace"))?,
+                    Some(&root),
+                )
+                .map_err(|_| Error::Invalid("unable to copy build inputs"))?;
+                copy = root.join(work.file_name().ok_or(Error::Invalid("missing entry"))?);
+                work = &copy;
+            }
+            output = compiled::prepare(cx, lang, work, area, stop)?;
+            language = Some(lang);
+            work = &output;
+            if self.runtime == Runtime::Executable {
+                exe = work
+            }
+        }
+        let mut backend = match collector {
             Metrics => Backend::Probe(sdk::prepare(self.runtime, exe, work, area)?),
             Wall => Backend::Probe(sdk::wall::prepare(self.runtime, exe, work, area)?),
             Monitor => Backend::Probe(sdk::monitor::prepare(
@@ -185,6 +220,18 @@ impl ProbePlan {
                 Backend::Runtime(sdk::prepare_profile(self.runtime, exe, work, area)?)
             }
             Browser => return Err(Error::Invalid("missing browser configuration")),
-        })
+        };
+        if let Some(cx) = &self.context {
+            let launch = backend.apply_context(cx)?;
+            if let Some(lang) = language {
+                compiled::configure(cx, lang, launch)?;
+            } else if !matches!(
+                self.runtime,
+                Runtime::Executable | Runtime::Java | Runtime::Dotnet
+            ) {
+                hunin_runtimes::context::loader::configure(cx, self.runtime, launch, area)?;
+            }
+        }
+        Ok(backend)
     }
 }

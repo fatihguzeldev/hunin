@@ -85,6 +85,7 @@ def run(h):
         .unwrap();
         let executable = crate::sidecar::python::executable().canonicalize().unwrap();
         let plan = ProbePlan {
+            context: None,
             workload: workload.clone(),
             executable,
             runtime: Runtime::Python,

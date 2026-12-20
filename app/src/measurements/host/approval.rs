@@ -51,6 +51,11 @@ impl Binding {
             "conditions": conditions,
             "schemas": schemas
         });
+        if let Plan::Probe(plan) = &grant.plan
+            && let Some(cx) = &plan.context
+        {
+            frozen["context_sha256"] = json!(crate::inputs::context_digest(cx)?);
+        }
         if !custom.is_empty() {
             frozen["custom_schemas"] = custom.declarations();
             frozen["roles"] = roles.clone();

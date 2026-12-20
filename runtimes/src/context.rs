@@ -1,4 +1,6 @@
 //! local project inputs shared by sdk and command launches.
+pub mod compiled;
+pub mod loader;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::{

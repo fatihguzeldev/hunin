@@ -112,7 +112,12 @@ fn schemas(plan: &Plan, driver: &Value) -> Result<Vec<RecordSchema>> {
                 driver["function"].as_str(),
             )?;
             ensure(
-                plan.runtime != Runtime::Executable || plan.executable == plan.workload,
+                plan.runtime != Runtime::Executable
+                    || plan.executable == plan.workload
+                    || plan
+                        .context
+                        .as_ref()
+                        .is_some_and(|cx| cx.compiler.is_some()),
                 "compiled workload",
             )?;
             Ok(plan.schemas(mode, kind == "probe"))

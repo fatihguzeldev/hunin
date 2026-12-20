@@ -30,7 +30,7 @@ pub(super) fn executable(path: &Path) -> bool {
     }
 }
 
-fn find(path: &OsStr, names: &[&str]) -> Option<PathBuf> {
+pub(super) fn find(path: &OsStr, names: &[&str]) -> Option<PathBuf> {
     env::split_paths(path)
         .filter(|dir| dir.is_absolute())
         .flat_map(|dir| {
@@ -68,7 +68,7 @@ fn browser_installation(name: &str) -> Option<PathBuf> {
         .find(|p| executable(p))
 }
 
-fn browser(config: &Config, path: &OsStr, name: &str) -> Result<Browser> {
+pub(super) fn browser(config: &Config, path: &OsStr, name: &str) -> Result<Browser> {
     let (kind, names): (BrowserKind, &[&str]) = match name {
         "chromium" => (
             BrowserKind::Chromium,
@@ -117,12 +117,21 @@ fn browser(config: &Config, path: &OsStr, name: &str) -> Result<Browser> {
     })
 }
 
-pub(super) fn probe(config: &Config, item: &Value, workload: PathBuf) -> Result<ProbePlan> {
+pub(in crate::sidecar) fn probe(
+    config: &Config,
+    item: &Value,
+    workload: PathBuf,
+) -> Result<ProbePlan> {
     let path = env::var_os("PATH").unwrap_or_default();
     resolve(config, item, workload, &path)
 }
 
-fn loader(config: &Config, path: &OsStr, name: &str, runtime: Runtime) -> Result<PathBuf> {
+pub(super) fn loader(
+    config: &Config,
+    path: &OsStr,
+    name: &str,
+    runtime: Runtime,
+) -> Result<PathBuf> {
     let executable = if let Some(file) = config.runtimes.get(name) {
         if !executable(file) {
             return Err(format!("check configured runtimes.{name}").into());
@@ -197,7 +206,18 @@ impl crate::sidecar::Server {
 fn resolve(config: &Config, item: &Value, workload: PathBuf, path: &OsStr) -> Result<ProbePlan> {
     let name = text(item, "runtime")?;
     let runtime: Runtime = serde_json::from_value(item["runtime"].clone())?;
-    let executable = if runtime == Runtime::Executable {
+    let context = item
+        .get("context")
+        .cloned()
+        .map(serde_json::from_value::<Box<hunin_runtimes::context::Context>>)
+        .transpose()?;
+    let executable = if let Some(cx) = &context {
+        if runtime == Runtime::Executable {
+            cx.compiler.clone().ok_or("missing compiler")?
+        } else {
+            cx.executable.clone().ok_or("missing context runtime")?
+        }
+    } else if runtime == Runtime::Executable {
         if !executable(&workload) {
             return Err("expected an executable SDK build".into());
         }
@@ -215,7 +235,8 @@ fn resolve(config: &Config, item: &Value, workload: PathBuf, path: &OsStr) -> Re
         workload,
         profile: browser.is_some(),
         browser,
-        xdebug_extension: None,
+        xdebug_extension: context.as_ref().and_then(|cx| cx.xdebug_extension.clone()),
+        context,
     })
 }
 

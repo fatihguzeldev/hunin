@@ -126,7 +126,8 @@ pub(crate) fn prepare_capture(
             hunin_platforms::process::control::spawn_prepared_with_environment(
                 backend.launch(),
                 hunin_platforms::process::control::OwnedScope::ProcessGroup,
-                dispatched.arguments.get("measurement").is_none(),
+                dispatched.arguments.get("measurement").is_none()
+                    && !backend.launch().environment.contains_key("HUNIN_PROJECT"),
             )?,
         );
         let process = preparation.process.as_mut().expect("launched process");

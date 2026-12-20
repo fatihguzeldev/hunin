@@ -146,6 +146,17 @@ impl CaptureTarget {
         dispatched: &RequestOutcome,
         stop: Option<Arc<AtomicBool>>,
     ) -> Result<Capture, Error> {
+        self.prepare_in(project, controller, dispatched, stop, None)
+    }
+
+    pub(crate) fn prepare_in(
+        self,
+        project: &Project,
+        controller: &Controller,
+        dispatched: &RequestOutcome,
+        stop: Option<Arc<AtomicBool>>,
+        context: Option<&hunin_runtimes::context::Context>,
+    ) -> Result<Capture, Error> {
         let artifacts = match &self {
             Self::Runtime(plan) => {
                 let mut artifacts = vec![
@@ -180,9 +191,32 @@ impl CaptureTarget {
             stop.clone(),
             artifacts,
             |area| match self {
-                Self::Runtime(plan) => Backend::project_runtime(project, &plan, area, stop),
+                Self::Runtime(plan) => {
+                    let mut backend = Backend::project_runtime(project, &plan, area, stop)?;
+                    if let Some(cx) = context {
+                        let launch = backend.apply_context(cx)?;
+                        use hunin_runtimes::{RuntimeKind as K, sdk::Runtime as R};
+                        let rt = match plan.runtime {
+                            K::CPython => Some(R::Python),
+                            K::PyPy => Some(R::Pypy),
+                            K::Node => Some(R::Node),
+                            K::Deno => Some(R::Deno),
+                            K::Bun => Some(R::Bun),
+                            K::CRuby => Some(R::Ruby),
+                            K::PHP => Some(R::Php),
+                            _ => None,
+                        };
+                        if let Some(rt) = rt {
+                            hunin_runtimes::context::loader::configure(cx, rt, launch, area)?;
+                        }
+                    }
+                    Ok(backend)
+                }
                 Self::Browser(plan) => {
                     let mut backend = Backend::browser(&plan, area, stop.as_deref())?;
+                    if let Some(cx) = context {
+                        backend.apply_context(cx)?;
+                    }
                     if let Backend::Browser(browser) = &mut backend {
                         browser.sdk_output = dispatched.arguments["sdk"] == 1
                             && dispatched.arguments["measurement"]["driver"]["kind"] != "capture";

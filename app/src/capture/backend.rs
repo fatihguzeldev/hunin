@@ -161,6 +161,21 @@ impl Backend {
         hunin_runtimes::sdk::configure_custom(launch, schemas);
         Ok(())
     }
+    pub(crate) fn apply_context(
+        &mut self,
+        cx: &hunin_runtimes::context::Context,
+    ) -> Result<&mut PreparedLaunch, Error> {
+        let launch = match self {
+            Self::Runtime(v) => &mut v.launch,
+            Self::Probe(v) => &mut v.launch,
+            Self::Browser(v) => &mut v.launch,
+            Self::Native(_) => return Err(Error::Invalid("unexpected native context")),
+        };
+        launch.directory = cx.cwd().to_owned();
+        launch.environment.extend(cx.environment()?);
+        Ok(launch)
+    }
+
     pub fn launch(&self) -> &PreparedLaunch {
         match self {
             Self::Runtime(source) => &source.launch,

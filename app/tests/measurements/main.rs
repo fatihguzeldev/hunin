@@ -107,6 +107,7 @@ def run(h):
 
 fn probe_plan(root: &Path) -> ProbePlan {
     ProbePlan {
+        context: None,
         runtime: Runtime::Python,
         profile: false,
         browser: None,

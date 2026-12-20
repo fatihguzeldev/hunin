@@ -47,6 +47,8 @@ impl Browser {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProbePlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<Box<hunin_runtimes::context::Context>>,
     pub browser: Option<Browser>,
     pub runtime: Runtime,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -215,7 +217,10 @@ impl ProbePlan {
                 "expected absolute probe paths and a 1..256 byte input identity",
             ));
         }
-        if self.runtime == Runtime::Executable && self.workload != self.executable {
+        if self.runtime == Runtime::Executable
+            && self.workload != self.executable
+            && self.context.is_none()
+        {
             return Err(Error::Invalid("compiled probe must match its executable"));
         }
         // keep the original request identity for clients which omit both options.
@@ -223,6 +228,10 @@ impl ProbePlan {
             "sdk":1,"plan":self,"input":input,
             "scope":"one prepared process, resources and project instrumentation"
         });
+        if let Some(cx) = &self.context {
+            arguments["plan"] = json!({"runtime":self.runtime,"profile":self.profile});
+            arguments["context_sha256"] = json!(crate::inputs::context_digest(cx)?);
+        }
         if ["schemas", "quantities", "checks"]
             .iter()
             .any(|k| intent.get(k).is_some())
@@ -241,6 +250,9 @@ impl ProbePlan {
             arguments["intent"] = intent;
         }
         let mut conditions = json!({"input":input,"profile":collector!=Collector::Metrics});
+        if let Some(identity) = arguments.get("context_sha256") {
+            conditions["context_sha256"] = identity.clone();
+        }
         if requested.is_some() || function.is_some() {
             arguments["collector"] = json!(collector);
             arguments["function"] = json!(function);
@@ -353,8 +365,13 @@ impl ProbePlan {
                 #[cfg(target_os = "macos")]
                 babel_node: browser.babel_node.clone(),
             };
-            return crate::CaptureTarget::Browser(plan)
-                .prepare(project, controller, dispatched, stop);
+            return crate::CaptureTarget::Browser(plan).prepare_in(
+                project,
+                controller,
+                dispatched,
+                stop,
+                self.context.as_deref(),
+            );
         }
         let mut artifacts = vec![("workload", self.workload.clone())];
         if self.runtime != Runtime::Executable {
@@ -369,9 +386,9 @@ impl ProbePlan {
             project.clone(),
             controller,
             dispatched,
-            stop,
+            stop.clone(),
             artifacts,
-            |area| self.prepare_runtime(collector, function, area),
+            |area| self.prepare_runtime(collector, function, area, stop.as_deref()),
         )
     }
 }
