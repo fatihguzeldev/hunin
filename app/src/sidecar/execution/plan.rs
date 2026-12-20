@@ -219,6 +219,9 @@ impl Execution<'_> {
                 v["status"] = json!("incomplete");
                 v["missing"] = json!(["binding_revision"]);
                 v["data"]["choices"] = json!({"binding_revision":ids});
+                v["data"]["bindings"] = Value::Array(bindings.iter().take(64)
+                    .map(|b| json!({"binding_revision":b["binding_revision"],"producer":b["source"]}))
+                    .collect());
                 v["data"]["more_bindings"] = json!(bindings.len() > 64);
                 return Ok(v);
             }

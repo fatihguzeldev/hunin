@@ -72,17 +72,40 @@ impl State {
     }
 
     pub fn replace_workspace(&self, item: &Value, revision: &str) -> Result<()> {
-        if self.db.execute("UPDATE objects SET body=? WHERE scope=? AND kind='workspace' AND id=? AND json_extract(body,'$.revision')=?",params![item.to_string(),self.scope,super::text(item,"workspace")?,revision])?!=1{return Err("conflict: context changed".into())}
+        let changed = self.db.execute(
+            "UPDATE objects SET body=? WHERE scope=? AND kind='workspace'
+              AND id=? AND json_extract(body,'$.revision')=?",
+            params![
+                item.to_string(),
+                self.scope,
+                super::text(item, "workspace")?,
+                revision
+            ],
+        )?;
+        if changed != 1 {
+            return Err("conflict: context changed".into());
+        }
         Ok(())
     }
 
     pub fn named(&self, name: &str) -> Result<Option<Value>> {
-        let body:Option<String>=self.db.query_row("SELECT body FROM objects WHERE scope=? AND kind='workspace' AND json_extract(body,'$.name')=?",params![self.scope,name],|r|r.get(0)).optional()?;
+        let body: Option<String> = self
+            .db
+            .query_row(
+                "SELECT body FROM objects WHERE scope=? AND kind='workspace'
+              AND json_extract(body,'$.name')=?",
+                params![self.scope, name],
+                |r| r.get(0),
+            )
+            .optional()?;
         Ok(body.map(|s| serde_json::from_str(&s)).transpose()?)
     }
 
     pub fn custom_names(&self, after: &str) -> Result<Vec<String>> {
-        let mut query=self.db.prepare("SELECT json_extract(body,'$.name') AS name FROM objects WHERE scope=? AND kind='workspace' AND name>? ORDER BY name LIMIT 65")?;
+        let mut query = self.db.prepare(
+            "SELECT json_extract(body,'$.name') AS name FROM objects
+             WHERE scope=? AND kind='workspace' AND name>? ORDER BY name LIMIT 65",
+        )?;
         Ok(query
             .query_map(params![self.scope, after], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
