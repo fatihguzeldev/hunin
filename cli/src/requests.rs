@@ -22,7 +22,7 @@ pub(crate) enum Requests {
     Cancel { request: String },
     /// finish observing a process without terminating it
     Detach { request: String },
-    /// check owner liveness and recover a lost launch without rerunning it
+    /// check owner liveness and recover a launch or control without repeating it
     Recover { request: String },
     /// coordinate existing work and independent producers
     #[command(subcommand)]
@@ -55,7 +55,7 @@ pub(crate) enum Action {
     Stop { request: String },
     /// resume at the next unstarted trial
     Continue { request: String },
-    /// supply independent evidence of an uncertain launch
+    /// supply independent evidence for an uncertain launch or control
     Reconcile {
         request: String,
         #[arg(long)]

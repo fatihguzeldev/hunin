@@ -486,7 +486,7 @@ fn control(action: &str) -> Result<Fields> {
             "generation view evidence cleanup_complete",
             "",
             |_| Ok(json!({"generation":1,"view":"7","evidence":run(),"cleanup_complete":true})),
-            "reconciliation receipt for an uncertain effect",
+            "reconciliation receipt for an uncertain effect. set launch to that effect's request id, including an interrupted stop or cancel",
         ),
         "replay" => (
             "source",
@@ -494,7 +494,12 @@ fn control(action: &str) -> Result<Fields> {
             |_| Ok(json!({"source":"S"})),
             "import a sealed profile from an interrupted source into the same run without launching anything",
         ),
-        "recover" => ("", "", empty, "recovery receipt for the specified launch"),
+        "recover" => (
+            "",
+            "",
+            empty,
+            "current status, generation and view for the effect identified by launch. recover an interrupted control by its own request id",
+        ),
         "release" => ("", "", empty, "release approved work once ready"),
         "sample" => ("", "", empty, "collect one sample from the selected target"),
         "finish" => ("", "", empty, "finish collection and retain the outcome"),
@@ -577,7 +582,7 @@ fn maintain(action: &str) -> Result<Fields> {
             "revision scratch",
             "",
             |_| Ok(json!({"revision":"7","scratch":{"name":"capture-1","files":1,"bytes":32}})),
-            "discard only the reviewed scratch inventory",
+            "discard one reviewed capture directory or verified staging file from a completed import",
         ),
         "retire_project" => (
             "revision",
