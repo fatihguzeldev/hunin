@@ -17,14 +17,6 @@ impl Server {
             return control::recover_live(&self.config.data_root, b, &prior);
         }
         if prior["status"] == "uncertain"
-            && prior["receipt"]["kind"] == "direct"
-            && let Ok(project) = self.reader(b)
-            && let Ok(job) = Controller::new(project.clone()).recorded_request(id)
-            && job.action == "launch"
-        {
-            return execution::report(&project, &job, &job.arguments["intent"]);
-        }
-        if prior["status"] == "uncertain"
             && prior["receipt"]["kind"] == "save"
             && let Some(digest) = s.digest("save", id)?
             && let Ok(project) = self.reader(b)
@@ -45,6 +37,9 @@ impl Server {
             && let Ok(Some(outcome)) =
                 Controller::new(project.clone()).matching_submission(id, &digest)
         {
+            if prior["receipt"]["kind"] == "direct" && outcome.action == "launch" {
+                return execution::report(&project, &outcome, &outcome.arguments["intent"]);
+            }
             let mut reply = control::response(&outcome);
             if prior["receipt"]["kind"] == "control"
                 && matches!(outcome.action.as_str(), "create_run" | "reconcile")

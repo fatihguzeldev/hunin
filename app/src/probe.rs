@@ -177,8 +177,27 @@ impl ProbePlan {
         binding: ProjectBinding,
         request_id: String,
         observation: ProbeInput,
-        mut intent: Value,
+        intent: Value,
     ) -> Result<hunin_core::control::AcceptedRequest, Error> {
+        let controller = Controller::new(project.clone());
+        let intent = self.launch_intent(project, observation, intent)?;
+        let submission = controller.submit(RunRequest {
+            project: binding,
+            request_id: Some(request_id),
+            intent,
+        })?;
+        let Submission::Accepted(accepted) = submission else {
+            unreachable!("request supplied")
+        };
+        Ok(accepted)
+    }
+
+    pub(crate) fn launch_intent(
+        &self,
+        project: &Project,
+        observation: ProbeInput,
+        mut intent: Value,
+    ) -> Result<RunIntent, Error> {
         let ProbeInput {
             input,
             collector: requested,
@@ -258,7 +277,6 @@ impl ProbePlan {
         } else if !verified.is_empty() {
             return Err(Error::Invalid("observations require a subject"));
         }
-        let controller = Controller::new(project.clone());
         let intent = if let Some(run) = arguments["intent"].get("run") {
             if arguments["intent"].get("investigation").is_some() {
                 return Err(Error::Invalid(
@@ -287,15 +305,7 @@ impl ProbePlan {
                 arguments,
             }
         };
-        let submission = controller.submit(RunRequest {
-            project: binding,
-            request_id: Some(request_id),
-            intent,
-        })?;
-        let Submission::Accepted(accepted) = submission else {
-            unreachable!("request supplied")
-        };
-        Ok(accepted)
+        Ok(intent)
     }
 
     pub(crate) fn execute(

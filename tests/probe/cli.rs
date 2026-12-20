@@ -301,14 +301,20 @@ fn early_exit_reply_survives_disconnect_and_finalizes_once() {
         json!({"data_root":tmp.path(),"project":"async","probe":native}).to_string(),
     )
     .unwrap();
-    let replay = Command::new(env!("CARGO_BIN_EXE_hunin"))
-        .arg("run")
-        .arg(&path)
-        .arg("one")
-        .arg("--request-id")
-        .arg(args["request_id"].as_str().unwrap())
-        .output()
-        .unwrap();
+    let retry = |input: &str| {
+        Command::new(env!("CARGO_BIN_EXE_hunin"))
+            .arg("run")
+            .arg(&path)
+            .arg(input)
+            .arg("--request-id")
+            .arg(args["request_id"].as_str().unwrap())
+            .output()
+            .unwrap()
+    };
+    let rejected = retry("another input");
+    assert!(!rejected.status.success(), "{rejected:?}");
+    fs::remove_file(&binary).unwrap();
+    let replay = retry("one");
     // collection may be incomplete on a host without profiling permission.
     let body: Value =
         serde_json::from_slice(&replay.stdout).unwrap_or_else(|_| panic!("{replay:?}"));

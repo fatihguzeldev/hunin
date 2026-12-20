@@ -32,27 +32,47 @@ impl DirectProbe {
         let binding = project.binding();
         let controller = hunin_core::control::Controller::new(project.clone());
         controller.request_key(&id)?;
-        let producer = match self {
-            Self::Sdk(p) => Producer::Probe(p),
-            Self::Native(p) => Producer::Native(p),
-        };
         // claim the same host key as other writes before the project can launch.
         // retries read the original outcome without inspecting changed inputs.
         let journal = State::writer(root, Some(&binding))?;
-        let args = producer.direct_request(&id, &input);
-        if let Some(digest) = journal.digest("direct", &id)? {
-            if digest != state::request_digest("direct", &args)? {
-                return Err("conflict: request key already reserved".into());
+        let (producer, intent) = match self {
+            Self::Sdk(p) => {
+                let intent = p.launch_intent(
+                    project,
+                    ProbeInput {
+                        input: input.clone(),
+                        collector: None,
+                        function: None,
+                        selectors: vec![],
+                        verified: Default::default(),
+                    },
+                    Value::Null,
+                )?;
+                (Producer::Probe(p), intent)
             }
-            return Ok(controller.recorded_request(&id)?);
+            Self::Native(p) => {
+                let intent = p.launch_intent(input.clone())?;
+                (Producer::Native(p), intent)
+            }
+        };
+        let proof = intent.digest()?;
+        let replay = || -> Result<RequestOutcome> {
+            controller
+                .matching_submission(&id, &proof)?
+                .ok_or_else(|| "conflict: request key already reserved".into())
+        };
+        if journal.digest("direct", &id)?.is_some() || journal.digest("measure", &id)?.is_some() {
+            return replay();
         }
+        let args = producer.direct_request(&id, &input);
         let digest = producer.digest()?;
         let prior = journal.reserve_with("direct", &args, |s| {
+            s.put("submission", &id, &json!(proof))?;
             s.put("input", &id, &json!(digest))?;
             Ok(None)
         })?;
         if prior.is_some() {
-            return Ok(controller.recorded_request(&id)?);
+            return replay();
         }
         Ok(match producer {
             Producer::Probe(p) => p.measure(project, binding, id, input)?,

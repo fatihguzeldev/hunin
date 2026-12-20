@@ -80,6 +80,18 @@ impl NativeCommand {
         request_id: String,
         input: String,
     ) -> Result<hunin_core::control::AcceptedRequest, Error> {
+        let submission = controller.submit(RunRequest {
+            project: binding,
+            request_id: Some(request_id),
+            intent: self.launch_intent(input)?,
+        })?;
+        let Submission::Accepted(accepted) = submission else {
+            unreachable!("request id supplied")
+        };
+        Ok(accepted)
+    }
+
+    pub(crate) fn launch_intent(&self, input: String) -> Result<RunIntent, Error> {
         if !self.executable.is_absolute()
             || !self.directory.is_absolute()
             || self.timeout_ms == 0
@@ -97,31 +109,23 @@ impl NativeCommand {
 
         // bind retries to the entire host plan without publishing its arguments.
         let digest = Sha256::digest(serde_json::to_vec(self)?);
-        let submission = controller.submit(RunRequest {
-            project: binding,
-            request_id: Some(request_id),
-            intent: RunIntent::Capture {
-                run: NewRun {
-                    investigation: Investigation::New {
-                        name: "native command".into(),
-                        metadata: json!({}),
-                    },
-                    label: Some(input.clone()),
-                    conditions: json!({"input":input,"language":self.language}),
+        Ok(RunIntent::Capture {
+            run: NewRun {
+                investigation: Investigation::New {
+                    name: "native command".into(),
+                    metadata: json!({}),
                 },
-                arguments: json!({
-                    "native_command":1,
-                    "language":self.language,
-                    "input":input,
-                    "plan_sha256":format!("{digest:x}"),
-                    "scope":"one native command, main process only"
-                }),
+                label: Some(input.clone()),
+                conditions: json!({"input":input,"language":self.language}),
             },
-        })?;
-        let Submission::Accepted(accepted) = submission else {
-            unreachable!("request id supplied")
-        };
-        Ok(accepted)
+            arguments: json!({
+                "native_command":1,
+                "language":self.language,
+                "input":input,
+                "plan_sha256":format!("{digest:x}"),
+                "scope":"one native command, main process only"
+            }),
+        })
     }
 
     pub(crate) fn execute(
