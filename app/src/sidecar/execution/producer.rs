@@ -110,6 +110,7 @@ impl Producer {
             _ => return Err("expected a recording producer".into()),
         };
         Ok(Record {
+            context: None,
             input: None,
             investigation: None,
             program,

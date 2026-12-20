@@ -139,6 +139,18 @@ impl NativeCommand {
         stop: Option<Arc<AtomicBool>>,
         on_exit: impl FnOnce(serde_json::Value),
     ) -> Result<RequestOutcome, Error> {
+        self.execute_in(project, controller, dispatched, stop, None, on_exit)
+    }
+
+    pub(crate) fn execute_in(
+        &self,
+        project: &Project,
+        controller: &Controller,
+        dispatched: &RequestOutcome,
+        stop: Option<Arc<AtomicBool>>,
+        context: Option<&hunin_runtimes::context::Context>,
+        on_exit: impl FnOnce(serde_json::Value),
+    ) -> Result<RequestOutcome, Error> {
         let key = &dispatched.request;
         let mut area = None;
         let mut source = None;
@@ -156,7 +168,9 @@ impl NativeCommand {
             controller.bind_capture_directory(key, tmp.path())?;
             let path = area.insert(tmp).path();
             let mut command = Command::new(&self.executable);
-            if dispatched.arguments.get("measurement").is_some() {
+            if let Some(cx) = context {
+                command.env_clear().envs(cx.environment()?);
+            } else if dispatched.arguments.get("measurement").is_some() {
                 command.env_clear();
             }
             command

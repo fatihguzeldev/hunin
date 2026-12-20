@@ -16,6 +16,8 @@ use std::{path::PathBuf, time::Duration};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<hunin_runtimes::context::Context>,
     pub input: Option<String>,
     pub investigation: Option<String>,
     pub program: Program,
@@ -40,11 +42,72 @@ impl Record {
     // resolve and verify again inside the owner before allocating a run.
     fn identity(&mut self, replay: Option<&Value>) -> Result<Value> {
         let mut identity = json!({});
+        if let Some(cx) = self.context.as_mut() {
+            if let Some(files) = replay {
+                identity["context_sha256"] = files["context_sha256"].clone();
+            } else {
+                cx.resolve_paths()?;
+                if cx.compiler.is_some() || !cx.build.is_empty() || !cx.build_args.is_empty() {
+                    return Err("record takes an existing program; select a compiled SDK workspace to build".into());
+                }
+                let interpreter = match &mut self.program {
+                    Program::Native(cmd) => {
+                        cmd.directory = cx.cwd().to_owned();
+                        &mut cmd.executable
+                    }
+                    Program::Runtime {
+                        runtime,
+                        executable,
+                        directory,
+                        xdebug_extension,
+                        ..
+                    } => {
+                        let kind: RuntimeKind = serde_json::from_value(json!(runtime))?;
+                        *directory = cx.cwd().to_owned();
+                        if let Some(extension) = &cx.xdebug_extension {
+                            if xdebug_extension.as_ref().is_some_and(|p| p != extension) {
+                                return Err("conflicting xdebug extension".into());
+                            }
+                            *xdebug_extension = Some(extension.clone());
+                        }
+                        let name = match kind {
+                            RuntimeKind::CPython => "python",
+                            RuntimeKind::PyPy => "pypy",
+                            RuntimeKind::Node => "node",
+                            RuntimeKind::Bun => "bun",
+                            RuntimeKind::Deno => "deno",
+                            RuntimeKind::CRuby => "ruby",
+                            RuntimeKind::PHP => "php",
+                            _ => "",
+                        };
+                        if !name.is_empty() {
+                            hunin_runtimes::context::loader::discover(cx, name)?;
+                        }
+                        executable
+                    }
+                };
+                if let Some(exe) = &cx.executable {
+                    if interpreter.is_absolute() && interpreter != exe {
+                        return Err("executable conflicts with the context".into());
+                    }
+                    *interpreter = exe.clone();
+                }
+                cx.environment()?;
+                identity["context_sha256"] = json!(crate::inputs::context_digest(cx)?);
+            }
+        }
         let program = match &mut self.program {
             Program::Native(cmd) => &mut cmd.executable,
             Program::Runtime { executable, .. } => executable,
         };
-        if program.is_relative() && program.components().count() == 1 {
+        if program.is_relative()
+            && program.components().count() == 1
+            && !(replay.is_some()
+                && self
+                    .context
+                    .as_ref()
+                    .is_some_and(|cx| cx.executable.is_some()))
+        {
             // pin both search order and bytes. the owner independently
             // resolves the same bare name before allocating a run.
             let resolved = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -177,6 +240,9 @@ impl Record {
             Program::Runtime { runtime, .. } => json!({"runtime":runtime}),
         };
         arguments["plan_sha256"] = json!(fingerprint(&a["intent"]));
+        if let Some(cx) = &self.context {
+            arguments["context_sha256"] = json!(crate::inputs::context_digest(cx)?);
+        }
         // pin the requirement at admission. a completed application report is
         // sufficient to recompute its verdict, even after the owner exits.
         if let Some(expected) = intent.get("expected") {
@@ -228,7 +294,14 @@ impl Record {
         control::drive_job(project, state, job, stage, move |stop| {
             match self.program {
                 Program::Native(command) => {
-                    command.execute(project, &controller, job, Some(stop), |_| {})?;
+                    command.execute_in(
+                        project,
+                        &controller,
+                        job,
+                        Some(stop),
+                        self.context.as_ref(),
+                        |_| {},
+                    )?;
                 }
                 Program::Runtime {
                     runtime,
@@ -257,11 +330,12 @@ impl Record {
                         read_paths: vec![],
                         write_paths: vec![],
                     };
-                    let mut capture = CaptureTarget::Runtime(plan).prepare(
+                    let mut capture = CaptureTarget::Runtime(plan).prepare_in(
                         project,
                         &controller,
                         job,
                         Some(stop),
+                        self.context.as_ref(),
                     )?;
                     capture.release()?;
                     let released = std::time::Instant::now();
@@ -334,6 +408,7 @@ mod tests {
         let state = State::writer(dir.path(), Some(&project.binding())).unwrap();
         let before = project.revision().unwrap();
         let mut record = Record {
+            context: None,
             input: None,
             investigation: None,
             program: Program::Runtime {
