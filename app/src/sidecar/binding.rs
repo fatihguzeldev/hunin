@@ -1,5 +1,6 @@
 //! a binding pins one local measurement plan. method entries never contain executable paths.
-mod runtime;
+pub(super) mod context;
+pub(super) mod runtime;
 
 use super::{
     Result, State,
@@ -37,6 +38,10 @@ pub(super) fn files(p: &ProbePlan) -> Result<Value> {
             return Err("stale_binding".into());
         }
         hashes.push(crate::inputs::file_digest(path)?);
+    }
+    if let Some(cx) = &p.context {
+        cx.environment()?;
+        hashes.push(crate::inputs::context_digest(cx)?);
     }
     Ok(json!({"plan":fingerprint(&json!(p)),"files":hashes}))
 }

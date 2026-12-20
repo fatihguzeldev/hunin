@@ -1,12 +1,12 @@
 //! editable workspaces and host execution snapshots have independent lifetimes.
 use super::{Result, complete, only, state::State, text};
+use crate::inputs::tree;
 use hunin_core::project::Project;
 use hunin_runtimes::sdk;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Read,
     path::{Component, Path, PathBuf},
 };
 
@@ -34,75 +34,6 @@ fn location(item: &Value) -> Result<PathBuf> {
     Ok(root)
 }
 
-// hash exactly the tree being copied. limit work before reading or creating
-// any file from an editor-controlled tree and never follow links.
-fn tree(root: &Path, destination: Option<&Path>) -> Result<String> {
-    let mut paths = vec![PathBuf::new()];
-    let mut hash = Sha256::new();
-    let mut budget = 128 * 1024 * 1024u64;
-    let mut count = 0;
-    while let Some(dir) = paths.pop() {
-        let mut files = vec![];
-        for entry in fs::read_dir(root.join(&dir))? {
-            count += 1;
-            if count > 4096 {
-                return Err("workspace file count limit".into());
-            }
-            files.push(dir.join(entry?.file_name()));
-        }
-        files.sort();
-        for rel in files {
-            let path = root.join(&rel);
-            let info = fs::symlink_metadata(&path)?;
-            let name = rel.to_str().ok_or("workspace filenames must be UTF-8")?;
-            if name.len() > 4096 || path.canonicalize()? != path {
-                return Err("invalid workspace path or link".into());
-            }
-            hash.update((name.len() as u64).to_be_bytes());
-            hash.update(name.as_bytes());
-            if info.is_dir() {
-                hash.update(b"d");
-                if let Some(dest) = destination {
-                    fs::create_dir(dest.join(&rel))?;
-                }
-                paths.push(rel);
-            } else if info.is_file() {
-                budget = budget
-                    .checked_sub(info.len())
-                    .ok_or("workspace byte limit")?;
-                let mut input = fs::File::open(&path)?.take(info.len() + 1);
-                let mut data = Vec::new();
-                input.read_to_end(&mut data)?;
-                if data.len() as u64 != info.len() {
-                    return Err("workspace changed during review".into());
-                }
-                hash.update(b"f");
-                hash.update(info.len().to_be_bytes());
-                hash.update(&data);
-                #[cfg(unix)]
-                let executable = {
-                    use std::os::unix::fs::PermissionsExt;
-                    let executable = info.permissions().mode() & 0o100 != 0;
-                    hash.update([executable as u8]);
-                    executable
-                };
-                if let Some(dest) = destination {
-                    let output = dest.join(rel);
-                    fs::write(&output, data)?;
-                    #[cfg(unix)]
-                    if executable {
-                        use std::os::unix::fs::PermissionsExt;
-                        fs::set_permissions(output, fs::Permissions::from_mode(0o700))?;
-                    }
-                }
-            } else {
-                return Err("workspace must contain regular files and directories only".into());
-            }
-        }
-    }
-    Ok(format!("{:x}", hash.finalize()))
-}
-
 pub(super) fn stage(project: &Project, a: &Value, state: &State) -> Result<Value> {
     let d = &a["details"];
     if a["action"] == "release_sdk" {
@@ -120,7 +51,22 @@ pub(super) fn stage(project: &Project, a: &Value, state: &State) -> Result<Value
         state.remove("workspace", id)?;
         return Ok(complete(json!({"released":id})));
     }
-    only(d, "language runtime browser bundle")?;
+    only(d, "language runtime browser bundle name context")?;
+    if let Some(name) = d.get("name") {
+        let name = name.as_str().ok_or("invalid probe name")?;
+        if name.is_empty()
+            || name.len() > 128
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || d.get("context").is_none()
+        {
+            return Err("expected a short probe name and context".into());
+        }
+        if state.named(name)?.is_some() {
+            return Err("a workspace with this name already exists".into());
+        }
+    }
     let optional = |key| d.get(key).map(|_| text(d, key)).transpose();
     let browser = optional("browser")?;
     let target = sdk::describe(text(d, "language")?, optional("runtime")?, browser)?;
@@ -140,12 +86,20 @@ pub(super) fn stage(project: &Project, a: &Value, state: &State) -> Result<Value
     }
     let digest = tree(area.path(), None)?;
     let id = Project::new_id()?;
-    let item = json!({
+    let mut item = json!({
         "workspace":id, "path":area.path(), "language":target.language,
         "runtime":runtime, "browser":browser, "bundle":target.bundle,
         "entry":target.entry, "files":target.file_names(), "digest":digest,
         "lifetime":LIFETIME, "producer":{"workspace":id,"entry":target.binding_entry}
     });
+    if let Some(cx) = d.get("context") {
+        item["context"] = cx.clone();
+        item["producer"]["entry"] = json!(target.entry);
+    }
+    if let Some(name) = d.get("name") {
+        item["name"] = name.clone();
+        item["revision"] = json!(Project::new_id()?);
+    }
     if !state.try_put("workspace", &id, &item)? {
         return Err("workspace identity conflict".into());
     }
@@ -167,6 +121,29 @@ pub(super) fn stage(project: &Project, a: &Value, state: &State) -> Result<Value
     };
     let _ = area.keep();
     Ok(complete(item))
+}
+
+pub(super) fn edit_context(c: &super::host::Config, state: &State, d: &Value) -> Result<Value> {
+    let mut item = state.named(text(d, "name")?)?.ok_or("unknown workspace")?;
+    let revision = text(d, "revision")?;
+    if item["revision"] != revision {
+        return Err("conflict: context changed".into());
+    }
+    let mut details = item.clone();
+    details["context"] = d["context"].clone();
+    if details["browser"].is_null() {
+        details.as_object_mut().unwrap().remove("browser");
+    }
+    let v = super::binding::context::preview(c, &details)?;
+    if v["status"] != "complete" {
+        return Ok(v);
+    }
+    item["context"] = v["data"]["context"].clone();
+    item["revision"] = json!(Project::new_id()?);
+    state.replace_workspace(&item, revision)?;
+    Ok(complete(
+        json!({"name":item["name"],"revision":item["revision"],"context":item["context"]}),
+    ))
 }
 
 pub(super) fn replay(state: &State, reply: &mut Value) -> Result<()> {
@@ -220,11 +197,15 @@ pub(super) fn resolve(state: &State, producer: &Value) -> Result<(Value, PathBuf
     }
     let runtime = text(&item, "runtime")?;
     let file = root.join(entry);
-    let expected = match runtime {
-        "java" => entry == Path::new("Probe.class"),
-        "dotnet" => entry.file_name().is_some_and(|n| n == "Probe.dll"),
-        "executable" => entry == Path::new("probe") || entry == Path::new("probe.exe"),
-        _ => entry == Path::new(text(&item, "entry")?),
+    let expected = if item.get("context").is_some() {
+        entry == Path::new(text(&item, "entry")?)
+    } else {
+        match runtime {
+            "java" => entry == Path::new("Probe.class"),
+            "dotnet" => entry.file_name().is_some_and(|n| n == "Probe.dll"),
+            "executable" => entry == Path::new("probe") || entry == Path::new("probe.exe"),
+            _ => entry == Path::new(text(&item, "entry")?),
+        }
     };
     if !expected || !file.is_file() || file.canonicalize()? != file {
         return Err("missing or incompatible SDK entry, check the build guide".into());
@@ -235,6 +216,22 @@ pub(super) fn resolve(state: &State, producer: &Value) -> Result<(Value, PathBuf
 pub(super) fn fingerprint(state: &State, producer: &Value) -> Result<String> {
     let (_, root) = workspace(state, producer)?;
     tree(&root, None)
+}
+
+pub(super) fn private_copy(
+    project: &Project,
+    workload: &Path,
+    digest: &str,
+) -> Result<tempfile::TempDir> {
+    let area = area(project, "probe-")?;
+    if tree(
+        workload.parent().ok_or("missing probe directory")?,
+        Some(area.path()),
+    )? != digest
+    {
+        return Err("stale_binding: workspace changed after admission".into());
+    }
+    Ok(area)
 }
 
 pub(super) fn snapshot(

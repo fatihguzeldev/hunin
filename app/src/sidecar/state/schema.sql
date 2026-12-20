@@ -15,3 +15,6 @@ CREATE TABLE IF NOT EXISTS objects (
     body TEXT NOT NULL,
     PRIMARY KEY (scope, kind, id)
 ) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS workspace_name ON objects(scope, json_extract(body,'$.name'))
+WHERE kind='workspace';
