@@ -1,5 +1,0 @@
-# nextest runs each test in a separate process, outside the fixture mutex.
-# keep deadline-sensitive sqlite reads clear of concurrent stress tests.
-[[profile.default.overrides]]
-filter = 'binary_id(=hunin-core::retrieval)'
-threads-required = 'num-test-threads'

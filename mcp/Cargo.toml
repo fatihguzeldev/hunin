@@ -1,9 +1,0 @@
-[package]
-name = "hunin-mcp"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-hunin-app = { path = "../app" }
-hunin-core = { path = "../core" }
-serde_json = "1"
