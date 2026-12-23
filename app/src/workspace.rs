@@ -176,7 +176,7 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
     match op {
         "compare_saved" => comparisons::read(v, args, scope),
         "status" => {
-            let mut out = json!({"recordings":[],"comparisons":[],"selections":[],"investigations":[],"experiments":[],"controls":[],"exports":[],"space":if scope.is_none(){v.space()?}else{Value::Null}});
+            let mut out = json!({"recordings":[],"knowledge":[],"comparisons":[],"selections":[],"investigations":[],"experiments":[],"controls":[],"exports":[],"space":if scope.is_none(){v.space()?}else{Value::Null}});
             let search = args["search"].as_str().unwrap_or_default().to_lowercase();
             let mut matching = vec![];
             for mut item in v.list()? {
@@ -196,6 +196,7 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
                     item.as_object_mut().unwrap().remove("result");
                     item["unavailable"] = json!(true);
                 }
+                knowledge::describe(v, &mut item, scope)?;
                 if !search.is_empty() && !item.to_string().to_lowercase().contains(&search) {
                     if item["kind"] != "recording"
                         || !read_rows(v, scope, text(&item, "id")?, None)?
@@ -214,7 +215,11 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
             }
             let p = page(args, matching)?;
             for item in p["items"].as_array().unwrap() {
-                let group = format!("{}s", text(item, "kind")?);
+                let group = if item["kind"] == "knowledge" {
+                    "knowledge".to_owned()
+                } else {
+                    format!("{}s", text(item, "kind")?)
+                };
                 out[&group]
                     .as_array_mut()
                     .context("invalid item type")?
@@ -224,21 +229,12 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
             out["next_offset"] = p["next_offset"].clone();
             Ok(out)
         }
-        "get" | "wait" => resolve(id),
-        "relevance" => {
-            let item = resolve(id)?;
-            ensure!(item["kind"] == "selection", "select a saved answer");
-            let mut report = hunin_analysis::relevance(
-                &item["dependencies"],
-                &args["current"],
-                scope.is_none(),
-            )?;
-            report["purpose"] = args["purpose"].clone();
-            report["target"] = args["target"].clone();
-            report["basis"] = json!("declared dependencies only");
-            report["view"] = item["view"].clone();
-            Ok(report)
+        "get" | "wait" => {
+            let mut item = resolve(id)?;
+            knowledge::describe(v, &mut item, scope)?;
+            Ok(item)
         }
+        "relevance" | "changes" | "related" => knowledge::read(v, op, args, scope),
         "request" => {
             let mut receipt = v.receipt(text(args, "request")?)?;
             if let Some(subject) = receipt["id"].as_str()
@@ -377,31 +373,4 @@ pub fn save(c: &Change, args: &Value) -> Result<Value> {
     let dependencies = args.get("dependencies").cloned().unwrap_or(json!({}));
     let item=c.put(json!({"id":id(),"kind":"selection","title":args["title"],"links":members(args)?,"input":args["id"],"dependencies":dependencies,"source":args["source"],"view":v.revision,"query":args["query"],"method_version":1,"result":answer}))?;
     Ok(json!({"status":"saved","id":item["id"]}))
-}
-
-pub fn investigate(c: &Change, args: &Value) -> Result<Value> {
-    let mut item = if let Some(target) = args["id"].as_str() {
-        let prev = c.get(target)?;
-        ensure!(
-            prev["kind"] == "investigation" && prev["version"] == args["expected_version"],
-            "investigation version changed"
-        );
-        prev
-    } else {
-        json!({"kind":"investigation","id":id(),"links":[]})
-    };
-    for key in ["title", "links", "notes", "entries"] {
-        if let Some(v) = args.get(key) {
-            item[key] = v.clone();
-        }
-    }
-    let links = item["links"].as_array().context("missing links")?;
-    let mut versions = json!({});
-    for link in links {
-        let key = link.as_str().context("invalid link")?;
-        versions[key] = c.get(key)?["version"].clone();
-    }
-    item["versions"] = versions;
-    let saved = c.put(item)?;
-    Ok(json!({"status":"saved","id":saved["id"],"version":saved["version"]}))
 }

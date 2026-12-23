@@ -32,7 +32,10 @@ operations! {
 "read","read","read a JSON pointer as bounded UTF-8 bytes encoded in base64. specify row to address a raw observation","id pointer","revision offset limit row";
 "original","read","read verified original bytes as base64 at a byte offset","id artifact","offset limit revision";
 "save","write","save selection membership, calculation and references at a pinned recording revision","request id revision query title","source also dependencies";
-"investigate","write","create or update a question and linked evidence. updates require expected_version","request title","id links notes expected_version entries";
+"investigate","write","create or update a question and linked evidence. updates require expected_version","request title","id links notes expected_version entries author reason versions";
+"knowledge","write","add a finding, question, correction, disagreement or decision. edits require the previous version and reason","request","id expected_version category title notes author reason links versions details resolution state dependencies";
+"changes","read","list changes since a fixed revision up to the selected view","from","revision id limit cursor";
+"related","read","find linked items and citations at a fixed view","id","revision limit cursor";
 "relevance","read","check a saved selection against current dependencies for a stated purpose and target","id purpose target current","revision";
 "history","read","read earlier versions of one item","id","revision limit offset";
 "compare_saved","read","compare selection rows or experiment positions at a fixed view","a b method","revision";
@@ -61,12 +64,12 @@ fn property(key: &str) -> Value {
             json!({"type":"object","description":"for execution supply cases [{name,plan}], order, repetitions, budget, optional warmups and checks. for comparisons specify the statistical method"})
         }
         "action" => json!({"enum":["stop","terminate","save","add_source","remove_source"]}),
-        "also" | "rows" | "links" | "entries" | "a" | "b" => json!({"type":"array"}),
+        "resolution" | "also" | "rows" | "links" | "entries" | "a" | "b" => json!({"type":"array"}),
         "timeout_ms" | "start_ns" | "end_ns" | "quota_bytes" | "limit" | "offset" => {
             json!({"type":"integer","minimum":0})
         }
         "close" | "optional" => json!({"type":"boolean"}),
-        "current" | "dependencies" | "preview" => json!({"type":"object"}),
+        "details" | "versions" | "current" | "dependencies" | "preview" => json!({"type":"object"}),
         "request" => {
             json!({"type":"string","description":"choose a unique id before submission. retry only with identical arguments and the same id"})
         }

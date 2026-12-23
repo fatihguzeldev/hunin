@@ -12,6 +12,7 @@ mod access;
 mod catalog;
 mod comparisons;
 mod jobs;
+mod knowledge;
 mod rolling;
 mod transfer;
 mod workspace;
@@ -131,7 +132,8 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
                 "contribute" => workspace::contribute(c, &args),
                 "save_comparison" => comparisons::save(c, &args),
                 "save" => workspace::save(c, &args),
-                "investigate" => workspace::investigate(c, &args),
+                "knowledge" => knowledge::write(c, &args),
+                "investigate" => knowledge::investigate(c, &args),
                 "control" => rolling::control(c, &args),
                 "remove" => c.remove(text(&args, "id")?, &args["preview"]),
                 "quota" => c.set_quota(quota(&args)?),
