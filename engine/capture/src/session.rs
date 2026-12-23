@@ -152,7 +152,9 @@ fn exit_during_read(
     if !gone {
         return Ok(None);
     }
-    for _ in 0..3 {
+    // Kernel teardown can precede waitable status, especially for large processes.
+    let until = Instant::now() + Duration::from_millis(40);
+    while Instant::now() < until {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
