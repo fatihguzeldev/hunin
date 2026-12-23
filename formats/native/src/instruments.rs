@@ -140,6 +140,9 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
             cols.push(key);
         }
         ensure!(!cols.is_empty(), "empty schema");
+        if name != "time-profile" && !node.children().any(|n| n.has_tag_name("row")) {
+            rows.push(json!({"kind":"instruments.table","name":name,"schema":name,"columns":cols,"exported_rows":0}));
+        }
         for (i, r) in node
             .children()
             .filter(|c| c.has_tag_name("row"))
@@ -155,7 +158,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
                     .context("Instruments field limit")?;
                 match n.tag_name().name() {
                     "sentinel" | "null" => {}
-                    "sample-time" | "start-time" | "timestamp" => {
+                    "sample-time" | "start-time" | "timestamp" | "event-time" => {
                         row["source_time_ns"] = json!(number(n)?)
                     }
                     "duration" => row["duration_ns"] = json!(number(n)?),
@@ -171,6 +174,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
                             row["worker"] = json!(number(t)?);
                         }
                     }
+                    "pid" => row["pid"] = json!(number(n)?),
                     "process" => {
                         if let Some(p) = table.child(n, "pid")? {
                             row["pid"] = json!(number(p)?);

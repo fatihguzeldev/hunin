@@ -322,24 +322,35 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 .is_some_and(|a| !a.is_empty()),
         "system ETW retains raw command lines and cannot honor private argument indices"
     );
-    let instruments = if seen.contains("macos.instruments"){
-        let mode=match plan.get("instruments"){
-            None=>"time",
-            Some(v)=>v.as_str().context("expected Instruments mode")?,
+    let instruments = if seen.contains("macos.instruments") {
+        let mode = match plan.get("instruments") {
+            None => "time",
+            Some(v) => v.as_str().context("expected Instruments mode")?,
         };
-        ensure!(matches!(mode,"time"|"system"|"metal"),"unknown Instruments mode");
-        ensure!(!plan["redact_args"].as_array().is_some_and(|a|!a.is_empty()),"Instruments retains raw command lines");
-        let settings=json!({"mode":mode,"limit_ms":60000,"shared_activity":mode!="time","original":"trace bundle and exported XML"});
-        for source in offers.iter_mut().filter(|s|s["id"]=="macos.instruments"){
-            source["instruments"]=settings.clone();
-            #[cfg(target_os="macos")]
-            if source["available"]==true{
-                binding["xctrace"]=file_binding(&platforms::instruments::executable())?;
+        ensure!(
+            matches!(mode, "time" | "system" | "metal"),
+            "unknown Instruments mode"
+        );
+        ensure!(
+            !plan["redact_args"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
+            "Instruments retains raw command lines"
+        );
+        let settings = json!({"mode":mode,"limit_ms":60000,"shared_activity":mode!="time","original":"trace bundle and exported XML"});
+        for source in offers.iter_mut().filter(|s| s["id"] == "macos.instruments") {
+            source["instruments"] = settings.clone();
+            #[cfg(target_os = "macos")]
+            if source["available"] == true {
+                binding["xctrace"] = file_binding(&platforms::instruments::executable())?;
             }
         }
         settings
-    }else{
-        ensure!(plan.get("instruments").is_none(),"instruments requires macos.instruments");
+    } else {
+        ensure!(
+            plan.get("instruments").is_none(),
+            "instruments requires macos.instruments"
+        );
         Value::Null
     };
     if let Some(set) = plan.get("metal_set") {
@@ -357,6 +368,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
         for offer in &mut offers {
             if offer["id"] == gpu["source"] {
                 offer["gpu"] = gpu.clone();
+                offer["gpu"]["program_sha256"] = binding["program"]["sha256"].clone();
             }
         }
     }

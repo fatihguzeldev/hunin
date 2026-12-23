@@ -47,8 +47,8 @@ impl Provider {
         plan: &Value,
     ) -> Result<()> {
         match self.id {
-            "process" | "threads" | "hardware" | "macos.sample" | "linux.images"
-            | "linux.cgroup" | "windows.images" | "windows.etw" => Ok(()),
+            "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
+            | "linux.images" | "linux.cgroup" | "windows.images" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -114,6 +114,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"linux.images",output:Process,modes:MODES,
             scope:"executable file mappings and main ELF64 little endian function symbols",
             setup:"Reads /proc/PID/maps and /proc/PID/exe on change. 64 MiB image and 16384 symbol limits. No execution attribution.",hold:false
+        },
+        #[cfg(target_os="macos")]
+        Provider{
+            id:"macos.instruments",output:Observer("instruments-xml"),modes:MODES,hold:false,
+            scope:"Xcode time samples, optional thread and I/O events, or Metal accelerator activity",
+            setup:"Attaches xctrace after binding. May miss startup. 60 s cap. Keeps the trace bundle and XML. Includes system and device metadata, process arguments, paths and other users of shared resources. Requires Xcode profiling access. Can perturb CPU, scheduling and GPU execution."
         },
         #[cfg(windows)]
         Provider{

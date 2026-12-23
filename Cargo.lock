@@ -342,6 +342,7 @@ dependencies = [
  "hunin-cpuprofile",
  "hunin-native-formats",
  "libc",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",

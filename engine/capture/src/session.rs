@@ -369,6 +369,9 @@ pub fn record(
             Err(error) => sources[index].reject(error),
         }
     }
+    #[cfg(target_os = "macos")]
+    let mut instruments =
+        platforms::instruments::Instruments::arm(&mut sources, instances.get(&pid), &actual);
     let mut released = !gated;
     let mut released_ns = if released { Some(0) } else { None };
     let mut version = None;
@@ -394,6 +397,12 @@ pub fn record(
             sources[index].reject(error);
             observer = None;
         }
+        #[cfg(target_os = "macos")]
+        let observer_ready = instruments
+            .as_mut()
+            .is_none_or(|tool| tool.poll(&mut sources, ns(start), emit));
+        #[cfg(not(target_os = "macos"))]
+        let observer_ready = true;
         let mut stop = match control() {
             Ok(cmd) => cmd,
             Err(e) => Some(format!("control failed: {e}")),
@@ -560,6 +569,7 @@ pub fn record(
             continue;
         }
         if !released
+            && observer_ready
             && let Ok((bytes, false)) = original(&dir.join("ready"), 4096)
             && !bytes.is_empty()
         {
@@ -615,6 +625,10 @@ pub fn record(
     #[cfg(windows)]
     if let Some(etw) = etw {
         etw.close(&mut sources, duration_ns, emit);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(tool) = instruments {
+        tool.close(&mut sources, duration_ns, emit);
     }
     drop(receiver);
     for source in &mut sources {

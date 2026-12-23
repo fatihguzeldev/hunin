@@ -73,6 +73,10 @@ impl Admission {
         if id == "windows.etw" && plan["etw_scope"] != "system" {
             return Some("requires etw_scope=system for machine-wide capture and ETL retention");
         }
+        #[cfg(target_os = "macos")]
+        if id == "macos.instruments" && !crate::platforms::instruments::executable().is_file() {
+            return Some("missing Xcode xctrace executable");
+        }
         if id == "macos.sample" && !Path::new("/usr/bin/sample").is_file() {
             return Some("missing /usr/bin/sample");
         }
@@ -124,7 +128,10 @@ impl Admission {
             return Some("conflicting profiler or profile arguments");
         }
         if !matches!(provider.output, Output::Process)
-            && !matches!(id, "sdk" | "macos.sample" | "windows.etw")
+            && !matches!(
+                id,
+                "sdk" | "macos.sample" | "macos.instruments" | "windows.etw"
+            )
         {
             if let Some(prior) = self.profile
                 && !matches!(
