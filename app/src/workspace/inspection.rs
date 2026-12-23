@@ -16,6 +16,10 @@ fn decode(bytes: &[u8], format: &str) -> Result<Vec<Value>> {
     for (i, row) in rows.iter_mut().enumerate() {
         row["_index"] = json!(i);
         if let Some(event) = row.get("event_id") {
+            ensure!(
+                event.is_string() || event.is_u64(),
+                "invalid event identity at index {i}"
+            );
             // The file is the sole producer in this temporary view.
             row["_origin"] = json!(fingerprint(&origin, std::slice::from_ref(event))?);
         }
@@ -55,6 +59,29 @@ fn independent(rows: &[Value], indices: &[usize], q: &Value, answer: &Value) -> 
         !rows.iter().any(|r| r["lost"] == true),
         "the profile reports loss outside a complete selection"
     );
+    let mut kept = vec![false; rows.len()];
+    let mut origins = std::collections::HashSet::new();
+    for &index in indices {
+        kept[index] = true;
+        if let Some(origin) = rows[index].get("_origin") {
+            origins.insert(origin);
+        }
+    }
+    for (row, &keep) in rows.iter().zip(&kept) {
+        if !keep {
+            ensure!(
+                !origins.contains(&row["_origin"]),
+                "all reports of the selected event must remain available"
+            );
+            ensure!(
+                row["complete"] != false
+                    && row["coverage"] != "partial"
+                    && row["dropped"].as_u64().unwrap_or(0) == 0,
+                "selection would omit a loss report"
+            );
+        }
+    }
+    hunin_analysis::check_retained_history(rows, &kept)?;
     let subset = indices.iter().map(|i| rows[*i].clone()).collect::<Vec<_>>();
     let mut replay = freeze(&subset, q)?;
     replay["excluded"] = answer["excluded"].clone();
@@ -209,8 +236,9 @@ pub fn save_inspection(c: &Change, args: &Value) -> Result<Value> {
         );
         retained["original"] = original;
     }
-    item["status"] = json!(if partial { "partial" } else { "complete" });
-    item["summary"] = json!({"coverage":"unknown","provenance":"imported","retained":retained});
+    let incomplete = partial || retained["omitted"] != 0;
+    item["status"] = json!(if incomplete { "partial" } else { "complete" });
+    item["summary"] = json!({"coverage":if incomplete {"partial"} else {"unknown"},"provenance":"imported","retained":retained});
     c.put(item)?;
     if let Some(track) = q.get_mut("track") {
         track["_recording"] = json!(recording);

@@ -249,6 +249,34 @@ fn series(row: &Value) -> Series<'_> {
     .map(|k| &row[k])
 }
 
+/// Independent retention must preserve intervening evidence even if the
+/// current query only displays raw rows. A future counter definition can
+/// choose any numeric field and must see the same continuity history.
+pub fn check_retained_history(rows: &[Value], kept: &[bool]) -> Result<()> {
+    ensure!(kept.len() == rows.len(), "missing retention membership");
+    let mut ranges = HashMap::<Series<'_>, (i128, i128, usize)>::new();
+    for (row, &keep) in rows.iter().zip(kept) {
+        if keep && let Some((lo, hi)) = point_bounds(row)? {
+            let range = ranges.entry(series(row)).or_insert((lo, hi, 0));
+            *range = (lo.min(range.0), hi.max(range.1), range.2 + 1);
+        }
+    }
+    for (row, &keep) in rows.iter().zip(kept) {
+        if keep {
+            continue;
+        }
+        if let Some(&(start, end, n)) = ranges.get(&series(row))
+            && n >= 2
+        {
+            ensure!(
+                point_bounds(row)?.is_some_and(|(a, b)| b < start || a > end),
+                "omitting a reading inside this time range would remove counter history"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(crate) struct History<'a> {
     series: HashMap<Series<'a>, Vec<&'a Value>>,

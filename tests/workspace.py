@@ -502,6 +502,33 @@ print(checksum)
         self.assertEqual(json.loads(content), payload)
         self.assertEqual(self.run_op("space")["original_payload_bytes"], 0)
 
+    def test_filtered_file_cannot_discard_counter_history_or_event_conflicts(self):
+        read = dict(path=str(self.root / "counter.json"), format="json")
+        path = Path(read["path"])
+        cases = [
+            ([dict(event_id=1, value=2), dict(event_id=1, value=8)], {"value": 2}),
+            ([dict(time_ns=10*i, value=100+i*5, reset=i==1) for i in range(3)], {"reset": False}),
+            ([dict(time_ns=10*i, value=v) for i, v in enumerate([100, 4, 110])],
+             {"value": {"min": 100}}),
+        ]
+        for rows, where in cases:
+            path.write_text(json.dumps(rows))
+            view = self.run_op("inspect", **read, query={"where": where})
+            self.assertTrue(view["inspection"]["selected_unavailable"])
+            self.run_op("save_inspection", project=self.identity, request="omit",
+                        inspection=view["inspection"], path=str(path), retention="selected",
+                        reject=True)
+        self.assertEqual(self.run_op("status")["recordings"], [])
+        path.write_text('[{"event_id":null,"value":6},{"event_id":null,"value":6}]')
+        self.run_op("inspect", **read, query={"op": "total"}, reject=True)
+        path.write_text('[{"name":"work","value":1}]')
+        view = self.run_op("inspect", **read, query={"op": "fields"})
+        receipt = self.run_op("save_inspection", project=self.identity, request="fields",
+                              inspection=view["inspection"], path=str(path), retention="selected")
+        saved = self.run_op("get", id=receipt["id"])["result"]
+        self.assertEqual([r["path"] for r in saved["rows"]], ["name", "value"])
+        self.assertEqual(len(saved["rows"]), len(view["result"]["rows"]))
+
     def test_file_scope(self):
         path = self.root / "input.json"
         a = dict(time_ns=5, event_id=1, value=2, unit="ns", worker="one")

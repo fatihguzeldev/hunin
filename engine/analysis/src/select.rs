@@ -96,6 +96,11 @@ pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
     ) -> Result<()> {
         if let Some(obj) = object.as_object() {
             for (k, v) in obj {
+                // The delivery envelope is exposed on references. Including it
+                // as producer data changes the field inventory after import.
+                if path.is_empty() && k.starts_with('_') {
+                    continue;
+                }
                 let name = if path.is_empty() {
                     k.to_string()
                 } else {

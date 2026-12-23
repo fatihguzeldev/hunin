@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 pub use statistics::{deterioration, difference, distribution, finite, numeric};
 use statistics::{order, sum};
 use std::collections::BTreeMap;
-pub use time::point_bounds;
+pub use time::{check_retained_history, point_bounds};
 
 pub fn decode(format: &str, bytes: &[u8]) -> Result<Vec<Value>> {
     decode_bound(format, bytes, None)
