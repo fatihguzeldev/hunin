@@ -193,6 +193,12 @@ int main(void) {
         if MAC:
             self.run_tool("dsymutil", exe)
             inputs.append(str(self.debug(exe)))
+        if universal:
+            # Reviewed build intermediates can contain a fat table and
+            # even use a plugin filename. Neither is a loaded image.
+            intermediate = self.root / "intermediate.node"
+            os.link(self.root / "main.o", intermediate)
+            inputs.extend([str(self.root / "unwind.o"), str(intermediate)])
         source = "macos.unwind" if MAC else "linux.unwind"
         plan = dict(
             mode="prepared" if MAC else "launch",
@@ -235,6 +241,8 @@ int main(void) {
         self.assertEqual(entries[0][1:], entries[1][1:], entries)
         question = dict(id=rid, source=source, limit=1000)
         rows = self.run_op("query", **question)["rows"]
+        if universal:
+            self.assertEqual([r for r in rows if r.get("input")], [])
         frames = []
         for row in rows:
             stack = row.get("stack", [])

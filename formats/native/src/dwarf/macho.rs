@@ -27,7 +27,7 @@ impl Slice<'_> {
     }
 }
 
-fn thin(bytes: &[u8], declared: Option<(u32, u32)>) -> Result<Slice<'_>> {
+fn thin(bytes: &[u8], declared: Option<(u32, u32)>) -> Result<Option<Slice<'_>>> {
     let file = object::File::parse(bytes)?;
     let ((cpu, subtype, filetype), mut commands) = match &file {
         object::File::MachO32(f) => (
@@ -55,13 +55,16 @@ fn thin(bytes: &[u8], declared: Option<(u32, u32)>) -> Result<Slice<'_>> {
             uuid = Some(id.uuid);
         }
     }
-    Ok(Slice {
+    if filetype == object::macho::MH_OBJECT {
+        return Ok(None);
+    }
+    Ok(Some(Slice {
         bytes,
         arch: file.architecture(),
         filetype,
         uuid: uuid.context("missing Mach-O UUID")?,
         container: None,
-    })
+    }))
 }
 
 fn header<T: MachHeader>(h: &T, endian: T::Endian) -> (u32, u32, u32) {
@@ -74,7 +77,7 @@ fn universal<'a, A: FatArch>(bytes: &'a [u8], arches: &[A]) -> Result<Vec<Slice<
     let mut ranges = Vec::new();
     let mut slices = Vec::<Slice>::new();
     let digest = format!("{:x}", Sha256::digest(bytes));
-    for arch in arches {
+    for (i, arch) in arches.iter().enumerate() {
         let (start, size) = arch.file_range();
         let end = start.checked_add(size).context("Mach-O slice overflow")?;
         ensure!(
@@ -86,26 +89,45 @@ fn universal<'a, A: FatArch>(bytes: &'a [u8], arches: &[A]) -> Result<Vec<Slice<
             "invalid or overlapping Mach-O slices"
         );
         ranges.push((start, end));
-        let mut slice = thin(arch.data(bytes)?, Some((arch.cputype(), arch.cpusubtype())))?;
         ensure!(
-            slices
+            arches[..i]
                 .iter()
-                .all(|s| s.uuid != slice.uuid && s.arch != slice.arch),
-            "ambiguous Mach-O architecture or UUID"
+                .all(|prior| prior.architecture() != arch.architecture()),
+            "ambiguous Mach-O architecture"
+        );
+        let Some(mut slice) = thin(arch.data(bytes)?, Some((arch.cputype(), arch.cpusubtype())))?
+        else {
+            continue;
+        };
+        ensure!(
+            slices.iter().all(|s| s.uuid != slice.uuid),
+            "ambiguous Mach-O UUID"
         );
         slice.container = Some((start, digest.clone()));
         slices.push(slice);
     }
+    ensure!(
+        slices.is_empty() || slices.len() == arches.len(),
+        "mixed Mach-O objects and images"
+    );
     Ok(slices)
 }
 
-pub fn slices(bytes: &[u8]) -> Result<Vec<Slice<'_>>> {
+/// A reviewed input consisting solely of relocatable objects has no loaded
+/// images. Still check every embedded header and the entire slice table.
+pub fn image_slices(bytes: &[u8]) -> Result<Vec<Slice<'_>>> {
     ensure!(bytes.len() <= 64 << 20, "native file exceeds 64 MiB");
     match FileKind::parse(bytes)? {
         FileKind::MachOFat32 => universal(bytes, MachOFatFile32::parse(bytes)?.arches()),
         FileKind::MachOFat64 => universal(bytes, MachOFatFile64::parse(bytes)?.arches()),
-        _ => Ok(vec![thin(bytes, None)?]),
+        _ => Ok(thin(bytes, None)?.into_iter().collect()),
     }
+}
+
+pub fn slices(bytes: &[u8]) -> Result<Vec<Slice<'_>>> {
+    let images = image_slices(bytes)?;
+    ensure!(!images.is_empty(), "expected a Mach-O image");
+    Ok(images)
 }
 
 #[cfg(test)]
@@ -136,6 +158,26 @@ mod tests {
             }
         }
         data
+    }
+
+    #[test]
+    fn skip_only_verified_relocatable_inputs() {
+        for wide in [true, false] {
+            let mut bytes = fixture(wide);
+            for start in [80, 136] {
+                bytes[start + 16..start + 24].fill(0); // no LC_UUID
+                assert!(image_slices(&bytes).is_err());
+                bytes[start + 12..start + 16].copy_from_slice(&MH_OBJECT.to_le_bytes());
+                assert!(image_slices(&bytes[start..start + 56]).unwrap().is_empty());
+                if start == 80 {
+                    assert!(image_slices(&bytes).is_err());
+                }
+            }
+            assert!(image_slices(&bytes).unwrap().is_empty());
+            assert!(slices(&bytes).is_err());
+            bytes[8..12].copy_from_slice(&CPU_TYPE_X86_64.to_be_bytes());
+            assert!(image_slices(&bytes).is_err());
+        }
     }
 
     #[test]

@@ -33,8 +33,8 @@ fn architecture() -> Architecture {
     }
 }
 
-fn native(bytes: &[u8]) -> Result<macho::Slice<'_>> {
-    macho::slices(bytes)?
+fn native(images: Vec<macho::Slice<'_>>) -> Result<macho::Slice<'_>> {
+    images
         .into_iter()
         .find(|s| s.arch == architecture())
         .context("no matching Mach-O architecture")
@@ -57,10 +57,7 @@ fn executable(bytes: &[u8]) -> Result<macho::Slice<'_>> {
             "every executable slice needs the macos-unwind helper"
         );
     }
-    images
-        .into_iter()
-        .find(|s| s.arch == architecture())
-        .context("no native executable slice")
+    native(images)
 }
 
 // Only selected regular inputs are candidates. An extensionless framework
@@ -112,12 +109,16 @@ struct Image {
 }
 
 impl Image {
-    fn load(input: &Value, limit: &mut u64, main: bool) -> Result<Self> {
+    fn load(input: &Value, limit: &mut u64, main: bool) -> Result<Option<Self>> {
         let bytes = bytes(input, limit)?;
         let slice = if main {
             executable(&bytes)?
         } else {
-            let slice = native(&bytes)?;
+            let images = macho::image_slices(&bytes)?;
+            if images.is_empty() {
+                return Ok(None);
+            }
+            let slice = native(images)?;
             ensure!(
                 matches!(slice.filetype, MH_DYLIB | MH_BUNDLE),
                 "expected Mach-O library or bundle"
@@ -138,7 +139,7 @@ impl Image {
         } else {
             bytes
         };
-        Ok(Self {
+        Ok(Some(Self {
             path: input["path"].as_str().unwrap().to_owned(),
             id,
             text,
@@ -149,7 +150,7 @@ impl Image {
             ambiguous: false,
             mapped: 0..0,
             bytes,
-        })
+        }))
     }
 
     fn resolve(&self, frame: &mut Value, pc: u64) {
@@ -182,8 +183,10 @@ impl Images {
         let mut set = Self::default();
         let mut remaining = 64 << 20;
         let mut debug_budget = 32 << 20;
-        set.files
-            .push(Image::load(&binding["program"], &mut remaining, true)?);
+        set.files.push(
+            Image::load(&binding["program"], &mut remaining, true)?
+                .context("missing executable image")?,
+        );
         let inputs = binding["inputs"]
             .as_array()
             .and_then(|v| v.get(..n))
@@ -202,7 +205,7 @@ impl Images {
                 let result = (|| -> Result<()> {
                     if debug {
                         let bytes = bytes(input, &mut debug_budget)?;
-                        let slice = native(&bytes)?;
+                        let slice = native(macho::slices(&bytes)?)?;
                         ensure!(slice.filetype == MH_DSYM, "expected Mach-O dSYM");
                         let symbols = slice.symbols()?;
                         let file = set
@@ -224,8 +227,10 @@ impl Images {
                         ensure!(!file.conflict, "ambiguous dSYM files");
                         file.debug = Some(symbols);
                     } else {
+                        let Some(file) = Image::load(input, &mut remaining, false)? else {
+                            return Ok(());
+                        };
                         ensure!(set.files.len() < 64, "Mach-O image count limit");
-                        let file = Image::load(input, &mut remaining, false)?;
                         if let Some(old) = set.files.iter_mut().find(|old| old.id == file.id) {
                             old.ambiguous |= file.symbols.sha256 != old.symbols.sha256;
                             ensure!(
