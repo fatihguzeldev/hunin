@@ -3,7 +3,11 @@ use hunin_capture::{preview, record};
 use serde_json::{Value, json};
 
 fn attach(source: &str) -> Vec<Value> {
-    let plan = json!({"pid":std::process::id(),"sources":["process",source],"duration_ms":130,"interval_ms":15});
+    attach_pid(source, std::process::id())
+}
+
+fn attach_pid(source: &str, pid: u32) -> Vec<Value> {
+    let plan = json!({"pid":pid,"sources":["process",source],"duration_ms":130,"interval_ms":15});
     let mut rows = Vec::new();
     let result = record(
         &plan,
@@ -17,6 +21,146 @@ fn attach(source: &str) -> Vec<Value> {
     .unwrap();
     assert!(!rows.is_empty(), "{result}");
     rows
+}
+
+#[test]
+fn socket_gauges_exclude_unowned_peers_and_keep_descriptor_aliases_together() {
+    use std::{
+        fs,
+        io::{Read, Write},
+        net::{TcpListener, TcpStream, UdpSocket},
+        os::fd::OwnedFd,
+        process::{Command, Stdio},
+        time::Duration,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut receiver, _) = listener.accept().unwrap();
+    receiver
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let datagrams = UdpSocket::bind("127.0.0.1:0").unwrap();
+    udp.connect(datagrams.local_addr().unwrap()).unwrap();
+    udp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    // The selected process shares only the two receiving sockets. Keep
+    // both senders, the TCP listener and an unrelated socket outside it.
+    let unrelated = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut child = Command::new("/bin/sleep")
+        .arg("8")
+        .stdin(Stdio::from(OwnedFd::from(receiver.try_clone().unwrap())))
+        .stdout(Stdio::from(OwnedFd::from(receiver.try_clone().unwrap())))
+        .stderr(Stdio::from(OwnedFd::from(udp.try_clone().unwrap())))
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let namespace = fs::read_link(format!("/proc/{pid}/ns/net")).unwrap();
+    let payload = b"never-record-test-payload";
+    sender.write_all(payload).unwrap();
+    datagrams
+        .send_to(payload, udp.local_addr().unwrap())
+        .unwrap();
+    let queued = attach_pid("linux.sockets", pid);
+    let mut buf = [0; 64];
+    receiver.read_exact(&mut buf[..payload.len()]).unwrap();
+    assert_eq!(&buf[..payload.len()], payload);
+    let len = udp.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..len], payload);
+    let drained = attach_pid("linux.sockets", pid);
+    sender.write_all(&[71; 17]).unwrap();
+    let reused = attach_pid("linux.sockets", pid);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut tcp = None;
+    for (rows, bytes, has_udp) in [
+        (&queued, payload.len(), true),
+        (&drained, 0, false),
+        (&reused, 17, false),
+    ] {
+        assert!(
+            !serde_json::to_string(rows)
+                .unwrap()
+                .contains("never-record-test-payload")
+        );
+        let entries = rows
+            .iter()
+            .filter(|row| row["name"] == "socket_queue")
+            .collect::<Vec<_>>();
+        assert!(
+            entries.iter().any(|row| row["protocol"] == "tcp"),
+            "{rows:?}"
+        );
+        assert!(
+            entries.iter().any(|row| row["protocol"] == "udp"),
+            "{rows:?}"
+        );
+        for row in entries {
+            assert_eq!(row["pid"], pid);
+            assert_eq!(row["network_namespace"], json!(namespace));
+            assert_eq!(row["local_address"], "127.0.0.1");
+            assert_eq!(row["remote_address"], "127.0.0.1");
+            assert_eq!(row["quantity"], "gauge");
+            assert!(row["time_ns"].as_u64() >= row["read_start_ns"].as_u64());
+            if row["protocol"] == "tcp" {
+                assert_ne!(row["local_port"], unrelated.local_addr().unwrap().port());
+                assert_eq!(row["fds"], json!([0, 1]));
+                assert_eq!(row["local_port"], receiver.local_addr().unwrap().port());
+                assert_eq!(row["remote_port"], sender.local_addr().unwrap().port());
+                assert_eq!(row["state"], "established");
+                assert_eq!(row["rx_sequence_bytes"], bytes);
+                assert_eq!(
+                    &row["inode"],
+                    tcp.get_or_insert_with(|| row["inode"].clone())
+                );
+            } else {
+                assert_eq!(row["fds"], json!([2]));
+                assert_eq!(row["local_port"], udp.local_addr().unwrap().port());
+                assert_eq!(row["remote_port"], datagrams.local_addr().unwrap().port());
+                assert_eq!(row["rx_memory_bytes"].as_u64().unwrap() > 0, has_udp);
+                assert!(row["rx_sequence_bytes"].is_null());
+            }
+        }
+    }
+}
+
+#[test]
+fn pending_connections_are_counts_and_local_socket_pairs_stay_unresolved() {
+    use std::{
+        net::{TcpListener, TcpStream},
+        os::{fd::OwnedFd, unix::net::UnixStream},
+        process::{Command, Stdio},
+    };
+    let listener = TcpListener::bind("[::1]:0")
+        .or_else(|_| TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let (local, _other) = UnixStream::pair().unwrap();
+    let mut child = Command::new("/bin/sleep")
+        .arg("8")
+        .stdin(Stdio::from(OwnedFd::from(listener)))
+        .stdout(Stdio::from(OwnedFd::from(local)))
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let clients = [
+        TcpStream::connect(address).unwrap(),
+        TcpStream::connect(address).unwrap(),
+    ];
+    let rows = attach_pid("linux.sockets", child.id());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let summary = rows.iter().find(|r| r["matched_sockets"] == 1).unwrap();
+    assert_eq!(summary["unresolved_descriptors"], 1);
+    let queue = rows.iter().find(|r| r["name"] == "socket_queue").unwrap();
+    assert_eq!(queue["fds"], json!([0]));
+    assert_eq!(queue["local_address"], address.ip().to_string());
+    assert_eq!(queue["local_port"], address.port());
+    assert!(queue["remote_port"].is_null());
+    assert_eq!(queue["state"], "listen");
+    assert_eq!(queue["accept_queue"], clients.len());
+    assert_eq!(queue["units"]["accept_queue"], "connections");
+    assert!(queue["rx_sequence_bytes"].is_null());
+    eprintln!("verified queued accepts on {address}");
 }
 
 #[test]
@@ -150,6 +294,7 @@ fn late_observers_rejoin_with_fresh_image_membership_and_generation() {
                 ("add_source", "linux.images"),
                 ("add_source", "linux.io"),
                 ("add_source", "linux.host"),
+                ("add_source", "linux.sockets"),
             ];
             let Some((action, source)) = changes.get(step.get()) else {
                 return Ok(Some("stop".into()));
@@ -166,7 +311,7 @@ fn late_observers_rejoin_with_fresh_image_membership_and_generation() {
     let result = result.unwrap();
     assert_eq!(result["execution"]["stop_reason"], "stop", "{result}");
     let controls: Vec<_> = events.iter().filter(|(id, _)| id == "@control").collect();
-    assert_eq!(controls.len(), 5, "{result}");
+    assert_eq!(controls.len(), 6, "{result}");
     assert!(
         controls.iter().all(|(_, r)| r["status"] == "applied"),
         "{controls:?}"
@@ -176,6 +321,7 @@ fn late_observers_rejoin_with_fresh_image_membership_and_generation() {
         ("linux.images", "ctl-3"),
         ("linux.io", "ctl-4"),
         ("linux.host", "ctl-5"),
+        ("linux.sockets", "ctl-6"),
     ] {
         assert!(
             events

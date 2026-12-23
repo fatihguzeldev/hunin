@@ -53,6 +53,8 @@ impl Snapshots {
             "linux.host" => platforms::host::rows(root),
             #[cfg(target_os = "linux")]
             "linux.io" => platforms::io::rows(root),
+            #[cfg(target_os = "linux")]
+            "linux.sockets" => platforms::sockets::rows(root),
             _ => bail!("unknown snapshot source {id}"),
         }
     }

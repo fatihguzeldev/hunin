@@ -50,6 +50,12 @@ impl Provider {
                 "interval_ms",
                 "periodic cumulative counts, independently scheduled where applicable",
             ),
+            "linux.sockets" => (
+                "*",
+                "network socket tcp udp descriptor queue",
+                "interval_ms",
+                "procfs point observations of socket state and queue gauges",
+            ),
             "linux.io" => (
                 "*",
                 "io file wait syscall thread descriptor",

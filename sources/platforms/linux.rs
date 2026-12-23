@@ -6,6 +6,7 @@ pub(crate) mod host;
 pub(crate) mod images;
 pub(crate) mod io;
 pub(crate) mod perf;
+pub(crate) mod sockets;
 use std::{fs, os::unix::fs::MetadataExt};
 
 pub const RESIDENT: &str = "linux.proc.stat.rss_pages (approximate)";

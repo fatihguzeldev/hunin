@@ -59,7 +59,8 @@ impl Provider {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
             | "macos.sockets" | "macos.vm" | "linux.host" | "linux.io" | "linux.perf"
-            | "linux.images" | "linux.cgroup" | "windows.images" | "windows.etw" => Ok(()),
+            | "linux.sockets" | "linux.images" | "linux.cgroup" | "windows.images"
+            | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -119,6 +120,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"linux.perf",output:Perf,modes:MODES,hold:false,
             scope:"user-mode task-clock samples, raw PCs, switches and loss by root process thread",
             setup:"Checks perf_event_open access after binding. Up to 64 tasks, 128 user frames, no kernel frames. interval_ms controls both period and thread discovery. Short tasks and startup can be missed. Off-CPU time alone cannot establish why a thread stopped running. Combine with linux.images to read the loaded ELF, mapped libraries via procfs or reviewed inputs, and explicit build-matched .debug files."
+        },
+        #[cfg(target_os="linux")]
+        Provider{
+            id:"linux.sockets",output:Process,modes:MODES,hold:false,
+            scope:"TCP and UDP endpoints and queue gauges matched to the selected leader's descriptors",
+            setup:"Reads up to 256 descriptors and 4 MiB per procfs network namespace table. Retains numeric local and peer addresses and ports. No payloads. Can miss short connections, descriptor reuse and sockets from other namespaces."
         },
         #[cfg(target_os="linux")]
         Provider{
