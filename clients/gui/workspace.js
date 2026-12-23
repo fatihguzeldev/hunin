@@ -299,24 +299,31 @@ async function copy(value,label = 'citation') {
   notify(label + ' copied');
 }
 
-function evidence(item) {
+function evidence(item,kind) {
   show('evidence',item);
   const links = $('links');
   links.replaceChildren();
   const bar = element('div',null,'tools');
-  const recording = item.actual?.recording ?? item.recording;
-  if (typeof recording === 'string') bar.append(button('open recording',() => openItem(recording)));
-  if (item.experiment) bar.append(button('open experiment',() => openItem(item.experiment)));
-  if (selection?.query.op === 'fields' && typeof item.path === 'string') {
+  // Observations and inspected files can contain arbitrary fields named
+  // originals, recording, links or refs. Only the project owns file actions.
+  const projectItem = item === subject || kind === 'project';
+  const viewed = selection && page.rows?.includes(item) ? selection : null;
+  const derived = viewed && !item._row;
+  if (projectItem || kind === 'trial' || (derived && viewed.query.op === 'fields')) {
+    const recording = item.actual?.recording ?? item.recording;
+    if (typeof recording === 'string') bar.append(button('open recording',() => openItem(recording)));
+    if (typeof item.experiment === 'string') bar.append(button('open experiment',() => openItem(item.experiment)));
+  }
+  if (derived && viewed.query.op === 'fields' && typeof item.path === 'string') {
     const inspect = (op,condition) => {
-      const spec = {...selection.query,op};
+      const spec = {...viewed.query,op};
       const clauses = [];
       if (item.generation != null) clauses.push({_generation:item.generation});
       if (spec.where) clauses.push(spec.where);
       if (condition === undefined) spec.group_by = item.path;
       else clauses.push({[item.path]:condition});
       if (clauses.length) spec.where = {and:clauses};
-      query({...selection,id:item.recording ?? selection.id,also:undefined,
+      query({...viewed,id:item.recording ?? viewed.id,also:undefined,
         source:item.source ?? undefined,cursor:undefined,query:spec});
     };
     bar.append(button('group by ' + item.path,() => inspect('count')),
@@ -324,10 +331,12 @@ function evidence(item) {
       button('missing',() => inspect('rows',{present:false})),
       button('explicit null',() => inspect('rows',null)));
   }
-  for (const id of Array.isArray(item.links) ? item.links : []) {
+  for (const id of projectItem && Array.isArray(item.links) ? item.links : []) {
     if (typeof id === 'string') bar.append(button('open ' + short(id),() => openItem(id,item.versions?.[id] ?? item.view)));
   }
-  for (const file of allowed('original') && Array.isArray(item.originals) ? item.originals : []) {
+  const files = projectItem && item.kind === 'recording' && allowed('original') && item.originals;
+  for (const file of Array.isArray(files) ? files : []) {
+    if (typeof file?.id !== 'string' || !file.id) continue;
     const citation = {id:item.id,artifact:file.id,revision:item.revision};
     bar.append(element('small',file.format + ' · ' + file.size + ' bytes · sha256 ' + file.sha256));
     if (file.removed_at) bar.append(element('small','original removed · ' + file.removed_at,'warning'));
@@ -340,33 +349,33 @@ function evidence(item) {
     if (!file.removed_at && allowed('remove') && !active(item)) bar.append(button('review original removal',
       () => execute('remove_preview',{id:item.id,artifact:file.id})));
   }
-  const references = Array.isArray(item.refs) ? item.refs : [item.input,item.origin];
+  const references = !derived ? [] : Array.isArray(item.refs) ? item.refs : [item.input,item.origin];
   for (const ref of references.slice(0,8)) {
-    const row = ref?._row ?? ref?.row;
-    const id = ref?._recording ?? ref?.recording ?? selection?.id;
-    if (row && id) bar.append(button('observation ' + short(row), () =>
-      query({id,revision:selection?.revision,query:{op:'rows',where:{_row:row}}})));
+    const row = ref?._row, id = ref?._recording;
+    if (typeof row === 'string' && typeof id === 'string') bar.append(button('observation ' + short(row), () =>
+      query({id,revision:viewed.revision,query:{op:'rows',where:{_row:row}}})));
   }
-  if (selection?.query.op === 'relations' && item.link?.from != null && item.link?.to != null) {
+  if (derived && viewed.query.op === 'relations' && item.link?.from != null && item.link?.to != null) {
     for (const side of ['from','to']) {
-      const follow = relation_scope => query({...selection,cursor:undefined,
+      const follow = relation_scope => query({...viewed,cursor:undefined,
         query:{op:'relations',node:item.link[side],relation_scope}});
       bar.append(button('follow ' + side + ' in scope',() => follow(item.scope)),
         button('find ' + side + ' across scopes',() => follow(undefined)));
     }
   }
-  if (selection && item._row && (item.end_ns != null || item.end != null)) {
-    bar.append(button('check temporal overlap',() => query({...selection,cursor:undefined,
+  if (viewed && item._row && (item.end_ns != null || item.end != null)) {
+    bar.append(button('check temporal overlap',() => query({...viewed,cursor:undefined,
       query:{op:'overlap',anchor:item._row}})));
   }
-  if (allowed('query') && item.kind === 'instruments.event' && item._artifact && item.stack_ref && !item.stack) {
+  const artifact = viewed && item._recording && item._artifact;
+  if (artifact && allowed('query') && item.kind === 'instruments.event' && typeof item.stack_ref === 'string' && !item.stack) {
     bar.append(button('stack definition', () => query({
-      id:item._recording,artifact:item._artifact,revision:selection?.revision,
+      id:item._recording,artifact:item._artifact,revision:viewed.revision,
       query:{op:'rows',where:{stack_ref:item.stack_ref,stack:{present:true}}}
     })));
   }
-  if (allowed('original') && item._artifact) bar.append(button('original bytes', () => edit('original',
-    {id:item._recording,artifact:item._artifact,revision:selection?.revision})));
+  if (artifact && allowed('original')) bar.append(button('original bytes', () => edit('original',
+    {id:item._recording,artifact:item._artifact,revision:viewed.revision})));
   links.append(bar);
 }
 
@@ -451,7 +460,7 @@ async function openItem(id,revision) {
     summary.append(element('h3','trial order'),element('p','planned ' + item.preview.trials.length +
       ' · recorded attempts, including warmups ' + item.links.length));
     if (item.summary?.reason) summary.append(element('p',item.summary.reason,'warning'));
-    table(item.history ?? item.preview.trials);
+    table(item.history ?? item.preview.trials,row => evidence(row,'trial'));
   } else if (item.kind === 'comparison') {
     summary.append(element('p','saved view ' + item.view + ' · method ' + item.method_version),
       element('pre',json(item.result,true)));
@@ -724,7 +733,7 @@ async function execute(name,input,signal) {
   page = response;
   $('title').textContent = name + ' · ' + (response.status ?? response.id ?? 'result');
   show('raw',response);
-  evidence(response);
+  evidence(response,['get','wait'].includes(name) ? 'project' : undefined);
   const actions = $('actions');
   if (name === 'preview') {
     if (response.admissible && allowed('record')) actions.append(button('review recording', () => edit('record',{plan:input.plan,preview:response})));

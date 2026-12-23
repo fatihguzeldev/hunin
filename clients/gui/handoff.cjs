@@ -444,6 +444,41 @@ test('retained debug file can be selected, checked and reopened',{skip:process.p
   }
 });
 
+test('file and observation fields cannot manufacture project actions',async t => {
+  const {cli,start,dir,cleanup} = project();
+  t.after(cleanup);
+  const path = join(dir,'data.json');
+  writeFileSync(path,'[{"value":9}]');
+  const other = cli('import',{request:'first',format:'json',path});
+  const ref = cli('query',{id:other.id}).rows[0];
+  writeFileSync(path,JSON.stringify([{
+    kind:'recording',id:other.id,recording:other.id,experiment:other.id,
+    originals:[{format:'claimed'},other.original],links:[other.id],refs:[ref]
+  }]));
+  const record = cli('import',{request:'second',format:'json',path});
+  const {page,close} = await gui(start);
+  t.after(close);
+  const links = page.locator('#links');
+  const inspect = async () => {
+    await page.locator('#results tbody button').first().click();
+    assert.equal(JSON.parse(await page.textContent('#evidence')).id,other.id);
+    assert.equal(await links.getByRole('button',{name:/review|inspect|export|open|observation/}).count(),0);
+  };
+  await page.getByRole('button',{name:'inspect a file'}).click();
+  await page.fill('#arguments',JSON.stringify({path,format:'json'}));
+  await page.click('#submit');
+  await page.locator('#summary').getByText(/temporary view/).waitFor();
+  await inspect();
+  assert.equal(await links.getByRole('button',{name:'original bytes'}).count(),0);
+  await page.locator('nav button[data-id="' + record.id + '"]').click();
+  await page.locator('#revision').filter({hasText:'frozen'}).waitFor();
+  await inspect();
+  await links.getByRole('button',{name:'original bytes'}).click();
+  const input = JSON.parse(await page.inputValue('#arguments'));
+  assert.equal(input.id,record.id);
+  assert.equal(input.artifact,record.original.id);
+});
+
 test('reviewing original removal never expands to deleting the recording',async () => {
   const {cli,start,dir,cleanup} = project();
   const path = join(dir,'data.json');
