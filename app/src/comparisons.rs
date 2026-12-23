@@ -224,23 +224,25 @@ fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result
     }) {
         row["controls"]["preparation"] = prep.clone();
     }
-    for name in ["program", "cwd", "inputs", "target", "peers"] {
-        if let Some(binding) = preview["binding"].get(name) {
-            row["controls"][name] = binding.clone();
+    // Retain collector-specific controls, preferring the resolved identity over
+    // a path. The dispatch digest mixes private and deliberately varied inputs.
+    for (name, setting) in plan.as_object().context("missing trial plan")? {
+        match name.as_str() {
+            "env" | "stdin" => row["controls"][name] = json!("unknown"),
+            "checks" | "redact_args" | "pid" | "mode" => {}
+            _ => row["controls"][name] = setting.clone(),
+        }
+    }
+    if let Some(bindings) = preview["binding"].as_object() {
+        for (name, binding) in bindings {
+            if name != "plan_sha256" {
+                row["controls"][name] = binding.clone();
+            }
         }
     }
     for name in ["interval_ms", "duration_ms", "preparation_ms"] {
         if let Some(limit) = preview.get(name) {
             row["controls"][name] = limit.clone();
-        }
-    }
-    if let Some(argv) = plan.get("argv") {
-        row["controls"]["argv"] = argv.clone();
-    }
-    for name in ["env", "stdin"] {
-        if plan.get(name).is_some() {
-            // Redacted values cannot establish equal inputs.
-            row["controls"][name] = json!("unknown");
         }
     }
     ensure!(
@@ -439,4 +441,34 @@ pub fn save(c: &Change, args: &Value) -> Result<Value> {
         "method_version":1,"result":result}),
     )?;
     Ok(json!({"id":item["id"],"status":"saved"}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_observers_and_bound_inputs_block_a_controlled_comparison() {
+        let member = |case: &str, device: u32| {
+            let item = json!({"id":case,"links":[case],"history":[{"case":case,"position":0,
+                "actual":{"recording":case,"status":"complete","duration_ns":1,"preparation":"passed"}}]});
+            let trial = json!({"case":case,"warmups":0,
+                "plan":{"mode":"prepared","gpu":{"device":device},"browser_script":"same.js"},
+                "preview":{"binding":{"browser_script":{"path":"same.js","sha256":case},
+                    "conversion":{"tool":{"sha256":case}},"plan_sha256":case}}});
+            from_trial(&item, &trial, 0, "duration_ns").unwrap()
+        };
+        let result = hunin_experiments::compare(
+            &[member("a", 0)],
+            &[member("b", 1)],
+            &json!({"field":"duration_ns","vary":["gpu"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            result["conditions"]["changed"],
+            json!(["browser_script", "conversion"])
+        );
+        assert_eq!(result["conditions"]["planned_variation"], json!(["gpu"]));
+        assert_eq!(result["conditions"]["controlled"], false);
+    }
 }
