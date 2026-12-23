@@ -1,0 +1,165 @@
+use crate::{MAX_DEPTH, Rows};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn id(row: &Value) -> Result<u64> {
+    row["id"].as_u64().context("missing EventPipe index")
+}
+fn optional_id(item: &Value) -> Result<Option<u64>> {
+    if item.is_null() {
+        Ok(None)
+    } else {
+        Ok(Some(item.as_u64().context("invalid EventPipe reference")?))
+    }
+}
+fn dictionary<'a>(data: &'a Value, key: &str) -> Result<BTreeMap<u64, &'a Value>> {
+    let mut items = BTreeMap::new();
+    for item in data[key]
+        .as_array()
+        .with_context(|| format!("missing {key}"))?
+    {
+        ensure!(
+            items.insert(id(item)?, item).is_none(),
+            "duplicate {key} index"
+        );
+    }
+    Ok(items)
+}
+fn project_clock(event: &Value, origin: i64, frequency: u64) -> Result<i64> {
+    let ticks = event["time_qpc"].as_i64().context("missing QPC ticks")?;
+    let expected = (i128::from(ticks) - i128::from(origin)) * 1_000_000_000 / i128::from(frequency);
+    let nanos = event["time_ns"]
+        .as_i64()
+        .context("missing EventPipe projection")?;
+    ensure!(
+        expected == i128::from(nanos),
+        "inconsistent EventPipe time projection"
+    );
+    ensure!(
+        event["uncertainty_ns"]
+            .as_u64()
+            .is_some_and(|n| n >= 1_000_000_000_u64.div_ceil(frequency)),
+        "clock resolution understated"
+    );
+    Ok(nanos)
+}
+
+/// TraceEvent JSON export. The native event_id identifies an event *type*.
+/// The distinct occurrence index, not that type, is the event key.
+pub fn eventpipe(bytes: &[u8]) -> Result<Vec<Value>> {
+    let mut data: Value = serde_json::from_slice(bytes)?;
+    ensure!(
+        data["format"] == "hunin-eventpipe-v1" && data["traceevent"] == "4.0.0",
+        "unsupported EventPipe projection"
+    );
+    let frequency = data["frequency"]
+        .as_u64()
+        .filter(|f| *f > 0)
+        .context("invalid EventPipe clock frequency")?;
+    let origin = data["origin_qpc"].as_i64().context("invalid QPC origin")?;
+    let lost = data["events_lost"]
+        .as_u64()
+        .context("missing EventPipe loss outcome")?;
+    let mut out = Rows::default();
+    let frames = dictionary(&data, "frames")?;
+    let stacks = dictionary(&data, "stacks")?;
+    let mut projections = BTreeMap::new();
+    for (&index, &frame) in &frames {
+        let mut projected = json!({"id":index,"name":frame["function"],"module":frame["module"],
+            "address":frame["address"],"module_pdb":frame["module_pdb"],"token":frame["token"],
+            "il_offset":frame["il_offset"]});
+        if !frame["source_file"].is_null() || !frame["source_line"].is_null() {
+            ensure!(
+                frame["source_file"].is_string()
+                    && frame["source_line"].as_u64().is_some_and(|n| n > 0),
+                "invalid EventPipe source location"
+            );
+            if data["source_binding"]["matched_pdb"] == true
+                && frame["source_mapping"] == "matched portable-pdb il sequence point"
+            {
+                projected["file"] = frame["source_file"].clone();
+                projected["line"] = frame["source_line"].clone();
+            }
+        }
+        let size = serde_json::to_vec(&projected)?.len();
+        projections.insert(index, (projected, size));
+        out.push(json!({"kind":"eventpipe.frame","native":frame}))?;
+    }
+    let mut links = BTreeMap::new();
+    for (&index, &stack) in &stacks {
+        let frame = stack["frame"]
+            .as_u64()
+            .context("invalid stack frame index")?;
+        ensure!(frames.contains_key(&frame), "missing EventPipe frame");
+        links.insert(index, (frame, optional_id(&stack["caller"])?));
+        out.push(json!({"kind":"eventpipe.stack","native":stack}))?;
+    }
+    let mut depths = BTreeMap::new();
+    for &index in links.keys() {
+        let mut pending = vec![];
+        let mut cursor = Some(index);
+        let mut depth = 0;
+        while let Some(id) = cursor {
+            if let Some(&prior) = depths.get(&id) {
+                ensure!(prior > 0, "cyclic EventPipe stack");
+                depth = prior;
+                break;
+            }
+            ensure!(pending.len() < MAX_DEPTH, "EventPipe stack too deep");
+            depths.insert(id, 0);
+            pending.push(id);
+            cursor = links.get(&id).context("missing EventPipe caller")?.1;
+        }
+        ensure!(
+            pending.len() + depth <= MAX_DEPTH,
+            "EventPipe stack too deep"
+        );
+        for id in pending.into_iter().rev() {
+            depth += 1;
+            depths.insert(id, depth);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut remaining = 128usize * 1024 * 1024;
+    for event in data["events"]
+        .as_array()
+        .context("missing EventPipe events")?
+    {
+        let index = id(event)?;
+        ensure!(seen.insert(index), "duplicate event index");
+        let mut cursor = optional_id(&event["stack"])?;
+        let mut stack = vec![];
+        while let Some(id) = cursor {
+            let &(frame, caller) = links.get(&id).context("unknown EventPipe stack")?;
+            let (projection, size) = &projections[&frame];
+            remaining = remaining
+                .checked_sub(*size)
+                .context("EventPipe expansion limit exceeded")?;
+            stack.push(projection.clone());
+            cursor = caller;
+        }
+        stack.reverse();
+        let time = project_clock(event, origin, frequency)?;
+        let mut row = json!({"kind":"eventpipe.event","native":event,"event_id":index,
+            "clock":"eventpipe.relative","time_ns":time,"time_qpc":event["time_qpc"],
+            "uncertainty_ns":event["uncertainty_ns"],"pid":event["process"],"worker":event["thread"],
+            "provider":event["provider"],"name":event["name"]});
+        if event["provider"] == "Microsoft-DotNETCore-SampleProfiler"
+            && event["name"] == "Thread/Sample"
+        {
+            row["kind"] = json!("eventpipe.sample");
+            row["stack"] = Value::Array(stack);
+            row["unit"] = json!("count");
+            row["value"] = json!(1);
+        } else if !stack.is_empty() {
+            row["event_stack"] = Value::Array(stack);
+        }
+        out.push(row)?;
+    }
+    for key in ["events", "frames", "stacks"] {
+        data.as_object_mut().unwrap().remove(key);
+    }
+    out.push(json!({"kind":"eventpipe.recording","decoder":"eventpipe-json-v1","native":data,"lost":lost>0}))?;
+    Ok(out.rows)
+}

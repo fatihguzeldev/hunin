@@ -1,6 +1,8 @@
 //! Calculations over an already authorized, immutable population.
 //! Publication, view identity and continuation authorization stay with the caller.
 use hunin_browser_formats as browser;
+mod history;
+pub use history::relevance;
 mod select;
 mod stacks;
 mod statistics;
@@ -19,6 +21,8 @@ pub fn decode(format: &str, bytes: &[u8]) -> Result<Vec<Value>> {
         "input exceeds 32 MiB decoding limit"
     );
     let rows = match format {
+        "jfr-json" => hunin_managed_formats::jfr(bytes)?,
+        "eventpipe-json" => hunin_managed_formats::eventpipe(bytes)?,
         "chromium-trace" => browser::chromium(bytes)?,
         "firefox-profiler" => browser::firefox(bytes)?,
         "pprof" => hunin_pprof::decode(bytes)?,
@@ -243,6 +247,24 @@ fn size(spec: &Value, key: &str, default: usize) -> Result<usize> {
 }
 
 pub fn query(rows: &[Value], spec: &Value) -> Result<Value> {
+    evaluate(rows, spec, false)
+}
+
+/// A saved answer includes all selected input references and the entire
+/// reduction. Never persist a prefix as if it were the complete selection.
+pub fn freeze(rows: &[Value], spec: &Value) -> Result<Value> {
+    ensure!(
+        spec.get("offset").is_none(),
+        "remove continuation before saving a selection"
+    );
+    let mut selection = spec.clone();
+    if let Some(obj) = selection.as_object_mut() {
+        obj.remove("limit");
+    }
+    evaluate(rows, &selection, true)
+}
+
+fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
     ensure!(spec.is_object() || spec.is_null(), "expected query object");
     for key in spec.as_object().into_iter().flat_map(|obj| obj.keys()) {
         ensure!(
@@ -297,7 +319,11 @@ pub fn query(rows: &[Value], spec: &Value) -> Result<Value> {
         rows.len() <= max_work,
         "query work limit exceeded; narrow the input"
     );
-    let limit = size(spec, "limit", 100)?.min(10_000);
+    let limit = if freeze {
+        max_work.max(1)
+    } else {
+        size(spec, "limit", 100)?.min(10_000)
+    };
     ensure!(limit > 0, "limit must be positive");
     let offset = size(spec, "offset", 0)?;
     let op = spec
@@ -327,6 +353,18 @@ pub fn query(rows: &[Value], spec: &Value) -> Result<Value> {
         "reported":selected.rows.len(),"included":evidence.len(),"excluded":selected.rejected.len(),
         "indeterminate":selected.unknown,"conflicts":conflicts,
         "limits":{"limit":limit,"offset":offset,"max_work":max_work,"max_bytes":max_bytes,"timeout_ms":timeout_ms}});
+    if freeze {
+        let mut remaining = max_bytes;
+        let mut inputs = Vec::new();
+        for row in &selected.rows {
+            let reference = reference(row);
+            remaining = remaining
+                .checked_sub(serde_json::to_vec(&reference)?.len() + 1)
+                .context("selection references exceed byte limit, narrow the query")?;
+            inputs.push(reference);
+        }
+        result["inputs"] = Value::Array(inputs);
+    }
     let mut output = if !conflicts.is_empty() && !raw {
         result["reason"] = json!("unresolved event identity or conflicting reports");
         vec![]
@@ -379,7 +417,13 @@ pub fn query(rows: &[Value], spec: &Value) -> Result<Value> {
     let total = output.len();
     ensure!(offset <= total, "offset outside selection");
     let mut page = Vec::new();
-    let mut remaining = max_bytes;
+    let mut remaining = if freeze {
+        max_bytes
+            .checked_sub(serde_json::to_vec(&result)?.len())
+            .context("selection metadata exceeds byte limit")?
+    } else {
+        max_bytes
+    };
     for row in output.into_iter().skip(offset).take(limit) {
         let Some(left) = remaining.checked_sub(serde_json::to_vec(&row)?.len() + 1) else {
             ensure!(
@@ -392,10 +436,18 @@ pub fn query(rows: &[Value], spec: &Value) -> Result<Value> {
         page.push(row);
     }
     let next = offset + page.len();
+    ensure!(
+        !freeze || next == total,
+        "full selection exceeds limits, narrow the query before saving"
+    );
     result["rows"] = Value::Array(page);
     result["total_rows"] = json!(total);
     result["next_offset"] = json!((next < total).then_some(next));
     result["partial_page"] = json!(offset != 0 || next != total);
+    ensure!(
+        !freeze || serde_json::to_vec(&result)?.len() <= max_bytes,
+        "selection exceeds byte limit"
+    );
     ensure!(
         start.elapsed().as_millis() < timeout_ms as u128,
         "query time limit exceeded"

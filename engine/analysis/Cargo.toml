@@ -9,3 +9,4 @@ serde_json.workspace = true
 hunin-pprof = { path = "../../formats/pprof" }
 hunin-cpuprofile = { path = "../../formats/cpuprofile" }
 hunin-browser-formats = { path = "../../formats/browser" }
+hunin-managed-formats = { path = "../../formats/managed" }
