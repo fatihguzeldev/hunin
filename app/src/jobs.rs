@@ -156,7 +156,7 @@ pub fn schedule(method: &Value) -> Result<Value> {
 
 // Only the original live coordinator can consume this request. A restored
 // database, a new client, or a new worker cannot redispatch a position.
-pub fn resume(c: &Change, args: &Value) -> Result<Value> {
+pub fn resume(dir: &Path, c: &Change, args: &Value) -> Result<Value> {
     let owner = text(args, "id")?;
     let mut item = c.get(owner)?;
     ensure!(
@@ -168,6 +168,16 @@ pub fn resume(c: &Change, args: &Value) -> Result<Value> {
         "no matching paused experiment"
     );
     ensure!(c.control(owner)?.is_none(), "pending control");
+    let position = usize::try_from(item["next"].as_u64().context("missing next position")?)?;
+    let slot = &item["positions"][position];
+    ensure!(
+        slot["status"] == "unstarted"
+            && slot["recordings"].as_array().is_some_and(Vec::is_empty)
+            && c.worker_claimed(owner)?,
+        "position is not confirmed unstarted"
+    );
+    c.check_position(owner, position)?;
+    recovery::require_coordinator(dir, &item)?;
     item["admission"] = json!("resume");
     item["admission_request"] = args["request"].clone();
     c.put(item)?;

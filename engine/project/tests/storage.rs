@@ -282,3 +282,34 @@ fn reader_sees_prior_revision_while_large_original_is_staged() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn interrupted_trial_reservation_cannot_be_reissued_for_the_same_owner() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut db = Project::init(root.path(), None)?;
+    db.change(|c| {
+        c.reserve("first", "secret")?;
+        c.claim("first", "secret")?;
+        c.reserve("second", "private")?;
+        c.claim("second", "private")
+    })?;
+    assert!(
+        db.change(|c| c.reserve_position("first", "invalid", 0))
+            .is_err()
+    );
+    let failed: Result<()> = db.change(|c| {
+        c.check_position("first", 0)?;
+        c.reserve_position("first", "secret", 0)?;
+        anyhow::bail!("interrupted before project commit")
+    });
+    assert!(failed.unwrap_err().to_string().contains("interrupted"));
+    drop(db);
+    let mut db = Project::open(root.path(), true)?;
+    assert!(db.change(|c| c.check_position("first", 0)).is_err());
+    assert!(
+        db.change(|c| c.reserve_position("first", "secret", 0))
+            .is_err()
+    );
+    db.change(|c| c.reserve_position("second", "private", 0))?;
+    Ok(())
+}

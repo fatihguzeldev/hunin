@@ -140,6 +140,7 @@ impl Worker<'_> {
                         experiment["links"].as_array_mut().context("missing schedule links")?.push(json!(recording));
                         c.put(json!({"id":recording,"kind":"recording","origin":"trial","work":{"state":"preparing"},"plan":public(plan),"preview":public(reviewed),"trial":position,"step":step,"trial_id":trial_id,"phase":role,"phase_attempt":attempt,"warmup":role=="warmup","case":trial["case"],"experiment":self.owner,"status":"active"}))?;
                         c.put(experiment)?;
+                        if step==0 {c.reserve_position(self.owner,self.secret,position)?;}
                         Ok(true)
                     })?;
                     if admitted {

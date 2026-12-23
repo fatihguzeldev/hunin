@@ -1,7 +1,9 @@
 """Admission decisions must match the commands observed outside Hunin."""
 
 import concurrent.futures
+from contextlib import closing
 import os
+import sqlite3
 import sys
 import time
 import unittest
@@ -118,6 +120,28 @@ class Admission(Client):
         self.assertEqual(a, b)
         self.run_op("resume", id=self.owner, expected_version=version, request="again", reject=True)
         self.assertEqual(self.wait(self.owner)["status"], "complete")
+        self.assertEqual(self.log.read_text(), "A\nB\n")
+
+    def test_resume_rejects_a_restored_pause_after_the_next_trial_ran(self):
+        version = self.pause()
+        path = self.project / "project.sqlite"
+        copy = self.root / "prior.sqlite"
+        with closing(sqlite3.connect(path)) as active, closing(sqlite3.connect(copy)) as earlier:
+            active.backup(earlier)
+            prior = dict(id=self.owner, expected_version=version)
+            self.run_op("resume", request="first", **prior)
+            self.assertEqual(self.wait(self.owner)["status"], "complete")
+            self.assertEqual(self.log.read_text(), "A\nB\n")
+            # Restore in place. The store binding is unchanged and the
+            # project again has B marked unstarted, with no resume receipt.
+            earlier.backup(active)
+        state = self.run_op("get", id=self.owner)
+        self.assertEqual(state["positions"][1]["status"],"unstarted")
+        for request in ["first","fresh"]:
+            message = self.run_op("resume",request=request,reject=True,**prior)
+            self.assertIn("position", message)
+            self.run_op("request", request=request, reject=True)
+        self.assertEqual(self.run_op("get",id=self.owner),state)
         self.assertEqual(self.log.read_text(), "A\nB\n")
 
     def test_resume_rechecks_inputs(self):

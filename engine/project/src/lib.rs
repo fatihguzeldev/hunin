@@ -44,7 +44,7 @@ pub struct View<'a> {
     pub revision: String,
     seq: i64,
 }
-pub struct Change<'a>(View<'a>);
+pub struct Change<'a>(View<'a>, &'a Authority);
 impl<'a> std::ops::Deref for Change<'a> {
     type Target = View<'a>;
     fn deref(&self) -> &Self::Target {
@@ -52,15 +52,18 @@ impl<'a> std::ops::Deref for Change<'a> {
     }
 }
 
-fn begin<'a>(db: &'a Connection, project: &'a str) -> Result<Change<'a>> {
+fn begin<'a>(db: &'a Connection, project: &'a str, authority: &'a Authority) -> Result<Change<'a>> {
     let revision = id();
     db.execute("INSERT INTO revisions(token) VALUES(?)", [&revision])?;
-    Ok(Change(View {
-        seq: db.last_insert_rowid(),
-        db,
-        project,
-        revision,
-    }))
+    Ok(Change(
+        View {
+            seq: db.last_insert_rowid(),
+            db,
+            project,
+            revision,
+        },
+        authority,
+    ))
 }
 
 // With a rollback journal, spilling dirty pages holds an exclusive lock
@@ -185,7 +188,7 @@ impl Project {
         // BEGIN can wait for a writer. Decoding can also run long enough
         // for the bound store to change before publication.
         authority.check(&self.identity)?;
-        let c = begin(&tx, &self.identity)?;
+        let c = begin(&tx, &self.identity, authority)?;
         let answer = f(&c)?;
         if !finalizing {
             check_quota(&tx)?;
@@ -232,7 +235,7 @@ impl Project {
             );
             return Ok((result, false));
         }
-        let c = begin(&tx, &self.identity)?;
+        let c = begin(&tx, &self.identity, authority)?;
         let mut receipt = f(&c)?;
         ensure!(receipt.is_object(), "invalid mutation receipt");
         receipt["request"] = json!(request);

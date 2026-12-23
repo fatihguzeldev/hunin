@@ -1,6 +1,18 @@
 use super::*;
 
 impl Change<'_> {
+    /// The project write transaction serializes admission. This independent
+    /// commit survives restoring an older project at the same file identity.
+    pub fn reserve_position(&self, owner: &str, secret: &str, position: usize) -> Result<()> {
+        self.authorized(owner, secret)?;
+        self.1.check(self.project)?;
+        self.1.fence_position(owner, position, &self.revision)
+    }
+    pub fn check_position(&self, owner: &str, position: usize) -> Result<()> {
+        self.1.check(self.project)?;
+        self.1.check_position(owner, position)
+    }
+
     // The authority travels only in the private worker pipe. A copied project
     // or public receipt has no secret with which to start a pending worker.
     pub fn reserve(&self, owner: &str, secret: &str) -> Result<()> {

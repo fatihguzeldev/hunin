@@ -36,6 +36,28 @@ pub(super) fn lock(dir: &Path, owner: &str, new: bool) -> Result<(File, Value)> 
     Ok((file, id))
 }
 
+// A stored paused status can outlive its coordinator, particularly in a
+// restored backup. A free lock cannot authorize a new execution owner.
+pub(super) fn require_coordinator(dir: &Path, item: &Value) -> Result<()> {
+    let owner = text(item, "id")?;
+    ensure!(
+        owner.len() == 36 && owner.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-'),
+        "invalid worker identity"
+    );
+    let path = dir.join(format!("{owner}.lock"));
+    ensure!(
+        path.symlink_metadata().is_ok_and(|m| m.is_file()),
+        "coordinator unavailable, position cannot resume"
+    );
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    ensure!(
+        identity(&file)? == item["worker"]["lock"]
+            && matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "coordinator unavailable, position cannot resume"
+    );
+    Ok(())
+}
+
 pub(super) fn unlock(dir: &Path, owner: &str, lock: &Value) {
     let path = dir.join(format!("{owner}.lock"));
     if path.symlink_metadata().is_ok_and(|m| m.is_file())

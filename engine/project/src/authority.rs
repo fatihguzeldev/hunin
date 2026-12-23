@@ -95,6 +95,39 @@ impl Authority {
         Ok(())
     }
 
+    // Request keys are stored as hex digests. Trial keys live in a separate
+    // namespace, independent of any fresh request used to resume an owner.
+    pub(super) fn check_position(&self, owner: &str, position: usize) -> Result<()> {
+        let key = format!("trial/{owner}/{position}");
+        let seen: bool = self.journal.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dispatch WHERE request=?)",
+            [key],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            !seen,
+            "experiment position {position} may already have run outside this view, reconciliation required"
+        );
+        Ok(())
+    }
+
+    pub(super) fn fence_position(
+        &self,
+        owner: &str,
+        position: usize,
+        revision: &str,
+    ) -> Result<()> {
+        self.journal
+            .execute(
+                "INSERT INTO dispatch VALUES(?,?)",
+                params![format!("trial/{owner}/{position}"), revision],
+            )
+            .context(
+                "experiment position may already have run outside this view, dispatch blocked",
+            )?;
+        Ok(())
+    }
+
     // This write precedes the project commit. A crash in between leaves a
     // blocked request, never permission to dispatch it a second time.
     pub(super) fn fence(&self, request: &str, revision: &str) -> Result<()> {

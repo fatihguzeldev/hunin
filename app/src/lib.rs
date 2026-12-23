@@ -168,7 +168,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
                 "save_reevaluation" => workspace::save_reevaluation(c, &args),
                 "knowledge" => knowledge::write(c, &args),
                 "investigate" => knowledge::investigate(c, &args),
-                "resume" => jobs::resume(c, &args),
+                "resume" => jobs::resume(dir, c, &args),
                 "signal" => jobs::external::signal(c, &args),
                 "control" => rolling::control(c, &args),
                 "remove" => c.remove(text(&args, "id")?, &args["preview"]),
