@@ -1,5 +1,6 @@
 //! Native browser JSON exports. Timestamps stay in their source clock.
 //! A thread identifier or page label alone establishes no application attribution.
+mod gecko;
 mod profiles;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -41,7 +42,32 @@ pub fn chromium(bytes: &[u8]) -> Result<Vec<Value>> {
                 row["time_ns"] = json!(t);
             }
         }
+        let data = &event["args"]["data"];
+        for (key, field) in [
+            ("frame", "frame"),
+            ("page", "page"),
+            ("workerId", "worker_id"),
+            ("workerThreadId", "worker_tid"),
+            ("navigationId", "navigation_id"),
+            ("parent", "parent_frame"),
+            ("executionContextId", "context"),
+            ("requestId", "request_id"),
+        ] {
+            if let Some(value) = data.get(key).or_else(|| event["args"].get(key))
+                && (value.is_string() || value.is_number())
+            {
+                row[field] = value.clone();
+            }
+        }
+        if event["name"] == "CommitLoad" && row["frame"].is_string() {
+            row["document"] = json!([event["pid"], row["frame"], index]);
+            row["url"] = data["url"].clone();
+            row["scope"] = json!("frame navigation");
+        }
         rows.push(row);
+    }
+    if let Some(metadata) = input.get("metadata") {
+        rows.push(json!({"kind":"chromium.metadata","native":metadata}));
     }
     profiles::append(events, &mut rows)?;
     Ok(rows)
@@ -87,9 +113,12 @@ fn gecko_frame(table: &Value, frame: &Value, worker: &str, frame_id: usize, name
     if let Some((location, source)) = name.strip_suffix(']').and_then(|s| s.rsplit_once('['))
         && source.parse::<u64>().is_ok()
         && location.contains("://")
-        && out["innerWindowID"].as_u64().is_some_and(|n| n != 0)
     {
-        out["id"] = json!([worker, out["innerWindowID"], name]);
+        out["scriptId"] = json!(source);
+        gecko::location(&mut out, location);
+        if out["innerWindowID"].as_u64().is_some_and(|n| n != 0) {
+            out["id"] = json!([worker, out["innerWindowID"], name]);
+        }
     }
     out
 }
@@ -123,6 +152,23 @@ pub fn firefox(bytes: &[u8]) -> Result<Vec<Value>> {
             );
         }
         result.push(json!({"kind":"gecko.process","target":target,"clock":clock,"meta":process["meta"],"decoder":"gecko-36","time_rounding_ns":0.5}));
+        if let Some(pages) = process.get("pages") {
+            for page in pages.as_array().context("invalid Gecko page list")? {
+                result.push(json!({"kind":"gecko.page","target":target,"context":page["innerWindowID"],
+                    "page":page["tabID"],"parent_context":page["embedderInnerWindowID"],"native":page}));
+            }
+        }
+        for key in [
+            "pausedRanges",
+            "sources",
+            "counters",
+            "libs",
+            "profilingLog",
+        ] {
+            if let Some(data) = process.get(key) {
+                result.push(json!({"kind":"gecko.table","target":target,"clock":clock,"name":key,"native":data}));
+            }
+        }
         for (thread, t) in process["threads"]
             .as_array()
             .context("missing Gecko threads")?
@@ -136,7 +182,12 @@ pub fn firefox(bytes: &[u8]) -> Result<Vec<Value>> {
             let names = t["stringTable"]
                 .as_array()
                 .context("missing string dictionary")?;
-            result.push(json!({"kind":"gecko.thread","target":target,"worker":worker,"native":t}));
+            result.push(
+                json!({"kind":"gecko.thread","target":target,"worker":worker,"native":t,
+                "name":t["name"], "tid":t["tid"],"pid":t["pid"],"clock":clock,
+                "register_ms":t["registerTime"],"unregister_ms":t["unregisterTime"]}),
+            );
+            gecko::markers(t, &worker, &target, &clock, &mut result, &mut remaining)?;
             for (i, sample) in samples["data"]
                 .as_array()
                 .context("missing sample data")?
@@ -159,17 +210,42 @@ pub fn firefox(bytes: &[u8]) -> Result<Vec<Value>> {
                         .and_then(Value::as_str)
                         .context("missing frame location")?;
                     remaining = remaining
-                        .checked_sub(name.len() * 2 + 256)
+                        .checked_sub(name.len() * 6 + 360)
                         .context("Gecko frame expansion exceeds limit")?;
                     stack.push(gecko_frame(frames, frame, &worker, frame_id, name));
                     id = cell(stacks, link, "prefix")?;
                 }
+                let context = stack
+                    .iter()
+                    .find_map(|frame| frame["innerWindowID"].as_u64().filter(|n| *n != 0));
                 stack.reverse();
-                result.push(json!({"kind":"gecko.sample","target":target,"worker":worker,"tid":t["tid"],"pid":t["pid"],
+                ensure!(result.len() < 500_000, "too many Gecko rows");
+                result.push(json!({"kind":"gecko.sample", "context":context,"target":target,"worker":worker,"tid":t["tid"],"pid":t["pid"],
                     "index":i,"clock":clock,"time_ms":time,"time_ns":nanos(time,1_000_000)?,
                     "stack":stack,"value":1,"name":"samples","unit":"count"}));
             }
         }
     }
     Ok(result)
+}
+
+/// The original export remains byte-for-byte intact. Join only the exact
+/// per-recording URL handed out by the page server. Never fetch a script.
+pub fn bind_script(rows: &mut Vec<Value>, script: &Value) -> Result<()> {
+    let url = script["url"].as_str().context("missing served URL")?;
+    ensure!(!url.is_empty() && url.len() <= 4096, "invalid served URL");
+    let mut frames = rows
+        .iter_mut()
+        .filter_map(|row| row.get_mut("stack")?.as_array_mut())
+        .flatten()
+        .filter(|frame| frame["url"] == url)
+        .collect::<Vec<_>>();
+    let mut status = json!({"kind":"browser.script","method":"source-map-v3",
+        "authority":"isolated server URL and approved script bytes", "script":script,
+        "frames":frames.len()});
+    if let Err(error) = hunin_cpuprofile::bind_script(script, &mut frames, &mut status, 32 << 20) {
+        status["reason"] = json!(error.to_string());
+    }
+    rows.push(status);
+    Ok(())
 }

@@ -63,7 +63,7 @@ fn map(script: &Value, source: &str) -> Result<(String, SourceMap<'static>)> {
     Ok((digest(&bytes), map))
 }
 
-fn bind(
+pub fn bind_script(
     script: &Value,
     frames: &mut [&mut Value],
     status: &mut Value,
@@ -87,6 +87,26 @@ fn bind(
     status["build"] = json!(build);
     for frame in frames.iter_mut() {
         frame["build"] = json!(build);
+    }
+    if script.get("map").is_none()
+        && !code.contains("sourceMappingURL=")
+        && let Some(file) = script["javascript_file"].as_str()
+    {
+        ensure!(
+            file.len() <= 4096 && frames.len().saturating_mul(file.len() + 300) <= remaining,
+            "script location expansion exceeds limit"
+        );
+        let mut matched = 0;
+        for frame in frames.iter_mut() {
+            if frame["lineNumber"].is_u64() && frame["columnNumber"].is_u64() {
+                frame["original"] = json!({"file": file, "lineNumber": frame["lineNumber"],
+                    "columnNumber": frame["columnNumber"]});
+                matched += 1;
+            }
+        }
+        status["method"] = json!("served JavaScript");
+        status["matched"] = json!(matched);
+        return Ok(());
     }
     let (hash, map) = map(script, code)?;
     let max_token = 400
@@ -156,7 +176,7 @@ pub(crate) fn apply(
              "method":"source-map-v3","authority":"producer-supplied binding","frames":group.len()});
         if bindings[id].is_none() {
             status["reason"] = json!("ambiguous script identity");
-        } else if let Err(error) = bind(script, group, &mut status, *remaining) {
+        } else if let Err(error) = bind_script(script, group, &mut status, *remaining) {
             status["reason"] = json!(error.to_string());
         } else {
             for frame in group.iter() {

@@ -18,13 +18,17 @@ use statistics::{order, sum};
 use std::collections::BTreeMap;
 
 pub fn decode(format: &str, bytes: &[u8]) -> Result<Vec<Value>> {
+    decode_bound(format, bytes, None)
+}
+
+pub fn decode_bound(format: &str, bytes: &[u8], bindings: Option<&Value>) -> Result<Vec<Value>> {
     ensure!(
         bytes.len() <= 32 * 1024 * 1024,
         "input exceeds 32 MiB decoding limit"
     );
-    let rows = match format {
+    let mut rows = match format {
         #[cfg(windows)]
-        "windows-etl" => hunin_native_formats::windows::etl(bytes)?,
+        "windows-etl" => hunin_native_formats::windows::etl(bytes, bindings)?,
         #[cfg(not(windows))]
         "windows-etl" => {
             bail!("ETL conversion requires Windows. Recorded observations remain portable")
@@ -49,6 +53,11 @@ pub fn decode(format: &str, bytes: &[u8]) -> Result<Vec<Value>> {
             .collect::<serde_json::Result<Vec<Value>>>()?,
         _ => bail!("unsupported profile format {format}"),
     };
+    if matches!(format, "chromium-trace" | "firefox-profiler")
+        && let Some(script) = bindings
+    {
+        browser::bind_script(&mut rows, script)?;
+    }
     ensure!(
         rows.len() <= 500_000,
         "observation count exceeds decoding limit"
