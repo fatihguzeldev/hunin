@@ -141,6 +141,10 @@ impl View<'_> {
     pub fn original(&self, recording: &str, id: &str) -> Result<(Value, Vec<u8>)> {
         let (meta,bytes):(Value,Vec<u8>)=self.db.query_row("SELECT metadata,bytes FROM originals WHERE recording=? AND id=? AND rev<=? AND length(bytes)<=?",params![recording,id,self.seq,MAX_BYTES as i64],|r| Ok((r.get(0)?,r.get(1)?))).context("original unavailable")?;
         ensure!(
+            meta.get("removed_at").is_none(),
+            "original removed, decoded evidence retained"
+        );
+        ensure!(
             meta["sha256"] == digest(&bytes) && meta["size"] == bytes.len(),
             "original failed integrity check"
         );
@@ -167,6 +171,32 @@ impl Change<'_> {
         self.db.execute(
             "INSERT INTO originals VALUES(?,?,?,?,?)",
             params![artifact, recording, self.seq, meta, bytes],
+        )?;
+        Ok(meta)
+    }
+
+    pub fn retain_missing(
+        &self,
+        recording: &str,
+        source: &str,
+        format: &str,
+        prior: &Value,
+    ) -> Result<Value> {
+        ensure!(
+            prior["removed_at"].is_string()
+                && prior["sha256"]
+                    .as_str()
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                && prior["size"]
+                    .as_u64()
+                    .is_some_and(|n| n <= MAX_BYTES as u64),
+            "invalid removed original"
+        );
+        let artifact = id();
+        let meta = json!({"id":artifact,"source":source,"format":format,"size":prior["size"],"sha256":prior["sha256"],"revision":self.revision,"removed_at":self.revision});
+        self.db.execute(
+            "INSERT INTO originals VALUES(?,?,?,?,zeroblob(0))",
+            params![artifact, recording, self.seq, meta],
         )?;
         Ok(meta)
     }

@@ -71,7 +71,7 @@ pub(super) fn encode(v: &View, subject: &str, dest: impl Write) -> Result<(Strin
         &json!({"recording":record,"revision":v.revision,"originals":originals.len(),"rows":rows}),
     )?)?;
     for meta in originals {
-        let (_, data) = v.original(subject, text(&meta, "id")?)?;
+        let data = super::portable_bytes(v, subject, &meta)?;
         out.block(&serde_json::to_vec(&meta)?)?;
         out.block(&data)?;
     }

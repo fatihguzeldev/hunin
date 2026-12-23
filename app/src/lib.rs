@@ -54,7 +54,10 @@ fn wait(db: &Project, args: &Value) -> Result<Value> {
 
 pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     let effect = catalog::validate(op, &args)?;
-    ensure!(permitted(effect), "operation unavailable");
+    ensure!(
+        permitted(effect) && (op != "remove_preview" || permitted("remove")),
+        "operation unavailable"
+    );
     let scope = access::Scope::load()?;
     if let Some(policy) = &scope {
         policy.authorize(op, &args)?;
@@ -190,8 +193,9 @@ pub fn client_catalog() -> Result<Value> {
         .retain_mut(|entry| {
             let effect = entry["effect"].as_str().unwrap_or_default();
             let name = entry["name"].as_str().unwrap_or_default();
-            let allowed =
-                permitted(effect) && scope.as_ref().is_none_or(|policy| policy.permits(name));
+            let allowed = permitted(effect)
+                && (name != "remove_preview" || permitted("remove"))
+                && scope.as_ref().is_none_or(|policy| policy.permits(name));
             if allowed
                 && name == "contribute"
                 && let Some(policy) = &scope

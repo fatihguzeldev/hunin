@@ -334,6 +334,10 @@ impl View<'_> {
     }
 
     pub fn impact(&self, id: &str) -> Result<Value> {
+        self.removal_impact(id, None)
+    }
+
+    pub fn removal_impact(&self, id: &str, artifact: Option<&str>) -> Result<Value> {
         let item = self.get(id)?;
         ensure!(
             item["cleanup"]["status"] != "pending"
@@ -381,9 +385,21 @@ impl View<'_> {
             );
             versions[dependent] = body["version"].clone();
         }
-        Ok(
-            json!({"project":self.project,"id":id,"version":item["version"],"affected":affected,"versions":versions,"originals":self.originals(id)?}),
-        )
+        let mut originals = self.originals(id)?;
+        let mut impact = json!({"project":self.project,"id":id,"version":item["version"],"affected":affected,"versions":versions});
+        if let Some(artifact) = artifact {
+            originals.retain(|m| m["id"] == artifact && m.get("removed_at").is_none());
+            ensure!(
+                item["kind"] == "recording" && originals.len() == 1,
+                "original unavailable"
+            );
+            impact["artifact"] = json!(artifact);
+            impact["retained"] = json!(
+                "recording, decoded observations, provenance and saved results remain. export of the original and further decoding from its bytes become unavailable"
+            );
+        }
+        impact["originals"] = json!(originals);
+        Ok(impact)
     }
 }
 
@@ -429,8 +445,28 @@ impl Change<'_> {
     }
 
     pub fn remove(&self, id: &str, approved: &Value) -> Result<Value> {
-        let impact = self.impact(id)?;
+        let artifact = approved
+            .get("artifact")
+            .map(|v| v.as_str().context("invalid original"))
+            .transpose()?;
+        let impact = self.removal_impact(id, artifact)?;
         ensure!(&impact == approved, "removal scope changed, review again");
+        if let Some(artifact) = artifact {
+            // Preserve the projection and its original identity, even when
+            // the deleted byte sequence happened to be empty.
+            let mut metadata = impact["originals"][0].clone();
+            metadata["removed_at"] = json!(self.revision);
+            ensure!(
+                self.db.execute(
+                    "UPDATE originals SET metadata=?,bytes=zeroblob(0) WHERE id=? AND recording=?",
+                    params![metadata, artifact, id]
+                )? == 1,
+                "original unavailable"
+            );
+            return Ok(
+                json!({"id":id,"status":"removed","artifact":artifact,"affected":impact["affected"],"retained":impact["retained"]}),
+            );
+        }
         for sql in [
             "DELETE FROM originals WHERE recording=?",
             "DELETE FROM observations WHERE recording=?",

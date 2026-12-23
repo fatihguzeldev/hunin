@@ -42,7 +42,7 @@ pub fn export(db: &mut Project, input: &Value) -> Result<Value> {
             } else {
                 let mut originals = vec![];
                 for meta in inventory {
-                    let (_, data) = view.original(subject, text(&meta, "id")?)?;
+                    let data = portable_bytes(&view, subject, &meta)?;
                     originals.push(json!({"metadata":meta,"base64":STANDARD.encode(data)}));
                 }
                 let rows = view.rows(subject, None)?;
@@ -186,6 +186,15 @@ fn historical_outcome(mut record: &Value) -> Value {
     outcome
 }
 
+// Removed originals travel as a provenance record and an empty payload.
+// Never reconstruct a verified empty file from a missing original.
+fn portable_bytes(view: &hunin_project::View, subject: &str, meta: &Value) -> Result<Vec<u8>> {
+    if meta.get("removed_at").is_some() {
+        return Ok(vec![]);
+    }
+    Ok(view.original(subject, text(meta, "id")?)?.1)
+}
+
 pub fn restore(c: &Change, args: &Value) -> Result<Value> {
     let mut package = stream::Package::open(args)?;
     let prior = package.record.take();
@@ -204,16 +213,18 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
     let mut artifacts = std::collections::BTreeMap::new();
     while let Some((metadata, data)) = package.original()? {
         let meta = &metadata;
-        ensure!(
-            meta["sha256"] == digest(&data) && meta["size"] == data.len(),
-            "invalid original"
-        );
-        let mut original = c.retain(
-            &subject,
-            hunin_project::key(text(meta, "source")?)?,
-            text(meta, "format")?,
-            &data,
-        )?;
+        let source = hunin_project::key(text(meta, "source")?)?;
+        let format = text(meta, "format")?;
+        let mut original = if meta.get("removed_at").is_some() {
+            ensure!(data.is_empty(), "unexpected payload for missing original");
+            c.retain_missing(&subject, source, format, meta)?
+        } else {
+            ensure!(
+                meta["sha256"] == digest(&data) && meta["size"] == data.len(),
+                "invalid original"
+            );
+            c.retain(&subject, source, format, &data)?
+        };
         let key = hunin_project::key(text(meta, "id")?)?;
         ensure!(
             meta.get("interpretation")
@@ -248,6 +259,7 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
             "tables",
             "delivery",
             "projected_rows",
+            "removed_at",
         ] {
             if let Some(value) = meta.get(field) {
                 history[field] = value.clone();

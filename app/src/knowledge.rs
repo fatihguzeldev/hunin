@@ -285,6 +285,16 @@ fn review(v: &View, item: &Value, scope: Option<&Scope>) -> Result<Value> {
             issues.push(json!({"issue":"outcome","item":summary(&subject)}));
         }
         if subject["kind"] == "recording" {
+            if scope.is_none_or(|s| s.whole_item(id)) {
+                for original in v
+                    .originals(id)?
+                    .into_iter()
+                    .filter(|m| m.get("removed_at").is_some())
+                {
+                    issues.push(json!({"issue":"original removed","id":id,"artifact":original["id"],
+                      "removed_at":original["removed_at"],"sha256":original["sha256"],"retained":"published observations and saved results"}));
+                }
+            }
             let checks = subject["summary"]["checks"].as_array();
             if checks.is_none_or(|c| c.is_empty()) {
                 issues.push(json!({"issue":"missing checks","id":id}));
@@ -369,12 +379,16 @@ fn changes(v: &View, scope: Option<&Scope>, args: &Value) -> Result<Vec<Value>> 
         }
         let token = text(&receipt, "revision")?;
         let mut event = json!({"kind":"removal","id":id,"status":"removed","revision":token});
+        if let Some(artifact) = receipt.get("artifact") {
+            event["artifact"] = artifact.clone();
+            event["retained"] = receipt["retained"].clone();
+        }
         if scope.is_none() {
             event["affected"] = receipt["affected"].clone();
         }
         events.push((order[token], event));
     }
-    let items = if filter.is_some() && !events.is_empty() {
+    let items = if filter.is_some() && events.iter().any(|(_, e)| e.get("artifact").is_none()) {
         vec![]
     } else if let Some(id) = filter {
         vec![visible(v, scope, id)?]

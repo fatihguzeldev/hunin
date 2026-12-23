@@ -225,7 +225,12 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
             get(v, id)?;
             page(args, v.history(id)?)
         }
-        "remove_preview" => v.impact(id),
+        "remove_preview" => v.removal_impact(
+            id,
+            args.get("artifact")
+                .map(|_| text(args, "artifact"))
+                .transpose()?,
+        ),
         "read" => {
             let item = if let Some(row) = args["row"].as_str() {
                 Scope::find_observation(scope, v, id, Some(row), |_| true)?

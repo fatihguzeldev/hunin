@@ -53,8 +53,8 @@ operations! {
 "experiment","execute","execute an authorized finite schedule, including approved warmups and checks","request","method method_id method_version preview";
 "export","export","write a verified original or portable recording to a new path. never replace a file","request id path","artifact revision";
 "restore","write","import a portable recording as evidence. no execution rights transfer","request path","sha256";
-"remove_preview","read","show the current dependencies and originals affected by removal","id","";
-"remove","remove","remove retained material only if the preview still matches the full impact","request id preview","";
+"remove_preview","read","show all potentially affected references. specify artifact to remove only that original and retain decoded observations","id","artifact";
+"remove","remove","remove the material named by preview only if the full impact still matches","request id preview","";
 "quota","write","set the project byte limit","request quota_bytes","";
 "recover","control","settle interrupted ownership without retrying or signalling a process","request id","";
 }

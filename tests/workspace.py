@@ -259,6 +259,60 @@ print(checksum)
         for op in ["get", "history"]:
             self.run_op(op, id=sel["id"], reject=True)
 
+    def test_remove_one_original_preserves_projections_and_citations(self):
+        path = self.root / "events.json"
+        raw = b'[{"value":3},{"value":8}]'
+        path.write_bytes(raw)
+        owner = self.run_op("import", path=str(path), format="json", request="import")
+        ref = dict(id=owner["id"], artifact=owner["original"]["id"])
+        query = dict(**ref, query=dict(op="total"), revision=owner["revision"])
+
+        def select(key):
+            return self.run_op("save", **query, request=key, title=key)["id"]
+
+        first = select("first")
+        a, b = [self.run_op("investigate", title=k, links=[first], request=k)["id"]
+                for k in ("alpha", "beta")]
+        initial = self.run_op("remove_preview", **ref)
+        self.assertEqual(set(initial["affected"]), {a,b,first})
+        second = select("second")
+        self.run_op("remove", id=owner["id"], request="stale", preview=initial, reject=True)
+        self.assertEqual(base64.b64decode(self.run_op("original", **ref)["base64"]), raw)
+        review = self.run_op("remove_preview", **ref)
+        self.assertEqual(set(review["affected"]), {a,b,first,second})
+        args = dict(id=owner["id"], request="remove", preview=review)
+        for permissions in ["read","remove"]:
+            with patch.dict(os.environ,HUNIN_PERMISSIONS=permissions):
+                self.run_op("remove_preview", **ref, reject=True)
+                self.run_op("remove", **args, reject=True)
+        other = self.run_op("investigate",title="other",request="other")
+        receipt = self.run_op("remove", **args)
+        self.assertEqual(receipt, self.run_op("remove", **args))
+        self.assertEqual(receipt["artifact"], ref["artifact"])
+        self.assertEqual(self.run_op("space")["original_payload_bytes"], 0)
+        self.assertEqual(path.read_bytes(),raw)
+        self.run_op("original", **ref, revision=owner["revision"], reject=True)
+        self.run_op("remove_preview", **ref, reject=True)
+        self.run_op("export", **ref, path=str(self.root / "missing"), request="raw", reject=True)
+        self.assertFalse((self.root / "missing").exists())
+        self.assertEqual(self.run_op("query", **query)["rows"][0]["value"],11)
+        for selected in [first,second,a,b]:
+            opened = self.run_op("get", id=selected)
+            issues = [i for i in opened["review"]["issues"] if i["issue"] == "original removed"]
+            self.assertEqual([i["artifact"] for i in issues], [ref["artifact"]])
+            if selected in (first,second):
+                self.assertEqual(opened["result"]["rows"][0]["value"],11)
+        changes = self.run_op("changes", id=owner["id"], **{"from":other["revision"]})
+        self.assertEqual(changes["items"][0]["artifact"],ref["artifact"])
+        bundle = self.root / "bundle"
+        self.run_op("export", id=owner["id"], path=str(bundle), request="package")
+        restored = self.run_op("restore", path=str(bundle), request="restored")
+        original = self.run_op("get", id=restored["id"])["originals"][0]
+        self.assertEqual(original["historical"]["removed_at"],receipt["revision"])
+        restored_ref = dict(id=restored["id"],artifact=original["id"])
+        self.run_op("original", **restored_ref, reject=True)
+        self.assertEqual(len(self.run_op("query", **restored_ref)["rows"]),2)
+
     def test_original_rows_are_bound_to_recording_view_and_access(self):
         path = self.root / "events.json"
         path.write_bytes(b'[{"n":1,"secret":123},{"n":2,"secret":456}]')
