@@ -98,6 +98,27 @@ class GPU(Client):
         metrics = [r["result"] for r in report["rows"] if r["kind"] == "gpu.metric"]
         self.assertIn("achieved_occupancy_percent", metrics[0])
         self.assertIn("traffic_bytes", metrics[1])
+        sdk = self.run_op("sdk", language="cuda")
+        subprocess.run(sdk["catalog_build"], cwd=self.root, timeout=120, check=True)
+        original = next(
+            a for a in self.run_op("get", id=rid)["originals"] if a["format"] == "jsonl"
+        )
+        path = self.root / "cuda.jsonl"
+        self.run_op("export", id=rid, artifact=original["id"], path=str(path), request="export")
+        native = [json.loads(line) for line in path.read_text().splitlines()]
+        schedules = [row for row in native if row["name"] == "counter_schedule"]
+        images = [row for row in native if row["name"] == "cupti_image"]
+        self.assertEqual(len(images), 2)
+        catalog = self.root / ("catalog.exe" if os.name == "nt" else "catalog")
+        for schedule, image, metric in zip(schedules, images, metrics, strict=True):
+            data = self.root / "image.bin"
+            data.write_bytes(bytes.fromhex(image["counter_data_hex"]))
+            offline = subprocess.check_output(
+                [catalog, "--read", schedule["chip"], schedule["metrics"], data],
+                cwd=self.root,
+                timeout=30,
+            )
+            self.assertEqual(json.loads(offline)["value"], metric["value"])
 
 
 if __name__ == "__main__":

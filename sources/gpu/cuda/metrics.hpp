@@ -100,9 +100,15 @@ public:
         }
     }
 
-    size_t schedule(const std::string& selection) {
+    void select(const std::string& selection) {
         names = split(selection, ',');
+        if (names.empty() || names.size() > 128) throw std::runtime_error("expected 1..128 metrics");
+        metrics.clear();
         for (auto& metric : names) metrics.push_back(metric.c_str());
+    }
+
+    size_t schedule(const std::string& selection) {
+        select(selection);
         PARAM(add, Profiler_Host_ConfigAddMetrics);
         add.pHostObject = host;
         add.ppMetricNames = metrics.data();
@@ -183,6 +189,17 @@ public:
         emit("\"kind\":\"event\",\"name\":\"cupti_image\",\"config_hex\":\"" +
              hexBytes(config.data(),config.size()) + "\",\"counter_data_hex\":\"" +
              hexBytes(data.data(),data.size()) + "\"");
+        evaluate(range,emit);
+    }
+
+    template<class Emit> void reopen(const std::string& selection, std::vector<uint8_t> image, Emit emit) {
+        select(selection);
+        data = std::move(image);
+        evaluate("checked-graph-and-direct",emit);
+    }
+
+private:
+    template<class Emit> void evaluate(const char* range, Emit emit) {
         PARAM(info, RangeProfiler_GetCounterDataInfo);
         info.pCounterDataImage = data.data();
         info.counterDataImageSize = data.size();
