@@ -56,8 +56,8 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     let effect = catalog::validate(op, &args)?;
     ensure!(permitted(effect), "operation unavailable");
     let scope = access::Scope::load()?;
-    if scope.is_some() {
-        ensure!(effect == "read", "operation unavailable");
+    if let Some(policy) = &scope {
+        policy.authorize(op, &args)?;
     }
     if op == "init" {
         ensure!(
@@ -85,7 +85,20 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     })?;
     check_identity(&db, &args)?;
     if let Some(policy) = &scope {
-        policy.check(&db, op)?;
+        policy.check_project(&db)?;
+        if op == "contribute" {
+            // The project may have waited for another writer. Check the host
+            // grant inside the transaction and on retries returning a receipt.
+            let (result, _) = db.submit(op, &args, |c| {
+                policy.recheck()?;
+                let result = delivery::contribute(c, &args)?;
+                policy.recheck()?;
+                Ok(result)
+            })?;
+            policy.recheck()?;
+            return Ok(result);
+        }
+        ensure!(effect == "read", "operation unavailable");
     }
     if effect == "read" {
         let mut out = match op {
@@ -114,10 +127,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
             })?,
         };
         if let Some(policy) = scope {
-            ensure!(
-                access::Scope::load()?.is_some_and(|p| p.fingerprint == policy.fingerprint),
-                "access policy changed"
-            );
+            policy.recheck()?;
         }
         out["project"] = json!(db.identity);
         return Ok(out);
@@ -164,15 +174,23 @@ fn permitted(effect: &str) -> bool {
 }
 
 pub fn client_catalog() -> Result<Value> {
-    let scoped = access::Scope::load()?.is_some();
+    let scope = access::Scope::load()?;
     let mut result = catalog();
     result
         .as_array_mut()
         .context("invalid operation catalog")?
-        .retain(|entry| {
+        .retain_mut(|entry| {
             let effect = entry["effect"].as_str().unwrap_or_default();
             let name = entry["name"].as_str().unwrap_or_default();
-            permitted(effect) && (!scoped || access::Scope::permits(name))
+            let allowed =
+                permitted(effect) && scope.as_ref().is_none_or(|policy| policy.permits(name));
+            if allowed
+                && name == "contribute"
+                && let Some(policy) = &scope
+            {
+                policy.describe_publisher(entry);
+            }
+            allowed
         });
     Ok(result)
 }

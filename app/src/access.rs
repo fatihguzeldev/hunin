@@ -1,4 +1,4 @@
-//! Optional read-only delegation for a hosted client. The host chooses the
+//! Optional delegation for a hosted client. The host chooses the
 //! policy path. A request or a saved project cannot grant itself permissions.
 use super::*;
 use hunin_project::{View, digest};
@@ -16,32 +16,102 @@ impl Scope {
         let bytes = fs::read(path).context("access policy unavailable")?;
         let grants: Value = serde_json::from_slice(&bytes)?;
         ensure!(
-            grants["project"].is_string() && grants["items"].is_object(),
+            grants["project"].is_string()
+                && (grants["items"].is_object() || grants["publish"].is_object()),
             "invalid access policy"
         );
+        if let Some(grant) = grants.get("publish") {
+            for field in ["id", "source", "generation"] {
+                hunin_project::key(text(grant, field)?)?;
+            }
+            ensure!(
+                grant
+                    .as_object()
+                    .context("invalid publisher policy")?
+                    .iter()
+                    .all(|(key, value)| match key.as_str() {
+                        "id" | "source" | "generation" => true,
+                        "close" | "completion" => value.is_boolean(),
+                        _ => false,
+                    }),
+                "invalid publisher policy"
+            );
+        }
         Ok(Some(Self {
             grants,
             fingerprint: digest(&bytes),
         }))
     }
 
-    pub fn permits(op: &str) -> bool {
-        matches!(
-            op,
-            "status"
-                | "get"
-                | "query"
-                | "read"
-                | "relevance"
-                | "compare_saved"
-                | "changes"
-                | "related"
-        )
+    pub fn permits(&self, op: &str) -> bool {
+        if op == "contribute" {
+            return self.grants["publish"].is_object();
+        }
+        self.grants["items"].is_object()
+            && matches!(
+                op,
+                "status"
+                    | "get"
+                    | "query"
+                    | "read"
+                    | "relevance"
+                    | "compare_saved"
+                    | "changes"
+                    | "related"
+            )
     }
-    pub fn check(&self, db: &Project, op: &str) -> Result<()> {
+    pub fn authorize(&self, op: &str, args: &Value) -> Result<()> {
+        ensure!(self.permits(op), "operation unavailable");
+        if op == "contribute" {
+            // Omitted close means true for an unrestricted contribution.
+            let grant = &self.grants["publish"];
+            ensure!(
+                ["id", "source", "generation"]
+                    .iter()
+                    .all(|key| args[*key] == grant[*key])
+                    && (args["close"] == false || grant["close"] == true)
+                    && (args.get("completion").is_none() || grant["completion"] == true)
+                    && args.get("late_for").is_none()
+                    && args.get("title").is_none(),
+                "operation unavailable"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn describe_publisher(&self, entry: &mut Value) {
+        entry["description"] = json!(
+            "publish to the assigned external recording, source and generation. retry with the same request and arguments"
+        );
+        let schema = &mut entry["inputSchema"];
+        let grant = &self.grants["publish"];
+        let mut required = vec!["request", "id", "source", "generation", "rows"];
+        let fields = schema["properties"]
+            .as_object_mut()
+            .expect("catalog fields");
+        fields.remove("title");
+        fields.remove("late_for");
+        if grant["completion"] != true {
+            fields.remove("completion");
+        }
+        if grant["close"] != true {
+            required.push("close");
+            fields.insert("close".into(), json!({"type":"boolean","enum":[false]}));
+        }
+        schema["required"] = json!(required);
+    }
+
+    pub fn check_project(&self, db: &Project) -> Result<()> {
         ensure!(
-            self.grants["project"] == db.identity && Self::permits(op),
+            self.grants["project"] == db.identity,
             "operation unavailable"
+        );
+        Ok(())
+    }
+    pub fn recheck(&self) -> Result<()> {
+        ensure!(
+            Self::load()?.is_some_and(|current| current.fingerprint == self.fingerprint),
+            "access policy changed"
         );
         Ok(())
     }

@@ -52,6 +52,14 @@ treat the project, mcp connection, gui link, profiles and exported files as sens
 {"project":"PROJECT_ID","items":{"ITEM_ID":true,"RECORDING_ID":{"sources":{"api":["queue.delay","value"]}}}}
 ```
 
+to receive observations from a separately operated producer, open an external recording with `contribute`, `rows: []`, `close: false` and a unique `generation`. give the producer a host policy for that recording. the example permits publication only.
+
+```json
+{"project":"PROJECT_ID","publish":{"id":"RECORDING_ID","source":"api","generation":"RUN_ID"}}
+```
+
+the producer supplies the matching `id`, `source`, `generation`, a unique `request`, `rows` and `close: false` with each contribution. retry a lost reply with identical arguments. add `"completion":true` to the grant to permit exact collection declarations or `"close":true` to let the producer end the recording. omitting `close` in a contribution requests closure. the host's `write` permission is also required.
+
 these restrictions apply to hunin requests. protect direct filesystem and process access separately. recorded plans redact explicit environment and stdin values. specify private argument indices in `plan.redact_args`, counting the executable as index zero. paths, output and profiler data can still contain secrets.
 
 ## verification
