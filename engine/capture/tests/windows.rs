@@ -47,3 +47,21 @@ fn own_job_and_thread_membership_have_distinct_scopes() {
         format!("{}:{}", thread["tid"], thread["creation_filetime"])
     );
 }
+
+#[test]
+fn loaded_modules_include_the_test_image() {
+    let rows = attach(json!(["windows.images"]));
+    let name = std::env::current_exe().unwrap();
+    let main = rows
+        .iter()
+        .find(|r| {
+            r["image"]["path"]
+                .as_str()
+                .is_some_and(|p| std::path::Path::new(p).file_name() == name.file_name())
+        })
+        .unwrap();
+    assert_eq!(main["name"], "module_present");
+    assert_eq!(main["mapping"], main["image"]["base"]);
+    assert_eq!(main["image"]["size"], main["image"]["pe"]["image_size"]);
+    assert_eq!(main["image"]["pe"]["architecture"], std::env::consts::ARCH);
+}

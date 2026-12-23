@@ -8,3 +8,4 @@ anyhow.workspace = true
 serde_json.workspace = true
 regex = "1"
 csv = "1.4"
+uuid.workspace = true

@@ -325,6 +325,7 @@ dependencies = [
  "anyhow",
  "base64",
  "hunin-cpuprofile",
+ "hunin-native-formats",
  "libc",
  "serde",
  "serde_json",
@@ -372,6 +373,7 @@ dependencies = [
  "csv",
  "regex",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
