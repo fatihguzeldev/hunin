@@ -160,8 +160,8 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         #[cfg(target_os="macos")]
         Provider{
             id:"macos.vm",output:Process,modes:MODES,hold:false,
-            scope:"root process virtual memory, resident bytes, footprint, lifetime peak and page faults",
-            setup:"Reads libproc snapshots. Counts may wrap. Cumulative faults and the lifetime peak can include work before the first read."
+            scope:"root process VM regions, virtual and resident bytes, physical footprint, lifetime peak and faults. Separate host pressure, memory and swap gauges",
+            setup:"Reads libproc, Mach host statistics and sysctl. Up to 1024 mappings per tick including addresses and sharing metadata. No paths or memory contents. Large mappings can slow sampling. Fault counts may wrap. Peaks can predate the recording."
         },
         #[cfg(target_os="macos")]
         Provider{

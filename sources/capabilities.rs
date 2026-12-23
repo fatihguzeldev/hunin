@@ -106,7 +106,7 @@ impl Provider {
             ),
             "macos.vm" => (
                 "*",
-                "memory process virtual resident_memory footprint peak fault",
+                "memory process virtual resident_memory footprint peak fault mapping host pressure swap",
                 "interval_ms",
                 "periodic byte gauges and cumulative fault snapshots",
             ),
