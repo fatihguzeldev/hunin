@@ -1,6 +1,32 @@
 use super::*;
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 
+/// Producer-local event IDs are typed. Keep the original encoding for
+/// unpartitioned streams so delivery retries can still match earlier rows.
+pub fn event_origin(source: &str, generation: &str, row: &Value) -> Result<Option<String>> {
+    let Some(event) = row.get("event_id") else {
+        return Ok(None);
+    };
+    ensure!(
+        event.is_string() || event.is_u64(),
+        "invalid event identity"
+    );
+    let producer = row
+        .get("producer")
+        .filter(|p| !p.is_null())
+        .or_else(|| (row["scope"] == "browser_document").then_some(&row["context"]));
+    let bytes = if let Some(producer) = producer {
+        ensure!(
+            producer.is_u64() || producer.as_str().is_some_and(|s| !s.is_empty()),
+            "invalid event producer"
+        );
+        serde_json::to_vec(&(source, generation, producer, event))?
+    } else {
+        serde_json::to_vec(&(source, generation, event))?
+    };
+    Ok(Some(digest(&bytes)))
+}
+
 struct Provenance<'a> {
     artifact: Option<&'a str>,
     imported: Option<&'a Value>,
@@ -349,12 +375,8 @@ impl Change<'_> {
             if let Some(a) = artifact {
                 row["_artifact"] = json!(a);
             }
-            if let Some(event) = row.get("event_id") {
-                ensure!(
-                    event.is_string() || event.is_u64(),
-                    "invalid event identity"
-                );
-                row["_origin"] = json!(digest(&serde_json::to_vec(&(source, generation, event))?));
+            if let Some(origin) = event_origin(source, generation, &row)? {
+                row["_origin"] = Value::String(origin);
             }
             let encoded = serde_json::to_string(&row)?;
             bytes += encoded.len();

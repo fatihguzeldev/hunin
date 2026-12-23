@@ -15,7 +15,7 @@ mod authority;
 use authority::Authority;
 mod evidence;
 mod space;
-pub use evidence::MAX_BYTES;
+pub use evidence::{MAX_BYTES, event_origin};
 pub use space::require_space;
 mod work;
 pub fn id() -> String {

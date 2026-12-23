@@ -15,13 +15,10 @@ fn decode(bytes: &[u8], format: &str) -> Result<Vec<Value>> {
     let origin = digest(bytes);
     for (i, row) in rows.iter_mut().enumerate() {
         row["_index"] = json!(i);
-        if let Some(event) = row.get("event_id") {
-            ensure!(
-                event.is_string() || event.is_u64(),
-                "invalid event identity at index {i}"
-            );
-            // The file is the sole producer in this temporary view.
-            row["_origin"] = json!(fingerprint(&origin, std::slice::from_ref(event))?);
+        if let Some(key) = hunin_project::event_origin("import", &origin, row)
+            .with_context(|| format!("invalid event identity at index {i}"))?
+        {
+            row["_origin"] = Value::String(key);
         }
     }
     Ok(rows)
