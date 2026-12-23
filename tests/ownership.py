@@ -33,6 +33,26 @@ class Ownership(Client):
             time.sleep(0.02)
         self.fail(str(item)[:1500])
 
+    def test_wait_uses_the_requested_budget_during_database_contention(self):
+        item = self.run_op("contribute", request="r", source="local", rows=[{"value": 8}])
+        with sqlite3.connect(self.project / "project.sqlite") as writer:
+            writer.execute("BEGIN EXCLUSIVE")
+            start = time.monotonic()
+            self.assertIn("locked", self.run_op("wait", id=item["id"], timeout_ms=150, reject=True))
+            self.assertLess(time.monotonic() - start, 3)
+            with subprocess.Popen(
+                [str(BIN), "--project", str(self.project), "--json", "wait", "-"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            ) as child:
+                child.stdin.write(json.dumps(dict(id=item["id"], timeout_ms=10000)))
+                child.stdin.close()
+                # Hold the exclusive lock beyond the normal five second budget.
+                time.sleep(5.3)
+                writer.rollback()
+                self.assertEqual(child.wait(timeout=6), 0, child.stderr.read())
+                self.assertEqual(json.load(child.stdout)["id"], item["id"])
+        self.assertEqual(self.run_op("status")["revision"],item["revision"])
+
     def test_direct_read_and_search_respect_field_grants_and_revisions(self):
         rid = self.run_op(
             "contribute", request="open", source="scope", rows=[], close=False

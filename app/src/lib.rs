@@ -36,19 +36,19 @@ fn check_identity(db: &Project, args: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn wait(db: &Project, args: &Value) -> Result<Value> {
-    let start = Instant::now();
-    let timeout = Duration::from_millis(args["timeout_ms"].as_u64().unwrap_or(5000).min(60000));
+fn wait(db: &Project, args: &Value, deadline: Instant) -> Result<Value> {
     loop {
         let mut item = db.read(None, |v| workspace::get(v, text(args, "id")?))?;
         if !workspace::active(&item["status"]) {
             return Ok(item);
         }
-        if start.elapsed() >= timeout {
+        if Instant::now() >= deadline {
             item["timed_out"] = json!(true);
             return Ok(item);
         }
-        thread::sleep(Duration::from_millis(20).min(timeout.saturating_sub(start.elapsed())));
+        thread::sleep(
+            Duration::from_millis(20).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 }
 
@@ -81,7 +81,15 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
             _ => {}
         }
     }
-    let mut db = Project::open(dir, effect != "read").with_context(|| {
+    let deadline = (op == "wait").then(|| {
+        Instant::now()
+            + Duration::from_millis(args["timeout_ms"].as_u64().unwrap_or(5000).min(60000))
+    });
+    let mut db = match deadline {
+        Some(end) => Project::observe_until(dir, end),
+        None => Project::open(dir, effect != "read"),
+    }
+    .with_context(|| {
         if dir.join("project.sqlite").exists() {
             format!("open project {}", dir.display())
         } else {
@@ -121,7 +129,11 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
                 args["b"].as_array().unwrap(),
                 &args["method"],
             )?,
-            "wait" => wait(&db, &args)?,
+            "wait" => wait(
+                &db,
+                &args,
+                deadline.context("missing observation deadline")?,
+            )?,
             "monitor" => rolling_window::freshness(
                 db.monitor(text(&args, "id")?)?
                     .context("no live monitoring data")?,

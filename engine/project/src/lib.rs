@@ -4,7 +4,11 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 mod authority;
@@ -31,6 +35,7 @@ pub fn key(s: &str) -> Result<&str> {
 pub struct Project {
     authority: Option<Authority>,
     db: Connection,
+    read_deadline: Option<Instant>,
     pub identity: String,
 }
 pub struct View<'a> {
@@ -106,6 +111,16 @@ impl Project {
     }
 
     pub fn open(dir: &Path, write: bool) -> Result<Self> {
+        Self::connect(dir, write, None)
+    }
+
+    /// A single observer's wait includes lock acquisition and all polls.
+    /// Never change writer contention policy or replay a caller's closure.
+    pub fn observe_until(dir: &Path, deadline: Instant) -> Result<Self> {
+        Self::connect(dir, false, Some(deadline))
+    }
+
+    fn connect(dir: &Path, write: bool, read_deadline: Option<Instant>) -> Result<Self> {
         let path = dir.canonicalize()?.join("project.sqlite");
         ensure!(
             dir.symlink_metadata()?.is_dir() && path.symlink_metadata()?.is_file(),
@@ -117,7 +132,10 @@ impl Project {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
         let db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-        db.busy_timeout(Duration::from_secs(5))?;
+        db.busy_timeout(read_deadline.map_or(Duration::from_secs(5), |d| {
+            d.saturating_duration_since(Instant::now())
+                .min(Duration::from_secs(60))
+        }))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(version == 3, "unsupported project format {version}");
@@ -130,12 +148,20 @@ impl Project {
             .transpose()?;
         Ok(Self {
             db,
+            read_deadline,
             identity,
             authority,
         })
     }
 
     pub fn read<T>(&self, token: Option<&str>, f: impl FnOnce(&View) -> Result<T>) -> Result<T> {
+        if let Some(deadline) = self.read_deadline {
+            self.db.busy_timeout(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(60)),
+            )?;
+        }
         let tx = self.db.unchecked_transaction()?;
         let (seq,revision)=tx.query_row("SELECT seq,token FROM revisions WHERE ?1 IS NULL OR token=?1 ORDER BY seq DESC LIMIT 1",[token],|r|Ok((r.get(0)?,r.get(1)?))).context("view unavailable")?;
         f(&View {
