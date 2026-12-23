@@ -129,6 +129,21 @@ fn baseline_direction_controls_and_compatibility_are_independent() {
 }
 
 #[test]
+fn elapsed_time_requires_equal_completed_work_and_visible_controls() {
+    let a = json!({"value":100,"unit":"ms","completed_work":8,"controls":{"argv":["run","[redacted]"]}});
+    let mut b = a.clone();
+    b["value"] = json!(50);
+    b["completed_work"] = json!(4);
+    let report = compare(&[a], &[b], &json!({})).unwrap();
+    assert_eq!(report["incompatible"], json!(["completed_work"]));
+    assert!(report["difference"].is_null());
+    assert!(report["ratio"].is_null());
+    assert_eq!(report["conditions"]["missing"], json!(["argv"]));
+    assert_eq!(report["a"]["summary"]["median"], 100);
+    assert_eq!(report["b"]["summary"]["median"], 50);
+}
+
+#[test]
 fn order_statistic_interval_uses_largest_eligible_rank() {
     let a = (1..=9)
         .map(|k| json!({"value":0,"pair":k,"unit":"ms","driver":"same","passed":true}))

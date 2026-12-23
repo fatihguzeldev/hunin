@@ -153,7 +153,13 @@ fn unknown(fact: &Value) -> bool {
     match fact {
         Value::Object(o) => o.is_empty() || o.values().any(unknown),
         Value::Array(a) => a.iter().any(unknown),
-        _ => fact.is_null() || fact == "" || fact == "unknown" || fact == "unavailable",
+        _ => {
+            fact.is_null()
+                || matches!(
+                    fact.as_str(),
+                    Some("" | "unknown" | "unavailable" | "[redacted]")
+                )
+        }
     }
 }
 
@@ -235,6 +241,20 @@ fn conditions(rows: &[&Value], method: &Value) -> Result<Value> {
 
 fn compatibility(rows: &[&Value], method: &Value) -> Vec<&'static str> {
     let mut incompatible = vec![];
+    let elapsed = matches!(method["field"].as_str(), Some("duration_ns" | "elapsed_ns"))
+        || matches!(
+            method
+                .get("unit")
+                .or_else(|| rows.iter().find_map(|r| r.get("unit")))
+                .and_then(Value::as_str),
+            Some("ns" | "us" | "µs" | "ms" | "s")
+        );
+    if elapsed
+        && let Some(work) = rows.iter().find_map(|r| r.get("completed_work"))
+        && (unknown(work) || rows.iter().any(|r| r.get("completed_work") != Some(work)))
+    {
+        incompatible.push("completed_work");
+    }
     for key in [
         "unit",
         "name",
@@ -244,6 +264,8 @@ fn compatibility(rows: &[&Value], method: &Value) -> Vec<&'static str> {
         "boundary",
         "population",
         "denominator",
+        "denominator_unit",
+        "numerator_unit",
         "mapping",
         "weighting",
         "quantity",
@@ -252,6 +274,17 @@ fn compatibility(rows: &[&Value], method: &Value) -> Vec<&'static str> {
         "role",
         "scale",
     ] {
+        // A saved ratio stores its observed divisor here. Its definition
+        // (including which field supplied the divisor) is in the projection.
+        if key == "denominator"
+            && rows.iter().all(|r| {
+                matches!(r["_projection"]["op"].as_str(), Some("ratio" | "share"))
+                    && r["_projection"]["query"]["denominator"].is_string()
+                    && r["denominator"].is_number()
+            })
+        {
+            continue;
+        }
         let expected = method
             .get(key)
             .or_else(|| rows.iter().find_map(|v| v.get(key)));
@@ -384,7 +417,8 @@ pub fn compare(a: &[Value], b: &[Value], method: &Value) -> Result<Value> {
     let checked = a.checks && b.checks;
     let planned = method["planned"] == true && method["exclude_outliers"] != true;
     let eligible = shared.is_empty() && a.complete && b.complete;
-    let qualified = eligible
+    let qualified = comparable
+        && eligible
         && planned
         && controls["controlled"] == true
         && checked
