@@ -418,13 +418,15 @@ impl Worker<'_> {
             }
             let warmups = trial["warmups"].as_u64().unwrap_or_default();
             for step in 0..=warmups {
-                if self.control(None, None)?.is_some() {
-                    return Ok(json!({"status":"stopped","history":history,"next":position}));
-                }
                 let recording = id();
                 let plan = &trial["plan"];
                 let reviewed = &trial["preview"];
                 loop {
+                    if self.control(None, None)?.is_some() {
+                        return Ok(
+                            json!({"status":"stopped","history":history,"next":position,"step":step}),
+                        );
+                    }
                     if step == 0 && !self.await_admission(position)? {
                         return Ok(
                             json!({"status":"stopped","history":history,"next":position,"unstarted_step":true,"reason":"admission stopped or pause expired"}),
@@ -440,7 +442,7 @@ impl Worker<'_> {
                     let admitted=self.db.borrow_mut().change(|c|{
                         c.authorized(self.owner,self.secret)?;
                         let mut experiment=c.get(self.owner)?;
-                        if step==0 && !experiment["admission"].is_null(){return Ok(false)}
+                        if c.control(self.owner)?.is_some() || (step==0 && !experiment["admission"].is_null()) {return Ok(false)}
                         experiment["next"]=json!(position+1);
                         experiment["links"].as_array_mut().context("missing schedule links")?.push(json!(recording));
                         c.put(json!({"id":recording,"kind":"recording","origin":"trial","plan":public(plan),"preview":public(reviewed),"trial":position,"step":step,"warmup":step<warmups,"case":trial["case"],"experiment":self.owner,"status":"active"}))?;
@@ -497,9 +499,21 @@ impl Worker<'_> {
                     c.put(exp)?;
                     Ok(())
                 })?;
+                // A failed output check cannot turn an operator's stop into
+                // an eligible "continue_on: failed" outcome.
+                if summary["execution"]["stop_reason"] == "stop" {
+                    return Ok(
+                        json!({"status":"stopped","history":history,"next":position+1,"reason":"observation stopped","stopped_recording":recording}),
+                    );
+                }
                 if summary["execution"]["stop_reason"] == "terminate" {
                     return Ok(
-                        json!({"status":if summary["execution"]["exited"]==true{"stopped"}else{"uncertain"},"history":history,"next":position+1,"reason":"owned trial cancelled","cancelled_recording":recording}),
+                        json!({"status":if summary["execution"]["exited"]==true || summary["execution"]["started"]==false{"stopped"}else{"uncertain"},"history":history,"next":position+1,"reason":"owned trial cancelled","cancelled_recording":recording}),
+                    );
+                }
+                if summary["execution"]["stop_reason"] != "exit" {
+                    return Ok(
+                        json!({"status":if summary["status"]=="stopped"{"stopped"}else{"uncertain"},"history":history,"next":position+1,"reason":"trial did not reach a confirmed exit","recording":recording}),
                     );
                 }
                 if (!complete && step < warmups)

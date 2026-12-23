@@ -11,14 +11,19 @@ from workspace import Client
 
 @unittest.skipIf(os.name == "nt", "posix shell control")
 class Admission(Client):
-    def start(self, label):
+    def start(self, label, allow_failure=False):
         self.script = self.root / "work"
         self.script.write_text('echo "$1" >> ran\nsleep .45\n')
         self.log = self.root / "ran"
         plan = dict(cwd=str(self.root), sources=["process"], interval_ms=60)
         shell = "/bin/bash" if sys.platform == "darwin" else "/bin/sh"
         cases = [dict(name=x, plan=dict(plan, argv=[shell, str(self.script), x])) for x in "AB"]
-        self.owner = self.run_op("experiment", method=dict(cases=cases), request=label)["id"]
+        method = {"cases": cases}
+        if allow_failure:
+            method["continue_on"] = ["failed"]
+            for case in cases:
+                case["plan"]["checks"] = {"exit_code": 0}
+        self.owner = self.run_op("experiment", method=method, request=label)["id"]
         self.until(lambda item: self.log.exists() and self.log.read_text() == "A\n")
 
     def until(self, accepted):
@@ -54,6 +59,15 @@ class Admission(Client):
         self.script.write_text("echo invalid >> ran")
         self.run_op("resume", id=self.owner, expected_version=version, request="resume")
         self.assertTrue(self.wait(self.owner)["summary"]["unstarted_step"])
+        self.assertEqual(self.log.read_text(), "A\n")
+
+    def test_stop_overrides_continue_after_failed_checks(self):
+        self.start("can-continue", allow_failure=True)
+        r = self.run_op("control", id=self.owner, action="stop", request="stop")
+        self.assertEqual(self.wait(r["id"])["status"], "delivered")
+        item = self.wait(self.owner)
+        self.assertEqual(item["status"], "stopped")
+        self.assertEqual(len(item["links"]), 1)
         self.assertEqual(self.log.read_text(), "A\n")
 
     def test_stop_admission_finishes_only_current(self):
