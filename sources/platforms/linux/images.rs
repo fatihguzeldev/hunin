@@ -153,3 +153,15 @@ impl Images {
         Ok(vec![row])
     }
 }
+
+#[test]
+fn inaccessible_and_stale_identity_never_publish_mappings() {
+    let mut id = sample(std::process::id()).unwrap().instance;
+    let mut images = Images::default();
+    id.lifetime.push_str(":stale");
+    assert!(images.read(&id).is_err());
+    id.pid = u32::MAX;
+    assert!(images.read(&id).is_err());
+    assert!(images.last.is_none());
+    assert!(symbols(b"\x7fELF\x02\x01\x01").is_err());
+}

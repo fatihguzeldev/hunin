@@ -72,14 +72,15 @@ impl Admission {
         if let Some(reason) = gpu::unavailable(id) {
             return Some(reason);
         }
-        if id.ends_with(".calls")
+        if matches!(id, "php.calls" | "ruby.calls" | "python.calls")
             && plan["function"]
                 .as_str()
                 .is_none_or(|s| s.is_empty() || s.contains('\0'))
         {
             return Some("missing plan.function");
         }
-        if (id.ends_with(".calls") || matches!(id, "python.wall" | "python.memory"))
+        if (matches!(id, "php.calls" | "ruby.calls" | "python.calls")
+            || matches!(id, "python.wall" | "python.memory"))
             && args
                 .get(1)
                 .is_none_or(|a| a.starts_with('-') || !cwd.join(a).is_file())

@@ -324,6 +324,6 @@ pub fn preview(plan: &Value) -> Result<Value> {
         json!({"binding":binding,"admissible":admissible,"mode":mode,"sources":offers,"checks":plan["checks"],
         "interval_ms":millis(plan,"interval_ms",50)?,"duration_ms":millis(plan,"duration_ms",0)?,"preparation_ms":millis(plan,"preparation_ms",5000)?,
         "effects":{"launches":if attach{0}else{1},"attach":attach,"stop":"detach without termination","terminate":if attach{"denied"}else{"launched root only"},"passes":1,
-        "stdio":"explicit stdin or EOF. stdout and stderr retained up to 1 MiB each","sensitive":["output","paths","workload records","native profiles"],"storage":"64 MiB per original, 16 MiB per stream. Producer disk usage unbounded.","clock":"recording relative monotonic nanoseconds. SDK source timestamps kept separately.","overhead":"unmeasured"}}),
+        "stdio":"explicit stdin or EOF. stdout and stderr drained into bounded 1 MiB prefixes, up to 100 ms close wait per pipe. Inherited HUNIN_* transport variables removed","sensitive":["output","paths","workload records","native profiles"],"storage":"64 MiB per original, 16 MiB per stream. Producer disk usage unbounded.","clock":"recording relative monotonic nanoseconds. SDK source timestamps kept separately.","overhead":"unmeasured"}}),
     )
 }

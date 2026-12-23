@@ -382,3 +382,75 @@ fn incompatible_interpreter_and_privileged_modes_are_blocked() {
             .contains("executable")
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires Linux with cc"]
+fn instrumented_recursive_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = sdk("linux-calls").unwrap();
+    for (name, data) in bundle["files"].as_object().unwrap() {
+        fs::write(dir.path().join(name), data.as_str().unwrap()).unwrap();
+    }
+    let mut args = bundle["build"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap());
+    assert!(
+        Command::new(args.next().unwrap())
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut plan = bundle["plan"].clone();
+    plan["cwd"] = json!(dir.path());
+    let (result, rows) = run(&plan);
+    assert_eq!(result["execution"]["stdout"], "1777\n", "{result}");
+    let samples: Vec<_> = rows
+        .iter()
+        .filter(|(_, r)| r["name"] == "instrumented_calls")
+        .collect();
+    assert_eq!(
+        samples
+            .iter()
+            .filter(|(_, r)| r["stack"].as_array().unwrap().last().unwrap()["name"] == "recurse")
+            .count(),
+        8,
+        "{result}"
+    );
+    assert_eq!(
+        samples
+            .iter()
+            .map(|(_, r)| r["stack"].as_array().unwrap().len())
+            .max(),
+        Some(9)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_transport_and_large_output_are_isolated() {
+    if std::env::var_os("HUNIN_TEST_PARENT").is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .arg("stale_transport_and_large_output_are_isolated")
+            .arg("--exact")
+            .env("HUNIN_TEST_PARENT", "parent")
+            .env("HUNIN_SDK", "stale")
+            .env("HUNIN_READY", "stale")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let plan = json!({"argv":["/bin/sh","-c","test -z \"$HUNIN_SDK$HUNIN_READY\" || exit 7; dd if=/dev/zero bs=65536 count=32 2>/dev/null; echo done >&2"],"sources":[]});
+    let (out, _) = run(&plan);
+    assert_eq!(out["execution"]["exit_code"], 0);
+    assert_eq!(out["execution"]["stdout_omitted_bytes"], 1048576);
+    assert_eq!(out["execution"]["stderr"], "done\n");
+    assert_eq!(out["status"], "partial");
+    let invalid = json!({"argv":["/bin/sh"],"stdin":42});
+    assert!(preview(&invalid).is_err());
+}

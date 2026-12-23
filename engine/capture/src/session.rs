@@ -1,4 +1,5 @@
 use crate::{
+    output::Output,
     platforms::{self, Instance},
     preview,
     sources::provider,
@@ -37,6 +38,16 @@ fn launch_command(
         cmd.arg0(plan["argv"][0].as_str().unwrap());
     }
     cmd.current_dir(actual["binding"]["cwd"].as_str().unwrap());
+    // Only this invocation may grant an observation or release channel.
+    for (name, _) in std::env::vars_os() {
+        if name
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("HUNIN_")
+        {
+            cmd.env_remove(name);
+        }
+    }
     if let Some(vars) = plan["env"].as_object() {
         for (k, v) in vars {
             cmd.env(k, v.as_str().unwrap());
@@ -67,24 +78,10 @@ fn launch_command(
     } else {
         cmd.stdin(Stdio::null());
     }
-    cmd.args(args)
-        .stdout(File::create_new(dir.join("stdout"))?)
-        .stderr(File::create_new(dir.join("stderr"))?);
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     Ok(cmd)
 }
 
-fn output(dir: &Path, name: &str) -> (Value, bool) {
-    match original(&dir.join(name), 1024 * 1024) {
-        Ok((bytes, truncated)) => match String::from_utf8(bytes) {
-            Ok(text) => (json!(text), truncated),
-            Err(e) => {
-                use base64::{Engine, engine::general_purpose::STANDARD};
-                (json!({"base64":STANDARD.encode(e.into_bytes())}), truncated)
-            }
-        },
-        Err(_) => (Value::Null, true),
-    }
-}
 fn checks(plan: &Value, execution: &Value, sdk: Option<&Source>) -> Vec<Value> {
     let mut result = vec![];
     let mut check = |name: &str, expected: &Value, actual: &Value, valid: bool| {
@@ -238,14 +235,28 @@ pub fn record(
         "preparation deadline before launch"
     );
     let start = Instant::now();
-    if let Some(source) = sources
-        .iter_mut()
-        .find(|s| matches!(s.id.as_str(), "python.wall" | "python.memory"))
-        && let Some(zero) = platforms::python_clock()
+    if let Some(source) = sources.iter_mut().find(|s| {
+        matches!(
+            s.id.as_str(),
+            "python.wall" | "python.memory" | "linux.calls"
+        )
+    }) && let Some(zero) = platforms::python_clock()
     {
         source.clock_origin = Some((zero, ns(start)));
     }
     let mut child = command.map(|mut command| command.spawn()).transpose()?;
+    let outputs = child.as_mut().map(|child| {
+        [
+            (
+                "stdout",
+                Output::drain(child.stdout.take().expect("configured stdout pipe")),
+            ),
+            (
+                "stderr",
+                Output::drain(child.stderr.take().expect("configured stderr pipe")),
+            ),
+        ]
+    });
     let pid = child
         .as_ref()
         .map(|c| c.id())
@@ -508,11 +519,9 @@ pub fn record(
     }
     let mut execution = json!({"pid":pid,"target":target,"mode":actual["mode"],"exited":exited,"exit_code":end.and_then(|s|s.code()),"signal":signal(end),"duration_ns":duration_ns,
         "duration_scope":"observation start through stop or observed exit","released":released,"released_ns":released_ns,"runtime":version,"stop_reason":reason,"cleanup_error":cleanup});
-    if !attach {
-        for name in ["stdout", "stderr"] {
-            let (text, trunc) = output(dir, name);
-            execution[name] = text;
-            execution[format!("{name}_truncated")] = json!(trunc);
+    if let Some(pipes) = outputs {
+        for (name, pipe) in pipes {
+            pipe.report(&mut execution, name, exited);
         }
     }
     let checks = checks(plan, &execution, sources.iter().find(|s| s.id == "sdk"));
@@ -530,7 +539,10 @@ pub fn record(
         "failed"
     } else if reason != "exit" {
         "stopped"
-    } else if failed {
+    } else if failed
+        || execution["stdout_truncated"] == true
+        || execution["stderr_truncated"] == true
+    {
         "partial"
     } else {
         "complete"

@@ -40,6 +40,10 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "linux.images" => Ok(()),
+            "linux.calls" => {
+                cmd.env("HUNIN_LINUX_CALLS", dir.join("calls.jsonl"));
+                Ok(())
+            }
             "sdk" => {
                 cmd.env("HUNIN_SDK", dir.join("sdk.jsonl"));
                 Ok(())
@@ -67,6 +71,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"threads",output:Process,modes:MODES,
             scope:"individual thread CPU counters (ns) in root process",
             setup:"OS snapshots. Short threads may escape detection. Mac thread handles have snapshot scope.",hold:false
+        },
+        #[cfg(target_os="linux")]
+        Provider{
+            id:"linux.calls",output:Stream("calls.jsonl"),modes:PREPARED,
+            scope:"function entries and root-to-leaf stacks in instrumented translation units",
+            setup:"Link calls.c, -finstrument-functions, -rdynamic and -ldl. 8192 events and 128 frames. Excludes code without hooks. Not async signal safe.",hold:true
         },
         #[cfg(target_os="linux")]
         Provider{

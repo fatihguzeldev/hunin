@@ -192,21 +192,29 @@ impl Source {
         }
         row["target"] = json!(target);
         row["received_ns"] = json!(now);
-        if row["name"] == "memory_end" && row["complete"] == true {
+        if matches!(row["name"].as_str(), Some("memory_end" | "calls_end"))
+            && row["complete"] == true
+        {
             self.completed = true;
         }
         if row["complete"] == false {
             self.reject("incomplete producer interval")
         }
-        if matches!(self.id.as_str(), "python.wall" | "python.memory")
-            && let Some((zero, uncertainty)) = self.clock_origin
+        if matches!(
+            self.id.as_str(),
+            "python.wall" | "python.memory" | "linux.calls"
+        ) && let Some((zero, uncertainty)) = self.clock_origin
             && let Some(stamp) = row["source_ns"]
                 .as_u64()
                 .and_then(|n| n.checked_sub(zero))
                 .filter(|&t| t <= now + uncertainty)
         {
             row["time_ns"] = json!(stamp);
-            row["clock"] = json!("time.monotonic_ns");
+            row["clock"] = json!(if self.id == "linux.calls" {
+                "CLOCK_MONOTONIC"
+            } else {
+                "time.monotonic_ns"
+            });
             row["clock_origin_ns"] = json!(zero);
             row["alignment_uncertainty_ns"] = json!(uncertainty);
         }
@@ -278,6 +286,9 @@ impl Source {
                     Err(e) => self.reject(e),
                 }
             }
+        }
+        if self.id == "linux.calls" && !self.completed {
+            self.reject("missing instrumented call summary");
         }
         if self.id.ends_with(".memory") && !self.completed {
             self.reject("missing final allocation snapshot");
