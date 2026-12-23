@@ -58,8 +58,8 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
-            | "macos.vm" | "linux.host" | "linux.io" | "linux.perf" | "linux.images"
-            | "linux.cgroup" | "windows.images" | "windows.etw" => Ok(()),
+            | "macos.sockets" | "macos.vm" | "linux.host" | "linux.io" | "linux.perf"
+            | "linux.images" | "linux.cgroup" | "windows.images" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -143,6 +143,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"linux.images",output:Process,modes:MODES,
             scope:"executable file mappings and main ELF64 little endian function symbols",
             setup:"Reads /proc/PID/maps and /proc/PID/exe on change. 64 MiB image and 16384 symbol limits. No execution attribution.",hold:false
+        },
+        #[cfg(target_os="macos")]
+        Provider{
+            id:"macos.sockets",output:Process,modes:MODES,hold:false,
+            scope:"root process TCP and UDP descriptors, endpoints, socket states and queue gauges",
+            setup:"libproc reads numeric addresses and ports. Up to 2048 descriptors and 256 sockets per tick. Aliases may share queues. Misses activity between reads. No payload."
         },
         #[cfg(target_os="macos")]
         Provider{

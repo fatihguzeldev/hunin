@@ -92,6 +92,12 @@ impl Provider {
                 "inputs",
                 "instrumented entries, counts",
             ),
+            "macos.sockets" => (
+                "*",
+                "socket network tcp udp queue",
+                "interval_ms",
+                "process descriptor and queue snapshots in bytes",
+            ),
             "macos.vm" => (
                 "*",
                 "memory process virtual resident_memory footprint peak fault",
