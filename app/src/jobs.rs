@@ -441,7 +441,7 @@ impl Worker<'_> {
             }
             Ok(())
         };
-        hunin_capture::record_with_batches(
+        let result = hunin_capture::record_with_batches(
             plan,
             review,
             deadline,
@@ -535,6 +535,10 @@ impl Worker<'_> {
                     Ok(())
                 })
             },
-        )
+        );
+        if let Some(mut buffer) = buffer.into_inner() {
+            buffer.finish(&mut self.db.borrow_mut(), self.owner, self.secret)?;
+        }
+        result
     }
 }

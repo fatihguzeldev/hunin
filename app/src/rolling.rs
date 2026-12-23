@@ -63,6 +63,7 @@ pub fn control(c: &Change, args: &Value) -> Result<Value> {
     let owner = text(args, "id")?;
     let active = c.get(owner)?;
     ensure!(workspace::active(&active["status"]), "work already settled");
+    ensure!(active["work"]["state"] != "closing", "observation ended");
     match text(args, "action")? {
         "pause" | "stop_admission" => {
             ensure!(
@@ -306,6 +307,35 @@ impl Buffer {
         self.pending.track(target, start, end);
         Ok(())
     }
+    pub fn finish(&mut self, db: &mut Project, owner: &str, secret: &str) -> Result<()> {
+        // Close admission under the same writer lock as control(). A target
+        // can exit after the last poll, while an authorized save is in flight.
+        db.finalize(|c| {
+            c.authorized(owner, secret)?;
+            let mut session = c.get(owner)?;
+            session["work"]["state"] = json!("closing");
+            c.put(session)?;
+            Ok(())
+        })?;
+        while let Some(cmd) = db.read(None, |v| {
+            v.authorized(owner, secret)?;
+            v.control(owner)
+        })? {
+            let outcome = if cmd["action"] == "save" {
+                match self.save(db, owner, secret, &cmd) {
+                    Ok(()) => continue,
+                    Err(error) => json!({"status":"failed","reason":error.to_string()}),
+                }
+            } else {
+                json!({"status":"unconfirmed","action":cmd["action"],"reason":"observer ended before delivery was confirmed"})
+            };
+            db.finalize(|c| {
+                c.authorized(owner, secret)?;
+                c.settle(owner, cmd, outcome)
+            })?;
+        }
+        Ok(())
+    }
     fn copy(&self, c: &Change, owner: &str, target: &str, start: u64, end: u64) -> Result<Value> {
         let mut item=c.put(json!({"id":target,"kind":"recording","origin":"rolling","session":owner,"status":"active","interval":[start,end],"clock":"session monotonic ns","links":[owner]}))?;
         let mut kept = 0;
@@ -357,6 +387,44 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_finishes_requested_windows_including_final_delivery_only() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Project::init(dir.path(), None)?;
+        let mut buffer = Buffer::new(&json!({}))?;
+        let args = json!({"id":"session","action":"save","start_ns":1,"end_ns":3});
+        let (bad, saved) = db.change(|c| {
+            c.put(
+                json!({"id":"session","kind":"recording","status":"active","plan":{"rolling":{}}}),
+            )?;
+            c.reserve("session", "secret")?;
+            c.claim("session", "secret")?;
+            let bad = control(
+                c,
+                &json!({"id":"session","action":"save","start_ns":10,"end_ns":12}),
+            )?;
+            control(c, &json!({"id":"session","action":"stop"}))?;
+            Ok((bad, control(c, &args)?))
+        })?;
+        for time in [2, 4] {
+            buffer.push(
+                "process",
+                json!({"kind":"metric","name":"cpu_time","value":time,"unit":"ns","time_ns":time}),
+            )?;
+        }
+        buffer.finish(&mut db, "session", "secret")?;
+        assert!(db.change(|c| control(c, &args)).is_err());
+        db.read(None, |v| {
+            assert!(v.control("session")?.is_none());
+            assert_eq!(v.get(text(&bad, "id")?)?["status"], "failed");
+            let result = v.get(text(&saved, "id")?)?;
+            assert_eq!(result["status"], "saved");
+            assert_eq!(result["outcome"]["rows"], 1);
+            Ok(())
+        })
+    }
+
     #[test]
     fn overlapping_saves_retain_the_original_distribution_after_wrap() -> Result<()> {
         let dir = tempfile::tempdir()?;
