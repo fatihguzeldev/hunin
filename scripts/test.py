@@ -67,7 +67,7 @@ def main():
             run("cargo", "build", "--workspace", "--locked")
         run(sys.executable, f"tests/{args.suite}.py", "-v")
         return
-    if args.suite in {"default", "gui", "go"}:
+    if args.suite in {"default", "gui", "go", "managed"}:
         run("cargo", "build", "--workspace", "--locked")
     if args.suite == "gui":
         run(
@@ -108,6 +108,8 @@ def main():
         run(*args_list, case, "--", "--ignored", "--exact")
         if args.suite == "go":
             run(sys.executable, "tests/workspace.py", "Profiles", "-v")
+        if args.suite == "managed":
+            run(sys.executable, "tests/managed.py", "-v")
 
 
 if __name__ == "__main__":

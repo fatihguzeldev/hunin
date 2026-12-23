@@ -83,14 +83,34 @@ combine `process` and `sdk` with one runtime profiler. `node.cpu` and `node.memo
 | `deno.cpu` | use `deno run --allow-write --allow-sys=inspector` followed by the script. add `--allow-env=HUNIN_SDK` for sdk reports. the inspector preload exports on `beforeunload`. explicit exits can skip export. |
 | `node.tasks`, `deno.tasks` | use alone or with the matching cpu profiler. the preload records runtime `async_hooks` events, including available trigger ids. node also observes worker creation and inheritance. deno needs `--allow-write` and reports main-isolate callbacks only. expect up to 8192 reports per isolate, with synchronous writes that affect scheduling. |
 | `node.memory` | preload the main isolate with an inspector heap sampler at a 32768-byte interval. reports heap statistics, observed gc entries and sampled allocations still live at `beforeExit`. |
-| `hotspot.jfr` | start java with a profile recording dumped at exit. specify `jfr_tool` as the jdk `jfr` executable to extract execution samples, native method samples and loss events. |
-| `coreclr.eventpipe` | run via `dotnet`. retain the startup eventpipe trace. for sample conversion set `eventpipe_tool` to the executable built from [TraceExport](runtimes/eventpipe/TraceExport.csproj) with the .net 10 sdk. |
+| `hotspot.jfr` | start java with a profile recording dumped at exit. set `jfr_tool` to the jdk `jfr` executable for samples, gc, compilation, allocation, wait, file, socket and loss events. |
+| `coreclr.eventpipe` | run via `dotnet`. retain the startup eventpipe trace. for runtime event and stack conversion set `eventpipe_tool` to the executable built from [TraceExport](runtimes/eventpipe/TraceExport.csproj) with the .net 10 sdk. |
 
 for node and deno source attribution add generated scripts and any separate `.map` files to `plan.inputs`. hunin enables the inspector debugger for those inputs and retains matching source bytes. loaded script urls and hashes must agree. deno can remove a final inline map, so hunin also checks the hash of the code before that comment. keep inline and external maps private. check `cpuprofile.script` rows for mismatches, including runtime transformations of typescript. the generated location remains available without a matching map.
 
 in the node, deno or bun sdk, wrap a callback with `runTask(name, callback)` to preserve its task across asynchronous calls. to identify a specific handoff, call `handoff()` inside the task and pass the returned string with the application's message. the receiver uses `runTask(name, callback, transfer)`. query `relations` for the application-reported send and receive links. [the javascript controls](../tests/javascript.py) include an unrelated callback in the same worker.
 
-managed conversions run once in a separate temporary directory after exit. preview binds the converter executable and arguments. conversion has a 15-second deadline. the original and the conversion have separate delivery outcomes. reading stored data does not run the converter.
+### managed runtime controls
+
+omitting the converter retains only the native recording. conversion runs once after exit in a private working directory with a 15-second deadline. preview binds the executable, arguments, recording settings and selected inputs. the original and the conversion have separate delivery outcomes. reading stored data never runs the converter. recordings may contain paths, endpoints, commands and other sensitive runtime information.
+
+with `jfr_tool`, set `jfr_events` to up to 64 qualified names such as `["jdk.ExecutionSample","jdk.Compilation","jdk.FileRead","jdk.FileWrite"]`. this enables those events and filters the export. the native profile template still records other events. the export always includes reported `jdk.DataLoss`. explicit selection sets zero thresholds for compilation, class loading and definition, monitor entry and wait, sleep, park and file and socket reads and writes. these can increase overhead. `application_bytes` measures runtime calls. `sample_weight_bytes` is a statistical allocation weight. `pause_ns` comes from a pause phase. keep it separate from concurrent phases and collection summaries.
+
+with `eventpipe_tool`, set `eventpipe_providers` to replace both default providers. for example, this selection includes task scheduling, execution and wait requests.
+
+```json
+{"eventpipe_providers":[
+  {"name":"Microsoft-DotNETCore-SampleProfiler","keywords":"0xF00000000000","level":4},
+  {"name":"Microsoft-Windows-DotNETRuntime","keywords":"0x100003801D","level":5},
+  {"name":"System.Threading.Tasks.TplEventSource","keywords":"0xFFFFFFFFFFFFFFFF","level":5}
+]}
+```
+
+use up to 64 unique providers with hexadecimal keyword masks and levels 1 through 5. inspect `observed_providers` in the native recording header. absent events leave coverage unknown. allocation tick weight includes other objects allocated since the previous tick. `trigger_object_bytes` applies to the triggering object. a gc pause requires an observed suspension for gc through the start of restart. loss or disordered events disable lifetime matching. use `relations` for task and thread links.
+
+explicit portable `.pdb` files in `inputs` supply optional managed source lines, up to 64 files and 64 MiB total. the converter checks the module's PDB signature and age and looks up the method token and IL offset in sequence points. no source files are opened. a stack frame's `generation` is the matching method load event index when the live module, signature, token and code range agree. JFR compile ids identify reported compilation events. sample counts in either runtime cannot establish scheduled cpu time. EventPipe truncation can be unknown.
+
+run `python3 scripts/test.py managed` with the JDK and .NET 10 SDK on `PATH`, `JAVA_HOME` set, and `HUNIN_TRACE_EXPORT` pointing to the built converter. [the live controls](../tests/managed.py) reopen both native files and check overloaded methods, waits, task handoffs, allocations, gc phases and a mismatched symbol file.
 
 ## browsers and devices
 

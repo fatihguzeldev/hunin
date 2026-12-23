@@ -1,0 +1,224 @@
+"""Opt-in JFR and EventPipe checks against independently reopened native recordings."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+
+from workspace import Client
+
+
+JAVA = """class Probe {
+    static volatile long x;
+    static volatile byte[] block;
+    static long work(long n) { return n * 3 + 777; }
+    static int work(int n) { return n * 7 + 5; }
+    public static void main(String[] args) throws Exception {
+        Thread t = new Thread(() -> {
+            for (int i = 0; i < 3000; i++) {
+                for(int j = 0; j < 8000; j++) x = work(x) + work(j);
+                block = new byte[64 * 1024];
+            }
+        }, "allocator");
+        t.start();
+        Thread.sleep(50);
+        t.join();
+        System.gc();
+        var path = java.nio.file.Path.of("known.bin");
+        java.nio.file.Files.write(path, new byte[1777]);
+        System.out.println(java.nio.file.Files.readAllBytes(path).length);
+    }
+}
+"""
+
+CS = """using System.Runtime.CompilerServices;
+class Probe {
+    static long x;
+    static volatile byte[] block;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static long work(long n) { return n * 3 + 777; }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int work(int n) { return n * 7 + 5; }
+    public static void Main() {
+        var t = Task.Run(() => {
+            for (int i = 0; i < 1500; i++) {
+                for(int j = 0; j < 8000; j++) x = work(x) + work(j);
+                block = new byte[64 * 1024];
+            }
+        });
+        Thread.Sleep(50);
+        t.Wait();
+        GC.Collect();
+        Console.WriteLine(1000 + 777);
+    }
+}
+"""
+
+
+class Managed(Client):
+    def record(self, source, argv, tag, **options):
+        plan = dict(
+            mode="prepared",
+            cwd=str(self.root),
+            argv=argv,
+            sources=[source],
+            checks={"exit_code": 0, "stdout": "1777" + os.linesep},
+            **options,
+        )
+        preview = self.run_op("preview", plan=plan)
+        self.assertTrue(preview["admissible"], preview["sources"])
+        rid = self.run_op("record", request=tag, preview=preview, plan=plan)["id"]
+        report = self.wait(rid)
+        self.assertEqual(report["status"], "complete", str(report["summary"])[:3000])
+        self.rid, self.source = rid, source
+        return report
+
+    def export(self, report, fmt):
+        original = next(r for r in report["originals"] if r["format"] == fmt)
+        output = self.root / ("copy." + fmt)
+        self.run_op("export", id=self.rid, artifact=original["id"], path=str(output), request=fmt)
+        return output
+
+    def query(self, limit=1000, **where):
+        return self.run_op(
+            "query",
+            id=self.rid,
+            source=self.source,
+            limit=limit,
+            query={"op": "rows", "where": where},
+        )["rows"]
+
+    def test_jfr(self):
+        tools = Path(os.environ["JAVA_HOME"]) / "bin"
+        tool = str(tools / ("jfr.exe" if os.name == "nt" else "jfr"))
+        (self.root / "Probe.java").write_text(JAVA)
+        subprocess.run([tools / "javac", "Probe.java"], cwd=self.root, timeout=30, check=True)
+        argv = [str(tools / "java"), "Probe"]
+        events = [
+            "jdk.ExecutionSample",
+            "jdk.NativeMethodSample",
+            "jdk.Compilation",
+            "jdk.Deoptimization",
+            "jdk.ThreadStart",
+            "jdk.ThreadSleep",
+            "jdk.ObjectAllocationSample",
+            "jdk.GCPhasePause",
+            "jdk.GarbageCollection",
+            "jdk.FileWrite",
+            "jdk.FileRead",
+        ]
+        report = self.record(
+            "hotspot.jfr", argv, "java", inputs=["Probe.class"], jfr_tool=tool, jfr_events=events
+        )
+        raw = self.export(report, "jfr")
+        native = json.loads(
+            subprocess.check_output(
+                [
+                    tool,
+                    "print",
+                    "--json",
+                    "--events",
+                    ",".join(events),
+                    "--stack-depth",
+                    "4096",
+                    raw,
+                ],
+                timeout=30,
+            )
+        )["recording"]["events"]
+        (self.root / "Probe.class").unlink()
+        for ty in ["jdk.ExecutionSample", "jdk.GCPhasePause", "jdk.ObjectAllocationSample"]:
+            rows = self.query(type=ty)
+            self.assertTrue(rows, ty)
+            self.assertEqual([r["native"] for r in rows], [e for e in native if e["type"] == ty])
+        jobs = self.query(type="jdk.Compilation", **{"method.name": "Probe.work"})
+        self.assertEqual({row["method"]["descriptor"] for row in jobs}, {"(I)I", "(J)J"})
+        self.assertTrue(all(r["compile_id"] and r["code_bytes"] for r in jobs))
+        self.assertTrue(all("pause_ns" not in r for r in self.query(type="jdk.GarbageCollection")))
+        self.assertTrue(self.query(type="jdk.ThreadSleep", wait_ns={"min": 10_000_000}))
+        self.assertTrue(self.query(type="jdk.ThreadStart", thread_name="allocator")[0]["links"])
+        for ty in ["jdk.FileWrite", "jdk.FileRead"]:
+            self.assertTrue(self.query(type=ty, path="known.bin", application_bytes=1777))
+
+    def test_eventpipe(self):
+        tool = Path(os.environ["HUNIN_TRACE_EXPORT"]).resolve()
+        (self.root / "Probe.csproj").write_text("""<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup>
+  <OutputType>Exe</OutputType>
+  <TargetFramework>net10.0</TargetFramework>
+  <ImplicitUsings>enable</ImplicitUsings>
+</PropertyGroup>
+</Project>""")
+
+        def build(code):
+            (self.root / "Program.cs").write_text(code)
+            subprocess.run(
+                [
+                    "dotnet",
+                    "build",
+                    "--disable-build-servers",
+                    "-p:UseSharedCompilation=false",
+                    "-c",
+                    "Release",
+                ],
+                cwd=self.root,
+                timeout=60,
+                check=True,
+            )
+
+        build(CS)
+        folder = self.root / "bin" / "Release" / "net10.0"
+        pdb = folder / "Probe.pdb"
+        argv = ["dotnet", str(folder / "Probe.dll")]
+        providers = [
+            dict(name="Microsoft-DotNETCore-SampleProfiler", keywords="0xF00000000000", level=4),
+            dict(name="Microsoft-Windows-DotNETRuntime", keywords="0x100003801D", level=5),
+            dict(
+                name="System.Threading.Tasks.TplEventSource", keywords="0xFFFFFFFFFFFFFFFF", level=5
+            ),
+        ]
+        report = self.record(
+            "coreclr.eventpipe",
+            argv,
+            "clr",
+            inputs=[str(pdb)],
+            eventpipe_tool=str(tool),
+            eventpipe_providers=providers,
+        )
+        raw = self.export(report, "nettrace")
+        build(CS.replace("n * 3 + 777", "n * 3 + 778"))
+        other = self.root / "alternate.json"
+        subprocess.run([tool, raw, other, pdb], timeout=30, check=True)
+        alternate = json.loads(other.read_bytes())
+        self.assertFalse(alternate["source_binding"]["matched_pdb"])
+        header = self.query(kind="eventpipe.recording")[0]["native"]
+        self.assertTrue(header["source_binding"]["matched_pdb"])
+        self.assertIn("System.Threading.Tasks.TplEventSource", header["observed_providers"])
+        self.assertEqual(len(header["providers"]), len(providers))
+        jobs = self.query(name="Method/LoadVerbose", method_name="work")
+        self.assertEqual(len({r["signature"] for r in jobs}), 2)
+        source = self.query(kind="eventpipe.sample")
+        self.assertEqual(
+            [r["time_qpc"] for r in source],
+            [e["time_qpc"] for e in alternate["events"] if e["name"] == "Thread/Sample"],
+        )
+        frames = [frame for row in source for frame in row["stack"]]
+        self.assertTrue(
+            any(f.get("file", "").endswith("Program.cs") and "generation" in f for f in frames)
+        )
+        launch = self.query(name="TaskScheduled/Send")[0]
+        run = self.query(name="TaskExecute/Start", task=launch["task"])[0]
+        self.assertNotEqual(launch["worker"], run["worker"])
+        self.assertEqual(run["links"][0]["to"]["task"], launch["task"])
+        self.assertTrue(
+            self.query(limit=1, name="GC/AllocationTick", trigger_object_bytes={"min": 65536})
+        )
+        self.assertTrue(self.query(limit=1, name="GC/RestartEEStart", pause_ns={"gt": 0}))
+        self.assertTrue(all("pause_ns" not in r for r in self.query(name="GC/Stop")))
+        raw_only = self.record("coreclr.eventpipe", argv, "raw")
+        self.assertEqual([a["format"] for a in raw_only["originals"]], ["nettrace"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,5 +1,6 @@
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Etlx;
+using Microsoft.Diagnostics.Tracing.Parsers.Clr;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -91,6 +92,9 @@ internal static class TraceExport
                 var value = data.PayloadByName(name);
                 payload.Add(name, JsonSerializer.SerializeToElement(value, value?.GetType() ?? typeof(object)));
             }
+            // TraceEvent 4 omits the instance from this event's PayloadNames.
+            if (data is ModuleLoadUnloadTraceData loaded && data.Version >= 1)
+                payload.TryAdd("ClrInstanceID", JsonSerializer.SerializeToElement(loaded.ClrInstanceID));
             // Keep integral QPC ticks. TimeStampRelativeMSec rounds to floating point.
 #pragma warning disable CS0618
             var relative = checked((long)(((Int128)data.TimeStampQPC - origin) * 1000000000L / frequency));
