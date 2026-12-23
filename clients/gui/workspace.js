@@ -332,8 +332,8 @@ async function copy(value,label = 'citation') {
   notify(label + ' copied');
 }
 
-function countInputs(bar,viewed,item,population) {
-  const querySpec = {...viewed.query,op:'references',population};
+function countInputs(bar,spec,item,population,navigate) {
+  const querySpec = {...spec,op:'references',population};
   // Count sorting and offsets apply to the summary, not the observations.
   delete querySpec.sort;
   delete querySpec.offset;
@@ -349,7 +349,28 @@ function countInputs(bar,viewed,item,population) {
     }
   }
   if (item.omitted_count) bar.append(element('small',item.omitted_count + ' references omitted from summary'));
-  bar.append(button(label,() => query({...viewed,cursor:undefined,query:querySpec})));
+  bar.append(button(label,() => navigate(querySpec)));
+}
+
+// Only derived rows carry navigation references. The same keys can be arbitrary
+// payload in a producer's own observations.
+function analysisInputs(bar,item,spec,result,navigate,reference) {
+  if (result?.op === 'count' || (result?.op === 'rows' && spec.group_by)) {
+    countInputs(bar,spec,item,result.population,navigate);
+  }
+  const refs = Array.isArray(item.refs) ? item.refs : [item.input,item.origin];
+  const inputs = element('div',null,'tools');
+  function reveal(first) {
+    inputs.replaceChildren();
+    if (first) inputs.append(button('previous references',() => reveal(first-8)));
+    for (const ref of refs.slice(first,first+8)) {
+      const link = ref && reference(ref);
+      if (link) inputs.append(link);
+    }
+    if (first+8 < refs.length) inputs.append(button('next references',() => reveal(first+8)));
+  }
+  reveal(0);
+  if (inputs.childElementCount) bar.append(inputs);
 }
 
 function evidence(item,kind) {
@@ -402,23 +423,12 @@ function evidence(item,kind) {
     if (!file.removed_at && allowed('remove') && !active(item)) bar.append(button('review original removal',
       () => execute('remove_preview',{id:item.id,artifact:file.id})));
   }
-  if (derived && (page.result?.op === 'count' || (page.result?.op === 'rows' && viewed.query.group_by))) {
-    countInputs(bar,viewed,item,page.result.population);
-  }
-  const references = !derived ? [] : Array.isArray(item.refs) ? item.refs : [item.input,item.origin];
-  const inputs = element('div',null,'tools');
-  function reveal(first) {
-    inputs.replaceChildren();
-    if (first) inputs.append(button('previous references',() => reveal(first-8)));
-    for (const ref of references.slice(first,first+8)) {
-      const row = ref?._row, id = ref?._recording;
-      if (typeof row === 'string' && typeof id === 'string') inputs.append(button('observation ' + short(row), () =>
-        query({id,revision:viewed.revision,query:{op:'rows',where:{_row:row}}})));
-    }
-    if (first+8 < references.length) inputs.append(button('next references',() => reveal(first+8)));
-  }
-  reveal(0);
-  if (inputs.childElementCount) bar.append(inputs);
+  if (derived) analysisInputs(bar,item,viewed.query,page.result,
+    spec => query({...viewed,cursor:undefined,query:spec}), ref => {
+      const row = ref._row, id = ref._recording;
+      if (typeof row === 'string' && typeof id === 'string') return button('observation ' + short(row), () =>
+        query({id,revision:viewed.revision,query:{op:'rows',where:{_row:row}}}));
+    });
   if (viewed && typeof item._recording === 'string' && typeof item._row === 'string') {
     const coordinates = {id:item._recording,revision:viewed.revision};
     if (viewed.query.op === 'references') bar.append(button('open observation',() =>
@@ -578,6 +588,13 @@ async function openItem(id,revision) {
   }
 }
 
+function analysisSummary(summary,result) {
+  for (const key of ['reason','population','untimed','measure','unit','total','included','excluded','indeterminate','filtered_weight','unresolved','lost','loss_reason','truncated_weight','exact','coverage','value']) {
+    if (key in result) summary.append(element('strong',key + ' ' + json(result[key])));
+  }
+  if (result.partial_page) summary.append(element('p','partial page · the chart and table show only the rows here','warning'));
+}
+
 function renderQuery(input,response) {
   const {rows = [],result = {}} = response;
   selection = {...input,revision:response.revision};
@@ -610,9 +627,7 @@ function renderQuery(input,response) {
   $('criteria').value = json(input.query,true);
   const summary = $('summary');
   summary.replaceChildren();
-  for (const key of ['reason','population','untimed','measure','unit','total','included','excluded','indeterminate','filtered_weight','unresolved','lost','truncated_weight','exact','coverage','value']) {
-    if (key in result) summary.append(element('strong',key + ' ' + json(result[key])));
-  }
+  analysisSummary(summary,result);
   if (result.symbolization) {
     const info = result.symbolization;
     const count = info.method === 'PDB' ? info.resolved_offsets + ' distinct offsets resolved' :
@@ -642,9 +657,6 @@ function renderQuery(input,response) {
       ' unknown · ' + unrelated + ' unrelated clocks · ' + disjoint + ' disjoint'),
       element('small',basis),button('open reference span',() => query({id:anchor._recording,
         revision:response.revision,query:{op:'rows',where:{_row:anchor._row}}})));
-  }
-  if (response.cursor || input.cursor || result.next_offset != null) {
-    summary.append(element('p','partial page · the chart and table show only the rows here','warning'));
   }
   if (response.provisional) summary.append(element('p',
     response.subjects?.some(item => item.status === 'restricted') ?
@@ -751,8 +763,8 @@ function inspectFile(input,response,actions,rows) {
   const summary = $('summary');
   const {inspection:proof,retention,result,sha256} = response;
   summary.append(element('p','temporary view · ' + input.path + ' · ' + input.format + ' · ' + response.size + ' bytes · sha256 ' + sha256),
-    element('p',result.included + ' included · ' + result.excluded + ' excluded · ' + result.indeterminate + ' uncertain'),
     element('p','import copies all bytes, including data outside this selection · available to ' + retention.access));
+  analysisSummary(summary,result);
   if (proof) {
     summary.append(element('p',proof.members + ' matching observations across all pages · ' + proof.outside + ' outside this selection'));
     if (proof.selected_unavailable) summary.append(element('p','selected rows alone cannot be saved · ' + proof.selected_unavailable));
@@ -769,15 +781,23 @@ function inspectFile(input,response,actions,rows) {
   actions.append(button('change file query',() => change({})));
   if (response.cursor) actions.append(button('next page',() =>
     execute('inspect',{...base,cursor:response.cursor})));
-  if (base.query.op === 'timeline') timeline($('chart'),rows,evidence,(interval,track) =>
-    change({interval,track}),base.query.interval);
-  if (base.query.op === 'paths') return flame($('chart'),rows,result.total,evidence,change);
-  return row => {
+  function inspect(row) {
     evidence(row);
-    if (allowed('read_inspection') && Number.isSafeInteger(row._index)) $('links').append(
-      button('read field bytes',() => edit('read_inspection',{path:input.path,format:input.format,
-        sha256,decoded:response.decoded,index:row._index,pointer:''})));
-  };
+    if (!allowed('read_inspection') || !rows.includes(row)) return;
+    const read = index => edit('read_inspection',{path:input.path,format:input.format,
+      sha256,decoded:response.decoded,index,pointer:''});
+    if (Number.isSafeInteger(row._index)) {
+      $('links').append(button('read field bytes',() => read(row._index)));
+    } else {
+      analysisInputs($('links'),row,base.query,result,
+        query => execute('inspect',{...base,query}), ref => Number.isSafeInteger(ref._index) &&
+          button('file observation ' + ref._index,() => read(ref._index)));
+    }
+  }
+  if (base.query.op === 'timeline') timeline($('chart'),rows,inspect,(interval,track) =>
+    change({interval,track}),base.query.interval);
+  if (base.query.op === 'paths') return flame($('chart'),rows,result.total,inspect,change);
+  return inspect;
 }
 
 async function execute(name,input,signal) {

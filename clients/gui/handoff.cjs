@@ -357,6 +357,36 @@ test('handoff of a paged file selection between GUI, MCP and CLI', async t => {
   assert.equal(cli('get',{id:whole.recording}).originals[0].sha256,proof.sha256);
 });
 
+test('temporary profile paths disclose scope and open only verified file inputs',async t => {
+  const {dir,cli,start,cleanup} = project();
+  const path = join(dir,'sample.json');
+  const rows = Array.from({length:10},(_,i) => ({kind:'sample',value:i+1,unit:'ns',
+      time_ns:100+i,stack:['main','child'],refs:[{_index:999}],id:'untrusted'}));
+  writeFileSync(path,JSON.stringify(rows));
+  const profile = {path,format:'json',limit:1,query:{op:'paths',measure:'samples/ns'}};
+  const revision = cli('status').revision;
+  const expected = cli('inspect',profile);
+  const agent = await mcp(start);
+  const {page,close} = await gui(start);
+  t.after(async () => {await close();await agent.close();cleanup();});
+  await page.getByRole('button',{name:'inspect a file'}).click();
+  await page.fill('#arguments',JSON.stringify(profile));
+  await page.click('#submit');
+  await page.locator('#summary').getByText(/partial page/).waitFor();
+  assert.match(await page.textContent('#summary'),/samples\/ns.*total 55.*observed weights only/);
+  await page.locator('.frame').first().press('Enter');
+  await page.getByRole('button',{name:'next references'}).click();
+  await page.getByRole('button',{name:'file observation 9'}).click();
+  const args = JSON.parse(await page.inputValue('#arguments'));
+  assert.deepEqual(args,{format:'json',path,sha256:expected.sha256,decoded:expected.decoded,index:9,pointer:''});
+  const read = await agent.read('read_inspection',args);
+  assert.equal(JSON.parse(Buffer.from(read.base64,'base64')).value,10);
+  writeFileSync(path,'[]');
+  await page.click('#submit');
+  await page.locator('#notice.error').waitFor();
+  assert.equal(cli('status').revision,revision);
+});
+
 test('field actions keep separate recordings of the same source and generation',async t => {
   const {cli,start,cleanup} = project();
   const deliver = (title,unit,n) => cli('contribute',{request:title,title,source:'timer',generation:'worker',
