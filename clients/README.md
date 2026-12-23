@@ -45,7 +45,15 @@ use **recording inputs** to open multiple recordings at one revision. the **fiel
 
 the displayed evidence stays at the indicated revision. use **inspect latest** for a fresh read or **follow publications** for an active recording. monitoring the project updates its sidebar independently. save a selection after applying the intended filters. **copy citation** copies arguments for `get` in the CLI or MCP. paste the citation into the search box and choose **open** to use it in another browser session.
 
-use **all operations** for the complete catalog. review the selected project, arguments and effect before confirming. a file inspection is temporary. importing the original keeps the full file. a rolling session requires an explicit window save before analysis.
+use **all operations** for the complete catalog. review the selected project, arguments and effect before confirming. a rolling session requires an explicit window save before analysis.
+
+### save from a temporary file
+
+**inspect a file** leaves the project unchanged. the table shows one page. changing a filter or continuing to the next page checks the file digest. **review import** keeps the entire file and every decoded observation without saving a selection.
+
+**save with original** keeps the verified file, including observations outside the selection, and pins the filtered result across all pages. **save selected rows only** keeps the matching inputs, their original positions, the query and result. exporting the original or decoding it again requires the caller’s file. if an omitted report, stack dictionary or other dependency prevents replay, the temporary view explains why that option is unavailable. confirm the project, size and scope before writing.
+
+in the CLI or MCP, pass the `sha256` returned by `inspect` to continue a temporary read with `query.offset`. for `save_inspection`, supply the unchanged `inspection` object, `path`, destination `project` from `status`, a fresh `request` and explicit `retention` of `original` or `selected`. the receipt identifies both the saved selection and its recording. changed input requires a fresh inspection. retry the same request after a lost reply.
 
 ## keep and challenge a result
 

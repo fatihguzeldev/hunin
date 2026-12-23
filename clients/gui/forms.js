@@ -70,13 +70,21 @@ export function editorFields(name,input,latest,discover,schema) {
   const keys = {
     investigate:['title','notes','author','reason'],knowledge:['title','notes','author','reason'],
     relevance:['purpose','target'],changes:['from'],related:['id'],save_comparison:['title'],
-    save:['title'],import:['path','format','title'],inspect:['path','format'],
+    save:['title'],save_inspection:['title'],import:['path','format','title'],inspect:['path','format'],
     status:['search'],request:['request'],get:['id'],query:['id'],export:['id','path'],wait:['id']
   }[name] ?? [];
   function update(key,value) {
     const data = parse(args.value);
     data[key] = value;
     args.value = json(data,true);
+  }
+  if (name === 'save_inspection' && input.inspection) {
+    const {members,outside,size,format} = input.inspection;
+    fields.append(element('p',input.path + ' · ' + format + ' · ' + members + ' inputs across all pages · ' +
+      outside + ' observations outside the selection · available to readers of this recording'));
+    fields.append(element('strong',input.retention === 'original' ?
+      'copy the entire original (' + size + ' bytes) and every decoded observation' :
+      'keep matching rows, query and provenance only. original export and reinterpretation require the external file'));
   }
   if (name === 'sdk') {
     const language = labelled(fields,'language or runtime',element('select'));

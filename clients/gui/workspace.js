@@ -581,7 +581,7 @@ function edit(name,initial = {}) {
     '. copies every observation and retained original in this recording, including data outside the selection.';
   $('arguments').value = json(input,true);
   editorFields(name,input,latest,allowed('discover') ? args => api('discover',args) : null,op.inputSchema);
-  $('structured').open = !$('fields').childElementCount || ['query','save','control','compare_saved','save_comparison','relevance'].includes(name);
+  $('structured').open = !$('fields').childElementCount || ['query','save','inspect','save_inspection','control','compare_saved','save_comparison','relevance'].includes(name);
   if (name === 'control') {
     const effects = {stop:'stop observation or end the experiment. released work can continue. an owned program still in preparation may be terminated.',
       terminate:'terminate the owned workload and end observation.',
@@ -595,6 +595,33 @@ function edit(name,initial = {}) {
   hide('new-key',!input.request);
   show('schema', op.inputSchema);
   if (!$('editor').open) $('editor').showModal();
+}
+
+function inspectFile(input,response,actions,rows) {
+  const summary = $('summary');
+  const {inspection:proof,retention,result,sha256} = response;
+  summary.append(element('p','temporary view · ' + input.path + ' · ' + input.format + ' · ' + response.size + ' bytes · sha256 ' + sha256),
+    element('p',result.included + ' included · ' + result.excluded + ' excluded · ' + result.indeterminate + ' uncertain'),
+    element('p','import copies all bytes, including data outside this selection · available to ' + retention.access));
+  if (proof) {
+    summary.append(element('p',proof.members + ' matching observations across all pages · ' + proof.outside + ' outside this selection'));
+    if (proof.selected_unavailable) summary.append(element('p','selected rows alone cannot be saved · ' + proof.selected_unavailable));
+    if (allowed('save_inspection') && project) {
+      const review = retention => edit('save_inspection',{project,path:input.path,inspection:proof,retention});
+      actions.append(button('save with original',() => review('original')));
+      if (!proof.selected_unavailable) actions.append(button('save selected rows only',() => review('selected')));
+    }
+  } else summary.append(element('p','temporary only · ' + response.save_unavailable));
+  if (allowed('import')) actions.append(button('review import', () => edit('import',{path:input.path,format:input.format,sha256})));
+  const base = {...input,sha256,query:{...input.query}};
+  delete base.query.offset;
+  const change = changes => edit('inspect',{...base,query:{...base.query,...changes}});
+  actions.append(button('change file query',() => change({})));
+  if (result.next_offset != null) actions.append(button('next page',() =>
+    execute('inspect',{...base,query:{...base.query,offset:result.next_offset}})));
+  if (base.query.op === 'timeline') timeline($('chart'),rows,evidence,(interval,track) =>
+    change({interval,track}),base.query.interval);
+  if (base.query.op === 'paths') return flame($('chart'),rows,result.total,evidence,change);
 }
 
 async function execute(name,input,signal) {
@@ -631,24 +658,20 @@ async function execute(name,input,signal) {
     if (allowed('save_comparison')) actions.append(button('save comparison',() => edit('save_comparison',{...input,revision:response.revision})));
   }
   if (name === 'remove_preview' && allowed('remove')) actions.append(button('review removal', () => edit('remove',{id:input.id,preview:response})));
-  if (name === 'inspect') {
-    $('summary').append(element('p','temporary view · importing copies the whole file, including data outside this selection'));
-    if (allowed('import')) actions.append(button('review import', () => edit('import',{path:input.path,format:input.format,sha256:response.sha256})));
-  }
   if (response.id && name !== 'remove' && allowed('get')) actions.append(button('open ' + short(response.id),() => openItem(response.id)));
   if (['read','original'].includes(name) && response.next_offset != null) {
     actions.append(button('next bytes',() => execute(name,{...input,revision:response.revision,offset:response.next_offset})));
   }
   const rows = response.rows ?? response.result?.rows;
-  if (name === 'inspect') {
-    $('summary').append(element('p', 'file ' + input.path + ' · ' + response.size + ' bytes · sha256 ' + response.sha256));
-    actions.append(button('change file query',() => edit('inspect',input)));
-    if (input.query?.op === 'timeline') timeline($('chart'),rows,evidence,(interval,track) =>
-      edit('inspect',{...input,query:{...input.query,track,interval}}), input.query.interval);
+  if (name === 'save_inspection') {
+    const retained = response.retained;
+    $('summary').append(element('p',response.members + ' selected · ' + retained.rows + ' retained · ' +
+      retained.omitted + ' omitted · ' + response.interpretation + ' interpretation'),
+      element('p',retained.original ? 'original retained · ' + retained.original.size + ' bytes' : retained.external));
+    actions.append(button('open recording',() => openItem(response.recording)));
   }
   if (Array.isArray(rows)) {
-    const choose = input.query?.op === 'paths' ? flame($('chart'),rows,response.result?.total,evidence,changes =>
-      edit('inspect',{...input,query:{...input.query,...changes}})) : undefined;
+    const choose = name === 'inspect' ? inspectFile(input,response,actions,rows) : undefined;
     table(rows,choose);
   } else if (name === 'related' || name === 'changes') {
     $('summary').append(element('p',response.scope + ' · ' + response.total + ' items through ' + response.revision));
