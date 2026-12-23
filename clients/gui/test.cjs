@@ -66,6 +66,12 @@ test('inspect and save a pinned stack selection from a live workspace', async t 
   assert.equal(await page.isChecked('#follow'),false);
 });
 
+const counters = [
+  {name:'cycles',unit:'count',pmu:'core',cpu_filter:0,privilege_filter:'user',group:'front'},
+  {name:'cycles',unit:'count',pmu:'atom',cpu_filter:3,privilege_filter:'kernel',group:'back'},
+  {name:'instructions',unit:'count',pmu:null,cpu_filter:null,privilege_filter:'user',group:null}
+];
+
 test('running process drafts retain the selected lifetime without attaching',async t => {
   const {cli,start,cleanup} = project();
   const {page,close} = await gui(start);
@@ -80,7 +86,22 @@ test('running process drafts retain the selected lifetime without attaching',asy
   const {plan} = JSON.parse(await page.inputValue('#arguments'));
   assert.deepEqual(plan,{mode:'attach',pid:process.pid,lifetime:targets.processes[index].lifetime});
   assert.equal(await page.getByLabel('existing process id').isEditable(),false);
-  await page.click('#close');
+  await page.getByLabel('rolling history',{exact:true}).check();
+  // Display a Linux counter selection on any host. No recording uses this preview.
+  await page.route('**/api',async route => {
+    if (route.request().postDataJSON().operation !== 'preview') return route.continue();
+    const response = await route.fetch();
+    const preview = await response.json();
+    preview.sources.push({id:'hardware',available:true,monitoring:{
+      updates:'on each poll',metrics:{instructions:'count'},counters
+    }});
+    await route.fulfill({response,json:preview});
+  });
+  await page.click('#submit');
+  const summary = page.locator('#summary');
+  await summary.getByText('cycles (count) · PMU core · CPU 0 · privilege user · group front',{exact:true}).waitFor();
+  await summary.getByText('cycles (count) · PMU atom · CPU 3 · privilege kernel · group back',{exact:true}).waitFor();
+  assert.equal(await summary.getByText(/instructions \(count\)/).count(),1);
   assert.equal(cli('status').revision,before);
 });
 
@@ -150,6 +171,11 @@ test('a pending wait leaves rolling controls available for a borrowed process',a
       value:3,unit:'requests',freshness:'unknown'};
     live.metrics.memory = {source:'python.memory',name:'traced_live',scope:'python_interpreter',
       target:'one',time_ns:19,alignment_uncertainty_ns:3,value:234,unit:'bytes',freshness:'unknown'};
+    for (const [i,counter] of counters.entries()) {
+      live.metrics['event-'+i] = {...counter,source:'hardware',target:'one',scope:'leader_thread',
+        kernel_event_id:301+i,value:10+i,running_ns:[0,71,null][i],enabled_ns:90,
+        time_bounds:[12,18],time_ns:18,freshness:'stale'};
+    }
     await route.fulfill({response,json:live});
   };
   await page.route('**/api',gauges);
@@ -158,6 +184,13 @@ test('a pending wait leaves rolling controls available for a borrowed process',a
   const current = await page.locator('#live > small').allTextContents();
   assert.ok(current.some(text => text.includes('boot-1 · device may be reused · observed from 8 to 12 ns')));
   assert.ok(current.some(text => text.includes('observed at 19 ± 3 ns')));
+  const event = n => page.locator('#live > strong').filter({hasText:'kernel event '+n});
+  assert.equal(await event(301).textContent(),'hardware · cycles · kernel event 301 · 10 count');
+  assert.equal(await event(302).textContent(),'hardware · cycles · kernel event 302 · 11 count');
+  const details = n => event(n).evaluate(label => label.nextElementSibling.textContent);
+  assert.equal(await details(301),'PMU core · CPU 0 · privilege user · group front · running 0 ns · enabled 90 ns');
+  assert.equal(await details(302),'PMU atom · CPU 3 · privilege kernel · group back · running 71 ns · enabled 90 ns');
+  assert.equal(await details(303),'no explicit PMU · no CPU filter · privilege user · independent · enabled 90 ns');
   assert.equal(await page.locator('#live .warning').count(),0);
   await page.unroute('**/api',gauges);
   await page.locator('#actions').getByRole('button',{name:'wait'}).click();

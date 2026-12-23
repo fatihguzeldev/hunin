@@ -58,6 +58,13 @@ test('filter host candidates and open a draft without probing or recording',asyn
   assert.equal(await rows.evaluate(input => input.validity.valid),false);
   await rows.fill('187');
   assert.deepEqual((await draft()).plan.rolling,{max_rows:187});
+  const bytes = page.getByLabel('maximum bytes',{exact:true});
+  await bytes.fill('1');
+  assert.equal(await bytes.evaluate(input => input.validity.valid),false);
+  assert.deepEqual((await draft()).plan.rolling,{max_rows:187});
+  await bytes.fill('4096');
+  assert.equal(await bytes.evaluate(input => input.validity.valid),true);
+  assert.deepEqual((await draft()).plan.rolling,{max_rows:187,max_bytes:4096});
   await rolling.uncheck();
   assert.equal('rolling' in (await draft()).plan,false);
   assert.equal(cli('status').revision,before);

@@ -209,6 +209,13 @@ async function monitor(revision) {
   }
 }
 
+function counterScope(row) {
+  return [row.pmu == null ? 'no explicit PMU' : 'PMU ' + row.pmu,
+    row.cpu_filter == null ? 'no CPU filter' : 'CPU ' + row.cpu_filter,
+    'privilege ' + row.privilege_filter, row.group == null || row.group === 'independent' ?
+      'independent' : 'group ' + row.group].join(' · ');
+}
+
 let rolling;
 function renderRolling(stale) {
   const live = $('live');
@@ -228,12 +235,19 @@ function renderRolling(stale) {
   for (const row of Object.values(metrics.metrics)) {
     const worker = row.worker == null ? '' : ' · ' + row.worker + (row.identity ? ' (' + row.identity + ')' : '');
     const device = row.device == null ? '' : ' · ' + row.device;
+    const event = row.kernel_event_id == null ? '' : ' · kernel event ' + row.kernel_event_id;
     const uncertainty = row.alignment_uncertainty_ns ?? row.uncertainty_ns;
     const time = row.time_bounds ? 'observed from ' + row.time_bounds.join(' to ') :
       'observed at ' + row.time_ns + (uncertainty ? ' ± ' + uncertainty : '');
     const age = row.receipt_age_ns == null ? 'unknown' : row.receipt_age_ns + ' ns';
-    live.append(element('strong',row.source + ' · ' + row.name + worker + device + ' · ' + row.value + ' ' + row.unit),
-      element('small',[row.scope,row.target,row.continuity,time + ' ns',stale ? 'stale' : row.freshness,
+    live.append(element('strong',row.source + ' · ' + row.name + worker + device + event + ' · ' + row.value + ' ' + row.unit));
+    if (event) {
+      live.append(element('small',[counterScope(row),
+        row.running_ns != null && 'running ' + row.running_ns + ' ns',
+        row.enabled_ns != null && 'enabled ' + row.enabled_ns + ' ns',
+        row.multiplexed && 'multiplexed',row.reset && 'reset',row.scaled && 'scaled'].filter(Boolean).join(' · ')));
+    }
+    live.append(element('small',[row.scope,row.target,row.continuity,time + ' ns',stale ? 'stale' : row.freshness,
         'receipt age at update ' + age].filter(Boolean).join(' · ')));
   }
   const raw = element('details');
@@ -1022,8 +1036,12 @@ async function execute(name,input,signal) {
         element('p','the oldest rows expire at either limit. save an interval before analysis. stopping observation discards unsaved history.','warning'));
       for (const source of response.sources) {
         if (!source.available || !source.monitoring) continue;
-        const names = Object.entries(source.monitoring.metrics).map(([name,unit]) => name + ' (' + unit + ')');
-        $('summary').append(element('p',[source.id,...names,source.monitoring.updates].join(' · ')));
+        const {metrics,counters,updates} = source.monitoring;
+        const names = counters ? [] : Object.entries(metrics).map(([name,unit]) => name + ' (' + unit + ')');
+        $('summary').append(element('p',[source.id,...names,updates].join(' · ')));
+        for (const counter of counters ?? []) {
+          $('summary').append(element('p',counter.name + ' (' + counter.unit + ') · ' + counterScope(counter)));
+        }
       }
     }
     $('summary').append(element('pre',json(response.effects,true)));
