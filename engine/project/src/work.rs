@@ -1,6 +1,14 @@
 use super::*;
 
 impl Change<'_> {
+    pub fn check_worker_lock(&self, worker: &Value) -> Result<()> {
+        ensure!(
+            !self.1.split_locks || worker["lock_reopened"] == true,
+            "cannot verify an older worker lock on this filesystem"
+        );
+        Ok(())
+    }
+
     /// The project write transaction serializes admission. This independent
     /// commit survives restoring an older project at the same file identity.
     pub fn reserve_position(&self, owner: &str, secret: &str, position: usize) -> Result<()> {

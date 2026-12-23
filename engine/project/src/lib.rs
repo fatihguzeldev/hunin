@@ -14,6 +14,7 @@ use uuid::Uuid;
 mod authority;
 use authority::Authority;
 mod evidence;
+mod locking;
 mod space;
 pub use evidence::{MAX_BYTES, event_origin};
 pub use space::require_space;
@@ -92,6 +93,7 @@ impl Project {
             "project directory required"
         );
         let path = dir.canonicalize()?.join("project.sqlite");
+        let split_locks = locking::check(dir)?;
         let mut opts = fs::OpenOptions::new();
         #[cfg(unix)]
         {
@@ -109,7 +111,7 @@ impl Project {
         tx.execute("INSERT INTO identity VALUES(?,?)", params![identity, quota])?;
         tx.execute("INSERT INTO revisions(token) VALUES(?)", [id()])?;
         tx.commit()?;
-        Authority::open(&path, &identity, true)?;
+        Authority::open(&path, &identity, true, split_locks)?;
         Self::open(dir, true)
     }
 
@@ -129,6 +131,7 @@ impl Project {
             dir.symlink_metadata()?.is_dir() && path.symlink_metadata()?.is_file(),
             "invalid project path"
         );
+        let split_locks = write && locking::check(dir)?;
         let flags = if write {
             OpenFlags::SQLITE_OPEN_READ_WRITE
         } else {
@@ -147,7 +150,7 @@ impl Project {
             db.execute_batch("PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;")?;
         }
         let authority = write
-            .then(|| Authority::open(&path, &identity, false))
+            .then(|| Authority::open(&path, &identity, false, split_locks))
             .transpose()?;
         Ok(Self {
             db,

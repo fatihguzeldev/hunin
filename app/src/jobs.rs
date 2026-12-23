@@ -256,7 +256,7 @@ pub fn worker() -> Result<()> {
         c.claim(owner, secret)?;
         let mut item = c.get(owner)?;
         item["status"] = json!("active");
-        item["worker"] = json!({"pid":std::process::id(),"lock":lock});
+        item["worker"] = json!({"pid":std::process::id(),"lock":lock,"lock_reopened":true});
         item["work"] = json!({"state":"preparing"});
         c.put(item)?;
         Ok(())

@@ -315,6 +315,16 @@ Path(os.environ["HUNIN_PPROF"]).write_bytes(b"late output")
             first = self.wait(rid)
             self.assertEqual(first["cleanup"]["status"], "pending")
             self.assertEqual(first["summary"]["sources"][0]["status"], "partial")
+            if sys.platform == "linux":
+                import fcntl
+
+                # Reopen just like a separate recovering process. Some
+                # mounts use a different lock domain for the creator's fd.
+                with (self.project / f"{rid}.lock").open("r+b") as lock:
+                    meta = os.fstat(lock.fileno())
+                    self.assertEqual(first["worker"]["lock"], [meta.st_dev, meta.st_ino])
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.run_op("remove_preview", reject=True, id=rid)
             self.run_op("recover", reject=True, request="early", id=rid)
         finally:

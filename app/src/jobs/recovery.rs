@@ -14,26 +14,63 @@ fn identity(file: &File) -> Result<Value> {
     Ok(json!(meta.created()?))
 }
 
-pub(super) fn lock(dir: &Path, owner: &str, new: bool) -> Result<(File, Value)> {
+pub(super) struct Guard {
+    _reopened: File,
+    _creator: Option<File>,
+}
+
+fn open_lock(path: &Path) -> Result<File> {
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        "worker lock is not a regular file"
+    );
+    let mut opts = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    Ok(opts.read(true).write(true).open(path)?)
+}
+
+pub(super) fn lock(dir: &Path, owner: &str, new: bool) -> Result<(Guard, Value)> {
     ensure!(
         owner.len() == 36 && owner.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-'),
         "invalid worker identity"
     );
     let path = dir.join(format!("{owner}.lock"));
-    if !new {
-        ensure!(
-            path.symlink_metadata()?.is_file(),
-            "worker lock is not a regular file"
-        );
-    }
-    let file = OpenOptions::new()
-        .create_new(new)
-        .read(true)
-        .write(true)
-        .open(path)?;
-    file.try_lock().context("worker is still active")?;
+    let creator = new.then(|| File::create_new(&path)).transpose()?;
+    // Recovery and resume open the existing pathname. Some shared mounts
+    // route create_new through a different lock domain for the same inode.
+    let file = open_lock(&path)?;
     let id = identity(&file)?;
-    Ok((file, id))
+    file.try_lock().context("worker is still active")?;
+    if let Some(created) = &creator {
+        ensure!(
+            identity(created)? == id,
+            "worker lock replaced during creation"
+        );
+        match created.try_lock() {
+            Ok(()) | Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let other = open_lock(&path)?;
+    ensure!(
+        identity(&other)? == id,
+        "worker lock replaced during verification"
+    );
+    ensure!(
+        matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "filesystem does not enforce worker locks"
+    );
+    Ok((
+        Guard {
+            _reopened: file,
+            _creator: creator,
+        },
+        id,
+    ))
 }
 
 // A stored paused status can outlive its coordinator, particularly in a
@@ -49,7 +86,7 @@ pub(super) fn require_coordinator(dir: &Path, item: &Value) -> Result<()> {
         path.symlink_metadata().is_ok_and(|m| m.is_file()),
         "coordinator unavailable, position cannot resume"
     );
-    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    let file = open_lock(&path)?;
     ensure!(
         identity(&file)? == item["worker"]["lock"]
             && matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
@@ -144,9 +181,11 @@ pub fn recover(dir: &Path, c: &Change, owner: &str) -> Result<Value> {
         } else {
             owner
         };
+        let worker = &c.get(coordinator)?["worker"];
+        c.check_worker_lock(worker)?;
         let (guard, lock) = lock(dir, coordinator, false)?;
         ensure!(
-            c.get(coordinator)?["worker"]["lock"] == lock,
+            worker["lock"] == lock,
             "worker lock replaced, liveness unknown"
         );
         Some(guard)

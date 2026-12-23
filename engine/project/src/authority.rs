@@ -8,6 +8,7 @@ pub(super) struct Authority {
     path: PathBuf,
     journal: Connection,
     journal_binding: String,
+    pub(super) split_locks: bool,
 }
 
 fn binding(path: &Path, identity: &str) -> Result<String> {
@@ -24,7 +25,12 @@ fn binding(path: &Path, identity: &str) -> Result<String> {
 }
 
 impl Authority {
-    pub(super) fn open(path: &Path, project: &str, initialize: bool) -> Result<Self> {
+    pub(super) fn open(
+        path: &Path,
+        project: &str,
+        initialize: bool,
+        split_locks: bool,
+    ) -> Result<Self> {
         let guard = path.with_file_name("dispatch.sqlite");
         if initialize {
             let mut opts = fs::OpenOptions::new();
@@ -54,6 +60,7 @@ impl Authority {
             path: path.to_owned(),
             journal,
             journal_binding,
+            split_locks,
         };
         authority.check(project)?;
         Ok(authority)
@@ -71,6 +78,7 @@ impl Authority {
             path: path.into(),
             journal,
             journal_binding,
+            split_locks: false,
         }
         .check(project)
     }
