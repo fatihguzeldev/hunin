@@ -4,6 +4,31 @@ use crate::rolling_window::Window;
 use hunin_project::{Change, id};
 use std::collections::{BTreeMap, VecDeque};
 
+const ROWS: (u64, u64) = (10_000, 500_000);
+const BYTES: (u64, u64) = (8 << 20, 64 << 20);
+const METRICS: usize = 256;
+
+pub fn properties() -> Value {
+    let bound =
+        |(default, upper)| json!({"type":"integer","minimum":1,"default":default,"maximum":upper});
+    json!({"max_rows":bound(ROWS),"max_bytes":bound(BYTES)})
+}
+
+pub fn discover(args: &Value) -> Result<Value> {
+    let mut inventory = hunin_capture::candidates(args)?;
+    let mut limits = properties();
+    limits["max_metrics"] = json!(METRICS);
+    limits["max_coverage_checks"] = json!(late::MAX_PENDING);
+    limits["monitor"] = json!(
+        "current metrics, receipt freshness, source status, gaps, evictions and first_ns through last_ns by source"
+    );
+    limits["save"] = json!(
+        "session monotonic [start_ns,end_ns) from rows retained when the request is processed. eviction and late arrivals can leave gaps. save before analysis"
+    );
+    inventory["rolling"] = limits;
+    Ok(inventory)
+}
+
 struct Entry {
     source: String,
     row: Value,
@@ -97,7 +122,7 @@ pub fn control(c: &Change, args: &Value) -> Result<Value> {
 }
 impl Buffer {
     pub fn new(spec: &Value) -> Result<Self> {
-        let bound = |k: &str, default: u64, upper: u64| -> Result<usize> {
+        let bound = |k: &str, (default, upper): (u64, u64)| -> Result<usize> {
             let n = match spec.get(k) {
                 Some(v) => v.as_u64().context("expected buffer size")?,
                 None => default,
@@ -112,8 +137,8 @@ impl Buffer {
             "invalid rolling configuration"
         );
         Ok(Self {
-            max_rows: bound("max_rows", 10_000, 500_000)?,
-            max_bytes: bound("max_bytes", 8 << 20, 64 << 20)?,
+            max_rows: bound("max_rows", ROWS)?,
+            max_bytes: bound("max_bytes", BYTES)?,
             used: 0,
             evicted: 0,
             entries: VecDeque::new(),
@@ -132,6 +157,7 @@ impl Buffer {
             if let Some(id) = source["id"].as_str() {
                 let window = self.windows.entry(id.to_owned()).or_default();
                 window.periodic = source["delivery"] == "periodic";
+                window.metrics = source["monitoring"]["metrics"].clone();
                 window.state = if source["available"] == true {
                     "pending"
                 } else {
@@ -145,7 +171,9 @@ impl Buffer {
             return;
         }
         if let Some(id) = row["source"].as_str() {
-            self.windows.entry(id.into()).or_default().state = if row["action"] == "remove_source" {
+            let window = self.windows.entry(id.into()).or_default();
+            window.metrics = row["monitoring"]["metrics"].clone();
+            window.state = if row["action"] == "remove_source" {
                 "removed"
             } else {
                 "pending"
@@ -177,8 +205,11 @@ impl Buffer {
         }
         let window = self.windows.entry(source.to_owned()).or_default();
         window.insert(time, &row);
-        if row["kind"] == "metric"
-            && let Some(name) = row["name"].as_str()
+        if let Some(name) = row["name"].as_str()
+            && matches!(row["kind"].as_str(), Some("metric" | "gauge" | "value"))
+            && row["unit"].is_string()
+            && row["unit"] == window.metrics[name]
+            && row["value"].is_number()
         {
             let worker = row.get("worker").or_else(|| row.get("handle"));
             let label = json!([
@@ -186,10 +217,13 @@ impl Buffer {
                 row["source_generation"],
                 row["target"],
                 worker,
+                row["device"],
                 name
             ])
             .to_string();
-            if self.metrics.get(&label).is_some() || self.metrics.as_object().unwrap().len() < 256 {
+            if self.metrics.get(&label).is_some()
+                || self.metrics.as_object().unwrap().len() < METRICS
+            {
                 let mut metric = json!({
                     "source":source,"name":name,"worker":worker,"identity":row["identity"],
                     "value":row["value"],"unit":row["unit"],"time_ns":time,"scope":row["scope"],"target":row["target"],
@@ -197,6 +231,15 @@ impl Buffer {
                 });
                 for key in [
                     "time_bounds",
+                    "device",
+                    "continuous",
+                    "continuity",
+                    "quantity",
+                    "generation",
+                    "begin_source_ns",
+                    "end_source_ns",
+                    "clock",
+                    "clock_origin_ns",
                     "read_start_ns",
                     "alignment_uncertainty_ns",
                     "uncertainty_ns",
@@ -354,8 +397,47 @@ mod tests {
     }
 
     #[test]
+    fn monitor_uses_live_source_declarations_and_separates_devices() -> Result<()> {
+        let mut buffer = Buffer::new(&json!({}))?;
+        buffer.change(
+            &json!({"status":"applied","action":"add_source","source":"linux.disk",
+            "monitoring":{"metrics":{"disk_in_flight":"requests"}}}),
+        );
+        for (device, value) in [("a:1", 1), ("b:1", 2), ("b:1", 3)] {
+            buffer.push(
+                "linux.disk",
+                json!({"kind":"gauge","name":"disk_in_flight","device":device,
+                "target":"system","time_ns":value,"value":value,"unit":"requests"}),
+            )?;
+        }
+        for (name, unit) in [("unexpected", "requests"), ("disk_in_flight", "bytes")] {
+            buffer.push(
+                "linux.disk",
+                json!({"kind":"metric","name":name,"device":"c",
+                "target":"system","time_ns":4,"value":1,"unit":unit}),
+            )?;
+        }
+        let readings = buffer.monitor();
+        let metrics = readings["metrics"].as_object().unwrap();
+        assert_eq!(metrics.len(), 2);
+        assert!(
+            metrics
+                .values()
+                .any(|m| m["device"] == "a:1" && m["value"] == 1)
+        );
+        assert!(
+            metrics
+                .values()
+                .any(|m| m["device"] == "b:1" && m["value"] == 3)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn monitor_keeps_each_worker_separate() -> Result<()> {
         let mut buffer = Buffer::new(&json!({}))?;
+        buffer.configure(&json!({"sources":[{"id":"threads","available":true,
+            "monitoring":{"metrics":{"thread_cpu_time":"ns"}}}]}));
         for worker in ["a", "b", "a"] {
             buffer.push("threads",json!({"kind":"metric","name":"thread_cpu_time","worker":worker,"target":"pid1","time_ns":2,"value":3,"unit":"ns"}))?;
         }

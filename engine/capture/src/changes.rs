@@ -108,6 +108,18 @@ impl LiveSources<'_> {
             Ok(generation) => {
                 outcome["status"] = json!("applied");
                 outcome["generation"] = generation;
+                if cmd["action"] == "add_source"
+                    && let Some(source) = cmd["source"].as_str().and_then(provider)
+                {
+                    outcome["monitoring"] = source.monitoring();
+                    #[cfg(target_os = "linux")]
+                    if source.id == "hardware" {
+                        crate::sources::capabilities::selected_counters(
+                            &mut outcome["monitoring"],
+                            &self.snapshots.counters.events.selected,
+                        );
+                    }
+                }
             }
             Err(e) => outcome["reason"] = json!(e.to_string()),
         }

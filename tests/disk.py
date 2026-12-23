@@ -65,6 +65,45 @@ def native():
 
 @unittest.skipUnless(sys.platform in ("linux", "darwin"), "requires block device counters")
 class Storage(Client):
+    @unittest.skipUnless(LINUX, "sysfs disk gauge")
+    def test_live_gauges_for_a_late_source_are_per_device(self):
+        if not Path("/proc/diskstats").is_file():
+            self.skipTest("diskstats unavailable")
+        devices = set(native())
+        if not devices:
+            self.skipTest("no visible whole devices")
+        plan = dict(
+            pid=os.getpid(), sources=["process"], duration_ms=8000, interval_ms=100, rolling={}
+        )
+        rid = self.run_op("record", request="observe", plan=plan)["id"]
+        try:
+            until = time.monotonic() + 5
+            while self.run_op("get", id=rid).get("work", {}).get("state") != "observing":
+                self.assertLess(time.monotonic(), until)
+                time.sleep(0.02)
+            change = self.run_op(
+                "control", id=rid, action="add_source", source="linux.disk", request="join"
+            )
+            self.assertEqual(self.wait(change["id"])["status"], "applied")
+            while True:
+                report = self.run_op("monitor", id=rid)
+                gauges = [r for r in report["metrics"].values() if r["source"] == "linux.disk"]
+                if gauges:
+                    break
+                self.assertLess(time.monotonic(), until, report["sources"])
+                time.sleep(0.05)
+            self.assertEqual(len(gauges), len({r["device"] for r in gauges}))
+            self.assertEqual(len(gauges), min(128, len(devices)))
+            for gauge in gauges:
+                self.assertIn(gauge["device"], devices)
+                self.assertEqual(gauge["name"], "disk_in_flight")
+                self.assertEqual(gauge["unit"], "requests")
+                self.assertEqual(gauge["scope"], "system")
+                self.assertTrue(gauge["target"].startswith("linux:boot:"))
+        finally:
+            self.run_op("control", id=rid, action="stop", request="finish")
+            self.wait(rid)
+
     def test_storage_scope(self):
         source = "linux.disk" if LINUX else "macos.disk"
         if LINUX and not Path("/proc/diskstats").is_file():

@@ -14,6 +14,7 @@ pub struct Window {
     pub state: &'static str,
     missed: u64,
     pub periodic: bool,
+    pub metrics: Value,
     gaps: VecDeque<Value>,
     omitted_gaps: u64,
     evicted_bounds: Option<(i128, i128)>,

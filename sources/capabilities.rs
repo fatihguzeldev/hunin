@@ -5,6 +5,16 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+#[cfg(target_os = "linux")]
+pub fn selected_counters(monitoring: &mut Value, events: &[crate::platforms::events::Event]) {
+    let mut metrics = json!({});
+    for event in events {
+        metrics[&event.name] = json!(event.unit());
+    }
+    monitoring["metrics"] = metrics;
+    monitoring["selection"] = json!("selected counters");
+}
+
 impl Provider {
     /// One slot per source that configures instrumentation at process launch.
     /// OS observers and late joins do not consume these slots.
@@ -20,6 +30,56 @@ impl Provider {
     pub fn rolling(&self) -> bool {
         matches!(self.output, Output::Process)
             || matches!(self.id, "python.wall" | "python.memory" | "linux.perf")
+    }
+    // Only scalar readings. Stack samples and event detail need a saved interval.
+    pub fn monitoring(&self) -> Value {
+        let mut offer = json!({"metrics":{},"updates":"status and retained bounds only"});
+        if !self.rolling() {
+            return Value::Null;
+        }
+        let metrics = match self.id {
+            "process" => json!({"cpu_time":"ns","resident_memory":"bytes"}),
+            "threads" => json!({"thread_cpu_time":"ns"}),
+            "macos.vm" => json!({"virtual_memory":"bytes","resident_memory":"bytes",
+                "physical_footprint":"bytes","lifetime_peak_footprint":"bytes",
+                "page_faults":"count","cow_faults":"count","pageins":"count"}),
+            "windows.vm" => json!({"page_faults":"count"}),
+            "linux.vm" => {
+                json!({"virtual_memory":"bytes","minor_faults":"count","major_faults":"count"})
+            }
+            "linux.disk" => json!({"disk_in_flight":"requests"}),
+            "linux.cgroup" => json!({"usage_usec":"us","user_usec":"us","system_usec":"us",
+                "throttled_usec":"us","burst_usec":"us","nr_periods":"count","nr_throttled":"count","nr_bursts":"count"}),
+            "python.memory" => {
+                return json!({
+                    "metrics":{"traced_live":"bytes","gc_duration":"ns","traced_peak":"bytes"},
+                    "updates":"traced_live at entry and exit, gc_duration at collection, traced_peak only at exit. no periodic guarantee"
+                });
+            }
+            "hardware" => {
+                let mut names = json!({});
+                #[cfg(target_os = "linux")]
+                {
+                    offer["selection"] = json!(
+                        "default events shown. preview linux_events to inspect the selected counters"
+                    );
+                    for event in crate::platforms::events::defaults() {
+                        names[event.name] = json!(event.unit());
+                    }
+                }
+                #[cfg(any(target_os = "macos", windows))]
+                for event in crate::platforms::counters::events().as_array().unwrap() {
+                    names[event["name"].as_str().unwrap()] = json!("count");
+                }
+                names
+            }
+            _ => return offer,
+        };
+        offer["metrics"] = metrics;
+        offer["updates"] = json!(
+            "on each successful poll when available. interval_ms is requested, delivery may lag"
+        );
+        offer
     }
     pub fn host_blocker(&self) -> Option<&'static str> {
         #[cfg(target_os = "linux")]
@@ -346,6 +406,7 @@ impl Provider {
         }
         item["timing"] = json!(time);
         item["rolling"] = json!(self.rolling());
+        item["monitoring"] = self.monitoring();
         item["live_change"] = json!(self.live_change());
         item["host_blocker"] = json!(self.host_blocker());
         item["access"] = json!("unverified until collection");

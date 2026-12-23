@@ -53,7 +53,7 @@ fn wait(db: &Project, args: &Value, deadline: Instant) -> Result<Value> {
 }
 
 fn heap_history(db: &Project, args: &Value) -> Result<Value> {
-    let mut result = hunin_capture::candidates(args)?;
+    let mut result = rolling::discover(args)?;
     let id = text(args, "node_heap_recording")?;
     let history = db.read(None, |v| {
         let recording = v.get(id)?;
@@ -154,7 +154,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
             "inspect" => return workspace::inspect(&args),
             "read_inspection" => return workspace::read_inspection(&args),
             "discover" if args.get("node_heap_recording").is_none() => {
-                return hunin_capture::candidates(&args);
+                return rolling::discover(&args);
             }
             "sdk" => return hunin_capture::sdk(text(&args, "language")?),
             _ => {}
@@ -198,7 +198,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     if effect == "read" {
         let mut out = match op {
             "discover" if args.get("node_heap_recording").is_some() => heap_history(&db, &args)?,
-            "discover" => hunin_capture::candidates(&args)?,
+            "discover" => rolling::discover(&args)?,
             "sdk" => hunin_capture::sdk(text(&args, "language")?)?,
             "inspect" => workspace::inspect(&args)?,
             "read_inspection" => workspace::read_inspection(&args)?,

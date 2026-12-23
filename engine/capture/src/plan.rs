@@ -343,6 +343,9 @@ pub fn preview(plan: &Value) -> Result<Value> {
         let mut offer = json!({"id":id});
         let mut reason = if let Some(p) = sources::provider(id) {
             offer = p.describe();
+            if plan.get("rolling").is_some() {
+                offer["monitoring"] = p.monitoring();
+            }
             offer["launch_instrumentation"] = json!(p.launch_instrumentation());
             admission.check(&p, mode, plan, &binding, &args, &cwd)
         } else {
@@ -419,7 +422,12 @@ pub fn preview(plan: &Value) -> Result<Value> {
         let (key, selected) = match offer["id"].as_str() {
             Some("hardware") => (
                 "events",
-                platforms::events::selection(plan).map(|s| json!(s)),
+                platforms::events::selection(plan).map(|s| {
+                    if offer["monitoring"].is_object() {
+                        sources::capabilities::selected_counters(&mut offer["monitoring"], &s);
+                    }
+                    json!(s)
+                }),
             ),
             Some("linux.perf") if plan.get("linux_sample").is_some() => (
                 "sampling",

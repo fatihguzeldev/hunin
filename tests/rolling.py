@@ -1,6 +1,7 @@
 """Real rolling collection, late observations, overlapping saves and wraparound."""
 
 import json
+import os
 import sys
 import time
 import unittest
@@ -10,6 +11,58 @@ from workspace import Client, ROOT
 
 
 class Rolling(Client):
+    @unittest.skipUnless(sys.platform == "linux", "Linux perf event selection")
+    def test_monitor_previews_selected_counters_and_units(self):
+        plan = dict(
+            pid=os.getpid(),
+            sources=["hardware"],
+            linux_events=["sw_cpu_clock", "sw_page_faults"],
+            rolling={},
+        )
+        source = self.run_op("preview", plan=plan)["sources"][0]
+        self.assertEqual(
+            source["monitoring"]["metrics"], {"sw_cpu_clock": "ns", "sw_page_faults": "count"}
+        )
+
+    @unittest.skipUnless(sys.implementation.name == "cpython", "requires tracemalloc")
+    def test_discover_and_follow_python_memory_before_exit(self):
+        source = "python.memory"
+        inventory = self.run_op("discover", source=source)
+        script = self.root / "gc_probe.py"
+        script.write_text(
+            "import gc, time, pathlib\n"
+            "gc.collect()\n"
+            "deadline = time.monotonic() + 10\n"
+            "while not pathlib.Path('release').exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.01)\n"
+        )
+        plan = dict(
+            mode="prepared",
+            argv=[sys.executable, str(script)],
+            cwd=str(self.root),
+            sources=["process", source],
+            rolling={},
+        )
+        preview = self.run_op("preview", plan=plan)
+        self.owner = self.run_op("record", request="observe", plan=plan)["id"]
+        self.addCleanup(self.release)
+        live = self.follow(lambda item: item["sources"][source]["available_rows"] >= 2)
+        rows = {m["name"]: m for m in live["metrics"].values() if m["source"] == source}
+        self.assertEqual(set(rows), {"gc_duration", "traced_live"})
+        self.assertEqual(rows["traced_live"]["unit"], "bytes")
+        self.assertEqual(rows["gc_duration"]["unit"], "ns")
+        self.assertEqual(rows["gc_duration"]["freshness"], "unknown")
+        self.assertEqual(rows["gc_duration"]["scope"], "python_interpreter")
+        self.assertNotIn("stack", rows["traced_live"])
+        offer = inventory["sources"][0]["monitoring"]
+        reviewed = next(s for s in preview["sources"] if s["id"] == source)
+        self.assertEqual(offer, reviewed["monitoring"])
+        self.assertEqual(
+            preview["rolling"]["max_rows"], inventory["rolling"]["max_rows"]["default"]
+        )
+        for name, row in rows.items():
+            self.assertEqual(offer["metrics"][name], row["unit"])
+
     def start(self, capacity=270):
         plan = dict(
             mode="prepared",
