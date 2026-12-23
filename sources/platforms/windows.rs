@@ -118,3 +118,68 @@ pub fn parents() -> Result<Vec<(u32, u32)>> {
     }
     Ok(result)
 }
+
+pub fn threads(pid: u32) -> Result<Vec<Value>> {
+    use windows_sys::Win32::System::{
+        Diagnostics::ToolHelp::{TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next},
+        Threading::{
+            GetProcessIdOfThread, GetThreadTimes, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+        },
+    };
+    let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) });
+    ensure!(snapshot.0 != INVALID_HANDLE_VALUE, "thread snapshot failed");
+    let mut entry: THREADENTRY32 = unsafe { mem::zeroed() };
+    entry.dwSize = mem::size_of_val(&entry) as u32;
+    let mut available = unsafe { Thread32First(snapshot.0, &mut entry) };
+    let mut rows = vec![];
+    while available != 0 {
+        if entry.th32OwnerProcessID == pid {
+            ensure!(rows.len() < 4096, "thread limit exceeded");
+            let tid = entry.th32ThreadID;
+            let h = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, tid) };
+            if h.is_null() {
+                rows.push(json!({"kind":"event","name":"thread_unavailable","tid":tid}));
+            } else {
+                let thread = Handle(h);
+                let mut times: [FILETIME; 4] = unsafe { mem::zeroed() };
+                if unsafe { GetProcessIdOfThread(thread.0) } == pid
+                    && unsafe {
+                        GetThreadTimes(
+                            thread.0,
+                            &mut times[0],
+                            &mut times[1],
+                            &mut times[2],
+                            &mut times[3],
+                        )
+                    } != 0
+                {
+                    let [born, _, kernel, user] = times.map(integer);
+                    rows.push(json!({"kind":"metric","name":"thread_cpu_time","value":(user+kernel)*100,"unit":"ns","quantity":"cumulative","user_ns":user*100,"kernel_ns":kernel*100,
+                        "worker":format!("{tid}:{born}"),"tid":tid,"creation_filetime":born,"priority":entry.tpBasePri}));
+                } else {
+                    rows.push(json!({"kind":"event","name":"thread_unavailable","tid":tid}));
+                }
+            }
+        }
+        available = unsafe { Thread32Next(snapshot.0, &mut entry) };
+    }
+    let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    ensure!(
+        code == windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES,
+        "partial thread enumeration"
+    );
+    Ok(rows)
+}
+
+pub fn cycles(pid: u32) -> Result<u64> {
+    let h = open(pid)?;
+    let mut cycles = 0;
+    if unsafe {
+        windows_sys::Win32::System::WindowsProgramming::QueryProcessCycleTime(h.0, &mut cycles)
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    ensure_live(h.0)?;
+    Ok(cycles)
+}

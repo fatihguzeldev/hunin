@@ -107,3 +107,12 @@ pub fn python_clock() -> Option<u64> {
 }
 
 pub(crate) mod observer;
+
+pub(crate) mod counters;
+
+pub fn thread_rows(instance: &Instance) -> Result<Vec<Value>> {
+    instance.verify(&sample(instance.pid)?.instance)?;
+    let rows = threads(instance.pid)?;
+    instance.verify(&sample(instance.pid)?.instance)?;
+    Ok(rows)
+}

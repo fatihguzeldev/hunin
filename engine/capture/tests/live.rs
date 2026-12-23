@@ -247,3 +247,29 @@ fn exec_keeps_one_process_lifetime_and_binds_each_observed_image() {
     assert!(events.iter().any(|(_, r)| r["name"] == "image_changed"));
     assert!(out["sources"][0]["missed_intervals"].as_u64().unwrap() < 4);
 }
+
+#[test]
+fn thread_cpu_accounting() {
+    let (result, rows) = run(
+        &json!({"pid":std::process::id(),"sources":["threads"],"interval_ms":25,"duration_ms":75}),
+    );
+    assert!(
+        rows.iter().any(|(_, r)| r["name"] == "thread_cpu_time"
+            && r["scope"] == "thread"
+            && r["unit"] == "ns"),
+        "{result}"
+    );
+}
+#[test]
+#[ignore = "requires hardware counter permissions"]
+fn hardware_counters() {
+    let (result, rows) = run(
+        &json!({"pid":std::process::id(),"sources":["hardware","process"],"interval_ms":25,"duration_ms":80}),
+    );
+    assert!(
+        rows.iter().any(|(id, r)| id == "hardware"
+            && r["name"] == "cycles"
+            && r["value"].as_u64().unwrap() > 0),
+        "{result}"
+    );
+}

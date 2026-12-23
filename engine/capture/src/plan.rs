@@ -255,10 +255,17 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 && args.iter().any(|a| a.starts_with("--cpu-prof"))
             {
                 Some("existing CPU profiler options conflict")
-            } else if !matches!(id, "sdk" | "process" | "macos.sample") && profile.is_some() {
+            } else if !matches!(
+                id,
+                "sdk" | "process" | "threads" | "hardware" | "macos.sample"
+            ) && profile.is_some()
+            {
                 Some("incompatible launch helpers")
             } else {
-                if !matches!(id, "sdk" | "process" | "macos.sample") {
+                if !matches!(
+                    id,
+                    "sdk" | "process" | "threads" | "hardware" | "macos.sample"
+                ) {
                     profile = Some(id);
                 }
                 None

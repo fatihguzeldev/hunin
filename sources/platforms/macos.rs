@@ -122,3 +122,26 @@ pub fn parents() -> Result<Vec<(u32, u32)>> {
         })
         .collect())
 }
+
+// PROC_PIDLISTTHREADS returns process-local thread handles. Their reuse
+// cannot establish identity between observations.
+pub fn threads(pid: u32) -> Result<Vec<Value>> {
+    let mut handles = vec![0u64; 4096];
+    let size = std::mem::size_of_val(handles.as_slice()) as i32;
+    let n = unsafe { libc::proc_pidinfo(pid as i32, 6, 0, handles.as_mut_ptr().cast(), size) };
+    ensure!(
+        n > 0 && n < size && n % 8 == 0,
+        "thread list unavailable or exceeds 4095 handles"
+    );
+    handles.truncate(n as usize / 8);
+    handles.into_iter().map(|handle|{
+        let mut t:libc::proc_threadinfo=unsafe{mem::zeroed()};
+        let size=mem::size_of_val(&t) as i32;
+        let n=unsafe{libc::proc_pidinfo(pid as i32,libc::PROC_PIDTHREADINFO,handle,std::ptr::from_mut(&mut t).cast(),size)};
+        if n!=size{return Ok(json!({"kind":"event","name":"thread_unavailable","handle":handle,"reason":io::Error::last_os_error().to_string()}))}
+        let name:Vec<_>=t.pth_name.iter().take_while(|&&b|b!=0).map(|&b|b as u8).collect();
+        Ok(json!({"kind":"metric","name":"thread_cpu_time","value":t.pth_user_time+t.pth_system_time,"unit":"ns","quantity":"cumulative","user_ns":t.pth_user_time,"kernel_ns":t.pth_system_time,
+            "handle":handle,"identity":"snapshot only","thread_name":String::from_utf8_lossy(&name),"run_state":t.pth_run_state,
+            "sleep_seconds":t.pth_sleep_time,"priority":t.pth_curpri,"policy":t.pth_policy,"usage_raw":t.pth_cpu_usage}))
+    }).collect()
+}

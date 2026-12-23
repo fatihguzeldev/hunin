@@ -4,7 +4,10 @@ use std::{fs, os::unix::fs::MetadataExt};
 
 pub const RESIDENT: &str = "linux.proc.stat.rss_pages (approximate)";
 fn stat(pid: u32) -> Result<Vec<u64>> {
-    let bytes = fs::read(format!("/proc/{pid}/stat"))?;
+    stat_path(std::path::Path::new(&format!("/proc/{pid}/stat")))
+}
+fn stat_path(path: &std::path::Path) -> Result<Vec<u64>> {
+    let bytes = fs::read(path)?;
     // comm is arbitrary bytes and can contain a closing parenthesis.
     let fields = bytes
         .rsplitn(2, |&c| c == b')')
@@ -78,4 +81,26 @@ pub fn parents() -> Result<Vec<(u32, u32)>> {
             Some((pid, stat(pid).ok()?[0] as u32))
         })
         .collect())
+}
+
+pub fn threads(pid: u32) -> Result<Vec<Value>> {
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    ensure!(hz > 0, "unavailable system counter scale");
+    let ns = |ticks: u64| (ticks as u128 * 1_000_000_000 / hz as u128) as u64;
+    let mut rows = vec![];
+    for entry in fs::read_dir(format!("/proc/{pid}/task"))? {
+        let entry = entry?;
+        let tid: u32 = entry
+            .file_name()
+            .to_str()
+            .context("invalid thread identity")?
+            .parse()?;
+        ensure!(rows.len() < 4096, "thread limit exceeded");
+        match stat_path(&entry.path().join("stat")){
+            Ok(s)=>rows.push(json!({"kind":"metric","name":"thread_cpu_time","value":ns(s[3])+ns(s[4]),"unit":"ns","quantity":"cumulative","user_ns":ns(s[3]),"kernel_ns":ns(s[4]),
+                "worker":format!("{tid}:{}",s[6]),"tid":tid,"start_ticks":s[6],"user_ticks":s[3],"system_ticks":s[4],"ticks_per_second":hz})),
+            Err(e)=>rows.push(json!({"kind":"event","name":"thread_unavailable","tid":tid,"reason":e.to_string()}))
+        }
+    }
+    Ok(rows)
 }

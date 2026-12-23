@@ -242,6 +242,7 @@ pub fn record(
     let mut end = None;
     let mut next = Duration::ZERO;
     let mut previous_tick = None;
+    let mut counters = platforms::counters::Counters::default();
     let mut cleanup = None;
     let reason = loop {
         if let Some(child) = child.as_mut() {
@@ -260,6 +261,9 @@ pub fn record(
             Ok(cmd) => cmd,
             Err(e) => Some(format!("control failed: {e}")),
         };
+        if !released && sources.iter().any(|s| s.failed_required()) {
+            stop = Some("required source preparation failed".into());
+        }
         if !released && preparation.elapsed() >= deadline {
             stop = Some("preparation timeout".into())
         }
@@ -290,10 +294,47 @@ pub fn record(
         }
         if start.elapsed() >= next {
             let tick = ns(start);
-            if let Some(source) = sources.iter_mut().find(|s| s.id == "process" && s.enabled) {
-                if let Some(previous) = previous_tick.replace(tick) {
+            if let Some(previous) = previous_tick.replace(tick) {
+                for source in sources.iter_mut().filter(|s| s.enabled && s.periodic()) {
                     source.gap(previous, tick, period.as_nanos() as u64);
                 }
+            }
+            if let Some(root) = instances.get(&pid) {
+                for source in sources
+                    .iter_mut()
+                    .filter(|s| s.enabled && matches!(s.id.as_str(), "threads" | "hardware"))
+                {
+                    let before = ns(start);
+                    let readings = if source.id == "hardware" {
+                        counters.read(root)
+                    } else {
+                        platforms::thread_rows(root)
+                    };
+                    let at = ns(start);
+                    match readings {
+                        Err(e) => {
+                            source.reject(e);
+                            source.enabled = false;
+                        }
+                        Ok(rows) => {
+                            for mut row in rows {
+                                row["pid"] = json!(pid);
+                                row["target"] = json!(target);
+                                if source.id == "threads" {
+                                    row["scope"] = json!("thread")
+                                }
+                                row["read_start_ns"] = json!(before);
+                                row["time_ns"] = json!(at);
+                                if row["name"] == "thread_unavailable" {
+                                    source.reject("partial thread enumeration");
+                                }
+                                source.publish(row, at, emit)
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(source) = sources.iter_mut().find(|s| s.id == "process" && s.enabled) {
                 if plan["descendants"] == true {
                     follow(&mut instances, source);
                 }
@@ -338,6 +379,9 @@ pub fn record(
                 break "target lost".into();
             }
             next = Duration::from_nanos(tick) + period;
+        }
+        if !released && sources.iter().any(|s| s.failed_required()) {
+            continue;
         }
         if !released
             && let Ok((bytes, false)) = original(&dir.join("ready"), 4096)

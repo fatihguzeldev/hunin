@@ -36,7 +36,7 @@ impl Provider {
         plan: &Value,
     ) -> Result<()> {
         match self.id {
-            "process" | "macos.sample" => Ok(()),
+            "process" | "threads" | "hardware" | "macos.sample" => Ok(()),
             "sdk" => {
                 cmd.env("HUNIN_SDK", dir.join("sdk.jsonl"));
                 Ok(())
@@ -53,14 +53,35 @@ impl Provider {
 pub(crate) const PREPARED: &[&str] = &["prepared"];
 pub(crate) fn registered() -> impl Iterator<Item = Provider> {
     use Output::*;
-    [Provider{id:"process",output:Process,modes:&["launch","prepared","attach"],scope:"process CPU time (cumulative ns) and resident memory (bytes)",setup:"OS accounting from first accessible sample. Startup and short work can be missed.",hold:false},
-    Provider{id:"sdk",output:Stream("sdk.jsonl"),modes:PREPARED,scope:"application events, values, checks, boundaries, counters and custom records",setup:"Instrument program with SDK. HUNIN_SDK points to a private JSONL file.",hold:false}].into_iter().chain(runtimes::providers()).chain(browsers::providers()).chain(gpu::providers()).chain(crate::platforms::observer::native())
+    const MODES: &[&str] = &["launch", "prepared", "attach"];
+    [
+        Provider{
+            id:"process",output:Process,modes:MODES,
+            scope:"process CPU time (cumulative ns) and resident memory (bytes)",
+            setup:"OS accounting from first accessible sample. Startup and short work can be missed.",hold:false
+        },
+        Provider{
+            id:"threads",output:Process,modes:MODES,
+            scope:"individual thread CPU counters (ns) in root process",
+            setup:"OS snapshots. Short threads may escape detection. Mac thread handles have snapshot scope.",hold:false
+        },
+        Provider{
+            id:"hardware",output:Process,modes:MODES,
+            scope:"process hardware counters on macOS and Windows, user-only leader thread on Linux",
+            setup:"macOS rusage cycles and instructions. Windows QueryProcessCycleTime. Linux perf_event_open cycles, instructions, cache and branch totals, subject to access and multiplexing.",hold:false
+        },
+        Provider{
+            id:"sdk",output:Stream("sdk.jsonl"),modes:PREPARED,
+            scope:"application events, values, checks, boundaries, counters and custom records",
+            setup:"Instrument program with SDK. HUNIN_SDK points to a private JSONL file.",hold:false
+        }
+    ].into_iter().chain(runtimes::providers()).chain(browsers::providers()).chain(gpu::providers()).chain(crate::platforms::observer::native())
 }
 pub(crate) fn provider(id: &str) -> Option<Provider> {
     registered().find(|p| p.id == id)
 }
 pub(crate) fn inventory() -> Value {
     json!({"sources":registered().map(|p|p.describe()).collect::<Vec<_>>(),"gpu":gpu::inventory(),
-        "unimplemented":["full provider enumeration","scheduler traces","native unwind","device profiling","managed task attribution","browser context attachment","address symbolization"],
+        "unimplemented":["full provider enumeration","scheduler traces","per-sample native unwind","full device counters","managed task attribution","browser context attachment","address symbolization"],
         "platform_checks":"actual per-target access is checked at binding"})
 }

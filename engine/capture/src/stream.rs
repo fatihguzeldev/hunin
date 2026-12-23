@@ -81,6 +81,12 @@ impl Source {
             missed: 0,
         })
     }
+    pub fn periodic(&self) -> bool {
+        self.offer["delivery"] == "periodic"
+    }
+    pub fn failed_required(&self) -> bool {
+        self.offer["required"] == true && self.failed > 0
+    }
     pub fn reject(&mut self, error: impl ToString) {
         self.failed += 1;
         self.reason.get_or_insert_with(|| error.to_string());
@@ -263,7 +269,7 @@ impl Source {
         if self.accepted == 0 {
             self.reason.get_or_insert_with(|| "no delivery".into());
         }
-        let status = if !self.enabled {
+        let status = if self.offer["available"] == false {
             "unavailable"
         } else if self.reason.is_none() {
             "complete"
@@ -273,7 +279,7 @@ impl Source {
             "partial"
         };
         let mut outcome = self.offer;
-        if self.enabled {
+        if outcome["available"] == true {
             outcome["reason"] = json!(self.reason)
         }
         outcome["status"] = json!(status);
