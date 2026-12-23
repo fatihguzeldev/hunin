@@ -177,6 +177,6 @@ pub(crate) fn provider(id: &str) -> Option<Provider> {
 }
 pub(crate) fn inventory() -> Value {
     json!({"sources":registered().map(|p|p.candidate()).collect::<Vec<_>>(),"gpu":gpu::inventory(),
-        "unimplemented":["full provider enumeration","scheduler wakeup causality","general DWARF unwind","full device counters","managed task attribution","general browser context attachment","shared library symbolization"],
+        "unimplemented":["full provider enumeration","wakeup attribution outside selected native traces","general DWARF unwind","full device counters","task attribution across all managed runtimes","general browser context attachment","symbolization of every dynamically loaded image"],
         "platform_checks":"actual per-target access is checked at binding"})
 }
