@@ -5,6 +5,22 @@ use hunin_project::{Change, View, id};
 
 const FORMAT: &str = "hunin.method/3";
 
+// In a portable method an inline secret option loses its name as well as its
+// value. Treat the mask as unresolved even when another argument was restored.
+fn unresolved(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().any(|(key, field)| match key.as_str() {
+            "argv" => field
+                .as_array()
+                .is_some_and(|args| args.iter().any(|arg| arg == "[redacted]")),
+            "env" | "stdin" => field == "[redacted]",
+            _ => unresolved(field),
+        }),
+        Value::Array(items) => items.iter().any(unresolved),
+        _ => false,
+    }
+}
+
 pub fn save(c: &Change, args: &Value) -> Result<Value> {
     let mut item = if let Some(key) = args.get("id") {
         let prior = c.get(key.as_str().context("expected method id")?)?;
@@ -60,12 +76,13 @@ pub fn resolve(v: &View, args: &Value) -> Result<(Value, Value)> {
             "unsupported method"
         );
         let method = args.get("method").unwrap_or(&definition["method"]);
+        let visible = jobs::public(method);
         ensure!(
-            definition["requires_binding"] == false || jobs::public(method) != *method,
+            definition["requires_binding"] == false || (visible != *method && !unresolved(method)),
             "resupply private inputs in the method"
         );
         ensure!(
-            jobs::public(method) == definition["method"],
+            visible == definition["method"],
             "method differs from the pinned definition"
         );
         Ok((method.clone(), json!({"id":key,"version":version})))

@@ -73,6 +73,23 @@ class Methods(Client):
         )
         self.assertFalse((self.root / "calls").exists())
 
+    def test_partial_private_bindings_cannot_release_a_saved_method(self):
+        plan = self.plan()
+        plan["argv"].extend(["--token=private", "--password", "also-private"])
+        plan["redact_args"] = [2]
+        method = dict(cases=[dict(name="one", plan=plan)])
+        saved = self.run_op("save_method", request="save", method=method)
+        imported = self.run_op("save_method", request="import", definition=saved["definition"])
+        for pinned in (saved, imported):
+            ref = dict(method_id=pinned["id"], method_version=pinned["version"])
+            args = plan["argv"]
+            for index in [2, 3, 5]:
+                value, args[index] = args[index], "[redacted]"
+                self.run_op("schedule", method=method, reject=True, **ref)
+                args[index] = value
+            self.run_op("schedule", method=method, **ref)
+        self.assertFalse((self.root / "calls").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
