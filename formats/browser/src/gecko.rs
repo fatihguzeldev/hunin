@@ -53,6 +53,7 @@ pub(super) fn markers(
         // The full marker, including unknown native fields, remains in this
         // worker's original marker table at the reported index.
         if let Ok(data) = col("data") {
+            super::activity::gecko(&mut row, label, data);
             if let Some(kind) = data["type"].as_str().filter(|s| s.len() <= 256) {
                 row["marker_type"] = json!(kind);
             }

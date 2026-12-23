@@ -238,11 +238,19 @@ the `chromium`, `firefox` and `safari` bundles contain a document and script. ty
 | id | setup and effects |
 | --- | --- |
 | `chromium.page` | attach to a [selected running document](#attach-to-a-running-chromium-document) with authorized local DevTools access. exercised on macos and linux. the windows connection path has been cross-compiled only. |
-| `chromium.trace` | chromium startup tracing in a fresh user-data directory. records the devtools timeline, loading, user timing and v8 with cpu sampling. traces may include unrelated browser activity. the example dumps the dom. |
-| `firefox.profile` | firefox with a fresh profile and gecko profiler shutdown export. requests 4 ms sampling on main and dom worker threads. decoding depends on the format version. the example writes a screenshot in the working directory. |
+| `chromium.trace` | chromium startup tracing in a fresh user-data directory. records the devtools timeline, loading, user timing, Viz, CC and v8 with cpu sampling. traces may include unrelated browser activity. the example dumps the dom. |
+| `firefox.profile` | firefox with a fresh profile and gecko profiler shutdown export. requests 4 ms sampling on main, dom worker, renderer and compositor threads. decoding depends on the format version. the example writes a screenshot in the working directory. |
 | `safari.timeline` | use `["node","{page}"]` on macos with node 22 or later and existing safari automation permission. launch mode serves the unchanged files. the helper opens one new visible webdriver session with `/usr/bin/safaridriver`, checks the apple listener with `lsof` and `ps`, reads `body.innerText` and up to 4096 buffered performance entries after load, then requests deletion of that session. earlier evictions may be unknown. process rows distinguish the node coordinator from the shared safari app, excluding webcontent. the shared app can stay open. |
 | `metal.compute` | build the `metal` bundle with swift on apple silicon. it enumerates visible devices and stage counter sets before release, then records overlapping queues, command-buffer and host waits, stage samples, declared resource ownership and paired clock readings. select one native `metal_set` or use an explicit pass plan. |
 | `cuda.events` | build `cuda` with CUDA 12.9 and matching CUPTI headers and libraries on the include, link and loader paths. the default traces runtime and driver calls, graph and direct launches, transfers, allocations, synchronization and events. range metrics require counter permissions and exclusive profiler access. live support needs verification on the selected device. |
+
+### rendering and memory
+
+filter native rows by `browser_phase` for tasks, timers, script work, style, layout, painting, compositing and garbage collection. the exact values depend on the browser. use `{"op":"count","group_by":"browser_phase","where":{"browser_phase":{"present":true}}}` to inspect the available phases. main-thread callbacks and shared renderer samples alone do not prove frame delivery. the native rows can contain private names and urls.
+
+in chromium a `submitted` frame stage identifies a compositor submission. an `aggregated` stage links surface frames to a display frame when Viz supplies both identifiers. use `relations` with a `surface_frame` node and its decimal string id. a `frame_outcome` of `presented` or `dropped` reflects the browser's frame report. the timestamp on this report marks the start of its interval. a separate presentation feedback event can have its own timestamp and no matching frame id. no physical display is established by a headless capture.
+
+chromium heap snapshots and gecko nursery readings are non-additive. `js_heap_bytes` describes a sampled heap size, while `nursery_used_bytes` belongs to a gecko minor collection. neither measures all allocated bytes or attributes a heap to the most recent document.
 
 ### browser network events
 

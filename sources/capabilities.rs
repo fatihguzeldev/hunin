@@ -272,13 +272,13 @@ impl Provider {
             ),
             "chromium.trace" => (
                 "chromium",
-                "browser timeline worker frame cpu stack network",
+                "browser timeline worker frame cpu stack network task timer layout style paint compositor presentation memory gc",
                 "browser_page browser_script browser_worker browser_frame",
                 "trace clock, V8 sample times, resource timings and browser transfer counts",
             ),
             "firefox.profile" => (
                 "firefox",
-                "browser timeline worker frame stack sample network",
+                "browser timeline worker frame stack sample network task timer layout style renderer compositor memory gc",
                 "browser_page browser_script browser_worker browser_frame",
                 "Gecko process clocks, counted stack samples and network markers per process",
             ),

@@ -29,15 +29,15 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
             id: "chromium.trace",
             output: File("trace.json", "chromium-trace"),
             scope: "browser startup trace including unrelated contexts",
-            setup: "Chromium startup tracing of DevTools timeline, loading, User Timing and V8 with CPU sampling. Uses isolated user data. The native trace can retain sensitive URLs, headers and unrelated requests. Resource events provide browser timings and transfer counts. Wire totals remain unknown.",
+            setup: "Chromium startup tracing of DevTools timeline, loading, User Timing, V8 CPU sampling, Viz and CC frame delivery events. Uses isolated user data. The native trace can retain sensitive URLs, headers and unrelated requests. Browser presentation reports do not confirm physical display. Wire totals remain unknown.",
             modes: PREPARED,
             hold: false,
         },
         Provider {
             id: "firefox.profile",
             output: File("firefox.json", "firefox-profiler"),
-            scope: "Gecko main thread and DOM workers visible in the startup to shutdown export",
-            setup: "MOZ_PROFILER_STARTUP at 4 ms with GeckoMain and DOM Worker thread filters, and shutdown export in a fresh profile. The native profile can retain sensitive URLs and unrelated requests. Network markers can repeat with different byte counts across processes. Gecko format support depends on version.",
+            scope: "Gecko main, DOM worker, compositor and renderer threads visible in the startup to shutdown export",
+            setup: "MOZ_PROFILER_STARTUP at 4 ms with GeckoMain, DOM Worker, Compositor and Renderer thread filters, and shutdown export in a fresh profile. The native profile can retain sensitive URLs and unrelated requests. Shared rendering threads do not identify a page. Network counts can differ across processes. Gecko format support depends on version.",
             modes: PREPARED,
             hold: false,
         },
@@ -76,7 +76,7 @@ pub(super) fn prepare(
                 0..0,
                 [
                     concat!(
-                        "--trace-startup=devtools.timeline,loading,blink.user_timing,v8,",
+                        "--trace-startup=devtools.timeline,loading,blink.user_timing,v8,viz,cc,",
                         "disabled-by-default-v8.cpu_profiler,disabled-by-default-devtools.timeline"
                     )
                     .into(),
@@ -89,7 +89,10 @@ pub(super) fn prepare(
         "firefox.profile" => {
             std::fs::create_dir(dir.join("browser"))?;
             cmd.env("MOZ_PROFILER_STARTUP", "1")
-                .env("MOZ_PROFILER_STARTUP_FILTERS", "GeckoMain,DOM Worker")
+                .env(
+                    "MOZ_PROFILER_STARTUP_FILTERS",
+                    "GeckoMain,DOM Worker,Compositor,Renderer",
+                )
                 .env("MOZ_PROFILER_STARTUP_INTERVAL", "4")
                 .env("MOZ_PROFILER_SHUTDOWN", dir.join("firefox.json"));
             args.splice(

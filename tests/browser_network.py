@@ -18,6 +18,20 @@ PAGE = b"""<!doctype html><body><script>
 const ready = performance.now() + 180;
 while (performance.now() < ready) {}
 (async () => {
+  // These user timing names are deliberately identical to native labels.
+  performance.mark('Paint');
+  performance.mark('ResourceFinish');
+  const box = document.createElement('div');
+  document.body.append(box);
+  requestAnimationFrame(() => performance.mark('frame callback'));
+  await new Promise(resolve => setTimeout(resolve, 10));
+  let width;
+  for (let n=0;n<12;n++) {
+    const values = Array.from({length:64000},(_,j)=>({item:j+n}));
+    box.style.width = 177 + values[0].item + 'px';
+    width = box.getBoundingClientRect().width;
+  }
+  if (width !== 188) return;
   const controller = new AbortController();
   const pending = await fetch('./cancel', {signal:controller.signal});
   const reader = pending.body.getReader();
@@ -129,6 +143,7 @@ class Network(Client):
         self.assertEqual(peers["one?token=query-secret"], peers["two"])
         self.assertNotEqual(peers["two"], peers["cancel"])
         scope = dict(id=handle, source=source, revision=self.run_op("get", id=handle)["revision"])
+        self.activity(scope, source, url)
         query = dict(where={"kind": "browser.network"})
         # A browser can emit more than one page of unrelated startup markers
         # before loading the controlled document. Keep the original revision.
@@ -144,6 +159,41 @@ class Network(Client):
         field = "gecko_count_bytes" if source == "firefox.profile" else "encoded_total_bytes"
         self.run_op("query", **scope, query=dict(query, op="total", field=field), reject=True)
         return rows, sent
+
+    def activity(self, scope, source, url):
+        def query(where, **extra):
+            return self.run_op("query", **scope, query=dict(where=where, **extra), limit=1000)[
+                "rows"
+            ]
+
+        phases = query({"browser_phase": {"present": True}}, op="count", group_by="browser_phase")
+        available = {r["group"]["browser_phase"] for r in phases}
+        self.assertLessEqual({"layout", "style", "task", "gc"}, available)
+        if source == "chromium.trace":
+            self.assertLessEqual({"memory", "paint", "timer", "compositor", "script"}, available)
+            frame = query({"name": "CommitLoad", "url": url})[0]["frame"]
+            self.assertTrue(query({"browser_phase": "layout", "frame": frame, "name": "Layout"}))
+            self.assertTrue(query({"browser_phase": "timer", "frame": frame, "name": "TimerFire"}))
+            self.assertTrue(query({"browser_phase": "user timing", "name": "Paint"}))
+            submits = query({"frame_stage": "submitted"})
+            self.assertTrue(submits)
+            links = query({"frame_stage": "aggregated"}, op="relations")
+            self.assertTrue(
+                any(
+                    r["link"]["from"].get("surface_frame") in {s["surface_frame"] for s in submits}
+                    for r in links
+                    if r["link"]["type"] == "surface aggregation"
+                )
+            )
+            metric = "js_heap_bytes"
+        else:
+            document = query({"kind": "gecko.page", "native.url": url})[0]
+            self.assertTrue(query({"browser_phase": "style", "context": document["context"]}))
+            self.assertTrue(query({"browser_phase": "layout", "context": document["context"]}))
+            metric = "nursery_used_bytes"
+        observations = query({metric: {"present": True}})
+        self.assertTrue(observations)
+        self.assertTrue(all(r["fields"][metric]["additive"] is False for r in observations))
 
     def test_chromium(self):
         rows, sent = self.capture(

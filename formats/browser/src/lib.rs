@@ -1,5 +1,6 @@
 //! Native browser JSON exports. Timestamps stay in their source clock.
 //! A thread identifier or page label alone establishes no application attribution.
+mod activity;
 mod gecko;
 mod network;
 mod profiles;
@@ -28,6 +29,7 @@ pub fn chromium(bytes: &[u8]) -> Result<Vec<Value>> {
     ensure!(events.len() <= 500_000, "trace exceeds event limit");
     let mut rows = vec![];
     let mut network = vec![];
+    let mut links = 32_768;
     for (index, event) in events.iter().enumerate() {
         let phase = event["ph"].as_str().context("missing trace phase")?;
         let mut row = json!({"kind":"chromium.trace","decoder":"trace-event-v1","index":index,"native":event,
@@ -55,18 +57,27 @@ pub fn chromium(bytes: &[u8]) -> Result<Vec<Value>> {
             ("executionContextId", "context"),
             ("requestId", "request_id"),
         ] {
-            if let Some(value) = data.get(key).or_else(|| event["args"].get(key))
+            if let Some(value) = data
+                .get(key)
+                .or_else(|| event["args"]["beginData"].get(key))
+                .or_else(|| event["args"].get(key))
                 && (value.is_string() || value.is_number())
             {
                 row[field] = value.clone();
             }
         }
-        if event["name"] == "CommitLoad" && row["frame"].is_string() {
+        activity::chromium(&mut row, event, &mut links);
+        // A user timing mark can be named Paint, CommitLoad or ResourceFinish.
+        // Older standalone event exports may omit their category entirely.
+        let timeline = event.get("cat").is_none()
+            || activity::category(event, "devtools.timeline")
+                && !activity::category(event, "blink.user_timing");
+        if timeline && event["name"] == "CommitLoad" && row["frame"].is_string() {
             row["document"] = json!([event["pid"], row["frame"], index]);
             row["url"] = data["url"].clone();
             row["scope"] = json!("frame navigation");
         }
-        if let Some(marker) = network::chromium(&row, data) {
+        if timeline && let Some(marker) = network::chromium(&row, data) {
             ensure!(
                 network.len() < 32_768,
                 "network marker expansion exceeds limit"
