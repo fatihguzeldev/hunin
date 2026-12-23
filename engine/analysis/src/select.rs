@@ -573,3 +573,26 @@ pub(crate) fn events<'a>(
     }
     Ok((unique, conflicts))
 }
+
+/// A second copy of a selected event can fail a predicate on the local
+/// delivery or recording. Its weight is already in the selected population.
+pub(crate) fn filtered_stacks<'a>(
+    selected: &[&Value],
+    rejected: impl Iterator<Item = &'a Value>,
+    all: &[Value],
+    budget: usize,
+) -> Result<Vec<&'a Value>> {
+    let counted = selected
+        .iter()
+        .filter_map(|r| origin(r))
+        .collect::<BTreeSet<_>>();
+    let rest = rejected
+        .filter(|r| origin(r).is_none_or(|key| !counted.contains(&key)))
+        .collect::<Vec<_>>();
+    let (unique, conflicts) = events(&rest, all, budget)?;
+    ensure!(
+        conflicts.is_empty(),
+        "uncertain overlap or conflicting reports among filtered samples"
+    );
+    Ok(unique)
+}

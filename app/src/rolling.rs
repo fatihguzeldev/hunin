@@ -301,6 +301,59 @@ impl Buffer {
 mod tests {
     use super::*;
     #[test]
+    fn overlapping_saves_retain_the_original_distribution_after_wrap() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Project::init(dir.path(), None)?;
+        db.change(|c| c.put(json!({"id":"buffer","kind":"recording","status":"active"})))?;
+        let mut buffer = Buffer::new(&json!({"max_rows":3}))?;
+        for (time, value, leaf) in [(1, 2, "A"), (2, 30, "B"), (3, 4, "A")] {
+            buffer.push(
+                "stacks",
+                json!({"time_ns":time,"stack":[leaf],"value":value,"unit":"ns"}),
+            )?;
+        }
+        db.change(|c| buffer.copy(c, "buffer", "a", 1, 3))?;
+        db.change(|c| buffer.copy(c, "buffer", "b", 2, 4))?;
+        for time in 4..7 {
+            buffer.push("stacks", json!({"time_ns":time,"value":100}))?;
+        }
+        assert_eq!(buffer.monitor()["evictions"], 3);
+        drop(db);
+        Project::open(dir.path(), false)?.read(None, |v| {
+            let mut rows = v.rows("a", None)?;
+            rows.extend(v.rows("b", None)?);
+            assert_ne!(rows[1]["_row"], rows[2]["_row"]);
+            assert_eq!(rows[1]["_origin"], rows[2]["_origin"]);
+            for (population, expected) in [
+                ("rows", json!([66, 16.5, 17, 30])),
+                ("events", json!([36, 12, 4, 4])),
+            ] {
+                let selection =
+                    json!({"op":"distribution","population":population,"percentiles":[60]});
+                let result = hunin_analysis::query(&rows, &selection)?;
+                let stats = &result["rows"][0];
+                assert_eq!(
+                    json!([
+                        stats["sum"],
+                        stats["mean"],
+                        stats["median"],
+                        stats["percentiles"]["60"]
+                    ]),
+                    expected
+                );
+            }
+            let leaf = hunin_analysis::query(&rows, &json!({"op":"paths","leaf":"A"}))?;
+            assert_eq!(leaf["total"], 6);
+            assert_eq!(leaf["filtered_weight"], 30);
+            let left =
+                hunin_analysis::query(&rows, &json!({"op":"ranking","where":{"_recording":"a"}}))?;
+            assert_eq!(left["total"], 32);
+            assert_eq!(left["filtered_weight"], 4);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn monitor_keeps_each_worker_separate() -> Result<()> {
         let mut buffer = Buffer::new(&json!({}))?;
         for worker in ["a", "b", "a"] {

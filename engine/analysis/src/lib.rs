@@ -787,7 +787,34 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             "overlap" => relations::overlap(&evidence, spec, &mut result)?,
 
             "paths" | "ranking" | "callers" | "callees" => {
-                stacks::analyze(&evidence, &selected.rejected, spec, &mut result, &stacks)?
+                let filtered = if population == "events" && !selected.rejected.is_empty() {
+                    select::filtered_stacks(
+                        &evidence,
+                        selected
+                            .rejected
+                            .iter()
+                            .copied()
+                            .filter(|r| stacks.get(r).is_some()),
+                        rows,
+                        max_bytes,
+                    )
+                } else {
+                    Ok(selected.rejected)
+                };
+                // A dispute outside the selection invalidates only the
+                // excluded weight, not the independent selected profile.
+                let output = stacks::analyze(
+                    &evidence,
+                    filtered.as_deref().unwrap_or_default(),
+                    spec,
+                    &mut result,
+                    &stacks,
+                )?;
+                if let Err(reason) = filtered {
+                    result["filtered_weight"] = Value::Null;
+                    result["filtered_weight_reason"] = json!(reason.to_string());
+                }
+                output
             }
             _ => grouped(
                 &evidence,

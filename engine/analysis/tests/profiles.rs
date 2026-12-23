@@ -2,6 +2,22 @@ use hunin_analysis::{decode, query};
 use serde_json::json;
 
 #[test]
+fn disputed_excluded_weight_does_not_hide_an_unaffected_stack() {
+    let rows = [
+        json!({"_origin":"a","stack":["A"],"value":2}),
+        json!({"_origin":"b","stack":["B"],"value":5}),
+        json!({"_origin":"b","stack":["B"],"value":9}),
+    ];
+    let mut request = json!({"op":"ranking","leaf":"A"});
+    let events = query(&rows, &request).unwrap();
+    assert_eq!(events["total"], 2);
+    assert!(events["filtered_weight"].is_null());
+    assert!(events["filtered_weight_reason"].is_string());
+    request["population"] = json!("rows");
+    assert_eq!(query(&rows, &request).unwrap()["filtered_weight"], 14);
+}
+
+#[test]
 fn chromium_profile_chunks_recover_the_sampled_thread_and_clock() {
     let mut events = json!([
         {"name":"Profile","ph":"P","ts":7,"pid":3,"tid":8,"id":"0x1","args":{"data":{"startTime":3}}},
