@@ -461,6 +461,24 @@ test('file and observation fields cannot manufacture project actions',async t =>
     originals:[{format:'claimed'},other.original],links:[other.id],refs:[ref]
   }]));
   const record = cli('import',{request:'second',format:'json',path});
+  const claimed = {kind:'custom',name:'originals',pid:0,producer:'fixture',sequence:1,
+    value:{queue:5},id:other.id,recording:other.id,experiment:other.id,
+    originals:[other.original],refs:[ref],links:[{from:'one',to:'two',type:'caller'}]};
+  writeFileSync(join(dir,'claimed.cjs'),`
+    const fs = require('node:fs');
+    const row = ${JSON.stringify(claimed)};
+    row.pid = process.pid;
+    const fake = {...row,sequence:2,_recording:row.id,_artifact:row.originals[0].id};
+    fs.appendFileSync(process.env.HUNIN_SDK,JSON.stringify(row)+'\\n'+JSON.stringify(fake)+'\\n');
+  `);
+  const receipt = cli('record',{request:'sdk',plan:{mode:'prepared',cwd:dir,
+    argv:[process.execPath,'claimed.cjs'],inputs:['claimed.cjs'],sources:['sdk'],
+    checks:{exit_code:0},preparation_ms:30000}});
+  const done = cli('wait',{id:receipt.id,timeout_ms:25000});
+  assert.equal(done.status,'partial');
+  const rows = cli('query',{id:receipt.id,source:'sdk'}).rows;
+  assert.equal(rows.length,1);
+  assert.equal(rows[0]._recording,receipt.id);
   const {page,close} = await gui(start);
   t.after(close);
   const links = page.locator('#links');
@@ -482,6 +500,15 @@ test('file and observation fields cannot manufacture project actions',async t =>
   const input = JSON.parse(await page.inputValue('#arguments'));
   assert.equal(input.id,record.id);
   assert.equal(input.artifact,record.original.id);
+  await page.keyboard.press('Escape');
+  await page.locator('nav button[data-id="' + receipt.id + '"]').click();
+  await page.waitForFunction(id => JSON.parse(document.getElementById('raw').textContent).rows?.[0]._recording === id,receipt.id);
+  await inspect();
+  assert.equal(await links.getByRole('button',{name:'original bytes'}).count(),0);
+  await links.getByRole('button',{name:'read field bytes'}).click();
+  const draft = JSON.parse(await page.inputValue('#arguments'));
+  assert.equal(draft.id,receipt.id);
+  assert.equal(draft.row,rows[0]._row);
 });
 
 test('reviewing original removal never expands to deleting the recording',async () => {
@@ -624,4 +651,123 @@ test('rolling stacks require an explicit save across GUI, CLI and MCP', {timeout
   assert.equal(samples.reduce((total,r) => total + r.value,0),measured.weight);
   assert.deepEqual(samples.map(r => r.stack),measured.rows.map(r => r.stack));
   assert.deepEqual(samples.map(r => r.source_ns),measured.rows.map(r => r.source_ns));
+});
+
+test('count references reopen the exact saved group, including omitted inputs',async t => {
+  const {cli,start,cleanup} = project();
+  const rows = Array.from({length:320},(_,i) => ({bucket:'selected',index:i}));
+  rows.push({bucket:'other',index:5});
+  const record = cli('contribute',{request:'input',source:'batch',rows,close:false});
+  const query = {op:'count',group_by:'bucket',where:{index:{gte:2}}};
+  const saved = cli('save',{request:'count',id:record.id,revision:record.revision,title:'saved group',query});
+  cli('contribute',{request:'later',id:record.id,source:'batch',rows:[{bucket:'selected',index:999}]});
+  const {page,close} = await gui(start);
+  const agent = await mcp(start);
+  t.after(async () => {await close();await agent.close();cleanup();});
+  const settle = op => page.waitForFunction(op =>
+    JSON.parse(document.getElementById('raw').textContent).result?.op === op,op);
+  const raw = async () => JSON.parse(await page.textContent('#raw'));
+  const link = name => page.locator('#links').getByRole('button',{name,exact:true});
+  await page.locator('nav button[data-id="' + saved.id + '"]').click();
+  await page.getByRole('button',{name:'reopen selection',exact:true}).click();
+  await settle('count');
+  const savedGroup = (await raw()).rows.find(row => row.group.bucket === 'selected');
+  assert.equal(savedGroup.refs.length,318);
+  await page.click('#apply');
+  await page.waitForFunction(() => JSON.parse(document.getElementById('raw').textContent).rows.some(r => r.omitted_count > 0));
+  const summary = (await raw()).rows.find(row => row.group.bucket === 'selected');
+  assert.equal(summary.count,318);
+  assert.ok(summary.omitted_count > 0);
+  await page.locator('#results tr').filter({hasText:'selected'}).first().getByRole('button').click();
+  await link('next references').click();
+  await link('observation ' + summary.refs[8]._row.slice(0,10)).waitFor();
+  await link('references for this group').click();
+  await settle('references');
+  const input = {id:record.id,revision:record.revision,query:JSON.parse(await page.inputValue('#criteria'))};
+  assert.equal(await page.inputValue('#view'),'references');
+  const ids = [];
+  do {
+    const response = await raw();
+    assert.equal(response.revision,record.revision);
+    assert.equal(response.result.included,318);
+    assert.deepEqual(response,cli('query',input));
+    assert.deepEqual(response,await agent.read('query',input));
+    ids.push(...response.rows.map(row => row._row));
+    if (!response.cursor) break;
+    input.cursor = response.cursor;
+    await page.click('#more');
+    await page.waitForFunction(cursor => JSON.parse(document.getElementById('raw').textContent).cursor !== cursor,input.cursor);
+  } while (true);
+  assert.equal(new Set(ids).size,318);
+  const last = ids.at(-1);
+  await page.locator('#results tbody button').last().click();
+  await link('open observation').click();
+  await settle('rows');
+  const row = (await raw()).rows[0];
+  assert.equal(row._row,last);
+  assert.equal(row.bucket,'selected');
+  assert.ok(row.index >= 2 && row.index < 320);
+  await page.locator('#results tbody button').first().click();
+  await link('read field bytes').click();
+  const draft = JSON.parse(await page.inputValue('#arguments'));
+  assert.deepEqual(draft,{id:record.id,row:last,revision:record.revision,pointer:''});
+  const exact = {...draft,pointer:'/index'};
+  await page.fill('#arguments',JSON.stringify(exact));
+  await page.click('#submit');
+  await page.waitForFunction(() => JSON.parse(document.getElementById('raw').textContent).base64);
+  assert.deepEqual(await raw(),await agent.read('read',exact));
+});
+
+test('active work has an independent authorized view during search and paging',async t => {
+  const {cli,start,cleanup,dir} = project();
+  const open = request => cli('contribute',{request,title:request,source:'metrics',close:false,rows:[{value:7}]});
+  const first = open('former');
+  const second = open('ongoing');
+  for (let i=0;i<100;i++) cli('knowledge',{request:'item'+i,category:'context',title:'fixture '+i});
+  const agent = await mcp(start);
+  const {page,close} = await gui(start);
+  t.after(async () => {await close();await agent.close();cleanup();});
+  const args = {active_only:true,limit:1};
+  const before = cli('status',args);
+  assert.equal(before.total,2);
+  const snapshot = ({revision,total,cursor,recordings}) => ({revision,total,cursor,recordings});
+  assert.deepEqual(snapshot(await agent.read('status',args)),snapshot(before));
+  const continuation = {...args,cursor:before.cursor};
+  assert.throws(() => cli('status',{cursor:before.cursor}));
+  assert.throws(() => cli('status',{...continuation,search:'ongoing'}));
+  const latest = page.locator('#running [data-id="' + second.id + '"]');
+  await latest.waitFor();
+  await page.getByRole('button',{name:'more results'}).click();
+  await page.locator('#latest').getByText(/history/).waitFor();
+  await latest.waitFor();
+  const done = cli('contribute',{request:'settled',id:first.id,source:'metrics',rows:[{value:8}]});
+  assert.notEqual(done.revision,before.revision);
+  await page.locator('nav button[data-id="' + first.id + '"]').click();
+  await page.locator('#title').getByText(/active · historical/).waitFor();
+  assert.equal(await page.locator('#actions').getByRole('button',{name:'wait'}).count(),0);
+  await page.getByRole('button',{name:'open latest status'}).click();
+  await page.locator('#title').getByText(/complete/).waitFor();
+  await latest.getByRole('button').first().click();
+  await page.locator('#title').getByText(/active/).waitFor();
+  const updated = cli('contribute',{request:'more',id:second.id,source:'metrics',rows:[{value:19}],close:false});
+  await page.check('#follow');
+  await page.waitForFunction(rev => JSON.parse(document.getElementById('raw').textContent).revision === rev,updated.revision);
+  assert.match(await page.textContent('#latest'),/history/);
+  assert.equal(JSON.parse(await page.textContent('#raw')).rows.at(-1).value,19);
+  const next = await agent.read('status',continuation);
+  assert.equal(next.revision,before.revision);
+  assert.equal(next.total,2);
+  assert.notEqual(next.recordings[0].id,before.recordings[0].id);
+  assert.equal(cli('status',args).total,1);
+  await page.fill('#search','fixture 56');
+  await page.locator('#find button').first().click();
+  await page.locator('nav button').filter({hasText:'fixture 56'}).waitFor();
+  await latest.waitFor();
+  assert.equal(await page.locator('#running [data-id="'+first.id+'"]').count(),0);
+  const policy = join(dir,'active-policy.json');
+  writeFileSync(policy,JSON.stringify({project:second.project,items:{[second.id]:{sources:{metrics:['value']}}}}));
+  const restricted = await mcp(op => start(op,{HUNIN_SCOPE_FILE:policy}));
+  try {
+    assert.equal((await restricted.read('status',args)).total,0);
+  } finally {await restricted.close();}
 });

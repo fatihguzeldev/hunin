@@ -25,6 +25,8 @@ in prepared mode, selecting JFR or EventPipe shows the built-in defaults. supply
 
 `status` searches the visible project items and their decoded observations at one revision. `match.pointer` identifies the first matching JSON key or value in each item. for an observation it also supplies `row` and `source`. use **matching observation** to open the cited row, or **read match** for the field itself. repeat the same search with `cursor` for the next page. after a grant or membership change that invalidates the cursor, start a fresh search.
 
+pass `{"active_only":true}` to `status` to list recordings and experiments active at the requested revision. repeat the filter when continuing with a cursor. the GUI keeps current work visible while you search or page through history. historical items show their earlier status. choose **open latest status** to see current controls.
+
 ## inspect a recording
 
 a `timeline` query returns `_timeline.track` on each mark. copy that object unchanged into `query.track` with a half-open `interval` in the track's time unit. this keeps the source generation, worker, task, device and clock identity, including composite identifiers. other predicates still apply. a track with `time_unit: "ticks"` uses the producer's scale. without a rate, those ticks cannot be converted to seconds.
@@ -38,6 +40,8 @@ on a recorded span choose **check temporal overlap**. the equivalent query is `{
 open a recording from the left pane. select a view and inspect it. for a flame graph with multiple weights, enter the exact type and unit, such as `cpu/nanoseconds`. the graph uses the paths on the current page. use the table to inspect overlapping marks and small frames. edit the query to restrict a source or field, for example `{"op":"count","where":{"queue.delay":{"min":7,"unit":"ns"}},"group_by":"queue.delay"}`.
 
 a `count` query returns the full count with up to 64 kib of inline references per group, subject to the page budget. `omitted_count` gives the number left out. to read all references, repeat the same selection with `op` set to `references` and pass the count's `revision`. use each returned `cursor` until it is null. saved counts include every reference and fail if the selection exceeds its storage budget.
+
+in the GUI, select a count to page through its inline references. choose **references for this group** or **all input references** to reach omitted inputs at the same revision. select a reference to open its observation. **read field bytes** opens a draft bound to that row, with a JSON pointer for the field.
 
 to divide changes in two cumulative fields, declare each counter separately. for example, when the producer guarantees continuity, counts no wraps in an 8-bit `cycles` field and supplies an extended `bytes` field, use the following query.
 

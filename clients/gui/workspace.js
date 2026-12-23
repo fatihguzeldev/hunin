@@ -11,6 +11,9 @@ if (location.hash) {
 let project, projectPath, catalog, subject, selection, page, latest, scope, restricted;
 let browsing = 0;
 let reading = false;
+let historical = false;
+let activePage = false;
+let activeRead = 0;
 const stack = [];
 const active = item => ['active', 'accepted', 'running', 'pending', 'paused'].includes(item?.status);
 const allowed = name => catalog.some(op => op.name === name);
@@ -56,22 +59,39 @@ function link(name, onClick, description) {
   return item;
 }
 
-function navigation(status) {
-  const nav = $('history');
-  const activeItems = frozenPage ? [] : [...status.recordings,...status.experiments].filter(active);
+async function activeWork(current,cursor) {
+  const turn = ++activeRead;
+  if (cursor) activePage = true;
+  let status;
+  try {
+    status = current ?? await api('status',{active_only:true,cursor});
+  } catch (error) {
+    if (turn === activeRead) activePage = false;
+    throw error;
+  }
+  if (turn !== activeRead) return;
+  activePage = !!cursor;
+  const activeItems = [...status.recordings,...status.experiments].filter(active);
   const running = $('running');
   const focus = running.contains(document.activeElement) ? document.activeElement : null;
   const oldId = focus?.closest('[data-id]')?.dataset.id;
   running.replaceChildren();
-  if (activeItems.length) running.append(element('h3','active in this view'));
+  if (activeItems.length) running.append(element('h3','active at ' + short(status.revision)));
   for (const item of activeItems) {
     const line = element('div',null,'tools');
     line.dataset.id = item.id;
-    const open = button(nameOf(item) + ' · ' + short(item.id),() => openItem(item.id));
-    line.append(open,element('small',item.status),activeControls(item));
+    const open = button((activePage ? 'open latest · ' : '') + nameOf(item) + ' · ' + short(item.id),() => openItem(item.id));
+    line.append(open,element('small',item.status));
+    if (!activePage) line.append(activeControls(item));
     running.append(line);
     if (oldId === item.id) [...line.querySelectorAll('button')].find(b => b.textContent === focus.textContent)?.focus({preventScroll:true});
   }
+  if (status.active_only && status.cursor) running.append(button('more active work',() => activeWork(null,status.cursor)));
+  if (activePage) running.append(button('current active work',() => activeWork()));
+}
+
+function navigation(status) {
+  const nav = $('history');
   const focused = nav.contains(document.activeElement) && document.activeElement.dataset.id;
   nav.replaceChildren();
   let empty = true;
@@ -101,17 +121,23 @@ function navigation(status) {
     }
   }
   if (empty) nav.append(element('p', 'no matching work at this revision'));
-  if (status.cursor) nav.append(button('more results', () => refresh(status.cursor,status.revision)));
+  if (status.cursor) nav.append(button('more results', () => refresh({cursor:status.cursor,revision:status.revision})));
   if (frozenPage) nav.append(button('first page', () => refresh()));
 }
 
 let search = '';
 let frozenPage;
-async function refresh(cursor,revision) {
+async function refresh({cursor,revision,keepHistory} = {}) {
   if (reading || !allowed('status')) return;
   reading = true;
   const requested = search;
   try {
+    if (keepHistory && frozenPage) {
+      const current = await api('status',{active_only:true});
+      if (!activePage) await activeWork(current);
+      await monitor(current.revision);
+      return;
+    }
     const status = await api('status', {search:requested || undefined,cursor,revision});
     if (requested !== search) return;
     project = status.project;
@@ -120,6 +146,8 @@ async function refresh(cursor,revision) {
     $('project').textContent = projectPath + ' · ' + short(project);
     $('latest').textContent = (revision ? 'history ' : 'latest ') + short(status.revision);
     navigation(status);
+    if (!activePage) await activeWork(!requested && !revision && !status.cursor ? status : null);
+    if (requested !== search) return;
     if (!subject && !selection && !page) {
       $('title').textContent = 'project overview';
       $('actions').replaceChildren(button('discover capabilities', () => execute('discover',{})),
@@ -127,67 +155,71 @@ async function refresh(cursor,revision) {
       if (restricted) $('actions').replaceChildren();
       show('evidence',status.space ?? status);
       table(Object.entries(status).flatMap(([group,items]) => Array.isArray(items) ? items.map(item =>
-        ({group,id:item.id,title:nameOf(item),status:item.status,version:item.version})) : []), r => openItem(r.id));
+        ({group,id:item.id,title:nameOf(item),status:item.status,version:item.version})) : []), r => openItem(r.id,requested || revision ? status.revision : undefined));
       show('raw',status);
     }
-    if ($('follow').checked && selection && selection.revision !== status.revision && !revision) {
-      const previous = selection;
-      const turn = browsing;
-      const input = {...previous,revision:status.revision,cursor:undefined};
-      const update = await api('query',input);
-      if (turn === browsing && $('follow').checked && $('monitor').checked) {
-        const old = page.result?.included;
-        stack.push(previous);
-        if (stack.length > 64) stack.shift();
-        renderQuery(input,update);
-        $('summary').prepend(element('p','updated from ' + short(previous.revision) + ' · previously included ' + old));
-        $('summary').append(button('review new publications',() => execute('changes',
-          {from:previous.revision,revision:update.revision,id:previous.id})));
-      }
-    }
-    if (subject && active(subject) && $('monitor').checked) {
-      const id = subject.id;
-      const item = await api('get',{id});
-      if (subject?.id !== id) return;
-      const changed = item.version !== subject.version;
-      subject = item;
-      if (changed) {
-        actions(item);
-        $('title').textContent = nameOf(item) + ' · ' + item.status;
-        if (!selection) evidence(item);
-      }
-      if (active(item) && item.plan?.rolling && allowed('monitor')) {
-        const metrics = await api('monitor',{id});
-        if (subject?.id === id) {
-          rolling = {...metrics,id};
-          const time = new Date().toLocaleTimeString();
-          const live = $('live');
-          live.replaceChildren(element('p','received ' + time + ' · rolling history ' + metrics.first_ns + ' to ' + metrics.last_ns +
-            ' ns · ' + metrics.available_rows + ' rows · ' + metrics.evictions + ' evicted'));
-          for (const [source,window] of Object.entries(metrics.sources || {})) {
-            live.append(element('small',source + ' · ' + window.state + ' · ' + window.available_rows +
-              ' rows · ' + (window.missed_intervals_in_latest_generation ?? 'unknown') + ' missed intervals'));
-          }
-          if (metrics.omitted_metric_updates) live.append(element('p',metrics.omitted_metric_updates + ' omitted metric updates'));
-          for (const row of Object.values(metrics.metrics)) {
-            const worker = row.worker == null ? '' : ' · ' + row.worker + (row.identity ? ' (' + row.identity + ')' : '');
-            live.append(element('strong', row.source + ' · ' + row.name + worker + ' · ' + row.value + ' ' + row.unit),
-              element('small',row.scope + ' · ' + row.target + ' · observed at ' + row.time_ns + ' ns · ' + row.freshness));
-          }
-          const raw = element('details');
-          raw.append(element('summary','exact live metrics'),element('pre',json(metrics,true)));
-          live.append(raw);
-        }
-      } else {
-        $('live').textContent = 'latest status · ' + item.status + ' · evidence below stays at the selected revision';
-      }
-    }
+    if (!revision) await monitor(status.revision);
   } catch (error) {
     notify(error.message,true);
     if (!project && allowed('init')) $('actions').replaceChildren(button('create project',() => edit('init')));
   } finally {
     reading = false;
     if (requested !== search) refresh();
+  }
+}
+
+async function monitor(revision) {
+  if ($('follow').checked && selection && selection.revision !== revision) {
+    const previous = selection;
+    const turn = browsing;
+    const input = {...previous,revision,cursor:undefined};
+    const update = await api('query',input);
+    if (turn === browsing && $('follow').checked && $('monitor').checked) {
+      const old = page.result?.included;
+      stack.push(previous);
+      if (stack.length > 64) stack.shift();
+      renderQuery(input,update);
+      $('summary').prepend(element('p','updated from ' + short(previous.revision) + ' · previously included ' + old));
+      $('summary').append(button('review new publications',() => execute('changes',
+        {from:previous.revision,revision:update.revision,id:previous.id})));
+    }
+  }
+  if (subject && !historical && active(subject) && $('monitor').checked) {
+    const id = subject.id;
+    const item = await api('get',{id});
+    if (historical || subject?.id !== id || !$('monitor').checked) return;
+    const changed = item.version !== subject.version;
+    subject = item;
+    if (changed) {
+      actions(item);
+      $('title').textContent = nameOf(item) + ' · ' + item.status;
+      if (!selection) evidence(item);
+    }
+    if (active(item) && item.plan?.rolling && allowed('monitor')) {
+      const metrics = await api('monitor',{id});
+      if (!historical && subject?.id === id && $('monitor').checked) {
+        rolling = {...metrics,id};
+        const time = new Date().toLocaleTimeString();
+        const live = $('live');
+        live.replaceChildren(element('p','received ' + time + ' · rolling history ' + metrics.first_ns + ' to ' + metrics.last_ns +
+          ' ns · ' + metrics.available_rows + ' rows · ' + metrics.evictions + ' evicted'));
+        for (const [source,window] of Object.entries(metrics.sources || {})) {
+          live.append(element('small',source + ' · ' + window.state + ' · ' + window.available_rows +
+            ' rows · ' + (window.missed_intervals_in_latest_generation ?? 'unknown') + ' missed intervals'));
+        }
+        if (metrics.omitted_metric_updates) live.append(element('p',metrics.omitted_metric_updates + ' omitted metric updates'));
+        for (const row of Object.values(metrics.metrics)) {
+          const worker = row.worker == null ? '' : ' · ' + row.worker + (row.identity ? ' (' + row.identity + ')' : '');
+          live.append(element('strong', row.source + ' · ' + row.name + worker + ' · ' + row.value + ' ' + row.unit),
+            element('small',row.scope + ' · ' + row.target + ' · observed at ' + row.time_ns + ' ns · ' + row.freshness));
+        }
+        const raw = element('details');
+        raw.append(element('summary','exact live metrics'),element('pre',json(metrics,true)));
+        live.append(raw);
+      }
+    } else {
+      $('live').textContent = 'latest status · ' + item.status + ' · evidence below stays at the selected revision';
+    }
   }
 }
 
@@ -245,6 +277,7 @@ function actions(item) {
   bar.replaceChildren(button('copy citation', () => copy({id:item.id,revision:item.revision ?? item.version,project})),
     button('related work', () => execute('related',{id:item.id})),
     button('changes since this version', () => execute('changes',{from:item.version})));
+  if (historical) bar.append(button('open latest status',() => openItem(item.id)));
   if (['selection','comparison','knowledge','investigation'].includes(item.kind)) {
     bar.append(button('check relevance',() => edit('relevance',{id:item.id})));
   }
@@ -277,7 +310,7 @@ function actions(item) {
       {id,title,category,notes,state,links,versions,details,dependencies,resolution,expected_version:version})),
       button('dispute', () => edit('knowledge',{category:'disagreement',...citation})));
   }
-  if (active(item)) {
+  if (active(item) && !historical) {
     bar.prepend(activeControls(item));
     bar.append(button('wait',() => edit('wait',{id:item.id,timeout_ms:30000})));
   }
@@ -297,6 +330,26 @@ async function copy(value,label = 'citation') {
   await api('check_access');
   await navigator.clipboard.writeText(typeof value === 'string' ? value : json(value));
   notify(label + ' copied');
+}
+
+function countInputs(bar,viewed,item,population) {
+  const querySpec = {...viewed.query,op:'references',population};
+  // Count sorting and offsets apply to the summary, not the observations.
+  delete querySpec.sort;
+  delete querySpec.offset;
+  let label = 'all input references';
+  if (item.group && querySpec.group_by && population === 'rows') {
+    const keys = [querySpec.group_by].flat();
+    if (keys.every(k => !['and','or'].includes(k))) {
+      const criteria = keys.map(k => ({[k]:Object.hasOwn(item.group,k) ?
+        {eq:item.group[k]} : {present:false}}));
+      if (querySpec.where) criteria.unshift(querySpec.where);
+      querySpec.where = {and:criteria};
+      label = 'references for this group';
+    }
+  }
+  if (item.omitted_count) bar.append(element('small',item.omitted_count + ' references omitted from summary'));
+  bar.append(button(label,() => query({...viewed,cursor:undefined,query:querySpec})));
 }
 
 function evidence(item,kind) {
@@ -349,11 +402,29 @@ function evidence(item,kind) {
     if (!file.removed_at && allowed('remove') && !active(item)) bar.append(button('review original removal',
       () => execute('remove_preview',{id:item.id,artifact:file.id})));
   }
+  if (derived && (page.result?.op === 'count' || (page.result?.op === 'rows' && viewed.query.group_by))) {
+    countInputs(bar,viewed,item,page.result.population);
+  }
   const references = !derived ? [] : Array.isArray(item.refs) ? item.refs : [item.input,item.origin];
-  for (const ref of references.slice(0,8)) {
-    const row = ref?._row, id = ref?._recording;
-    if (typeof row === 'string' && typeof id === 'string') bar.append(button('observation ' + short(row), () =>
-      query({id,revision:viewed.revision,query:{op:'rows',where:{_row:row}}})));
+  const inputs = element('div',null,'tools');
+  function reveal(first) {
+    inputs.replaceChildren();
+    if (first) inputs.append(button('previous references',() => reveal(first-8)));
+    for (const ref of references.slice(first,first+8)) {
+      const row = ref?._row, id = ref?._recording;
+      if (typeof row === 'string' && typeof id === 'string') inputs.append(button('observation ' + short(row), () =>
+        query({id,revision:viewed.revision,query:{op:'rows',where:{_row:row}}})));
+    }
+    if (first+8 < references.length) inputs.append(button('next references',() => reveal(first+8)));
+  }
+  reveal(0);
+  if (inputs.childElementCount) bar.append(inputs);
+  if (viewed && typeof item._recording === 'string' && typeof item._row === 'string') {
+    const coordinates = {id:item._recording,revision:viewed.revision};
+    if (viewed.query.op === 'references') bar.append(button('open observation',() =>
+      query({...coordinates,query:{op:'rows',where:{_row:item._row}}})));
+    if (allowed('read')) bar.append(button('read field bytes',() =>
+      edit('read',{...coordinates,row:item._row,pointer:''})));
   }
   if (derived && viewed.query.op === 'relations' && item.link?.from != null && item.link?.to != null) {
     for (const side of ['from','to']) {
@@ -419,6 +490,7 @@ function clear() {
   $('source').replaceChildren(new Option('all sources',''));
   $('follow').checked = false;
   subject = selection = page = rolling = null;
+  historical = false;
   stack.length = 0;
 }
 
@@ -428,13 +500,15 @@ async function openItem(id,revision) {
   if (turn !== browsing) return;
   clear();
   subject = item;
-  $('title').textContent = nameOf(item) + ' · ' + (item.status ?? item.category ?? item.kind);
+  historical = revision != null;
+  $('title').textContent = nameOf(item) + ' · ' + (item.status ?? item.category ?? item.kind) +
+    (historical ? ' · historical' : '');
   actions(item);
   evidence(item);
   show('raw',item);
   if (latest && !frozenPage) navigation(latest);
   const summary = $('summary');
-  summary.append(element('p','version ' + item.version));
+  summary.append(element('p',(historical ? 'historical version ' : 'version ') + item.version));
   if (item.review) {
     summary.append(element('small',item.review.scope + ' at ' + item.revision));
     for (const issue of item.review.issues) {
@@ -481,9 +555,10 @@ async function openItem(id,revision) {
     hide('more',true);
     hide('following',true);
     if (!item.plan?.rolling) await query({id,revision:revision ?? item.revision,query:{op:'rows'}});
+    else if (historical) summary.append(element('p','historical recording · open latest status to monitor current work'));
     else {
       $('summary').prepend(element('p','save an interval before inspecting rolling history'));
-      if (active(item)) await refresh();
+      if (active(item)) await refresh({keepHistory:true});
     }
   }
   if (item.kind === 'selection' && item.query) {
@@ -875,7 +950,7 @@ $('follow').onchange = () => {
   if (!$('follow').checked) return freeze();
   $('monitor').checked = true;
   $('revision').textContent = 'following · ' + short(selection.id) + ' / ' + short(selection.revision);
-  refresh();
+  refresh({keepHistory:true});
 };
 $('source').onchange = $('view').onchange = $('measure').oninput = () => {
   freeze();
@@ -895,7 +970,7 @@ $('criteria').oninput = () => {
 $('chart').addEventListener('focusin',freeze);
 $('results').addEventListener('focusin',freeze);
 $('monitor').onchange = () => {
-  if ($('monitor').checked) refresh();
+  if ($('monitor').checked) refresh({keepHistory:true});
   else {
     freeze();
     $('live').prepend(element('p','monitor paused · displayed readings are stale','warning'));
@@ -997,6 +1072,6 @@ for (const op of catalog) $('operation').append(new Option(op.name + ' · ' + op
 await refresh();
 setInterval(() => {
   if (!$('monitor')) return;
-  if ($('monitor').checked && !frozenPage && project) refresh();
+  if ($('monitor').checked && project) refresh({keepHistory:true});
   else if (restricted) api('check_access').catch(error => notify(error.message,true));
 },2500);
