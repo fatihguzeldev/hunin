@@ -131,7 +131,9 @@ test('one Go execution survives a GUI → MCP → CLI handoff', {timeout:60000},
     await page.locator('#results tbody button').first().click();
     await page.getByRole('button',{name:'open recording',exact:true}).click();
     await page.locator('#revision').filter({hasText:'frozen'}).waitFor();
-    await page.selectOption('#source','go.cpu');
+    await page.getByRole('button',{name:'inspect decoded rows'}).click();
+    await page.locator('#revision').filter({hasText:'original'}).waitFor();
+    assert.equal(await page.inputValue('#source'),'go.cpu');
     await page.selectOption('#view','paths');
     await page.fill('#measure','cpu/nanoseconds');
     await page.click('#apply');
@@ -167,9 +169,10 @@ test('one Go execution survives a GUI → MCP → CLI handoff', {timeout:60000},
     const recipe = await agent.read('get',{id:exp.id});
     assert.deepEqual(recipe.method,method);
     const recording = await agent.read('get',{id:live.id});
+    assert.equal(selection.artifact,recording.originals[0].id);
     assert.deepEqual(recording.summary.checks.map(c => [c.name,c.actual,c.passed]).sort(),
       [['exit_code',0,true],['sdk.checksum',1777,true],['stdout','1777\n',true]]);
-    const args = {id:selection.input,revision:selection.view,source:selection.source,query:selection.query};
+    const args = {id:selection.input,revision:selection.view,source:selection.source,artifact:selection.artifact,query:selection.query};
     const paths = await agent.read('query',args);
     assert.deepEqual(paths,cli('query',args));
     assert.deepEqual(paths.rows,selection.result.rows);

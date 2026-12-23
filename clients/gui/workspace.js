@@ -311,6 +311,10 @@ function evidence(item) {
     const citation = {id:item.id,artifact:file.id,revision:item.revision};
     bar.append(element('small',file.format + ' · ' + file.size + ' bytes · sha256 ' + file.sha256),
       button('inspect original', () => execute('original',citation)));
+    if (file.interpretation) bar.append(element('small', [file.interpretation,file.reason,...(file.tables ?? [])].filter(Boolean).join(' · ')));
+    if (file.historical) bar.append(element('small','imported interpretation · ' + (file.historical.interpretation ?? 'unknown')));
+    if ((file.delivery?.rows != null || file.projected_rows != null) && allowed('query')) bar.append(button('inspect decoded rows', () =>
+      query({...citation,source:file.source,query:{op:'rows'}})));
     if (allowed('export')) bar.append(button('export original',() => edit('export',citation)));
   }
   const references = Array.isArray(item.refs) ? item.refs : [item.input,item.origin];
@@ -437,7 +441,7 @@ async function openItem(id,revision) {
     }
   }
   if (item.kind === 'selection' && item.query) {
-    const input = {id:item.input,also:item.links.slice(1),source:item.source ?? undefined,query:item.query};
+    const input = {id:item.input,also:item.links.slice(1),source:item.source ?? undefined,artifact:item.artifact ?? undefined,query:item.query};
     $('actions').append(button('reopen selection',async () => {
       const turn = ++browsing;
       const saved = await api('get',{id:item.id,revision:item.version});
@@ -461,7 +465,7 @@ function renderQuery(input,response) {
   $('save').disabled = false;
   hide('following',!response.provisional);
   if (!response.provisional) $('follow').checked = false;
-  $('revision').textContent = ($('follow').checked ? 'following · ' : 'frozen · ') + short(input.id) + ' / ' + short(response.revision);
+  $('revision').textContent = ($('follow').checked ? 'following · ' : 'frozen · ') + short(input.id) + ' / ' + short(response.revision) + (input.artifact ? ' · original ' + short(input.artifact) : '');
   const sources = new Set([...(response.summary?.sources ?? []).map(s => s.id),
     ...rows.map(r => input.query.op === 'fields' ? r.source : r._source),input.source]);
   $('source').replaceChildren(new Option('all sources',''));
@@ -742,8 +746,8 @@ $('members').onclick = () => edit('query',selectedQuery());
 $('update').onclick = () => query({...selectedQuery(),revision:undefined});
 $('save').onclick = () => {
   freeze();
-  const {id,source,revision,query,also} = selection;
-  edit('save',{id,source,revision,query,also});
+  const {id,source,revision,query,also,artifact} = selection;
+  edit('save',{id,source,revision,query,also,artifact});
 };
 $('copy-query').onclick = () => copy({...selection,project});
 $('more').onclick = () => query({...selection,cursor:page.cursor});
