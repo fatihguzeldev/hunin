@@ -150,6 +150,52 @@ fn metal_commands() {
     assert_eq!(gpu[2]["counter_scope"], "render_encoder");
     assert_eq!(gpu[2]["raw_uint64_samples"].as_array().unwrap().len(), 4);
     assert_eq!(gpu[3]["requested_bytes"], 16384);
+    let mut mixed = plan.clone();
+    mixed["argv"] = json!(["./probe", "mixed"]);
+    mixed["gpu"] = json!({"passes":[["timestamp"],["timestamp"]],"max_passes":2});
+    assert!(preview(&mixed).is_err());
+    mixed["gpu"]["allow_replay"] = json!(true);
+    let effects = preview(&mixed).unwrap()["effects"].clone();
+    assert_eq!(effects["passes"], 2);
+    assert_eq!(effects["launches"], 1);
+    let (out, replayed) = invoke(mixed.clone());
+    assert_eq!(out["status"], "complete", "{out}");
+    for pass in 0..2 {
+        let commands: Vec<_> = replayed
+            .iter()
+            .filter(|r| r["pass"] == pass && r["name"] == "gpu_execution")
+            .collect();
+        assert_eq!(commands.len(), 4);
+        assert_ne!(commands[0]["queue_id"], commands[1]["queue_id"]);
+        assert_eq!(commands[0]["pipeline_id"], commands[1]["pipeline_id"]);
+        assert_eq!(commands[0]["replay"], pass == 1);
+        assert_eq!(
+            commands[2]["additional_encoder"]["counter_scope"],
+            "compute_encoder"
+        );
+        assert_eq!(
+            commands[2]["additional_encoder"]["raw_uint64_samples"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let checks = replayed
+            .iter()
+            .find(|r| r["pass"] == pass && r["name"] == "gpu_pass_end")
+            .unwrap();
+        assert_eq!(checks["checks"]["checked_pixels"], 4096);
+        assert_eq!(checks["checks"]["checked_elements"], 196608);
+    }
+    assert!(
+        replayed
+            .iter()
+            .any(|r| r["native_bytes"].as_u64().is_some_and(|n| n > 1024))
+    );
+    mixed["gpu"]["passes"][1] = json!(["missing-set"]);
+    let (rejected, rows) = invoke(mixed);
+    assert_eq!(rejected["execution"]["released"], false);
+    assert!(!rows.iter().any(|r| r["name"] == "gpu_execution"));
     plan["metal_set"] = json!("missing-set");
     let (bad, rows) = invoke(plan);
     assert_eq!(bad["execution"]["released"], false);

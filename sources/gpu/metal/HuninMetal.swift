@@ -14,6 +14,9 @@ private final class MetalSession {
     private let objects = NSMapTable<AnyObject, NSString>(
         keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
     private let stream: FileHandle?
+    var pass = 0
+    var workload: [String: Any] = [:]
+    let execution = UUID().uuidString
 
     init(path: String?) throws {
         stream = try path.map { try FileHandle(forWritingTo: URL(fileURLWithPath: $0)) }
@@ -29,7 +32,16 @@ private final class MetalSession {
     }
 
     func write(_ event: [String: Any]) throws {
-        var line = try JSONSerialization.data(withJSONObject: event)
+        guard stream != nil else { return }
+        var row = event
+        row["pid"] = ProcessInfo.processInfo.processIdentifier
+        row["pass"] = pass
+        row["pass_order"] = pass
+        row["execution"] = "\(execution)/\(pass)"
+        row["replay"] = pass > 0
+        row["workload_state"] = workload
+        row["decoder"] = "metal-stage-v2"
+        var line = try JSONSerialization.data(withJSONObject: row)
         line.append(10)
         lock.lock()
         defer { lock.unlock() }
@@ -42,19 +54,21 @@ final class HuninMetal {
     private let submitLock = NSLock()
     let queue: MTLCommandQueue
     let counters: [MTLCounterSet]
-    let setName: String
-    let sample: MTLCounterSampleBuffer?
+    private let sets: [String]
+    private let buffers: [MTLCounterSampleBuffer]
+    var passCount: Int { sets.count }
+    var setName: String { sets[session.pass] }
+    var sample: MTLCounterSampleBuffer? { buffers.isEmpty ? nil : buffers[session.pass] }
 
     init(queue: MTLCommandQueue, sharing other: HuninMetal? = nil) throws {
         self.queue = queue
         let env = ProcessInfo.processInfo.environment
         let device = queue.device
         counters = device.counterSets ?? []
-        let name = env["HUNIN_METAL_SET"] ?? MTLCommonCounterSet.timestamp.rawValue
-        setName = name
         session = try other?.session ?? MetalSession(path: env["HUNIN_STREAM"])
         guard env["HUNIN_STREAM"] != nil else {
-            sample = nil
+            sets = [MTLCommonCounterSet.timestamp.rawValue]
+            buffers = []
             return
         }
         if let other = other {
@@ -62,19 +76,53 @@ final class HuninMetal {
                 throw CaptureError.failed("expected another queue on the prepared device")
             }
         }
-        guard device.supportsCounterSampling(.atStageBoundary),
-              let set = counters.first(where: { $0.name == name })
-        else { throw CaptureError.unavailable("stage sampling or counter set \(setName)") }
-        let desc = MTLCounterSampleBufferDescriptor()
-        desc.counterSet = set
-        desc.sampleCount = 4
-        desc.storageMode = .shared
-        sample = try device.makeCounterSampleBuffer(descriptor: desc)
-        if other != nil { return }
+        if let raw = env["HUNIN_GPU_PASSES"] {
+            sets = try JSONDecoder().decode([String].self, from: Data(raw.utf8))
+        } else {
+            sets = [env["HUNIN_METAL_SET"] ?? MTLCommonCounterSet.timestamp.rawValue]
+        }
+        guard (1...32).contains(sets.count), device.supportsCounterSampling(.atStageBoundary)
+        else { throw CaptureError.unavailable("stage sampling or pass count") }
+        var samples: [MTLCounterSampleBuffer] = []
+        for name in sets {
+            guard let set = counters.first(where: { $0.name == name })
+            else { throw CaptureError.unavailable("counter set \(name)") }
+            let desc = MTLCounterSampleBufferDescriptor()
+            desc.counterSet = set
+            desc.sampleCount = 6
+            desc.storageMode = .shared
+            samples.append(try device.makeCounterSampleBuffer(descriptor: desc))
+        }
+        buffers = samples
+    }
+
+    func prepare() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["HUNIN_STREAM"] != nil else { return }
+        let device = queue.device
+        for gpu in MTLCopyAllDevices() {
+            try session.write([
+                "kind": "gpu.activity", "name": "Metal device", "scope": "visible device",
+                "device": gpu.name, "registry_id": gpu.registryID,
+                "os": ProcessInfo.processInfo.operatingSystemVersionString,
+                "selected": gpu.registryID == device.registryID,
+                "unified_memory": gpu.hasUnifiedMemory,
+                "max_threadgroup_bytes": gpu.maxThreadgroupMemoryLength,
+                "max_threads_per_threadgroup": [
+                    gpu.maxThreadsPerThreadgroup.width, gpu.maxThreadsPerThreadgroup.height,
+                    gpu.maxThreadsPerThreadgroup.depth,
+                ],
+                "stage_sampling": gpu.supportsCounterSampling(.atStageBoundary),
+                "draw_sampling": gpu.supportsCounterSampling(.atDrawBoundary),
+                "available_counter_sets": (gpu.counterSets ?? []).map {
+                    ["name": $0.name, "counters": $0.counters.map { $0.name }] as [String: Any]
+                },
+            ])
+        }
         guard let readyPath = env["HUNIN_READY"], let gatePath = env["HUNIN_GO"],
-              let limit = Double(env["HUNIN_PREPARATION_MS"] ?? ""), limit > 0, limit <= 86400000,
-              !FileManager.default.fileExists(atPath: gatePath),
-              !FileManager.default.fileExists(atPath: readyPath)
+            let limit = Double(env["HUNIN_PREPARATION_MS"] ?? ""), limit > 0, limit <= 86_400_000,
+            !FileManager.default.fileExists(atPath: gatePath),
+            !FileManager.default.fileExists(atPath: readyPath)
         else { throw CaptureError.failed("invalid or stale launch") }
         let ready = URL(fileURLWithPath: readyPath)
         let gate = URL(fileURLWithPath: gatePath)
@@ -82,7 +130,8 @@ final class HuninMetal {
         try device.name.write(to: ready, atomically: true, encoding: .utf8)
         while true {
             guard CACurrentMediaTime() < deadline, getppid() != 1,
-                  FileManager.default.fileExists(atPath: ready.path) else {
+                FileManager.default.fileExists(atPath: ready.path)
+            else {
                 throw CaptureError.failed("owner gone or preparation expired")
             }
             if (try? String(contentsOf: gate, encoding: .utf8)) == "release" { break }
@@ -90,13 +139,35 @@ final class HuninMetal {
         }
     }
 
-    func finish() throws {
-        try session.write(["kind":"event","name":"gpu_pass_end","pass":0,"complete":true,"checks":["all_elements":true],
-                           "pid":ProcessInfo.processInfo.processIdentifier])
+    func begin(pass: Int, workload: [String: Any]) throws {
+        guard sets.indices.contains(pass), session.pass == pass else {
+            throw CaptureError.failed("unexpected pass order")
+        }
+        session.workload = workload
     }
 
-    func compute(_ pipeline: MTLComputePipelineState, operation: String,
-                 encode: (MTLComputeCommandEncoder) -> Void) throws {
+    func finish(checks: [String: Any]) throws {
+        guard session.pass < sets.count else { throw CaptureError.failed("uncounted pass") }
+        try session.write(["kind": "event", "name": "gpu_pass_end", "complete": true, "checks": checks])
+        session.pass += 1
+    }
+
+    func resource(_ resource: MTLResource, operation: String) throws {
+        try session.write([
+            "kind": "gpu.resource", "scope": "declared ownership", "name": operation,
+            "memory_event": operation, "resource": session.identity(resource), "resource_generation": 0,
+            "context": queue.device.registryID, "device": queue.device.name,
+            "storage_mode": resource.storageMode.rawValue,
+            "allocation_bytes": resource.allocatedSize, "clock": "CACurrentMediaTime",
+            "source_ns": UInt64(CACurrentMediaTime() * 1e9),
+        ])
+    }
+
+    func compute(
+        _ pipeline: MTLComputePipelineState, operation: String,
+        requestedBytes: Int = 0,
+        encode: (MTLComputeCommandEncoder) -> Void
+    ) throws {
         let pass = MTLComputePassDescriptor()
         if let buffer = sample {
             let attachment = pass.sampleBufferAttachments[0]!
@@ -105,22 +176,29 @@ final class HuninMetal {
             attachment.endOfEncoderSampleIndex = 1
         }
         guard let command = queue.makeCommandBuffer(),
-              let encoder = command.makeComputeCommandEncoder(descriptor: pass)
+            let encoder = command.makeComputeCommandEncoder(descriptor: pass)
         else { throw CaptureError.failed("encoder creation") }
         command.label = operation
         encoder.setComputePipelineState(pipeline)
         encode(encoder)
         encoder.endEncoding()
-        try submit(command, operation: operation, type: "compute", details: [
-            "pipeline_id": session.identity(pipeline),
-            "pipeline": pipeline.label ?? "", "thread_execution_width": pipeline.threadExecutionWidth,
-            "max_threads": pipeline.maxTotalThreadsPerThreadgroup,
-            "static_threadgroup_bytes": pipeline.staticThreadgroupMemoryLength,
-        ])
+        try submit(
+            command, operation: operation, type: "compute",
+            details: [
+                "requested_bytes": requestedBytes, "memory_event": "shared_access",
+                "pipeline_id": session.identity(pipeline),
+                "pipeline": pipeline.label ?? "", "thread_execution_width": pipeline.threadExecutionWidth,
+                "max_threads": pipeline.maxTotalThreadsPerThreadgroup,
+                "static_threadgroup_bytes": pipeline.staticThreadgroupMemoryLength,
+            ])
     }
 
-    func render(_ pipeline: MTLRenderPipelineState, pass: MTLRenderPassDescriptor, operation: String,
-                encode: (MTLRenderCommandEncoder) -> Void) throws {
+    func render(
+        _ pipeline: MTLRenderPipelineState, pass: MTLRenderPassDescriptor, operation: String,
+        compute: MTLComputePipelineState? = nil,
+        thenEncode: ((MTLComputeCommandEncoder) -> Void)? = nil,
+        encode: (MTLRenderCommandEncoder) -> Void
+    ) throws {
         // Keep the caller's descriptor untouched, including its existing counters.
         guard let copy = pass.copy() as? MTLRenderPassDescriptor else {
             throw CaptureError.failed("cannot copy render pass")
@@ -135,21 +213,47 @@ final class HuninMetal {
             attachment.endOfFragmentSampleIndex = 3
         }
         guard let command = queue.makeCommandBuffer(),
-              let encoder = command.makeRenderCommandEncoder(descriptor: copy)
+            let encoder = command.makeRenderCommandEncoder(descriptor: copy)
         else { throw CaptureError.failed("render encoder") }
         command.label = operation
         encoder.setRenderPipelineState(pipeline)
         encode(encoder)
         encoder.endEncoding()
-        try submit(command, operation: operation, type: "render", details: [
+        var details: [String: Any] = [
             "pipeline_id": session.identity(pipeline),
-            "pipeline": pipeline.label ?? "", "stage_order": ["vertex", "fragment"]
-        ])
+            "pipeline": pipeline.label ?? "", "stage_order": ["vertex", "fragment"],
+        ]
+        if let compute = compute, let thenEncode = thenEncode {
+            let computePass = MTLComputePassDescriptor()
+            if let buffer = sample {
+                let counters = computePass.sampleBufferAttachments[0]!
+                counters.sampleBuffer = buffer
+                counters.startOfEncoderSampleIndex = 4
+                counters.endOfEncoderSampleIndex = 5
+            }
+            guard let next = command.makeComputeCommandEncoder(descriptor: computePass) else {
+                throw CaptureError.failed("mixed compute encoder")
+            }
+            next.setComputePipelineState(compute)
+            thenEncode(next)
+            next.endEncoding()
+            details["additional_encoder"] =
+                [
+                    "pipeline_id": session.identity(compute), "pipeline": compute.label ?? "",
+                    "counter_scope": "compute_encoder",
+                    "thread_execution_width": compute.threadExecutionWidth,
+                    "max_threads": compute.maxTotalThreadsPerThreadgroup,
+                    "static_threadgroup_bytes": compute.staticThreadgroupMemoryLength,
+                ] as [String: Any]
+        }
+        try submit(command, operation: operation, type: "render", details: details)
     }
 
-    func blit(operation: String, requestedBytes: Int,
-              source: MTLResource? = nil, destination: MTLResource? = nil,
-              encode: (MTLBlitCommandEncoder) -> Void) throws {
+    func blit(
+        operation: String, requestedBytes: Int,
+        source: MTLResource? = nil, destination: MTLResource? = nil,
+        encode: (MTLBlitCommandEncoder) -> Void
+    ) throws {
         guard requestedBytes >= 0 else { throw CaptureError.failed("invalid requested bytes") }
         let pass = MTLBlitPassDescriptor()
         if let buffer = sample {
@@ -159,18 +263,21 @@ final class HuninMetal {
             attachment.endOfEncoderSampleIndex = 1
         }
         guard let command = queue.makeCommandBuffer(),
-              let encoder = command.makeBlitCommandEncoder(descriptor: pass)
+            let encoder = command.makeBlitCommandEncoder(descriptor: pass)
         else { throw CaptureError.failed("blit encoder") }
         command.label = operation
         encode(encoder)
         encoder.endEncoding()
-        var details: [String: Any] = ["requested_bytes": requestedBytes]
+        var details: [String: Any] = ["requested_bytes": requestedBytes, "memory_event": "blit"]
         for (role, resource) in [("source_memory", source), ("destination_memory", destination)] {
             if let resource = resource {
-                details[role] = ["resource": session.identity(resource),
-                                 "storage_mode": resource.storageMode.rawValue,
-                                 "allocated_bytes": resource.allocatedSize,
-                                 "authority": "declared by encoder caller"] as [String: Any]
+                details[role] =
+                    [
+                        "resource": session.identity(resource),
+                        "storage_mode": resource.storageMode.rawValue,
+                        "allocated_bytes": resource.allocatedSize,
+                        "authority": "declared by encoder caller",
+                    ] as [String: Any]
             }
         }
         try submit(command, operation: operation, type: "blit", details: details)
@@ -184,8 +291,10 @@ final class HuninMetal {
         return ["host_before_ns": begin, "host_after_ns": end, "cpu": pair.cpu, "gpu": pair.gpu]
     }
 
-    private func submit(_ command: MTLCommandBuffer, operation: String, type: String,
-                        details: [String: Any]) throws {
+    private func submit(
+        _ command: MTLCommandBuffer, operation: String, type: String,
+        details: [String: Any]
+    ) throws {
         // One sample buffer per instrument. Separate queues may overlap.
         submitLock.lock()
         defer { submitLock.unlock() }
@@ -198,26 +307,55 @@ final class HuninMetal {
         guard command.status == .completed else { throw CaptureError.failed("command failed") }
         guard let sample = sample, let before = before else { return }
         let after = sampleClocks()
-        guard let data = try sample.resolveCounterRange(0..<(type == "render" ? 4 : 2)) else {
-            throw CaptureError.failed("counter resolution")
-        }
+        let primaryCount = type == "render" ? 4 : 2
+        let data = (try? sample.resolveCounterRange(0..<primaryCount)) ?? Data()
         let values = data.withUnsafeBytes { Array($0.bindMemory(to: UInt64.self)) }
         let device = queue.device
-        guard command.gpuStartTime > 0 && command.gpuEndTime >= command.gpuStartTime,
-              !values.isEmpty, !values.contains(UInt64.max) else {
+        guard command.gpuStartTime > 0 && command.gpuEndTime >= command.gpuStartTime else {
             throw CaptureError.failed("unavailable device time or counter data")
+        }
+        // Common result structs include error sentinels for absent fields.
+        let layout: [String]
+        switch setName {
+        case MTLCommonCounterSet.timestamp.rawValue: layout = ["GPUTimestamp"]
+        case MTLCommonCounterSet.stageUtilization.rawValue:
+            layout = [
+                "TotalCycles", "VertexCycles", "TessellationCycles", "PostTessellationCycles",
+                "FragmentCycles", "RenderTargetWriteCycles",
+            ]
+        case MTLCommonCounterSet.statistic.rawValue:
+            layout = [
+                "TessellationInputPatches", "VertexInvocations", "PostTessellationVertexInvocations",
+                "ClipperInvocations", "ClipperPrimitivesOut", "FragmentInvocations", "FragmentsPassed",
+                "KernelInvocations",
+            ]
+        default: layout = counters.first(where: { $0.name == setName })?.counters.map { $0.name } ?? []
+        }
+        let available = Set(counters.first(where: { $0.name == setName })?.counters.map { $0.name } ?? [])
+        func usable(_ values: [UInt64], count: Int) -> Bool {
+            guard !available.isEmpty, !layout.isEmpty, values.count == count * layout.count else {
+                return false
+            }
+            return values.enumerated().allSatisfy { i, value in
+                !available.contains(layout[i % layout.count]) || value != UInt64.max
+            }
         }
         let invocation = UUID().uuidString
         var thread: UInt64 = 0
         guard pthread_threadid_np(nil, &thread) == 0 else { throw CaptureError.failed("thread identity") }
         var event: [String: Any] = [
-            "kind": "value", "pass": 0, "name": "gpu_execution", "unit": "s", "scope": "command_buffer",
+            "kind": "value", "name": "gpu_execution", "unit": "s", "scope": "command_buffer",
             "value": command.gpuEndTime - command.gpuStartTime,
             "pid": ProcessInfo.processInfo.processIdentifier, "operation": operation,
             "device": device.name, "registry_id": device.registryID, "queue": queue.label ?? "",
             "queue_id": session.identity(queue), "worker": thread,
             "operation_id": invocation, "event_id": invocation, "command_buffer": invocation,
             "encoder": invocation + "/0", "clock_samples": [before, after],
+            "counter_layout": layout, "context": device.registryID,
+            "clock": "CACurrentMediaTime", "start_ns": UInt64(command.gpuStartTime * 1e9),
+            "end_ns": UInt64(command.gpuEndTime * 1e9),
+            "complete": usable(values, count: primaryCount),
+            "counter_status": values.contains(UInt64.max) ? "sentinels present" : "sampled",
             "sampling_effect": "two paired timestamp reads and a synchronous wait per command buffer",
             "unified_memory": device.hasUnifiedMemory,
             "device_allocated_bytes_after": device.currentAllocatedSize,
@@ -232,6 +370,15 @@ final class HuninMetal {
             },
         ]
         event.merge(details) { current, _ in current }
+        if var extra = event["additional_encoder"] as? [String: Any] {
+            let data = (try? sample.resolveCounterRange(4..<6)) ?? Data()
+            extra["encoder"] = invocation + "/1"
+            let values = data.withUnsafeBytes { Array($0.bindMemory(to: UInt64.self)) }
+            extra["raw_uint64_samples"] = values
+            if !usable(values, count: 2) { event["complete"] = false }
+            extra["counter_bytes"] = data.base64EncodedString()
+            event["additional_encoder"] = extra
+        }
         try session.write(event)
     }
 }

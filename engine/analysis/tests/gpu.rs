@@ -266,3 +266,29 @@ fn instruments_counters_require_unique_run_and_accelerator_dictionary() {
         assert!(decode("metal-xml", bad.as_bytes()).is_err());
     }
 }
+
+#[test]
+fn mixed_command_has_one_duration_and_independent_stage_samples() {
+    let row = json!({"name":"gpu_execution","unit":"s","scope":"command_buffer","operation":"mixed",
+        "gpu_start_s":1.0,"gpu_end_s":1.2,"wait_begin_s":0.5,"wait_end_s":1.25,
+        "counter_set":"stageutilization","counter_scope":"render_encoder",
+        "available_counter_sets":[{"name":"stageutilization","counters":["TotalCycles"]}],
+        "counter_layout":["TotalCycles","TessellationCycles"],
+        "raw_uint64_samples":[100,u64::MAX,110,u64::MAX,120,u64::MAX,145,u64::MAX],
+        "additional_encoder":{"encoder":"c","counter_scope":"compute_encoder","pipeline":"add",
+            "raw_uint64_samples":[130,u64::MAX,200,u64::MAX]}});
+    let projected = project(row);
+    assert_eq!(projected["counter_pairs"][0]["observed_difference"], 10);
+    assert_eq!(projected["counter_pairs"][1]["valid"], false);
+    assert_eq!(projected["counter_pairs"][2]["observed_difference"], 25);
+    assert_eq!(
+        projected["additional_encoder"]["counter_pairs"][0]["observed_difference"],
+        70
+    );
+    assert_eq!(
+        projected["additional_encoder"]["counter_pairs"][0]["stage"],
+        "compute"
+    );
+    assert!(projected["additional_encoder"]["device_execution_s"].is_null());
+    assert!(projected["draw_attribution"].is_null());
+}

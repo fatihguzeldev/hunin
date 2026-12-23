@@ -108,7 +108,20 @@ fn metal(row: &Value) -> Result<Value> {
     if let Some(bytes) = row.get("requested_bytes") {
         result["requested_command_bandwidth"] = bandwidth(bytes, duration)?;
     }
-    let stages: &[&str] = match row["counter_scope"].as_str() {
+    metal_pairs(row, row, &mut result);
+    if let Some(next) = row.get("additional_encoder") {
+        let mut projection = json!({"encoder":next["encoder"],"counter_scope":next["counter_scope"],
+            "pipeline_id":next["pipeline_id"],"pipeline":next["pipeline"],
+            "thread_execution_width":next["thread_execution_width"],"max_threads":next["max_threads"],
+            "static_threadgroup_bytes":next["static_threadgroup_bytes"]});
+        metal_pairs(row, next, &mut projection);
+        result["additional_encoder"] = projection;
+    }
+    Ok(result)
+}
+
+fn metal_pairs(row: &Value, encoder: &Value, result: &mut Value) {
+    let stages: &[&str] = match encoder["counter_scope"].as_str() {
         Some("compute_encoder") => &["compute"],
         Some("blit_encoder") => &["blit"],
         Some("render_encoder") => &["vertex", "fragment"],
@@ -120,21 +133,24 @@ fn metal(row: &Value) -> Result<Value> {
         .flatten()
         .find(|set| set["name"] == row["counter_set"])
         .and_then(|set| set["counters"].as_array());
-    let Some((names, values)) = names.zip(row["raw_uint64_samples"].as_array()) else {
+    let available = names;
+    let names = row["counter_layout"].as_array().or(available);
+    let Some((names, values)) = names.zip(encoder["raw_uint64_samples"].as_array()) else {
         result["counter_status"] = json!("missing dictionary or samples");
-        return Ok(result);
+        return;
     };
     if names.is_empty() || stages.is_empty() || values.len() != 2 * stages.len() * names.len() {
         result["counter_status"] = json!("unrecognized counter layout");
-        return Ok(result);
+        return;
     }
     let mut counters = vec![];
     for (stage, block) in stages.iter().zip(values.chunks_exact(2 * names.len())) {
         let (before, after) = block.split_at(names.len());
         for (i, name) in names.iter().enumerate() {
-            let valid = [&before[i], &after[i]]
-                .iter()
-                .all(|v| v.as_u64().is_some_and(|n| n != u64::MAX));
+            let valid = available.is_some_and(|set| set.contains(name))
+                && [&before[i], &after[i]]
+                    .iter()
+                    .all(|v| v.as_u64().is_some_and(|n| n != u64::MAX));
             let mut sample =
                 json!({"stage":stage,"name":name,"start":before[i],"end":after[i],"valid":valid});
             if valid && row["counter_set"] == "timestamp" && name == "GPUTimestamp" {
@@ -156,12 +172,34 @@ fn metal(row: &Value) -> Result<Value> {
                     sample["reason"] = json!("timestamp order or continuity unknown");
                 }
             }
+            if valid
+                && matches!(
+                    row["counter_set"].as_str(),
+                    Some("stageutilization" | "statistic")
+                )
+            {
+                if let Some(delta) = after[i]
+                    .as_u64()
+                    .unwrap()
+                    .checked_sub(before[i].as_u64().unwrap())
+                {
+                    sample["observed_difference"] = json!(delta);
+                    sample["unit"] = json!(if row["counter_set"] == "stageutilization" {
+                        "cycles"
+                    } else {
+                        "count"
+                    });
+                    sample["aggregation"] =
+                        json!("end minus start in the same stage, assumes counter continuity");
+                } else {
+                    sample["reason"] = json!("counter reset or wrap");
+                }
+            }
             counters.push(sample);
         }
     }
     result["counter_pairs"] = json!(counters);
-    result["counter_status"] = json!("raw endpoints, counter continuity and units unverified");
-    Ok(result)
+    result["counter_status"] = json!("stage endpoints, no per-draw attribution");
 }
 
 fn cuda(row: &Value) -> Result<Value> {
@@ -327,6 +365,14 @@ pub fn project(row: &Value) -> Result<Option<Value>> {
         "pass_visibility",
         "valid",
         "coverage",
+        "table",
+        "sample_index",
+        "counter_id",
+        "dictionary_status",
+        "device_name",
+        "command_buffer_label",
+        "encoder_label",
+        "counter_layout",
         "lost",
         "reason",
     ] {

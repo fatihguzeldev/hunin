@@ -56,9 +56,10 @@ impl Delivery {
         } else if self.metal && row["name"] == "gpu_execution" {
             ensure!(
                 remaining.contains(row["counter_set"].as_str().context("missing counter set")?)
-                    && row["raw_uint64_samples"]
-                        .as_array()
-                        .is_some_and(|v| !v.is_empty()),
+                    && (row["complete"] == false
+                        || row["raw_uint64_samples"]
+                            .as_array()
+                            .is_some_and(|v| !v.is_empty())),
                 "missing Metal samples or unexpected counter set"
             );
             self.observed += 1;
