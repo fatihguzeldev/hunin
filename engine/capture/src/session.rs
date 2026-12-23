@@ -279,14 +279,16 @@ pub fn record(
         "preparation deadline before launch"
     );
     let start = Instant::now();
-    if let Some(source) = sources.iter_mut().find(|s| {
+    // The host timestamp was read between these two session-clock reads.
+    // All compatible sources share the same bracket, including combined runs.
+    let anchor = platforms::python_clock().map(|stamp| (stamp, ns(start)));
+    for source in sources.iter_mut().filter(|s| {
         matches!(
             s.id.as_str(),
             "python.wall" | "python.memory" | "linux.calls" | "linux.wall"
         )
-    }) && let Some(zero) = platforms::python_clock()
-    {
-        source.clock_origin = Some((zero, ns(start)));
+    }) {
+        source.clock_origin = anchor;
     }
     let mut child = command.map(|mut command| command.spawn()).transpose()?;
     let outputs = child.as_mut().map(|child| {
@@ -555,6 +557,14 @@ pub fn record(
     }
     let mut execution = json!({"pid":pid,"target":target,"mode":actual["mode"],"started":true,"exited":exited,"exit_code":end.and_then(|s|s.code()),"signal":signal(end),"duration_ns":duration_ns,
         "duration_scope":"observation start through stop or observed exit","released":released,"released_ns":released_ns,"runtime":version,"stop_reason":reason,"cleanup_error":cleanup});
+    execution["clock_anchor"] = json!(anchor.map(|(stamp, bound)| json!({
+        "clock":match std::env::consts::OS {
+            "macos"=>"mach_absolute_time", "linux"=>"CLOCK_MONOTONIC",
+            "windows"=>"QueryPerformanceCounter", _=>"unknown"
+        },
+        "host_ns":stamp, "session_lower_ns":0, "session_upper_ns":bound,
+        "drift_bound_ns":null
+    })));
     if actual["binding"].get("safari").is_some() {
         execution["process_scope"] = json!("Node WebDriver coordinator only");
         execution["stdout_scope"] =

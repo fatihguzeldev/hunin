@@ -50,6 +50,62 @@ class Client(unittest.TestCase):
 
 
 class Workspace(Client):
+    def test_work_between_periodic_samples(self):
+        guide = self.run_op("sdk", language="python")
+        (self.root / "hunin.py").write_text(guide["files"]["hunin.py"])
+        script = self.root / "between.py"
+        script.write_text(
+            """import json, time
+from hunin import observe
+
+with open("observed.jsonl", "x") as log:
+    for i in range(12):
+        time.sleep(0.035)
+        begin = time.monotonic_ns()
+        checksum = sum(range(60)) + 7
+        end = time.monotonic_ns()
+        print(json.dumps([i,begin,end,checksum]), file=log, flush=True)
+        observe("value","checksum",checksum,"count",operation=str(i))
+time.sleep(0.1)
+print(checksum)
+"""
+        )
+        plan = dict(
+            mode="prepared",
+            argv=[sys.executable, str(script)],
+            cwd=str(self.root),
+            inputs=["hunin.py", "between.py"],
+            sources=["process", "sdk"],
+            interval_ms=100,
+            checks={"exit_code": 0},
+        )
+        preview = self.run_op("preview", plan=plan)
+        r = self.run_op("record", request="between", preview=preview, plan=plan)["id"]
+        result = self.wait(r)
+        anchor = result["summary"]["execution"]["clock_anchor"]
+        log = [json.loads(line) for line in (self.root / "observed.jsonl").read_text().splitlines()]
+        sdk = self.run_op("query", id=r, source="sdk")["rows"]
+        self.assertEqual(len(log), 12)
+        self.assertEqual(
+            [(str(i), 1777) for i in range(12)], [(e["operation"], e["value"]) for e in sdk]
+        )
+        samples = [
+            row
+            for row in self.run_op("query", id=r, source="process")["rows"]
+            if row["name"] == "cpu_time"
+        ]
+        interior = []
+        for i, start, end, checksum in log:
+            self.assertEqual(checksum, 1777)
+            lower = start - anchor["host_ns"] + anchor["session_lower_ns"]
+            upper = end - anchor["host_ns"] + anchor["session_upper_ns"]
+            if any(
+                left["time_ns"] < lower <= upper < right["read_start_ns"]
+                for left, right in zip(samples, samples[1:])
+            ):
+                interior.append(i)
+        self.assertTrue(interior, "no operation proven to lie between process readings")
+
     def test_authority_and_saved_population(self):
         rows = [{"queue": {"delay": v}, "secret": "do not disclose"} for v in range(103)]
         r = self.run_op("contribute", request="r", source="producer", rows=rows)
