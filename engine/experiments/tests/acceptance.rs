@@ -1,0 +1,169 @@
+use hunin_experiments::{admit, compare, outcome, schedule};
+use serde_json::{Value, json};
+
+fn two_cases() -> Value {
+    json!({"cases":[{"name":"A","plan":{"argv":["first"]}},{"name":"B","plan":{"argv":["second"]},"warmups":1}],
+        "budget":2,"checks":[{"field":"exit","equals":0}]})
+}
+
+#[test]
+fn decisions_precede_warmup_and_unsupported_settings_are_rejected() {
+    let plan = schedule(&two_cases()).unwrap();
+    assert_eq!(plan["max_launches"], 3);
+    assert_eq!(plan["trials"][1]["first_effect"], "warmup");
+    admit(&plan, &[]).unwrap();
+    let actual = json!({"status":"completed","measurement":"complete","exit":0});
+    let ok = outcome(&plan, 0, &actual).unwrap();
+    admit(&plan, &[ok]).unwrap();
+    for bad in [
+        json!({"status":"completed","exit":1}),
+        json!({"status":"uncertain","exit":0}),
+        json!({"status":"completed","exit":0,"measurement":"partial"}),
+        json!({"status":"completed","exit":0,"checks":[{"passed":false}]}),
+        json!({"status":"completed","exit":0,"preparation":"failed"}),
+        json!({"status":"completed"}),
+    ] {
+        let result = outcome(&plan, 0, &bad).unwrap();
+        assert_eq!(result["actual"], bad);
+        assert!(admit(&plan, &[result]).is_err());
+    }
+    for key in ["reset", "unknown_stop", "retry", "stop_when"] {
+        let mut method = two_cases();
+        method[key] = json!(true);
+        assert!(schedule(&method).is_err());
+    }
+    let mut method = two_cases();
+    method["cases"][0]["reset"] = json!("dangerous");
+    assert!(schedule(&method).is_err());
+}
+
+#[test]
+fn pair_checks_defer_only_the_named_property() {
+    let mut method = two_cases();
+    method["checks"][0]["due"] = json!("pair");
+    method["budget"] = json!(4);
+    method["repetitions"] = json!(2);
+    let plan = schedule(&method).unwrap();
+    let bad = json!({"status":"completed","exit":1,"measurement":"complete"});
+    let first = outcome(&plan, 0, &bad).unwrap();
+    admit(&plan, std::slice::from_ref(&first)).unwrap();
+    let second = outcome(&plan, 1, &json!({"status":"completed","exit":0})).unwrap();
+    assert!(admit(&plan, &[first, second]).is_err());
+    let partial = outcome(
+        &plan,
+        0,
+        &json!({"status":"completed","measurement":"partial","exit":0}),
+    )
+    .unwrap();
+    assert!(admit(&plan, &[partial]).is_err());
+    method["checks"][0]["due"] = json!("trial");
+    method["continue_on"] = json!(["failed"]);
+    let plan = schedule(&method).unwrap();
+    let first = outcome(&plan, 0, &bad).unwrap();
+    assert_eq!(first["passed"], false);
+    admit(&plan, &[first]).unwrap();
+    method["checks"][0]["available"] = json!("block");
+    assert!(schedule(&method).is_err());
+}
+
+#[test]
+fn schedule_is_repeatable_and_bounded() {
+    let mut method = two_cases();
+    method["order"] = json!("balanced");
+    assert!(schedule(&method).is_err());
+    method["repetitions"] = json!(2);
+    method["budget"] = json!(4);
+    let plan = schedule(&method).unwrap();
+    let order = plan["trials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["case"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(json!(order), json!(["A", "B", "B", "A"]));
+    method["order"] = json!("random");
+    method["seed"] = json!(1234);
+    assert_eq!(schedule(&method).unwrap(), schedule(&method).unwrap());
+    method["max_launches"] = json!(5);
+    assert!(schedule(&method).is_err());
+    method["max_launches"] = json!(6);
+    method["required_sources"] = json!(["process"]);
+    method["cases"][0]["plan"]["sources"] = json!([{"id":"process","optional":true}]);
+    assert!(schedule(&method).is_err());
+    let mut replay =
+        json!({"cases":[{"name":"a","plan":{},"replays":2}],"max_device_executions":2});
+    assert!(schedule(&replay).is_err());
+    replay["max_device_executions"] = json!(3);
+    assert_eq!(schedule(&replay).unwrap()["device_executions"], 3);
+}
+
+#[test]
+fn baseline_direction_controls_and_compatibility_are_independent() {
+    let a = json!({"unit":"bytes","value":4096,"driver":"v1"});
+    let mut b = json!({"unit":"bytes","value":1024,"driver":"v2"});
+    let report = compare(
+        std::slice::from_ref(&a),
+        std::slice::from_ref(&b),
+        &json!({}),
+    )
+    .unwrap();
+    assert_eq!(report["difference"], -3072);
+    assert_eq!(report["ratio"], 0.25);
+    assert_eq!(report["conditions"]["changed"], json!(["driver"]));
+    assert_eq!(report["descriptive_only"], true);
+    b["unit"] = json!("cycles");
+    let report = compare(&[a], &[b], &json!({})).unwrap();
+    assert_eq!(report["comparable"], false);
+    assert!(report["difference"].is_null());
+    let report = compare(&[json!(0)], &[json!(5)], &json!({})).unwrap();
+    assert_eq!(report["difference"], 5);
+    assert!(report["ratio"].is_null());
+    assert!(
+        compare(
+            &[json!({"_origin":"s","value":1})],
+            &[json!({"_origin":"s","value":2})],
+            &json!({})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn order_statistic_interval_uses_largest_eligible_rank() {
+    let a = (1..=9)
+        .map(|k| json!({"value":0,"pair":k,"unit":"ms","driver":"same","passed":true}))
+        .collect::<Vec<_>>();
+    let mut b = (1..=9)
+        .map(|k| json!({"value":k,"pair":k,"unit":"ms","driver":"same","passed":true}))
+        .collect::<Vec<_>>();
+    let mut method = json!({"pair_by":"pair","confidence":0.95,"direction":"lower","planned":true,"independent":true,"tolerance":4});
+    let report = compare(&a[..5], &b[..5], &method).unwrap();
+    assert!(report["paired"]["differences"]["interval"]["bounds"].is_null());
+    let report = compare(&a[..6], &b[..6], &method).unwrap();
+    let paired = &report["paired"]["differences"];
+    assert_eq!(paired["median"], 3.5);
+    assert_eq!(paired["interval"]["bounds"], json!([1, 6]));
+    assert_eq!(paired["interval"]["coverage"], 0.96875);
+    assert_eq!(report["decision"], "inconclusive");
+    method["tolerance"] = json!(8);
+    let report = compare(&a, &b, &method).unwrap();
+    let interval = &report["paired"]["differences"]["interval"];
+    assert_eq!(interval["rank"], 2);
+    assert_eq!(interval["bounds"], json!([2, 8]));
+    assert_eq!(interval["coverage"], 0.9609375);
+    assert_eq!(report["decision"], "within tolerance");
+    b[8]["passed"] = json!(false);
+    assert_eq!(
+        compare(&a, &b, &method).unwrap()["decision"],
+        "inconclusive"
+    );
+    assert_eq!(
+        compare(&a, &b[..8], &method).unwrap()["paired"]["unmatched"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    method["tolerance_unit"] = json!("%");
+    assert!(compare(&a, &b, &method).is_err());
+}

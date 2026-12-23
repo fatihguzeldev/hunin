@@ -1,0 +1,11 @@
+[package]
+name = "hunin-experiments"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+hunin-analysis = { path = "../analysis" }
+rand = "0.8"
+rand_chacha = "0.3"
