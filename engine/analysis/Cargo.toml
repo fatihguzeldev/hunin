@@ -10,3 +10,4 @@ hunin-pprof = { path = "../../formats/pprof" }
 hunin-cpuprofile = { path = "../../formats/cpuprofile" }
 hunin-browser-formats = { path = "../../formats/browser" }
 hunin-managed-formats = { path = "../../formats/managed" }
+hunin-native-formats = { path = "../../formats/native" }

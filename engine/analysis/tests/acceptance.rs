@@ -238,3 +238,93 @@ fn native_profiles_preserve_clock_and_paths() {
     profile["nodes"][1]["children"] = json!([1]);
     assert!(decode("cpuprofile", &serde_json::to_vec(&profile).unwrap()).is_err());
 }
+
+#[test]
+fn native_aggregate_preserves_thread_and_exact_leaf_remainders() {
+    let input = "Code Type: ARM64\nReport Version: 7\nCall graph:\n    20 Thread_123 main\n      20 hot_a  (in fixture) + 8,12,...  [0x1008,0x100c,...]  /build/fixture.cpp:17\n        10 leaf  (in fixture) + 4  [0x1014]\n        6 ???  (in fixture) [0x1080]\n    9 Thread_456 background\n      9 hot_a  (in fixture) + 8  [0x1008]\nTotal number in stack:\nBinary Images:\n  0x1000 - 0x1fff +fixture (0) <12345678-1234-1234-1234-1234567890AB> /build/fixture\n";
+    let rows = decode("macos-sample", input.as_bytes()).unwrap();
+    let result = query(&rows, &json!({"op":"ranking","measure":"wall/count"})).unwrap();
+    assert_eq!(result["total"], 29);
+    assert_eq!(result["unresolved"], 6);
+    assert_eq!(result["rows"][0]["inclusive"], 29);
+    assert_eq!(result["rows"][0]["self"], 13);
+    let thread = query(&rows, &json!({"op":"ranking","where":{"worker":123}})).unwrap();
+    assert_eq!(thread["total"], 20);
+    assert_eq!(thread["rows"][0]["frame"]["addresses_truncated"], true);
+    assert_eq!(thread["rows"][0]["frame"]["line"], 17);
+    assert!(query(&rows, &json!({"op":"ranking","interval":[0,1]})).is_err());
+    assert!(
+        decode(
+            "macos-sample",
+            input.replace("10 leaf", "16 leaf").as_bytes()
+        )
+        .is_err()
+    );
+    assert!(
+        decode(
+            "macos-sample",
+            input.replace("Version: 7", "Version: 8").as_bytes()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn frozen_answers_bind_whole_population_and_relevance_requires_authority() {
+    use hunin_analysis::{freeze, relevance};
+    let rows = [
+        json!({"_row":"r1","_artifact":"a","value":1}),
+        json!({"_row":"r2","_artifact":"b","value":3}),
+    ];
+    let frozen = freeze(&rows, &json!({"limit":1})).unwrap();
+    assert_eq!(frozen["rows"], json!(rows));
+    assert_eq!(frozen["inputs"][1]["_artifact"], "b");
+    assert!(freeze(&rows, &json!({"max_bytes":8})).is_err());
+    let original = json!({"driver":"a","check":"passed"});
+    let changed = json!({"driver":"b","check":"withdrawn"});
+    assert_eq!(
+        relevance(&original, &changed, false).unwrap(),
+        relevance(&original, &original, false).unwrap()
+    );
+    assert_eq!(
+        relevance(&original, &original, true).unwrap()["assessment"],
+        "supported"
+    );
+    assert_eq!(
+        relevance(&original, &changed, true).unwrap()["blocked"],
+        json!(["check"])
+    );
+    assert_eq!(
+        relevance(&original, &json!({"driver":"a"}), true).unwrap()["assessment"],
+        "inconclusive"
+    );
+}
+
+#[test]
+fn scoped_boundaries_and_links_keep_uncertainty_and_unrelated_work_separate() {
+    let rows = [
+        json!({"kind":"start","operation":"one","name":"work","_generation":"a","time_bounds":[1,3]}),
+        json!({"kind":"start","operation":"one","name":"work","_generation":"b","time":4}),
+        json!({"kind":"end","operation":"one","name":"work","_generation":"a","time_bounds":[8,10]}),
+        json!({"kind":"custom","links":[{"type":"handoff","from":"one","to":"dispatch:3","authority":"sdk"}]}),
+    ];
+    let result = query(&rows, &json!({"op":"operations"})).unwrap();
+    assert_eq!(result["rows"][0]["duration_bounds"], json!([5, 9]));
+    assert!(result["rows"][0]["duration"].is_null());
+    assert_eq!(result["rows"][1]["status"], "incomplete");
+    let a = answer(&rows, json!({"op":"relations","from":"one"}));
+    let b = answer(&rows, json!({"op":"relations","to":"dispatch:3"}));
+    assert_eq!(a, b);
+    assert_eq!(a["link"]["authority"], "sdk");
+    let means = [
+        json!({"value":2,"weight":3,"unit":"ms","units":{"weight":"calls"}}),
+        json!({"value":6,"weight":1,"unit":"ms","units":{"weight":"calls"}}),
+    ];
+    assert_eq!(
+        answer(
+            &means,
+            json!({"op":"weighted_mean","weight_field":"weight"})
+        )["value"],
+        3.0
+    );
+}

@@ -1,0 +1,10 @@
+[package]
+name = "hunin-native-formats"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+regex = "1"
+csv = "1.4"

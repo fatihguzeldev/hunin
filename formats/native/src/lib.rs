@@ -1,0 +1,188 @@
+//! Apple's sample v7 report carries aggregate inclusive thread stacks.
+//! A leaf remainder is wall sample weight. There is no point timestamp.
+use anyhow::{Context, Result, ensure};
+use regex::Regex;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+fn address(text: &str) -> Result<u64> {
+    Ok(u64::from_str_radix(
+        text.trim()
+            .strip_prefix("0x")
+            .context("missing address prefix")?,
+        16,
+    )?)
+}
+
+struct Node {
+    indent: usize,
+    frame: Value,
+    inclusive: u64,
+    remaining: u64,
+    line: usize,
+    bytes: usize,
+}
+
+fn close(
+    stack: &mut Vec<Node>,
+    worker: u64,
+    rows: &mut Vec<Value>,
+    budget: &mut usize,
+) -> Result<()> {
+    let node = stack.last().unwrap();
+    if node.remaining > 0 {
+        let bytes = stack.iter().map(|n| n.bytes).sum::<usize>();
+        *budget = budget
+            .checked_sub(bytes + 256)
+            .context("native stack projection exceeds limit")?;
+        let path = stack.iter().skip(1).map(|n| &n.frame).collect::<Vec<_>>();
+        rows.push(json!({"kind":"macos.sample.aggregate","name":"wall","unit":"count",
+            "worker":worker,"stack":path,"value":node.remaining,"inclusive":node.inclusive,"line":node.line}));
+    }
+    stack.pop();
+    Ok(())
+}
+
+pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
+    let text = std::str::from_utf8(bytes)?;
+    let (before, images) = text
+        .split_once("\nBinary Images:")
+        .context("missing binary images")?;
+    let (header, graph) = before
+        .split_once("\nCall graph:")
+        .context("missing call graph")?;
+    let metadata = header
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(key, v)| (key.trim(), v.trim()))
+        .collect::<BTreeMap<_, _>>();
+    ensure!(
+        metadata.get("Report Version") == Some(&"7"),
+        "unsupported sample report version"
+    );
+    let image = Regex::new(
+        r"^\s*(0x[[:xdigit:]]+)\s+-\s+(0x[[:xdigit:]]+)\s+.*?<([[:xdigit:]]{8}(?:-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12})>\s+(.+)$",
+    )?;
+    let thread = Regex::new(r"^(\s*)([0-9]+) Thread_([0-9]+)(.*)$")?;
+    let frame = Regex::new(
+        r"^([ +|:!]*)([0-9]+) (.+?)\s+\(in (.+?)\)(?: \+ ([^\[]+))?\s+\[([^\]]+)\](?:\s+(.+))?$",
+    )?;
+    let mut mappings = BTreeMap::new();
+    let mut rows = vec![
+        json!({"kind":"macos.sample.report","decoder":"sample-v7","metadata":metadata,"scope":"thread wall stack counts, no per-sample timestamps"}),
+    ];
+    for line in images.lines().filter(|s| !s.trim().is_empty()) {
+        ensure!(
+            line.len() <= 65536 && mappings.len() < 100_000,
+            "sample image limit exceeded"
+        );
+        let item = image.captures(line).context("invalid binary image entry")?;
+        let lo = address(&item[1])?;
+        let hi = address(&item[2])?;
+        let uuid = item[3].to_ascii_uppercase();
+        ensure!(
+            lo <= hi && mappings.insert(lo, (hi, uuid.clone())).is_none(),
+            "invalid image range"
+        );
+        rows.push(json!({"kind":"macos.sample.image","load":lo,"end":hi,"uuid":uuid,"path":item[4].trim()}));
+    }
+    ensure!(!mappings.is_empty(), "no sample images");
+    let mut stack = Vec::<Node>::new();
+    let mut worker = 0;
+    let mut budget = 96usize * 1024 * 1024;
+    let first_line = header.lines().count() + 1;
+    let mut frame_count = 0;
+    for (i, line) in graph.lines().enumerate() {
+        if line.starts_with("Total number in stack") || line.starts_with("Sort by top") {
+            break;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        ensure!(
+            line.len() <= 65536 && rows.len() < 500_000,
+            "sample report limit exceeded"
+        );
+        let location = first_line + i + 1;
+        if let Some(item) = thread.captures(line) {
+            while !stack.is_empty() {
+                close(&mut stack, worker, &mut rows, &mut budget)?
+            }
+            worker = item[3].parse()?;
+            let n = item[2].parse::<u64>()?;
+            rows.push(json!({"kind":"macos.sample.thread","worker":worker,"label":item[4].trim(),"inclusive":n,"line":location}));
+            stack.push(Node {
+                indent: item[1].len(),
+                frame: Value::Null,
+                inclusive: n,
+                remaining: n,
+                line: location,
+                bytes: 0,
+            });
+            continue;
+        }
+        let item = frame
+            .captures(line)
+            .with_context(|| format!("unrecognized call graph entry on line {location}"))?;
+        let indent = item[1].len();
+        while stack.last().is_some_and(|n| n.indent >= indent) {
+            close(&mut stack, worker, &mut rows, &mut budget)?
+        }
+        ensure!(stack.len() < 1025, "native stack too deep");
+        let parent = stack.last_mut().context("frame outside thread")?;
+        let count = item[2].parse::<u64>()?;
+        parent.remaining = parent
+            .remaining
+            .checked_sub(count)
+            .context("children exceed parent sample count")?;
+        let mut addresses = vec![];
+        let mut truncated = false;
+        for part in item[6].split(',') {
+            if part.trim() == "..." {
+                truncated = true
+            } else {
+                addresses.push(address(part)?);
+            }
+        }
+        let pc = *addresses.first().context("missing frame address")?;
+        let image = mappings
+            .range(..=pc)
+            .next_back()
+            .filter(|(_, (hi, _))| *hi >= pc);
+        let offset = item
+            .get(5)
+            .and_then(|s| s.as_str().split(',').next()?.trim().parse::<u64>().ok());
+        let start = offset.and_then(|n| pc.checked_sub(n)).unwrap_or(pc);
+        let name = item[3].trim();
+        let mut f = json!({"name":(!matches!(name,"???"|"<unknown>")).then_some(name),
+            "module":item[4].trim(),"build":image.map(|(_,(_,uuid))|uuid),"mapping":image.map(|(base,_)|base),
+            "id":[item[4].trim(),start,name],"address":pc,"addresses":addresses,"addresses_truncated":truncated,
+            "resolution":"producer reported","report_line":location});
+        if let Some((file, line)) = item
+            .get(7)
+            .and_then(|source| source.as_str().rsplit_once(':'))
+            && let Ok(line) = line.parse::<u64>()
+        {
+            f["file"] = json!(file);
+            f["line"] = json!(line);
+        }
+        let size = serde_json::to_vec(&f)?.len();
+        stack.push(Node {
+            indent,
+            frame: f,
+            inclusive: count,
+            remaining: count,
+            line: location,
+            bytes: size,
+        });
+        frame_count += 1;
+    }
+    while !stack.is_empty() {
+        close(&mut stack, worker, &mut rows, &mut budget)?
+    }
+    ensure!(
+        frame_count > 0,
+        "sample report contains no call graph frames"
+    );
+    Ok(rows)
+}

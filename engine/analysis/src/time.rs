@@ -31,7 +31,59 @@ pub(crate) fn bounds(spec: &Value) -> Result<Option<(i128, i128)>> {
 }
 
 pub(crate) fn tick(row: &Value) -> Result<Option<i128>> {
-    read(row, &["time_ns", "start_ns", "time", "start"])
+    if let Some(t) = read(
+        row,
+        &[
+            "time_ns",
+            "start_ns",
+            "time",
+            "start",
+            "unix_ns",
+            "source_ns",
+        ],
+    )? {
+        return Ok(Some(t));
+    }
+    Ok(read(row, &["unix_ms"])?.map(|t| t * 1_000_000))
+}
+
+pub(crate) fn tick_unit(row: &Value) -> &'static str {
+    if row.get("time").is_some() || row.get("start").is_some() {
+        "ticks"
+    } else {
+        "ns"
+    }
+}
+
+pub(crate) fn clock(row: &Value) -> Value {
+    if let Some(clock) = row.get("clock") {
+        return clock.clone();
+    }
+    if row.get("unix_ns").is_some() || row.get("unix_ms").is_some() {
+        return json!("unix");
+    }
+    if row.get("source_ns").is_some() {
+        return json!("producer-local");
+    }
+    Value::Null
+}
+
+pub(crate) fn point_bounds(row: &Value) -> Result<Option<(i128, i128)>> {
+    if let Some(t) = row.get("time_bounds") {
+        let a = integer(&t[0]).context("missing time lower bound")?;
+        let b = integer(&t[1]).context("missing time upper bound")?;
+        ensure!(a <= b, "reversed mapped time");
+        return Ok(Some((a, b)));
+    }
+    let Some(t) = tick(row)? else { return Ok(None) };
+    let uncertainty = read(row, &["alignment_uncertainty_ns", "uncertainty_ns"])?.unwrap_or(0);
+    ensure!(uncertainty >= 0, "negative time uncertainty");
+    let resolution = if row.get("unix_ms").is_some() {
+        999_999
+    } else {
+        0
+    };
+    Ok(Some((t - uncertainty, t + uncertainty + resolution)))
 }
 
 fn span(row: &Value) -> Result<Option<(i128, i128)>> {
@@ -53,10 +105,12 @@ pub(crate) fn contains(row: &Value, (l, r): (i128, i128), contained: bool) -> Re
     if l == r {
         return Ok(Some(false));
     }
-    if let Some(t) = row.get("time_bounds") {
-        let a = integer(&t[0]).context("missing time lower bound")?;
-        let b = integer(&t[1]).context("missing time upper bound")?;
-        ensure!(a <= b, "reversed mapped time");
+    if let Some((a, b)) = point_bounds(row)?
+        && (a != b || row.get("time_bounds").is_some())
+    {
+        if row.get("end_ns").is_some() || row.get("end").is_some() {
+            return Ok(None);
+        }
         if b < l || a >= r {
             return Ok(Some(false));
         }
@@ -83,8 +137,15 @@ pub(crate) fn occupancy(rows: &[&Value], spec: &Value) -> Result<Value> {
     let requested = bounds(spec)?;
     for row in rows {
         ensure!(
-            row["clock"] == rows[0]["clock"] && row["epoch"] == rows[0]["epoch"],
+            clock(row) == clock(rows[0])
+                && row["epoch"] == rows[0]["epoch"]
+                && row["_recording"] == rows[0]["_recording"]
+                && tick_unit(row) == tick_unit(rows[0]),
             "unrelated clocks or epochs"
+        );
+        ensure!(
+            point_bounds(row)?.is_none_or(|(a, b)| a == b),
+            "uncertain times cannot yield precise occupancy"
         );
         let (mut a, mut b) = span(row)?.context("missing interval endpoint")?;
         if let Some((l, r)) = requested {
@@ -106,7 +167,7 @@ pub(crate) fn occupancy(rows: &[&Value], spec: &Value) -> Result<Value> {
         }
     }
     Ok(
-        json!({"value":number(union)?,"occupied":number(union)?,"summed":number(total)?,"overlap":number(total-union)?,"clock":rows.first().map(|r|&r["clock"])}),
+        json!({"value":number(union)?,"occupied":number(union)?,"summed":number(total)?,"overlap":number(total-union)?,"clock":rows.first().map(|r|clock(r)),"unit":rows.first().map(|r|tick_unit(r))}),
     )
 }
 
@@ -127,6 +188,10 @@ pub(crate) fn change(rows: &[&Value], spec: &Value, key: &str) -> Result<Value> 
     let b = field(last, key).context("missing final reading")?;
     let mut out = json!({"from":a,"to":b,"interval":[number(t0)?,number(t1)?],"value":null,"change":null,"rate":null});
     for (_, row) in &points {
+        ensure!(
+            clock(first) == clock(row) && tick_unit(first) == tick_unit(row),
+            "incompatible counter clocks"
+        );
         for prop in [
             "clock",
             "epoch",
@@ -210,12 +275,19 @@ pub(crate) fn change(rows: &[&Value], spec: &Value, key: &str) -> Result<Value> 
     };
     out["change"] = delta.clone();
     if spec["op"] == "rate" {
-        let scale = if first.get("time_ns").is_some() {
+        let scale = if tick_unit(first) == "ns" {
             1e9
         } else {
             numeric(&spec["ticks_per_second"])?
         };
         ensure!(scale > 0., "invalid clock rate");
+        if let (Some((a, b)), Some((c, d))) = (point_bounds(first)?, point_bounds(last)?)
+            && (a != b || c != d)
+        {
+            out["duration_bounds"] = json!([number(c - b)?, number(d - a)?]);
+            out["reason"] = json!("uncertain counter duration");
+            return Ok(out);
+        }
         out["rate"] = finite(numeric(&delta)? * scale / numeric(&number(t1 - t0)?)?)?;
         out["rate_unit"] = json!("per second");
         out["value"] = out["rate"].clone();

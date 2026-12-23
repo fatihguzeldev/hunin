@@ -3,6 +3,7 @@
 use hunin_browser_formats as browser;
 mod history;
 pub use history::relevance;
+mod relations;
 mod select;
 mod stacks;
 mod statistics;
@@ -21,6 +22,7 @@ pub fn decode(format: &str, bytes: &[u8]) -> Result<Vec<Value>> {
         "input exceeds 32 MiB decoding limit"
     );
     let rows = match format {
+        "macos-sample" => hunin_native_formats::sample(bytes)?,
         "jfr-json" => hunin_managed_formats::jfr(bytes)?,
         "eventpipe-json" => hunin_managed_formats::eventpipe(bytes)?,
         "chromium-trace" => browser::chromium(bytes)?,
@@ -152,6 +154,32 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str) -> Result<Value> {
                 .unwrap()
                 .extend(summary.as_object().unwrap().clone());
         }
+        "weighted_mean" => {
+            let weight = spec["weight_field"]
+                .as_str()
+                .context("choose a weight field")?;
+            let units = validate_unit(rows, weight, None)?.context("missing weight unit")?;
+            let weights = rows
+                .iter()
+                .map(|r| field(r, weight).cloned().context("missing weight"))
+                .collect::<Result<Vec<_>>>()?;
+            ensure!(
+                values.len() == weights.len(),
+                "missing weighted observation"
+            );
+            let weight_sum = sum(&weights)?;
+            ensure!(numeric(&weight_sum)? > 0., "expected a positive weight sum");
+            let mut numerator = 0.;
+            for (value, w) in values.iter().zip(&weights) {
+                let w = numeric(w)?;
+                ensure!(w >= 0., "negative weight");
+                numerator += numeric(value)? * w;
+            }
+            result["weights"] = json!(weights);
+            result["weight_unit"] = units.clone();
+            result["weight_sum"] = weight_sum.clone();
+            result["value"] = finite(numerator / numeric(&weight_sum)?)?;
+        }
         "ratio" | "share" => {
             let divisor = spec["denominator"]
                 .as_str()
@@ -274,6 +302,10 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
                     | "group_by"
                     | "groups"
                     | "population"
+                    | "from"
+                    | "to"
+                    | "node"
+                    | "weight_field"
                     | "where"
                     | "unit"
                     | "measure"
@@ -390,6 +422,9 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
                 timed.into_iter().map(|(_, _, row)| row.clone()).collect()
             }
             "fields" => select::discover(&evidence)?,
+            "operations" => relations::operations(&evidence)?,
+            "relations" => relations::relations(&evidence, spec)?,
+
             "paths" | "ranking" | "callers" | "callees" => {
                 stacks::analyze(&evidence, &selected.rejected, spec, &mut result)?
             }
