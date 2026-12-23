@@ -1,4 +1,5 @@
 mod runtime;
+mod tasks;
 use crate::{MAX_DEPTH, Rows};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -145,6 +146,7 @@ pub fn eventpipe(bytes: &[u8]) -> Result<Vec<Value>> {
             .windows(2)
             .all(|w| w[0]["time_qpc"].as_i64() <= w[1]["time_qpc"].as_i64());
     let mut runtime = runtime::Runtime::default();
+    let tasks = tasks::Tasks::index(events, ordered);
     for event in events {
         let index = id(event)?;
         ensure!(seen.insert(index), "duplicate event index");
@@ -178,15 +180,19 @@ pub fn eventpipe(bytes: &[u8]) -> Result<Vec<Value>> {
         } else if !stack.is_empty() {
             row["event_stack"] = Value::Array(stack);
         }
+        tasks.project(event, &mut row);
         out.push(row)?;
     }
     for key in ["events", "frames", "stacks"] {
         data.as_object_mut().unwrap().remove(key);
     }
-    out.push(json!({"kind":"eventpipe.recording","decoder":"eventpipe-json-v2","native":data,"lost":lost>0,
+    out.push(json!({"kind":"eventpipe.recording","decoder":"eventpipe-json-v3","native":data,"lost":lost>0,
         "samples":"thread snapshots include waiting threads. no scheduled CPU time",
         "stack_truncation":"unknown unless the recording reports it",
         "lifetime_matching":ordered,
+        "task_scope":"recording-local ETLX process and thread indices, task ids within a process",
+        "execution_task":"snapshot inside matched TPL execution boundaries on this worker, includes waits",
+        "task_durations":"elapsed time between unique reported boundaries, subject to clock uncertainty",
         "generation":"method load event index, where live module, PDB, token and address agree",
         "pause_scope":"execution engine suspended for GC until restart begins"}))?;
     Ok(out.rows)

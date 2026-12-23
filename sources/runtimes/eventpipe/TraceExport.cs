@@ -98,8 +98,13 @@ internal static class TraceExport
             // Keep integral QPC ticks. TimeStampRelativeMSec rounds to floating point.
 #pragma warning disable CS0618
             var relative = checked((long)(((Int128)data.TimeStampQPC - origin) * 1000000000L / frequency));
+            // ETLX indices are local to this recording. Keep the native IDs
+            // too, but never join lifetimes on a recycled OS ID alone.
+            var thread = data.Thread();
+            var process = data.Process();
             Add(events, new { id = (int)data.EventIndex, provider = data.ProviderName, provider_guid = data.ProviderGuid,
                 name = data.EventName, event_id = (int)data.ID, version = data.Version,
+                process_index = (int?)process?.ProcessIndex, thread_index = (int?)thread?.ThreadIndex,
                 process = data.ProcessID, thread = data.ThreadID, time_qpc = data.TimeStampQPC,
                 time_ns = relative, uncertainty_ns = uncertainty, activity = data.ActivityID, related_activity = data.RelatedActivityID,
                 stack = head, payload });

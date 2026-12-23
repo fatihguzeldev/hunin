@@ -177,6 +177,8 @@ fn task_and_source_claims_require_matching_provider_and_pdb() {
     assert!(rows[2].get("task").is_none());
     assert!(rows[3]["stack"][0].get("file").is_none());
     data["events"][0]["provider"] = json!("System.Threading.Tasks.TplEventSource");
+    data["events"][0]["provider_guid"] = json!("2e5dba47-a3d2-4d16-8ee0-6671ffdcd7b5");
+    data["events"][0]["event_id"] = json!(7);
     data["source_binding"]["inputs"][0]["id"] = json!("pdb1");
     let rows = decode(&data);
     assert_eq!(rows[2]["links"][0]["from"]["task"], 2);

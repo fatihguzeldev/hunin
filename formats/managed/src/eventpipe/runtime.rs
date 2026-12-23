@@ -2,7 +2,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 const CLR: &str = "Microsoft-Windows-DotNETRuntime";
-const TPL: &str = "System.Threading.Tasks.TplEventSource";
 const EMPTY: &str = "00000000-0000-0000-0000-000000000000";
 
 // A symbolized address alone cannot select a tier, ReJIT or module
@@ -45,9 +44,6 @@ impl Runtime {
             {
                 row[key] = event[key].clone();
             }
-        }
-        if event["provider"] == TPL {
-            task(name, p, row);
         }
         if event["provider"] == CLR {
             details(name, p, row);
@@ -199,36 +195,6 @@ impl Runtime {
             && frame["module_pdb"] == owner.pdb
             && frame["token"] == code.token)
             .then_some(code.event)
-    }
-}
-
-fn task(name: &str, p: &Value, row: &mut Value) {
-    let Some(id) = p["TaskID"].as_u64().filter(|x| *x != 0) else {
-        return;
-    };
-    row["task"] = json!(id);
-    row["scheduler"] = p["OriginatingTaskSchedulerID"].clone();
-    let mut links = vec![];
-    if name == "TaskScheduled/Send"
-        && let Some(parent) = p["OriginatingTaskID"].as_u64().filter(|x| *x != 0)
-    {
-        links.push(json!({"from":{"task":parent},"to":{"task":id},"type":"scheduled task","authority":"observed"}));
-    }
-    if let Some(thread) = row["worker"].as_u64() {
-        let ty = match name {
-            "TaskScheduled/Send" => Some("scheduled task"),
-            "TaskExecute/Start" => Some("started task"),
-            "TaskWait/Send" => Some("wait requested"),
-            _ => None,
-        };
-        if let Some(ty) = ty {
-            links.push(
-                json!({"from":{"worker":thread},"to":{"task":id},"type":ty,"authority":"observed"}),
-            );
-        }
-    }
-    if !links.is_empty() {
-        row["links"] = Value::Array(links);
     }
 }
 

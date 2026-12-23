@@ -40,15 +40,38 @@ class Probe {
     static long work(long n) { return n * 3 + 777; }
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int work(int n) { return n * 7 + 5; }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void Unlinked() { Thread.Sleep(60); }
+    static async Task Resume() {
+        await Task.Yield();
+        await Task.Delay(25).ConfigureAwait(false);
+    }
     public static void Main() {
-        var t = Task.Run(() => {
-            for (int i = 0; i < 1500; i++) {
-                for(int j = 0; j < 8000; j++) x = work(x) + work(j);
-                block = new byte[64 * 1024];
-            }
-        });
-        Thread.Sleep(50);
-        t.Wait();
+        var ready = new ManualResetEventSlim();
+        Task child = null;
+        var maker = Task.Factory.StartNew(() => {
+            child = new Task(() => {
+                var unlinked = new Thread(Unlinked);
+                unlinked.Start();
+                Thread.Sleep(30);
+                for (int i = 0; i < 1500; i++) {
+                    for (int j = 0; j < 8000; j++) x = work(x) + work(j);
+                    block = new byte[64 * 1024];
+                }
+                unlinked.Join();
+            }, TaskCreationOptions.LongRunning | TaskCreationOptions.AttachedToParent);
+            ready.Set();
+        }, TaskCreationOptions.LongRunning);
+        ready.Wait();
+        var submit = Task.Factory.StartNew(() => {
+            child.Start();
+            child.Wait();
+        }, TaskCreationOptions.LongRunning);
+        submit.Wait();
+        maker.Wait();
+        var resume = Resume();
+        resume.Wait();
+        File.WriteAllText("tasks.log", $"{maker.Id} {submit.Id} {child.Id} {resume.Id}");
         GC.Collect();
         Console.WriteLine(1000 + 777);
     }
@@ -298,10 +321,71 @@ class Managed(Client):
         self.assertTrue(
             any(f.get("file", "").endswith("Program.cs") and "generation" in f for f in frames)
         )
-        launch = self.query(name="TaskScheduled/Send")[0]
-        run = self.query(name="TaskExecute/Start", task=launch["task"])[0]
+        maker, submit, child, resume = map(int, (self.root / "tasks.log").read_text().split())
+        self.assertEqual(len({maker, submit, child, resume}), 4)
+        launch = self.query(name="TaskScheduled/Send", task=child)[0]
+        run = self.query(name="TaskExecute/Start", task=child)[0]
+        end = self.query(name="TaskExecute/Stop", task=child)[0]
+        self.assertEqual((launch["creating_task"], launch["originating_task"]), (maker, submit))
         self.assertNotEqual(launch["worker"], run["worker"])
-        self.assertEqual(run["links"][0]["to"]["task"], launch["task"])
+        self.assertEqual(run["links"][0]["to"]["task"], child)
+        self.assertEqual(run["scheduled_event"], launch["event_id"])
+        self.assertEqual(run["scheduling_worker"], launch["worker"])
+        self.assertEqual(end["task_start_event"], run["event_id"])
+        self.assertFalse(end["exceptional"])
+        native = {e["id"]: e for e in alternate["events"]}
+        for row in (launch, run, end):
+            raw_event = native[row["event_id"]]
+            self.assertEqual(row["native"]["payload"], raw_event["payload"])
+            self.assertEqual(row["worker"], raw_event["thread"])
+            self.assertEqual(row["time_qpc"], raw_event["time_qpc"])
+        self.assertEqual(
+            run["schedule_to_start_ns"],
+            native[run["event_id"]]["time_ns"] - native[launch["event_id"]]["time_ns"],
+        )
+        self.assertEqual(
+            end["task_execution_elapsed_ns"],
+            native[end["event_id"]]["time_ns"] - native[run["event_id"]]["time_ns"],
+        )
+        edges = self.run_op(
+            "query", id=self.rid, source=self.source,
+            query=dict(op="relations", where=dict(task_phase="scheduled"), to={"task": child}),
+        )["rows"]
+        self.assertTrue(all(r["scope"]["context"] == run["context"] for r in edges))
+        self.assertCountEqual(
+            [r["link"]["from"] for r in edges if r["link"]["type"] != "reported identifier"],
+            [{"task": maker}, {"task": submit}, {"worker": launch["worker"]}],
+        )
+        child_samples = self.query(kind="eventpipe.sample", execution_task=child)
+        self.assertTrue(child_samples)
+        self.assertTrue(all(r["worker"] == run["worker"] for r in child_samples))
+        self.assertTrue(all(r["links"][0]["authority"] == "derived" for r in child_samples))
+        unlinked = [
+            r for r in source if any("Probe.Unlinked" in (f["name"] or "") for f in r["stack"])
+        ]
+        self.assertTrue(unlinked)
+        self.assertTrue(all("execution_task" not in r for r in unlinked))
+        wait = self.query(task_phase="wait requested", awaited_task=child)[0]
+        resumed = self.query(task_phase="wait end", awaited_task=child)[0]
+        self.assertEqual((wait["originating_task"], wait["wait_behavior"]), (submit, "synchronous"))
+        self.assertEqual(resumed["wait_start_event"], wait["event_id"])
+        self.assertEqual(resumed["task_wait_elapsed_ns"], resumed["time_ns"] - wait["time_ns"])
+        waiting = self.query(
+            kind="eventpipe.sample", worker=wait["worker"],
+            time_ns={"gt": wait["time_ns"], "lt": resumed["time_ns"]},
+        )
+        self.assertTrue(waiting)
+        self.assertTrue(all(r.get("execution_task") == submit for r in waiting))
+        delayed = self.query(wait_behavior="asynchronous", continuation_task=resume)[0]
+        self.assertNotEqual(delayed["awaited_task"], resume)
+        for r in self.query(task_phase="wait end", awaited_task=delayed["awaited_task"]):
+            self.assertNotIn("task_wait_elapsed_ns", r)
+        scheduled = self.query(task_phase="continuation scheduled")[0]
+        continued = self.query(
+            task_phase="continuation start", continuation_id=scheduled["continuation_id"]
+        )[0]
+        self.assertEqual(continued["continuation_scheduled_event"], scheduled["event_id"])
+        self.assertNotIn("task", continued)
         self.assertTrue(
             self.query(limit=1, name="GC/AllocationTick", trigger_object_bytes={"min": 65536})
         )
