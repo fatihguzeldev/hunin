@@ -75,14 +75,6 @@ pub fn preview(plan: &Value) -> Result<Value> {
     if let Some(spec) = plan.get("rolling") {
         let mut buffer = Buffer::new(spec)?;
         buffer.configure(&preview);
-        ensure!(
-            preview["sources"]
-                .as_array()
-                .context("missing sources")?
-                .iter()
-                .all(|s| s["delivery"] != "exit"),
-            "exit-only sources require an ordinary recording"
-        );
         preview["rolling"] = buffer.monitor();
     }
     Ok(preview)

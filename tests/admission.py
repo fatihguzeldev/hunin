@@ -86,6 +86,33 @@ class Discovery(Client):
 
 @unittest.skipIf(os.name == "nt", "posix shell control")
 class Admission(Client):
+    def test_rolling_omits_only_explicitly_optional_exit_profile(self):
+        script = self.root / "work.py"
+        script.write_text(
+            "import time\n"
+            "with open('starts', 'a') as f: f.write('x')\n"
+            "time.sleep(0.2)\n"
+        )
+        plan = dict(
+            cwd=str(self.root), argv=[sys.executable, str(script)], mode="prepared",
+            sources=["process", "python.cprofile"], rolling={},
+        )
+        blocked = self.run_op("preview", plan=plan)
+        self.assertFalse(blocked["admissible"])
+        self.assertIn("rolling", blocked["sources"][1]["reason"])
+        self.run_op("record", plan=plan, request="blocked", reject=True)
+        self.assertFalse((self.root / "starts").exists())
+        plan["sources"][1] = dict(id="python.cprofile", optional=True)
+        review = self.run_op("preview", plan=plan)
+        self.assertTrue(review["admissible"])
+        self.assertFalse(review["sources"][1]["available"])
+        self.assertEqual(blocked["sources"][0], review["sources"][0])
+        rid = self.run_op("record", plan=plan, preview=review, request="allowed")["id"]
+        recorded = self.wait(rid)
+        self.assertEqual((self.root / "starts").read_text(), "x")
+        self.assertEqual(recorded["summary"]["sources"][1]["status"], "unavailable")
+        self.assertFalse(recorded["originals"])
+
     def test_omitted_profiler_preserves_request_without_scheduling_replay(self):
         plan = dict(
             argv=["/bin/sh", "-c", 'test -z "$HUNIN_GPU_PASSES" && sleep .1 && echo once'],
