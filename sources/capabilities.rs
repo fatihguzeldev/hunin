@@ -50,6 +50,12 @@ impl Provider {
                 "interval_ms",
                 "periodic cumulative counts, independently scheduled where applicable",
             ),
+            "windows.sockets" => (
+                "*",
+                "network socket tcp udp endpoint",
+                "interval_ms",
+                "IP Helper snapshots by binding PID, no socket queue or transfer counts",
+            ),
             "linux.sockets" => (
                 "*",
                 "network socket tcp udp descriptor queue",

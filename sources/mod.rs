@@ -60,7 +60,7 @@ impl Provider {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
             | "macos.sockets" | "macos.vm" | "linux.host" | "linux.io" | "linux.perf"
             | "linux.sockets" | "linux.images" | "linux.cgroup" | "windows.images"
-            | "windows.etw" => Ok(()),
+            | "windows.sockets" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -168,6 +168,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"macos.instruments",output:Observer("instruments-xml"),modes:MODES,hold:false,
             scope:"Xcode time samples, CPU counters, thread, virtual memory and I/O events, or Metal accelerator activity",
             setup:"Attaches xctrace after binding. May miss startup. 60 s cap. Keeps the trace bundle and XML. Includes system and device metadata, process arguments, paths and other users of shared resources. Requires Xcode profiling access. Can perturb CPU, scheduling and GPU execution."
+        },
+        #[cfg(windows)]
+        Provider{
+            id:"windows.sockets",output:Process,modes:MODES,hold:false,
+            scope:"IPv4 and IPv6 TCP endpoint states and local UDP bindings reported for the selected PID",
+            setup:"IP Helper reads system endpoint tables, up to 16 MiB each. Retains up to 256 matching numeric addresses and ports per protocol and family per tick. No payload, queue lengths or traffic totals. Short connections can be missed."
         },
         #[cfg(windows)]
         Provider{

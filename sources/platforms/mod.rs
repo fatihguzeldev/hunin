@@ -18,6 +18,9 @@ pub(crate) use macos::*;
 pub(crate) mod profiles;
 #[cfg(windows)]
 mod windows;
+#[cfg(all(test, not(windows)))]
+#[path = "windows/sockets.rs"]
+mod windows_sockets;
 #[cfg(windows)]
 pub(crate) use windows::*;
 

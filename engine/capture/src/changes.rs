@@ -47,6 +47,8 @@ impl Snapshots {
             "linux.images" => self.images.read(root),
             #[cfg(windows)]
             "windows.images" => self.images.read(root),
+            #[cfg(windows)]
+            "windows.sockets" => platforms::sockets::rows(root),
             #[cfg(target_os = "linux")]
             "linux.cgroup" => platforms::cgroup::rows(root),
             #[cfg(target_os = "linux")]

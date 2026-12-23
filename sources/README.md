@@ -36,6 +36,7 @@ before previewing the last example, copy the sdk response's `files` into an empt
 | `linux.host` | visible CPU ticks from `/proc/stat`, online logical processors and visible cpufreq policies are host-scoped. the selected process separately reports soft and hard limits, namespace identities, visible PID chain and leader affinity. driver-reported frequency can differ from current hardware frequency. |
 | `linux.cgroup` | shared cgroup v2 cpu and throttling counters, cpu quota, effective cpu list and visible memory limits. requires the v2 root at `/sys/fs/cgroup` and membership visible within 64 KiB. the selected process identifies the group at the read endpoints. ancestor limits and intervening moves can be unknown. |
 | `linux.images` | changed executable mappings and the bound main image's little-endian 64-bit elf symbols. limits are 4 MiB of mappings, 64 MiB of executable bytes and 16384 symbols. a mapping alone establishes no execution count. |
+| `windows.sockets` | numeric ipv4 and ipv6 endpoints associated with the selected pid. [tcp](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable) reports state and peer where applicable. [udp](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedudptable) reports local bindings only. no payloads or kernel tracing. |
 | `windows.images` | changes in the root process's loaded modules. the reader uses Toolhelp snapshots and reads PE headers from process memory. a snapshot covers at most 2048 modules and can miss intervening reloads. |
 | `windows.etw` | system-wide process, thread, image, scheduling, sampled cpu and stack events. requires explicit `"etw_scope":"system"` and kernel tracing privileges. adding `"etw_io":true` enables file, disk and network events for **all processes**. |
 
@@ -74,6 +75,8 @@ use `get` to find an original's `tables`, then pass its id as `artifact` to `que
 if the archive cannot be published, check `cleanup.instruments` for its private directory, reason and measured size. `space` reports the last recorded byte count. when `cleanup.instruments.archive` contains a digest, use `import` with the full zip path, its `format` and `sha256`, and the recording id as `late_for`. this saves a separate copy of the archive. the earlier recording remains unchanged. keep the staging directory until you have verified the copy.
 
 ## windows capture and original files
+
+`windows.sockets` reads system tables in memory and filters by the binding pid before retaining `socket_endpoint` rows. the selected process must belong to the recording user and remain alive through the read. the limit per protocol and address family is 16 MiB of table data and 256 matching endpoints per snapshot. inspect `sockets_incomplete` for unreadable tables and omitted matches. the tables cannot establish shared handle ownership, endpoint lifetime, queue sizes or bytes transferred.
 
 the windows `process` rows include membership in any job and available processor masks. membership alone cannot identify a shared job or establish a cpu quota. system accounting includes idle time in the kernel value. inspect the processor group before comparing with totals. the `threads` source reports creation time, cpu time, affinity and cycles when accessible.
 

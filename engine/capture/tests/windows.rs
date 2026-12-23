@@ -21,6 +21,65 @@ fn attach(sources: Value) -> Vec<Value> {
 }
 
 #[test]
+fn selected_loopback_bindings_are_passive_and_have_no_queue_or_traffic_claims() {
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream, UdpSocket},
+        time::Duration,
+    };
+    for host in ["127.0.0.1:0", "[::1]:0"] {
+        let listener = match TcpListener::bind(host) {
+            Ok(s) => s,
+            Err(e) if host.starts_with('[') && matches!(e.raw_os_error(), Some(10047 | 10049)) => {
+                eprintln!("IPv6 loopback unavailable: {e}");
+                continue;
+            }
+            Err(e) => panic!("loopback bind failed: {e}"),
+        };
+        let local = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(local).unwrap();
+        let (mut server, peer) = listener.accept().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let udp = UdpSocket::bind(host).unwrap();
+        let second = UdpSocket::bind(host).unwrap();
+        udp.connect(second.local_addr().unwrap()).unwrap();
+        client.write_all(b"private-test-data").unwrap();
+        let rows = attach(json!(["windows.sockets"]));
+        let mut buf = [0; 17];
+        server.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"private-test-data");
+        assert!(
+            !serde_json::to_string(&rows)
+                .unwrap()
+                .contains("private-test-data")
+        );
+        let endpoints = rows
+            .iter()
+            .filter(|r| r["name"] == "socket_endpoint")
+            .collect::<Vec<_>>();
+        for row in &endpoints {
+            assert_eq!(row["pid"], std::process::id());
+            assert_eq!(row["owner_pid"], row["pid"]);
+            assert!(row.get("quantity").is_none() && row.get("value").is_none());
+        }
+        assert!(endpoints.iter().any(|r| r["state"] == "listen"
+            && r["local_address"] == local.ip().to_string()
+            && r["local_port"] == local.port()
+            && r["remote_port"].is_null()));
+        assert!(endpoints.iter().any(|r| r["state"] == "established"
+            && r["local_port"] == local.port()
+            && r["remote_port"] == peer.port()
+            && r["remote_address"] == peer.ip().to_string()));
+        assert!(endpoints.iter().any(|r| r["protocol"] == "udp"
+            && r["local_port"] == udp.local_addr().unwrap().port()
+            && r["remote_address"].is_null()
+            && r["remote_port"].is_null()));
+    }
+}
+
+#[test]
 fn own_job_and_thread_membership_have_distinct_scopes() {
     let rows = attach(json!(["process", "threads"]));
     let process = rows.iter().find(|r| r["name"] == "cpu_time").unwrap();
