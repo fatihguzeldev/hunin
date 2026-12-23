@@ -92,6 +92,8 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "inputs"
                     | "checks"
                     | "rolling"
+                    | "jfr_events"
+                    | "eventpipe_providers"
                     | "jfr_tool"
                     | "eventpipe_tool"
                     | "xdebug"
@@ -287,6 +289,8 @@ pub fn preview(plan: &Value) -> Result<Value> {
         "SDK checks require a required sdk source"
     );
     for (key, source) in [
+        ("jfr_events", "hotspot.jfr"),
+        ("eventpipe_providers", "coreclr.eventpipe"),
         ("jfr_tool", "hotspot.jfr"),
         ("eventpipe_tool", "coreclr.eventpipe"),
         ("xdebug", "php.calls"),
