@@ -63,12 +63,20 @@ fn heap_history(db: &Project, args: &Value) -> Result<Value> {
             .and_then(|sources| sources.iter().find(|s| s["id"] == "node.memory"))
             .context("recording has no Node memory source")?;
         let inventory = &source["node_heap_inventory"];
+        let launched = text(program, "path")?;
+        let executable = text(inventory, "executable")?;
+        // Windows canonical paths can use an extended-length drive prefix.
+        #[cfg(windows)]
+        let launched = launched
+            .strip_prefix(r"\\?\")
+            .filter(|s| s.as_bytes().get(1..3) == Some(b":\\"))
+            .unwrap_or(launched);
         ensure!(
             recording["kind"] == "recording"
                 && recording["origin"] == "local"
                 && program["sha256"].is_string()
                 && inventory["fields"].is_array()
-                && inventory["executable"] == program["path"],
+                && launched == executable,
             "no V8 field inventory bound to the directly launched Node executable"
         );
         Ok(
