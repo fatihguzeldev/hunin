@@ -16,14 +16,11 @@
 static _Thread_local void *frames[DEPTH];
 static _Thread_local unsigned depth;
 static FILE *sink;
-static unsigned long events, dropped;
+static unsigned long events, dropped, active;
+static int finished;
 static int owner;
 
-static HOOK uint64_t now_ns(void) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now)) return 0;
-    return (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
-}
+#include "arm.h"
 
 static HOOK void write_name(const char *s) {
     if (!s) { fputs("null", sink); return; }
@@ -41,7 +38,10 @@ HOOK void __cyg_profile_func_enter(void *callee, void *caller) {
     if (depth < DEPTH) frames[depth] = callee;
     ++depth;
     flockfile(sink);
-    if (events >= 8192 || depth > DEPTH) {
+    if (finished) { funlockfile(sink); return; }
+    ++active;
+    long bytes = ftell(sink);
+    if (events >= 8192 || depth > DEPTH || bytes < 0 || bytes > 15 * 1024 * 1024) {
         ++dropped;
     } else {
         ++events;
@@ -69,45 +69,34 @@ HOOK void __cyg_profile_func_exit(void *callee, void *caller) {
     (void)caller;
     if (!sink || getpid() != owner || depth == 0) return;
     --depth;
+    flockfile(sink);
+    if (finished) { funlockfile(sink); return; }
+    if (active) --active;
     if (depth < DEPTH && frames[depth] != callee) {
-        flockfile(sink);
         ++dropped;
-        funlockfile(sink);
+        active = active >= depth ? active - depth : 0;
         depth = 0;
     }
+    funlockfile(sink);
 }
 
 static HOOK __attribute__((constructor)) void open_trace(void) {
     const char *file = getenv("HUNIN_LINUX_CALLS");
     if (!file) return;
-    const char *ready = getenv("HUNIN_READY"), *go = getenv("HUNIN_GO");
-    const char *limit = getenv("HUNIN_PREPARATION_MS");
-    if (!ready || !go || !limit || access(go, F_OK) == 0) _exit(125);
-    long ms = strtol(limit, NULL, 10);
-    if (ms <= 0 || ms > 86400000) _exit(125);
-    uint64_t deadline = now_ns() + (uint64_t)ms * 1000000;
     owner = getpid();
     sink = fopen(file, "ae");
     if (!sink || setvbuf(sink, NULL, _IOLBF, 0)) _exit(125);
-    FILE *flag = fopen(ready, "wx");
-    if (!flag || fputs("cyg-profile", flag) < 0 || fclose(flag)) _exit(125);
-    while (now_ns() < deadline && getppid() != 1 && !access(ready, F_OK)) {
-        FILE *gate = fopen(go, "r");
-        if (gate) {
-            char line[16] = {0};
-            int released = fgets(line, sizeof(line), gate) && !strcmp(line, "release");
-            fclose(gate);
-            if (released) return;
-        }
-        usleep(1000);
-    }
-    _exit(125);
+    await_release("cyg-profile");
 }
 
 static HOOK __attribute__((destructor)) void finish_trace(void) {
-    if (!sink || getpid() != owner) return;
+    if (!sink || getpid() != owner || ftrylockfile(sink)) return;
+    // Concurrent callbacks can outlive the process destructor. The descriptor
+    // belongs to libc until exit. No worker sees a closed or replaced stream.
+    finished = 1;
+    int complete = !dropped && !active && !ferror(sink);
     fprintf(sink, "{\"kind\":\"event\",\"name\":\"calls_end\",\"pid\":%d,"
-            "\"events\":%lu,\"dropped\":%lu,\"complete\":true}\n", owner, events, dropped);
-    fclose(sink);
-    sink = NULL;
+            "\"events\":%lu,\"dropped\":%lu,\"open_frames\":%lu,\"complete\":%s}\n",
+            owner, events, dropped, active, complete ? "true" : "false");
+    funlockfile(sink);
 }

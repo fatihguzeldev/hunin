@@ -34,7 +34,7 @@ macro_rules! files {
 pub fn sdk(language: &str) -> Result<Value> {
     if language == "linux-calls" {
         return Ok(
-            json!({"language":language,"version":1,"files":{"calls.c":include_str!("../sources/platforms/linux/calls.c"),"probe.c":include_str!("../sources/platforms/linux/probe.c")},
+            json!({"language":language,"version":1,"files":{"calls.c":include_str!("../sources/platforms/linux/calls.c").replace("#include \"arm.h\"", include_str!("../sources/platforms/linux/arm.h")),"probe.c":include_str!("../sources/platforms/linux/probe.c")},
             "build":["cc","-g","-rdynamic","-finstrument-functions","calls.c","probe.c","-ldl","-o","probe"],
             "plan":{"mode":"prepared","argv":["./probe"],"sources":["process","linux.calls","linux.images"],"inputs":["calls.c","probe.c"],"checks":{"stdout":"1777\n","exit_code":0}},
             "instructions":"Build on Linux. Expect eight entries into recurse and a maximum instrumented depth of nine. Addresses without a loaded matching symbol remain unresolved. Excludes functions compiled without hooks."}),
