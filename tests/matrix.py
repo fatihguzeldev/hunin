@@ -10,6 +10,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import time
 
 from workspace import BIN
 from browser_matrix import prepare_browser, exercise_browser
@@ -85,7 +86,7 @@ def prepare(root, runtime, variant):
     elif runtime in ("python", "pypy"):
         files["probe.py"] = files["probe.py"].replace(
             "    return sum",
-            "    import time\n    deadline=time.monotonic()+0.45\n    while time.monotonic()<deadline: pass\n    return sum",
+            "    import time\n    open('python.ready', 'wb').close()\n    deadline=time.monotonic()+0.45\n    while time.monotonic()<deadline: pass\n    return sum",
         )
     elif runtime in ("c", "cpp"):
         name = "probe.c" if runtime == "c" else "probe.cpp"
@@ -186,6 +187,8 @@ def exercise(root, runtime, mode, base):
         plan["mode"] = "launch"
         plan["checks"] = {"stdout": base["checks"]["stdout"], "exit_code": 0}
     elif mode == "attach":
+        if runtime in ("python", "pypy"):
+            (root / "python.ready").unlink(missing_ok=True)
         process = subprocess.Popen(
             base["argv"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
@@ -230,6 +233,13 @@ def exercise(root, runtime, mode, base):
         if runtime == "csharp" and os.getenv("HUNIN_TRACE_EXPORT"):
             plan["eventpipe_tool"] = os.environ["HUNIN_TRACE_EXPORT"]
     try:
+        if process and runtime in ("python", "pypy"):
+            # A launcher may exec the real interpreter after Popen returns.
+            deadline = time.monotonic() + 5
+            while not (root / "python.ready").is_file():
+                if process.poll() is not None or time.monotonic() >= deadline:
+                    raise ValueError("interpreter did not reach measured work before attach")
+                time.sleep(0.001)
         review = cli(root, "preview", plan=plan)
         if not review["admissible"]:
             return {"support": "blocked", "sources": review["sources"]}
