@@ -155,6 +155,15 @@ fn from_selection(item: &Value, input: &Value, key: &str) -> Result<Value> {
         rows.get(index).context("saved row unavailable")?.clone()
     };
     ensure!(member.is_object(), "invalid saved answer");
+    // 'paired' describes an interval, not an execution verdict. Only a
+    // calculated operation with an exact duration can enter this comparison.
+    if result["op"] == "operations"
+        && key == "duration"
+        && member["status"] == "paired"
+        && member["duration"].is_number()
+    {
+        member["operation_status"] = member.as_object_mut().unwrap().remove("status").unwrap();
+    }
     member["_member"] = json!([item["id"], index]);
     if member.get("_recording").is_none() {
         member["_recording"] = item["input"].clone();

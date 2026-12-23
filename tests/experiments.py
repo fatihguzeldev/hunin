@@ -69,6 +69,33 @@ sys.stdout.buffer.write(b"1777\\n" if checksum == 1777 and variant != "wrong" el
         self.assertFalse(result["retrospective"])
         return result
 
+    def test_paired_duration_is_a_measurement_and_not_a_trial_status(self):
+        def member(label, end):
+            base = dict(operation="work-1", name="request", clock="wall")
+            rows = [dict(base, kind="start", time_ns=10)]
+            if end is not None:
+                rows.append(dict(base, kind="end", time_ns=end))
+            item = self.run_op("contribute", request=label, source="api", rows=rows)
+            frozen = self.run_op(
+                "save",
+                request="save-" + label,
+                title=label,
+                id=item["id"],
+                revision=item["revision"],
+                query={"op": "operations"},
+            )
+            return [{"selection": frozen["id"]}]
+
+        a = member("first", 70)
+        method = {"field": "duration"}
+        good = self.run_op("compare_saved", a=a, b=member("second", 95), method=method)
+        self.assertEqual(good["difference"], 25, good)
+        self.assertTrue(good["descriptive_only"])
+        self.assertEqual(good["a"]["included"][0]["operation_status"], "paired")
+        bad = self.run_op("compare_saved", a=a, b=member("unmatched", None), method=method)
+        self.assertIsNone(bad["difference"])
+        self.assertEqual(bad["b"]["counts"]["excluded"], 1)
+
     def test_fixed_time_uses_observed_time_and_completed_units(self):
         result = self.measured("workload.units_per_second", budget_ns=2_000_000)
         log = [json.loads(s) for s in (self.root / "attempts").read_text().splitlines()]
