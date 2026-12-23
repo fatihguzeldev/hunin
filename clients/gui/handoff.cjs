@@ -193,3 +193,72 @@ test('one Go execution survives a GUI → MCP → CLI handoff', {timeout:60000},
     await agent.close();
   }
 });
+
+test('discover a nested measure across sources and reopen both contributing rows',async t => {
+  const {cli,start,cleanup} = project();
+  const units = {'queue.delay':'ns'};
+  const first = cli('contribute',{title:'timer',source:'timer',request:'n',rows:[
+    ...[0,7,7,null].map(delay => ({queue:{delay},units})),{units}
+  ]});
+  const cycles = cli('contribute',{title:'counter',source:'counter',request:'c',rows:[
+    {queue:{delay:7},units:{'queue.delay':'cycles'}}
+  ]});
+  const agent = await mcp(start);
+  const {page,close} = await gui(start);
+  t.after(async () => { await close(); await agent.close(); cleanup(); });
+  const raw = async () => JSON.parse(await page.textContent('#raw'));
+  const settle = async op => page.waitForFunction(op =>
+    JSON.parse(document.querySelector('#raw').textContent).result?.op === op,op);
+  await page.locator('nav button').filter({hasText:'timer'}).click();
+  await settle('rows');
+  await page.selectOption('#view','fields');
+  await page.click('#members');
+  await page.getByLabel(/counter/).check();
+  await page.click('#submit');
+  await settle('fields');
+  const args = {id:first.id,also:[cycles.id],revision:cycles.revision};
+  const fields = await agent.read('query',{...args,query:{op:'fields'}});
+  assert.deepEqual(await raw(),fields);
+  assert.deepEqual(fields.rows.filter(r => r.path === 'queue.delay').map(r => r.unit).sort(),['cycles','ns']);
+  await page.locator('#results tr').filter({hasText:'queue.delay'}).filter({hasText:'timer'}).first().getByRole('button').click();
+  await page.getByRole('button',{name:'explicit null'}).click();
+  await settle('rows');
+  assert.equal((await raw()).rows[0].queue.delay,null);
+  await page.click('#previous');
+  await settle('fields');
+  await page.locator('#expression summary').click();
+  const query = {op:'count',where:{'queue.delay':{min:7,unit:'ns'}},group_by:'queue.delay'};
+  await page.fill('#criteria',JSON.stringify(query));
+  await page.click('#apply');
+  await page.locator('#notice.error').waitFor();
+  assert.match(await page.textContent('#notice'),/unit/);
+  await page.selectOption('#source','timer');
+  await page.click('#apply');
+  await settle('count');
+  const grouped = await agent.read('query',{...args,source:'timer',query});
+  assert.deepEqual(grouped,cli('query',{...args,source:'timer',query}));
+  assert.deepEqual(await raw(),grouped);
+  assert.equal(grouped.rows.length,1);
+  assert.equal(grouped.rows[0].count,2);
+  for (const ref of grouped.rows[0].refs) {
+    await page.locator('#results button').first().click();
+    await page.getByRole('button',{name:'observation ' + ref._row.slice(0,10)}).click();
+    await settle('rows');
+    assert.equal((await raw()).rows[0]._row,ref._row);
+    await page.click('#previous');
+    await settle('count');
+  }
+  await page.click('#save');
+  await page.getByLabel('title',{exact:true}).fill('matching nanoseconds');
+  await page.click('#submit');
+  await page.locator('nav button').filter({hasText:'matching nanoseconds'}).waitFor();
+  const stored = (await agent.read('status')).selections[0];
+  assert.deepEqual(stored.links,[first.id,cycles.id]);
+  assert.deepEqual((await agent.read('get',{id:stored.id})).result.rows,grouped.rows);
+  for (const [filter,n] of [[0,1],[null,1],[{present:false},1],[{present:true},4]]) {
+    const selection = {...args,source:'timer',query:{op:'rows',where:{'queue.delay':filter}}};
+    const expected = cli('query',selection);
+    assert.equal(expected.rows.length,n);
+    assert.deepEqual(await agent.read('query',selection),expected);
+  }
+});

@@ -6,15 +6,22 @@ build with `cargo build --locked -p hunin`. the examples below use `hunin` for t
 hunin --project .hunin init
 hunin help
 hunin help query
+hunin completion re
 hunin --project .hunin status --json
 hunin --project .hunin gui
 ```
 
 open the private link printed by `gui` in a modern browser. the server binds only to loopback. anyone who holds the link and can reach the server can use its permissions, including local execution if enabled. keep the link private. stop serving with ctrl-c. closing a tab or stopping the interface leaves accepted work running.
 
+`help`, `completion`, MCP discovery and the GUI show the operations permitted by the host. `completion` prints one operation per line for a shell, or an array with `--json`. for example, `HUNIN_PERMISSIONS=read hunin gui` allows local inspection, including supported local files and host discovery. for delegated evidence access, provide the narrower project policy in `HUNIN_SCOPE_FILE`.
+
+use **sdk guidance** in the project overview to choose a language. inspect and copy the supplied files, run the indicated build in a new directory if needed, then use **prepare preview** to set the working directory and inspect the recording plan. the displayed checks describe the expected output. after recording, choose the sdk source to inspect its reported signals.
+
 ## inspect a recording
 
 open a recording from the left pane. select a view and inspect it. for a flame graph with multiple weights, enter the exact type and unit, such as `cpu/nanoseconds`. the graph uses the paths on the current page. use the table to inspect overlapping marks and small frames. edit the query to restrict a source or field, for example `{"op":"count","where":{"queue.delay":{"min":7,"unit":"ns"}},"group_by":"queue.delay"}`.
+
+use **recording inputs** to open multiple recordings at one revision. the **fields** view shows reported types and units by source. inspect a field to group its values or find rows where it is present, missing or explicitly null. select an observation reference to open its row, then use **back** to return to the calculation.
 
 the displayed evidence stays at the indicated revision. use **inspect latest** for a fresh read or **follow publications** for an active recording. monitoring the project updates its sidebar independently. save a selection after applying the intended filters. **copy citation** copies arguments for `get` in the CLI or MCP. paste the citation into the search box and choose **open** to use it in another browser session.
 

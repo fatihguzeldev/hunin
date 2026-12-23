@@ -11,8 +11,8 @@ const MAX_CALLS: usize = 16;
 const PAGE: usize = 48 * 1024;
 const MESSAGE: u64 = 8 * 1024 * 1024;
 
-fn tools() -> Value {
-    let mut tools = hunin_app::catalog();
+fn tools() -> Result<Value> {
+    let mut tools = hunin_app::client_catalog()?;
     let items = tools.as_array_mut().expect("operation catalog");
     for item in &mut *items {
         let effect = item["effect"].as_str().unwrap_or("unknown");
@@ -37,7 +37,7 @@ fn tools() -> Value {
                 "limit":{"type":"integer","minimum":4,"maximum":PAGE}}},
         "annotations":{"readOnlyHint":true}
     }));
-    json!({"tools":tools})
+    Ok(json!({"tools":tools}))
 }
 
 // Each page repeats only a read through the app so revoked data never survives in a client cache.
@@ -80,6 +80,33 @@ fn continuation(project: &Path, params: &Value) -> Result<Value> {
     page(&text, offset, limit.try_into()?)
 }
 
+// Surface checks and limitations before any large payload, even if the
+// client can only read the first message. Full details remain in the pages.
+fn qualifications(value: &Value) -> Value {
+    let summary = &value["summary"];
+    let checks = summary["checks"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let failed: Vec<_> = checks.iter().filter(|c| c["passed"] != true).collect();
+    fn short(v: &Value) -> Option<&str> {
+        v.as_str().map(|s| &s[..s.floor_char_boundary(160)])
+    }
+    let sources: Vec<_> = summary["sources"].as_array().into_iter().flatten()
+        .filter(|s| s["status"]!="complete" || s["coverage"]!="complete")
+        .take(12)
+        .map(|s| json!({"id":short(&s["id"]),"status":short(&s["status"]),"coverage":short(&s["coverage"])}))
+        .collect();
+    json!({
+        "reason":short(&summary["reason"]).or_else(||short(&value["result"]["reason"])),
+        "reported_checks":checks.len(),"checks_not_passed":failed.len(),
+        "first_checks_not_passed":failed.iter().take(12).map(|c|short(&c["name"])).collect::<Vec<_>>(),
+        "first_source_limitations":sources,
+        "provisional":value["provisional"].as_bool(),
+        "review_issues":value["review"]["issues"].as_array().map(Vec::len)
+    })
+}
+
 fn call(project: &Path, name: &str, input: Value) -> Result<Value> {
     ensure!(input.is_object(), "expected an arguments object");
     match name {
@@ -97,13 +124,23 @@ fn call(project: &Path, name: &str, input: Value) -> Result<Value> {
     }
     let mut truncated = json!({
         "complete":false,"limit_bytes":PAGE,"total_bytes":text.len(),
-        "operation":name,"id":result["id"],"revision":result["revision"],"status":result["status"],
+        "operation":name,"id":result["id"],"project":result["project"],"revision":result["revision"],"status":result["status"],
+        "qualifications":qualifications(&result),
         "reason":"response too large. checks and qualifications may be omitted"
     });
     if info["effect"] == "read" {
         truncated["next"] = json!({"name":"read_response","arguments":{
             "operation":name,"digest":format!("{:x}", Sha256::digest(text.as_bytes())),
             "offset":0,"limit":PAGE}});
+        let mut input = input;
+        if info["inputSchema"]["properties"]["revision"].is_object()
+            && result["revision"].is_string()
+        {
+            input["revision"] = result["revision"].clone();
+        }
+        if result["project"].is_string() {
+            input["project"] = result["project"].clone();
+        }
         if input.to_string().len() <= PAGE / 2 {
             truncated["next"]["arguments"]["arguments"] = input;
         } else {
@@ -206,7 +243,10 @@ pub fn serve(project: &Path) -> Result<()> {
                     send(reply(id, initialize(params)))?;
                 }
                 _ if !initialized => send(error(id, -32002, "initialize first"))?,
-                "tools/list" => send(reply(id, tools()))?,
+                "tools/list" => match tools() {
+                    Ok(value) => send(reply(id, value))?,
+                    Err(_) => send(error(id, -32000, "access policy unavailable"))?,
+                },
                 "tools/call" => {
                     let Some(name) = params["name"].as_str() else {
                         send(error(id, -32602, "expected a tool name"))?;
@@ -250,6 +290,19 @@ pub fn serve(project: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_message_keeps_check_failures_without_large_application_output() {
+        let summary = json!({
+            "checks":[{"name":"stdout","passed":false,"actual":"β".repeat(PAGE)},{"name":"exit_code","passed":true}],
+            "sources":[{"id":"trace","status":"incomplete","coverage":"unknown"}],
+        });
+        let result = qualifications(&json!({"summary":summary}));
+        assert_eq!(result["reported_checks"], 2);
+        assert_eq!(result["first_checks_not_passed"], json!(["stdout"]));
+        assert_eq!(result["first_source_limitations"][0]["id"], "trace");
+        assert!(result.to_string().len() < 1024);
+    }
 
     #[test]
     fn pages_keep_unicode_and_integer_precision() {

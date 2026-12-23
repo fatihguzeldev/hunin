@@ -13,6 +13,7 @@ mod mcp;
 
 const USAGE: &str = r#"hunin [--project PATH] [--json] OPERATION ['{...}' | -] [--request ID] [--wait | --wait-ms N]
 hunin help [OPERATION]
+hunin completion [PREFIX]    list available operations, one per line
 hunin [--project PATH] mcp    serve tools over stdin and stdout
 hunin [--project PATH] gui    serve a private local workspace until interrupted
 
@@ -66,6 +67,14 @@ fn parse(args: Vec<String>) -> Result<Options> {
     if options.op.is_empty() {
         options.help = true;
     }
+    if options.op == "completion" {
+        ensure!(
+            request.is_none() && options.wait.is_none(),
+            "unexpected completion arguments"
+        );
+        options.input = json!(input.unwrap_or_default());
+        return Ok(options);
+    }
     if options.help || matches!(options.op.as_str(), "mcp" | "gui") {
         ensure!(
             request.is_none() && options.wait.is_none() && input.is_none(),
@@ -100,7 +109,7 @@ fn parse(args: Vec<String>) -> Result<Options> {
 }
 
 fn operation(name: &str) -> Result<Value> {
-    let Value::Array(operations) = hunin_app::catalog() else {
+    let Value::Array(operations) = hunin_app::client_catalog()? else {
         bail!("missing operation catalog");
     };
     operations
@@ -111,7 +120,7 @@ fn operation(name: &str) -> Result<Value> {
 
 fn help(op: &str, machine: bool) -> Result<()> {
     let catalog = if op.is_empty() {
-        hunin_app::catalog()
+        hunin_app::client_catalog()?
     } else {
         operation(op)?
     };
@@ -147,6 +156,25 @@ fn run(options: Options, machine: bool) -> Result<u8> {
         ..
     } = options;
     match op.as_str() {
+        "completion" => {
+            let catalog = hunin_app::client_catalog()?;
+            let prefix = input.as_str().unwrap_or_default();
+            let names: Vec<_> = catalog
+                .as_array()
+                .context("missing operation catalog")?
+                .iter()
+                .filter_map(|op| op["name"].as_str())
+                .filter(|name| name.starts_with(prefix))
+                .collect();
+            if machine {
+                println!("{}", json!(names));
+            } else {
+                for name in names {
+                    println!("{name}");
+                }
+            }
+            return Ok(0);
+        }
         "mcp" => return mcp::serve(&project).map(|_| 0),
         "gui" => return gui::serve(&project).map(|_| 0),
         _ => {}
@@ -217,6 +245,7 @@ fn main() -> ExitCode {
     let machine = json || !io::stdout().is_terminal();
     let (result, code) = match parse(args) {
         Ok(options) if options.help => (help(&options.op, json).map(|_| 0), 2),
+        Ok(options) if options.op == "completion" => (run(options, json), 2),
         Ok(options) => (run(options, machine), 1),
         Err(e) => (Err(e), 2),
     };

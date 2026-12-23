@@ -30,6 +30,23 @@ fn cli(project: &Path, operation: &str, input: Value) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn session(child: &mut std::process::Child) -> impl FnMut(u64, &str, Value) -> Value {
+    let mut sender = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    move |id, method: &str, params: Value| {
+        writeln!(
+            sender,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+        let reply: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(reply["id"], id);
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    }
+}
+
 #[test]
 fn invalid_cli_input_does_not_create_a_project() {
     let dir = tempfile::tempdir().unwrap();
@@ -66,20 +83,7 @@ fn cli_history_survives_fresh_stdio_sessions() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut sender = child.stdin.take().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut rpc = |id, method: &str, params: Value| {
-        writeln!(
-            sender,
-            "{}",
-            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
-        )
-        .unwrap();
-        let reply: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-        assert_eq!(reply["id"], id);
-        assert!(reply.get("error").is_none(), "{reply}");
-        reply["result"].clone()
-    };
+    let mut rpc = session(&mut child);
     let init = rpc(
         1,
         "initialize",
@@ -115,7 +119,7 @@ fn cli_history_survives_fresh_stdio_sessions() {
     next["operation"] = json!("init");
     let forbidden = rpc(7, "tools/call", call("read_response", next));
     assert_eq!(forbidden["isError"], true);
-    drop(sender);
+    drop(rpc);
     assert!(child.wait().unwrap().success());
     assert_eq!(
         cli(project, "status", json!({}))["revision"],
@@ -191,4 +195,102 @@ fn cancelling_a_wait_does_not_stop_attached_work() {
     assert!(target.try_wait().unwrap().is_none());
     target.kill().unwrap();
     target.wait().unwrap();
+}
+
+#[test]
+fn delegated_tools_and_continuations_track_access_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    cli(project, "init", json!({}));
+    let receipt = cli(
+        project,
+        "contribute",
+        json!({
+            "request":"large","source":"queue","rows":[{"value":u64::MAX,"note":"x".repeat(75_000)}]
+        }),
+    );
+    let policy = dir.path().join("access.json");
+    let publish = |fields: Value| {
+        let id = receipt["id"].as_str().unwrap();
+        std::fs::write(
+            &policy,
+            json!({"project":receipt["project"],"items":{(id):{"sources":{"queue":fields}}}})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    publish(json!(["value", "note"]));
+    let catalog = command(project)
+        .env("HUNIN_SCOPE_FILE", &policy)
+        .args(["help", "--json"])
+        .output()
+        .unwrap();
+    let tools: Value = serde_json::from_slice(&catalog.stdout).unwrap();
+    assert!(
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|op| op["effect"] == "read" && op["name"] != "original")
+    );
+    let names = command(project)
+        .env("HUNIN_SCOPE_FILE", &policy)
+        .args(["completion", "re"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(names.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["read", "related", "relevance"]
+    );
+    let mut child = command(project)
+        .env("HUNIN_SCOPE_FILE", &policy)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rpc = session(&mut child);
+    rpc(1, "initialize", json!({}));
+    let available = rpc(2, "tools/list", json!({}));
+    let names: Vec<_> = available["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"query"));
+    assert!(
+        !names
+            .iter()
+            .any(|name| matches!(*name, "original" | "export" | "record" | "control" | "sdk"))
+    );
+    let first = rpc(
+        3,
+        "tools/call",
+        json!({"name":"query","arguments":{"id":receipt["id"]}}),
+    );
+    let next = &first["structuredContent"]["next"]["arguments"];
+    assert_eq!(next["arguments"]["revision"], receipt["revision"]);
+    assert_eq!(next["arguments"]["project"], receipt["project"]);
+    publish(json!(["value"]));
+    let retry = rpc(
+        4,
+        "tools/call",
+        json!({"name":"read_response","arguments":next}),
+    );
+    assert_eq!(retry["isError"], true);
+    assert!(!retry.to_string().contains("xxxxxxxx"));
+    let narrowed = rpc(
+        5,
+        "tools/call",
+        json!({"name":"query","arguments":{"id":receipt["id"]}}),
+    );
+    let row = &narrowed["structuredContent"]["rows"][0];
+    assert_eq!(row["value"], u64::MAX);
+    assert!(row.get("note").is_none());
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
 }

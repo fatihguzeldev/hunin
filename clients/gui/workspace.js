@@ -12,6 +12,7 @@ let browsing = 0;
 let reading = false;
 const stack = [];
 const active = item => ['active', 'accepted', 'running', 'pending', 'paused'].includes(item?.status);
+const allowed = name => catalog.some(op => op.name === name);
 const short = value => String(value ?? '').slice(0, 10);
 const nameOf = item => {
   if (item.title) return item.title;
@@ -56,7 +57,7 @@ function link(name, onClick, description) {
 
 function navigation(status) {
   const nav = $('history');
-  const activeItems = frozenPage || restricted ? [] : [...status.recordings,...status.experiments].filter(active);
+  const activeItems = frozenPage ? [] : [...status.recordings,...status.experiments].filter(active);
   const running = $('running');
   const focus = running.contains(document.activeElement) ? document.activeElement : null;
   const oldId = focus?.closest('[data-id]')?.dataset.id;
@@ -95,7 +96,7 @@ function navigation(status) {
 let search = '';
 let frozenPage;
 async function refresh(offset,revision) {
-  if (reading) return;
+  if (reading || !allowed('status')) return;
   reading = true;
   try {
     const status = await api('status', {search:search || undefined,offset,revision});
@@ -122,8 +123,12 @@ async function refresh(offset,revision) {
       const update = await api('query',input);
       if (turn === browsing && $('follow').checked && $('monitor').checked) {
         const old = page.result?.included;
+        stack.push(previous);
+        if (stack.length > 64) stack.shift();
         renderQuery(input,update);
         $('summary').prepend(element('p','updated from ' + short(previous.revision) + ' · previously included ' + old));
+        $('summary').append(button('review new publications',() => execute('changes',
+          {from:previous.revision,revision:update.revision,id:previous.id})));
       }
     }
     if (subject && active(subject) && $('monitor').checked) {
@@ -137,7 +142,7 @@ async function refresh(offset,revision) {
         $('title').textContent = nameOf(item) + ' · ' + item.status;
         if (!selection) evidence(item);
       }
-      if (active(item) && item.plan?.rolling) {
+      if (active(item) && item.plan?.rolling && allowed('monitor')) {
         const metrics = await api('monitor',{id});
         if (subject?.id === id) {
           rolling = {...metrics,id};
@@ -159,7 +164,7 @@ async function refresh(offset,revision) {
     }
   } catch (error) {
     notify(error.message,true);
-    if (!project && catalog && !restricted) $('actions').replaceChildren(button('create project',() => edit('init')));
+    if (!project && allowed('init')) $('actions').replaceChildren(button('create project',() => edit('init')));
   } finally {
     reading = false;
   }
@@ -168,6 +173,10 @@ async function refresh(offset,revision) {
 let rolling;
 function activeControls(item) {
   const actions = element('div',null,'tools');
+  if (item.kind === 'experiment' && item.status === 'paused' && item.admission === 'pause' && allowed('resume')) {
+    actions.append(button('resume experiment',() => edit('resume',{id:item.id,expected_version:item.version})));
+  }
+  if (!allowed('control')) return actions;
   if (item.kind === 'recording' && item.origin === 'trial') {
     if (item.preview?.mode !== 'attach') actions.append(button('cancel trial', () =>
       edit('control',{action:'cancel',id:item.experiment,trial:item.id})));
@@ -175,9 +184,7 @@ function activeControls(item) {
   }
   if (item.origin !== 'local') return actions;
   if (item.kind === 'experiment') {
-    if (item.status === 'paused' && item.admission === 'pause') {
-      actions.append(button('resume experiment',() => edit('resume',{id:item.id,expected_version:item.version})));
-    } else if (!item.admission) {
+    if (!item.admission) {
       actions.append(button('pause after trial',() => edit('control',{id:item.id,action:'pause'})));
     }
     if (item.admission !== 'stop_admission') {
@@ -218,16 +225,16 @@ function actions(item) {
   }
   if (restricted) return;
   const citation = {links:[item.id],versions:{[item.id]:item.version}};
-  bar.append(button('history', () => execute('history',{id:item.id})),
-    button('add linked knowledge', () => edit('knowledge',citation)),
-    button('review removal', () => execute('remove_preview',{id:item.id})));
-  if (item.kind === 'investigation') {
+  bar.append(button('history', () => execute('history',{id:item.id})));
+  if (allowed('knowledge')) bar.append(button('add linked knowledge', () => edit('knowledge',citation)));
+  if (allowed('remove')) bar.append(button('review removal', () => execute('remove_preview',{id:item.id})));
+  if (allowed('investigate') && item.kind === 'investigation') {
     const {id,title,links,notes,entries,version} = item;
     bar.append(button('edit investigation', () => edit('investigate',{id,title,links,notes,entries,expected_version:version})));
-  } else {
+  } else if (allowed('investigate')) {
     bar.append(button('link to a question', () => edit('investigate',citation)));
   }
-  if (item.kind === 'knowledge') {
+  if (allowed('knowledge') && item.kind === 'knowledge') {
     const {id,title,category,notes,state,links,versions,details,dependencies,resolution,version} = item;
     bar.append(button('revise', () => edit('knowledge',
       {id,title,category,notes,state,links,versions,details,dependencies,resolution,expected_version:version})),
@@ -242,13 +249,17 @@ function actions(item) {
     if (item.outcome?.recording) bar.append(button('open saved window',() => openItem(item.outcome.recording)));
   }
   if (item.kind === 'recording') {
-    bar.append(button('export', () => edit('export',{id:item.id})));
+    if (allowed('export') && !active(item)) {
+      bar.append(button('export recording', () => edit('export',{id:item.id,revision:item.revision})));
+    }
     if (item.plan) bar.append(button('recording plan', () => evidence(item.preview ?? item.plan)));
   }
 }
 
-function copy(value) {
-  navigator.clipboard.writeText(json(value)).then(() => notify('citation copied'),e => notify(e.message,true));
+async function copy(value,label = 'citation') {
+  await api('check_access');
+  await navigator.clipboard.writeText(typeof value === 'string' ? value : json(value));
+  notify(label + ' copied');
 }
 
 function evidence(item) {
@@ -259,11 +270,26 @@ function evidence(item) {
   const recording = item.actual?.recording ?? item.recording;
   if (typeof recording === 'string') bar.append(button('open recording',() => openItem(recording)));
   if (item.experiment) bar.append(button('open experiment',() => openItem(item.experiment)));
+  if (selection?.query.op === 'fields' && typeof item.path === 'string') {
+    const inspect = (op,condition) => {
+      const spec = {...selection.query,op};
+      if (condition === undefined) spec.group_by = item.path;
+      else spec.where = {...spec.where,[item.path]:condition};
+      query({...selection,source:item.source ?? undefined,cursor:undefined,query:spec});
+    };
+    bar.append(button('group by ' + item.path,() => inspect('count')),
+      button('present',() => inspect('rows',{present:true})),
+      button('missing',() => inspect('rows',{present:false})),
+      button('explicit null',() => inspect('rows',null)));
+  }
   for (const id of Array.isArray(item.links) ? item.links : []) {
     if (typeof id === 'string') bar.append(button('open ' + short(id),() => openItem(id,item.versions?.[id] ?? item.view)));
   }
-  for (const file of !restricted && Array.isArray(item.originals) ? item.originals : []) {
-    bar.append(button('original · ' + file.format, () => edit('original',{id:item.id,artifact:file.id})));
+  for (const file of allowed('original') && Array.isArray(item.originals) ? item.originals : []) {
+    const citation = {id:item.id,artifact:file.id,revision:item.revision};
+    bar.append(element('small',file.format + ' · ' + file.size + ' bytes · sha256 ' + file.sha256),
+      button('inspect original', () => execute('original',citation)));
+    if (allowed('export')) bar.append(button('export original',() => edit('export',citation)));
   }
   const references = Array.isArray(item.refs) ? item.refs : [item.input,item.origin];
   for (const ref of references.slice(0,8)) {
@@ -276,7 +302,8 @@ function evidence(item) {
     for (const side of ['from','to']) bar.append(button('follow ' + side,() =>
       query({...selection,cursor:undefined,query:{op:'relations',node:item.link[side]}})));
   }
-  if (!restricted && item._artifact) bar.append(button('original bytes', () => edit('original',{id:item._recording,artifact:item._artifact})));
+  if (allowed('original') && item._artifact) bar.append(button('original bytes', () => edit('original',
+    {id:item._recording,artifact:item._artifact,revision:selection?.revision})));
   links.append(bar);
 }
 
@@ -414,7 +441,7 @@ function renderQuery(input,response) {
   if (!response.provisional) $('follow').checked = false;
   $('revision').textContent = ($('follow').checked ? 'following · ' : 'frozen · ') + short(input.id) + ' / ' + short(response.revision);
   const sources = new Set([...(response.summary?.sources ?? []).map(s => s.id),
-    ...rows.map(r => r._source),input.source]);
+    ...rows.map(r => input.query.op === 'fields' ? r.source : r._source),input.source]);
   $('source').replaceChildren(new Option('all sources',''));
   for (const id of sources) if (typeof id === 'string') $('source').append(new Option(id,id));
   $('source').value = input.source ?? '';
@@ -483,6 +510,7 @@ async function query(input,back = false) {
   const turn = ++browsing;
   const response = await api('query',input);
   if (turn !== browsing) return;
+  notify();
   if (selection && !back) stack.push(selection);
   if (back) stack.pop();
   renderQuery(input,response);
@@ -499,6 +527,7 @@ function selectedQuery() {
 
 function edit(name,initial = {}) {
   const op = catalog.find(o => o.name === name);
+  if (!op) throw Error('operation unavailable');
   const input = {...initial};
   if (name === 'preview' && !input.plan) input.plan = {mode:'launch',argv:[]};
   if (name === 'knowledge' && !input.category) input.category = 'question';
@@ -514,9 +543,12 @@ function edit(name,initial = {}) {
   $('destination').textContent = op.effect + ' · ' + projectPath + ' · ' + (project ?? 'new project');
   $('submit').textContent = op.effect === 'read' ? name : 'confirm ' + name;
   if (name === 'import') $('explanation').textContent += '. the full original is retained, including observations outside any filter';
+  if (name === 'export') $('explanation').textContent += input.artifact ?
+    '. copies all bytes of the original file, including data outside the selection.' :
+    '. copies every observation and retained original in this recording, including data outside the selection.';
   $('arguments').value = json(input,true);
-  editorFields(name,input,latest,() => api('discover'));
-  $('structured').open = !$('fields').childElementCount || ['save','control','compare_saved','save_comparison','relevance'].includes(name);
+  editorFields(name,input,latest,() => api('discover'),op.inputSchema);
+  $('structured').open = !$('fields').childElementCount || ['query','save','control','compare_saved','save_comparison','relevance'].includes(name);
   if (name === 'control') {
     const effects = {stop:'stop observation or end the experiment. released work can continue. an owned program still in preparation may be terminated.',
       terminate:'terminate the owned workload and end observation.',
@@ -533,6 +565,10 @@ function edit(name,initial = {}) {
 }
 
 async function execute(name,input,signal) {
+  if (name === 'query' && input.id === selection?.id) {
+    input.query ??= {};
+    return query(input);
+  }
   const turn = ++browsing;
   const response = await api(name,input,signal);
   if (turn !== browsing) return;
@@ -543,6 +579,7 @@ async function execute(name,input,signal) {
   }
   if (name === 'query') {
     input.query ??= {};
+    $('title').textContent = 'selection · ' + input.id;
     renderQuery(input,response);
     return;
   }
@@ -552,20 +589,23 @@ async function execute(name,input,signal) {
   evidence(response);
   const actions = $('actions');
   if (name === 'preview') {
-    if (response.admissible) actions.append(button('review recording', () => edit('record',{plan:input.plan,preview:response})));
+    if (response.admissible && allowed('record')) actions.append(button('review recording', () => edit('record',{plan:input.plan,preview:response})));
     actions.append(button('edit plan',() => edit('preview',input)));
   }
-  if (name === 'schedule') actions.append(button('review experiment', () => edit('experiment',{method:input.method,preview:response})));
+  if (name === 'schedule' && allowed('experiment')) actions.append(button('review experiment', () => edit('experiment',{method:input.method,preview:response})));
   if (name === 'compare_saved') {
     actions.append(button('edit comparison',() => edit('compare_saved',input)));
-    if (!restricted) actions.append(button('save comparison',() => edit('save_comparison',{...input,revision:response.revision})));
+    if (allowed('save_comparison')) actions.append(button('save comparison',() => edit('save_comparison',{...input,revision:response.revision})));
   }
-  if (name === 'remove_preview') actions.append(button('review removal', () => edit('remove',{id:input.id,preview:response})));
+  if (name === 'remove_preview' && allowed('remove')) actions.append(button('review removal', () => edit('remove',{id:input.id,preview:response})));
   if (name === 'inspect') {
     $('summary').append(element('p','temporary view · importing copies the whole file, including data outside this selection'));
-    actions.append(button('review import', () => edit('import',{path:input.path,format:input.format,sha256:response.sha256})));
+    if (allowed('import')) actions.append(button('review import', () => edit('import',{path:input.path,format:input.format,sha256:response.sha256})));
   }
-  if (response.id && name !== 'remove') actions.append(button('open ' + short(response.id),() => openItem(response.id)));
+  if (response.id && name !== 'remove' && allowed('get')) actions.append(button('open ' + short(response.id),() => openItem(response.id)));
+  if (['read','original'].includes(name) && response.next_offset != null) {
+    actions.append(button('next bytes',() => execute(name,{...input,revision:response.revision,offset:response.next_offset})));
+  }
   const rows = response.rows ?? response.result?.rows;
   if (name === 'inspect') {
     $('summary').append(element('p', 'file ' + input.path + ' · ' + response.size + ' bytes · sha256 ' + response.sha256));
@@ -593,6 +633,22 @@ async function execute(name,input,signal) {
     table(response.items, item => openItem(item.id,item.version));
     if (response.next_offset != null) actions.append(button('next page',() =>
       execute('history',{...input,revision:response.revision,offset:response.next_offset})));
+  } else if (name === 'sdk') {
+    const summary = $('summary');
+    summary.append(element('h3',response.language + ' · version ' + response.version),
+      element('p',response.instructions),
+      element('p','reading this bundle creates no files. prepare the example in a new directory before previewing the plan.'));
+    if (response.build) summary.append(element('h3','build arguments'),element('pre',json(response.build,true)));
+    if (response.plan) {
+      summary.append(element('h3','recording plan'),element('pre',json(response.plan,true)));
+      actions.append(button('prepare preview',() => edit('preview',{plan:response.plan})));
+    }
+    for (const [name,source] of Object.entries(response.files ?? {})) {
+      const entry = element('details');
+      entry.append(element('summary',name),button('copy ' + name,() => copy(source,name)),element('pre',source));
+      $('results').append(entry);
+    }
+    actions.append(button('change language',() => edit('sdk',input)));
   } else if (name === 'discover') {
     table(response.sources);
     $('summary').append(element('p',response.effects),element('p',response.platform_checks),
@@ -655,7 +711,8 @@ $('monitor').onchange = () => {
     $('live').prepend(element('p','monitor paused · displayed readings are stale','warning'));
   }
 };
-$('apply').onclick = () => query(selectedQuery());
+$('apply').onclick = () => query(selectedQuery()).catch(error => notify(error.message,true));
+$('members').onclick = () => edit('query',selectedQuery());
 $('update').onclick = () => query({...selectedQuery(),revision:undefined});
 $('save').onclick = () => {
   freeze();
@@ -665,12 +722,13 @@ $('save').onclick = () => {
 $('copy-query').onclick = () => copy({...selection,project});
 $('more').onclick = () => query({...selection,cursor:page.cursor});
 $('previous').onclick = () => query(stack.at(-1),true);
-$('operations').onclick = () => edit('status');
+$('operations').onclick = () => edit(allowed('status') ? 'status' : catalog[0].name);
 for (const b of document.querySelectorAll('[data-op]')) b.onclick = () => edit(b.dataset.op);
 $('operation').onchange = () => edit($('operation').value);
 $('arguments').oninput = () => {
   try {
-    editorFields($('operation').value,parse($('arguments').value),latest,() => api('discover'));
+    const op = catalog.find(o => o.name === $('operation').value);
+    editorFields(op.name,parse($('arguments').value),latest,() => api('discover'),op.inputSchema);
   } catch {
     $('fields').replaceChildren();
     $('key').textContent = '';
@@ -733,12 +791,14 @@ const info = await api('catalog');
 scope = info.scope;
 restricted = info.restricted;
 catalog = info.operations;
-if (restricted) {
-  hide('save',true);
-  for (const button of document.querySelectorAll('[data-op]')) button.hidden = true;
-  catalog = catalog.filter(op => ['status','get','query','read','relevance','changes','related','compare_saved'].includes(op.name));
-}
+hide('save',!allowed('save'));
+hide('operations',!catalog.length);
+hide('find',!allowed('status'));
+hide('refresh',!allowed('status'));
+for (const button of document.querySelectorAll('[data-op]')) button.hidden = !allowed(button.dataset.op);
 projectPath = info.project;
+$('project').textContent = projectPath;
+if (!allowed('status')) notify('browsing is unavailable for this access policy');
 for (const op of catalog) $('operation').append(new Option(op.name + ' · ' + op.effect,op.name));
 await refresh();
 setInterval(() => {

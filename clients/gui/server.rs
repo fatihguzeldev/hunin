@@ -68,8 +68,12 @@ impl Workspace<'_> {
             return Ok(None);
         };
         if op == "catalog" {
+            let operations = hunin_app::client_catalog()?;
+            if !matches!(self.scope(),Ok((_,current)) if scope==current) {
+                return Ok(None);
+            }
             return Ok(Some(
-                json!({"operations":hunin_app::catalog(),"project":self.project,"scope":scope,"restricted":restricted}),
+                json!({"operations":operations,"project":self.project,"scope":scope,"restricted":restricted}),
             ));
         }
         if body["scope"] != scope {

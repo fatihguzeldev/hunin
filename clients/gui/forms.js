@@ -89,7 +89,7 @@ function planFields(fields,plan,update,discover) {
   fields.append(choose,inventory);
 }
 
-export function editorFields(name,input,latest,discover) {
+export function editorFields(name,input,latest,discover,schema) {
   const fields = document.getElementById('fields');
   const args = document.getElementById('arguments');
   fields.replaceChildren();
@@ -97,12 +97,20 @@ export function editorFields(name,input,latest,discover) {
     investigate:['title','notes','author','reason'],knowledge:['title','notes','author','reason'],
     relevance:['purpose','target'],changes:['from'],related:['id'],save_comparison:['title'],
     save:['title'],import:['path','format','title'],inspect:['path','format'],
-    status:['search'],request:['request'],sdk:['language'],get:['id'],export:['id','path'],wait:['id']
+    status:['search'],request:['request'],get:['id'],query:['id'],export:['id','path'],wait:['id']
   }[name] ?? [];
   function update(key,value) {
     const data = parse(args.value);
     data[key] = value;
     args.value = json(data,true);
+  }
+  if (name === 'sdk') {
+    const language = labelled(fields,'language or runtime',element('select'));
+    language.append(new Option('select a bundle',''));
+    for (const id of schema.properties.language.enum) language.append(new Option(id,id));
+    language.value = input.language;
+    language.required = true;
+    language.onchange = () => update('language',language.value);
   }
   if (name === 'knowledge') {
     const category = labelled(fields,'category',element('select'));
@@ -170,6 +178,25 @@ export function editorFields(name,input,latest,discover) {
         choose.value = '';
       };
     }
+  }
+  if (name === 'query' && latest) {
+    const choices = element('fieldset');
+    choices.append(element('legend','include other recordings at the same revision'));
+    const ids = new Set(input.also ?? []);
+    for (const item of latest.recordings) {
+      if (input.id === item.id || item.plan?.rolling) continue;
+      const label = element('label');
+      const box = element('input');
+      box.type = 'checkbox';
+      box.checked = ids.has(item.id);
+      box.onchange = () => {
+        if (box.checked) ids.add(item.id); else ids.delete(item.id);
+        update('also',[...ids]);
+      };
+      label.append(box,' ' + (item.title ?? item.plan?.argv?.[0] ?? item.kind) + ' · ' + item.id.slice(0,10));
+      choices.append(label);
+    }
+    fields.append(choices);
   }
   if (['investigate','knowledge'].includes(name) && latest) {
     const choices = element('fieldset');

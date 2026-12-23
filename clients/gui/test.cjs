@@ -256,3 +256,27 @@ while [ ! -f continue ] && [ "$i" -lt 200 ]; do sleep .05; i=$((i+1)); done
   assert.equal(cli('wait',{id}).status,'complete');
   assert.equal(readFileSync(log,'utf8'),'A\nB\n');
 });
+
+test('read-only access limits discovery and keeps SDK guidance passive',async t => {
+  const {cli,start,cleanup} = project();
+  const {id,revision} = cli('contribute',{source:'timer',title:'example',request:'t',rows:[{value:7}]});
+  const {page,close} = await gui(op => start(op,{HUNIN_PERMISSIONS:'read'}));
+  t.after(async () => { await close(); cleanup(); });
+  await page.getByRole('button',{name:'sdk guidance'}).click();
+  await page.getByRole('combobox',{name:'language or runtime'}).selectOption('go');
+  await page.click('#submit');
+  await page.locator('#summary').getByText('build arguments').waitFor();
+  const file = page.locator('#results details').filter({hasText:'copy probe.go'});
+  await file.locator('summary').click();
+  assert.equal(await file.locator('pre').textContent(),cli('sdk',{language:'go'}).files['probe.go']);
+  await page.locator('nav button[data-id="' + id + '"]').click();
+  await page.waitForSelector('#results table');
+  assert.equal(await page.locator('#save').isVisible(),false);
+  assert.equal(await page.getByRole('button',{name:'export recording'}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'review removal'}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'new investigation'}).count(),0);
+  await page.click('#operations');
+  const list = await page.locator('#operation option').allTextContents();
+  assert.ok(list.every(text => text.endsWith(' · read')));
+  assert.equal(cli('status').revision,revision);
+});
