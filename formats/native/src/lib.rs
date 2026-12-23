@@ -78,6 +78,17 @@ pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
         metadata.get("Report Version") == Some(&"7"),
         "unsupported sample report version"
     );
+    // The report names the process architecture, not the CPU selected
+    // by a later reader. Keep it separate from a debug image's own arch.
+    let process_arch = match metadata
+        .get("Code Type")
+        .and_then(|s| s.split_whitespace().next())
+    {
+        Some("ARM64" | "ARM64E" | "ARM-64") => Some("Aarch64"),
+        Some("X86-64" | "X86_64") => Some("X86_64"),
+        Some("X86") => Some("I386"),
+        _ => None,
+    };
     let image = Regex::new(
         r"^\s*(0x[[:xdigit:]]+)\s+-\s+(0x[[:xdigit:]]+)\s+.*?<([[:xdigit:]]{8}(?:-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12})>\s+(.+)$",
     )?;
@@ -199,6 +210,9 @@ pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
             "module":item[4].trim(),"build":image.map(|(_,(_,uuid))|uuid),"mapping":image.map(|(base,_)|base),
             "id":[item[4].trim(),start,name],"address":pc,"addresses":addresses,"addresses_truncated":truncated,
             "resolution":"producer reported","report_line":location});
+        if let Some(arch) = process_arch {
+            f["process_arch"] = json!(arch);
+        }
         if let Some((file, line)) = item
             .get(7)
             .and_then(|source| source.as_str().rsplit_once(':'))

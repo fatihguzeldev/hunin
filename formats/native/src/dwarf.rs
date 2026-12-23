@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 
+pub mod macho;
+
 type Reader = EndianArcSlice<RunTimeEndian>;
 
 struct Load {
@@ -23,6 +25,7 @@ pub struct Symbols {
     pub build: Option<String>,
     pub arch: String,
     pub sha256: String,
+    pub slice: Option<Value>,
     pub(crate) text: Option<(u64, u64)>,
     executable: Vec<Load>,
 }
@@ -34,6 +37,10 @@ pub fn demangle(name: &str) -> String {
 impl Symbols {
     pub fn macho(bytes: &[u8]) -> Result<Self> {
         Self::read(bytes, BinaryFormat::MachO)
+    }
+
+    pub(crate) fn macho_files(bytes: &[u8]) -> Result<Vec<Self>> {
+        macho::slices(bytes)?.iter().map(|s| s.symbols()).collect()
     }
 
     pub fn elf(bytes: &[u8]) -> Result<Self> {
@@ -127,6 +134,7 @@ impl Symbols {
             text,
             executable,
             sha256: format!("{:x}", Sha256::digest(bytes)),
+            slice: None,
             context: LineContext::from_dwarf(dwarf)?,
         })
     }
@@ -169,12 +177,14 @@ impl Symbols {
         let Some(inner) = chain.last() else {
             return Ok(None);
         };
-        Ok(Some(
-            json!({"name":inner["name"],"reported_name":inner["reported_name"],"file":inner["file"],
+        let mut fields = json!({"name":inner["name"],"reported_name":inner["reported_name"],"file":inner["file"],
             "line":inner["line"],"column":inner["column"],"inline_chain":chain,
             "debug_die":inner["die"],"debug_sha256":self.sha256,"virtual_address":address,"build":self.build,"arch":self.arch,
-            "resolution":"DWARF"}),
-        ))
+            "resolution":"DWARF"});
+        if let Some(slice) = &self.slice {
+            fields["debug_slice"] = slice.clone();
+        }
+        Ok(Some(fields))
     }
 }
 
@@ -182,6 +192,11 @@ pub fn apply(frame: &mut Value, fields: Value) {
     let Value::Object(fields) = fields else {
         return;
     };
+    if fields.contains_key("debug_sha256")
+        && let Some(object) = frame.as_object_mut()
+    {
+        object.remove("debug_slice");
+    }
     // A file, line and column are one location. Never combine a
     // partially known DWARF location with a producer's line or column.
     if fields.get("file").is_some_and(Value::is_string) {
@@ -211,7 +226,7 @@ fn debug_files(bindings: &Value) -> (BTreeMap<String, Symbols>, Vec<Value>) {
     let mut reports = Vec::new();
     for input in bindings["dsym"].as_array().into_iter().flatten() {
         let mut report = json!({"path":input["path"],"sha256":input["sha256"]});
-        let result = (|| -> Result<()> {
+        let result = (|| -> Result<Vec<Symbols>> {
             let data = input["base64"]
                 .as_str()
                 .context("dSYM unavailable or exceeds budget")?;
@@ -220,25 +235,40 @@ fn debug_files(bindings: &Value) -> (BTreeMap<String, Symbols>, Vec<Value>) {
             available = available
                 .checked_sub(bytes.len())
                 .context("dSYM size limit")?;
-            let symbols = Symbols::macho(&bytes)?;
+            let files = Symbols::macho_files(&bytes)?;
             ensure!(
-                input["sha256"] == symbols.sha256,
+                files.iter().all(|s| input["sha256"] == s.sha256),
                 "dSYM changed after preparation"
             );
-            let uuid = symbols.build.clone().context("missing Mach-O UUID")?;
+            ensure!(
+                files.iter().all(|s| s.text.is_some()),
+                "missing dSYM __TEXT segment"
+            );
+            Ok(files)
+        })();
+        let files = match result {
+            Ok(files) => files,
+            Err(e) => {
+                report["reason"] = json!(e.to_string());
+                reports.push(report);
+                continue;
+            }
+        };
+        for symbols in files {
+            let mut report = report.clone();
+            let uuid = symbols.build.clone().unwrap();
             report["uuid"] = json!(uuid);
-            ensure!(symbols.text.is_some(), "missing dSYM __TEXT segment");
+            report["arch"] = json!(symbols.arch);
+            if let Some(slice) = &symbols.slice {
+                report["slice"] = slice.clone();
+            }
             let slot = candidates.entry(uuid).or_insert_with(|| Some(symbols));
             if slot.as_ref().is_none_or(|s| s.sha256 != input["sha256"]) {
                 *slot = None;
-                anyhow::bail!("conflicting dSYM files");
+                report["reason"] = json!("conflicting dSYM files");
             }
-            Ok(())
-        })();
-        if let Err(e) = result {
-            report["reason"] = json!(e.to_string());
+            reports.push(report);
         }
-        reports.push(report);
     }
     (
         candidates
@@ -287,6 +317,9 @@ pub fn sample(bytes: &[u8], bindings: Option<&Value>) -> Result<Vec<Value>> {
         let Some(debug) = frame["build"].as_str().and_then(|id| files.get(id)) else {
             continue;
         };
+        if frame["process_arch"].is_string() && frame["process_arch"] != debug.arch {
+            continue;
+        }
         let (text, len) = debug.text.unwrap();
         let uuid = debug.build.as_ref().unwrap();
         let count = matches.entry(uuid.as_str()).or_insert(0usize);
@@ -491,6 +524,19 @@ mod tests {
             assert_eq!(frame["line"], result["line"]);
             assert!(decode(&other.sha256, &other_bytes)["line"].is_null());
             assert!(decode(&other.sha256, &bytes)["line"].is_null());
+            let wrong = if debug.arch == "Aarch64" {
+                "X86-64"
+            } else {
+                "ARM64"
+            };
+            let wrong = format!("Code Type: {wrong}\n{report}");
+            let binding =
+                json!({"dsym":[{"base64":STANDARD.encode(&bytes),"sha256":debug.sha256}]});
+            let mut rejected = sample(wrong.as_bytes(), Some(&binding)).unwrap();
+            let frame = &rejected.last().unwrap()["stack"][0];
+            assert_eq!(frame["address"], pc + slide);
+            assert!(frame["line"].is_null());
+            assert!(crate::symbols::symbolize(&mut rejected, "macho-debug", &bytes).is_err());
         }
     }
 }

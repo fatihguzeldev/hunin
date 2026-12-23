@@ -7,24 +7,36 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-fn dwarf_file(format: &str, bytes: &[u8]) -> Result<Symbols> {
-    let file = match format {
-        "elf-debug" => Symbols::elf(bytes)?,
-        "macho-debug" => Symbols::macho(bytes)?,
+fn dwarf_files(format: &str, bytes: &[u8]) -> Result<Vec<Symbols>> {
+    let files = match format {
+        "elf-debug" => vec![Symbols::elf(bytes)?],
+        "macho-debug" => Symbols::macho_files(bytes)?,
         _ => bail!("expected elf-debug, macho-debug or pdb"),
     };
-    ensure!(file.build.is_some(), "debug file has no build identity");
-    Ok(file)
+    ensure!(
+        files.iter().all(|file| file.build.is_some()),
+        "debug file has no build identity"
+    );
+    Ok(files)
 }
 
 pub fn inspect(format: &str, bytes: &[u8]) -> Result<Vec<Value>> {
-    let info = if format == "pdb" {
-        json!({"kind":"debug.image","format":format,"build":pdb::identity(bytes)?})
-    } else {
-        let file = dwarf_file(format, bytes)?;
-        json!({"kind":"debug.image","format":format,"build":file.build,"arch":file.arch})
-    };
-    Ok(vec![info])
+    if format == "pdb" {
+        return Ok(vec![
+            json!({"kind":"debug.image","format":format,"build":pdb::identity(bytes)?}),
+        ]);
+    }
+    Ok(dwarf_files(format, bytes)?
+        .into_iter()
+        .map(|file| {
+            let mut info =
+                json!({"kind":"debug.image","format":format,"build":file.build,"arch":file.arch});
+            if let Some(slice) = file.slice {
+                info["slice"] = slice;
+            }
+            info
+        })
+        .collect())
 }
 
 // Verify the PC transformation captured at load time. A split ELF file
@@ -33,6 +45,12 @@ pub fn inspect(format: &str, bytes: &[u8]) -> Result<Vec<Value>> {
 fn location(frame: &Value, file: &Symbols) -> Option<u64> {
     let map = &frame["mapping"];
     if let Some(address) = frame["address"].as_u64() {
+        if ["arch", "process_arch"]
+            .iter()
+            .any(|k| frame[*k].is_string() && frame[*k] != file.arch)
+        {
+            return None;
+        }
         let (start, length) = file.text?;
         let pcs = frame["addresses"].as_array()?;
         if frame["addresses_truncated"] != false || pcs.len() != 1 || pcs[0] != address {
@@ -84,8 +102,8 @@ pub fn symbolize(rows: &mut [Value], format: &str, bytes: &[u8]) -> Result<Value
     if format == "pdb" {
         return pdb::retained(rows, bytes);
     }
-    let file = dwarf_file(format, bytes)?;
-    let build = file.build.as_deref().context("missing build")?;
+    let files = dwarf_files(format, bytes)?;
+    let mut used = vec![false; files.len()];
     let mut remaining = 16usize << 20;
     let mut matched = 0usize;
     let mut resolved = 0usize;
@@ -94,12 +112,20 @@ pub fn symbolize(rows: &mut [Value], format: &str, bytes: &[u8]) -> Result<Value
             continue;
         };
         for frame in stack {
-            if frame["build"] != build {
-                continue;
-            }
-            let Some(pc) = location(frame, &file) else {
+            let Some(build) = frame["build"].as_str() else {
                 continue;
             };
+            let Some((index, file)) = files
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.build.as_deref() == Some(build))
+            else {
+                continue;
+            };
+            let Some(pc) = location(frame, file) else {
+                continue;
+            };
+            used[index] = true;
             matched += 1;
             if let Some(fields) = file.lookup(pc)? {
                 remaining = remaining
@@ -126,8 +152,19 @@ pub fn symbolize(rows: &mut [Value], format: &str, bytes: &[u8]) -> Result<Value
         resolved > 0,
         "no matching DWARF locations in the retained debug file"
     );
-    Ok(
-        json!({"method":"DWARF","build":build,"arch":file.arch,"matched":matched,"resolved":resolved,
-        "basis":"reported image identity, load mapping and virtual address","version":1}),
-    )
+    let images: Vec<_> = files
+        .iter()
+        .zip(used)
+        .filter(|(_, used)| *used)
+        .map(|(file, _)| json!({"build":file.build,"arch":file.arch}))
+        .collect();
+    let mut report = json!({"method":"DWARF","matched":matched,"resolved":resolved,
+        "basis":"reported image identity, load mapping and virtual address","version":1});
+    if let [image] = images.as_slice() {
+        report["build"] = image["build"].clone();
+        report["arch"] = image["arch"].clone();
+    } else {
+        report["images"] = json!(images);
+    }
+    Ok(report)
 }
