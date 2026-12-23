@@ -49,6 +49,7 @@ def main():
             "list",
             "gui",
             "calls",
+            "disruption",
             "javascript",
             "js-controls",
             "browser-network",
@@ -63,6 +64,7 @@ def main():
         print("default     workspace, doctests and cross-process contracts")
         print("gui         browser controls with HUNIN_CHROMIUM and playwright-core")
         print("calls       ordered interpreter and monitor controls")
+        print("disruption  prepared helper refusal and process + SDK survival after profile loss")
         print("javascript  Node, Deno and Bun tasks, worker profiles, JS and TS locations")
         print("js-controls  Node, Deno, Bun and headless browser timing and loss controls")
         print("browser-network  loopback HTTP with headless HUNIN_CHROMIUM and HUNIN_FIREFOX")
@@ -74,6 +76,7 @@ def main():
         return
     if args.suite in {
         "calls",
+        "disruption",
         "javascript",
         "js-controls",
         "browser-network",
@@ -93,6 +96,8 @@ def main():
             parser.error("CUDA requires nvcc and HUNIN_CUDA_TEST")
         if not os.environ.get("HUNIN_BIN"):
             run("cargo", "build", "--workspace", "--locked")
+        if args.suite == "disruption":
+            run(sys.executable, "tests/readiness.py", "-v")
         run(sys.executable, "tests/" + args.suite.replace("-", "_") + ".py", "-v")
         return
     if args.suite in {"default", "gui", "go", "managed"}:
@@ -112,6 +117,7 @@ def main():
             run("cargo", "test", "--workspace", "--locked")
         run(sys.executable, "tests/workspace.py", "Workspace", "-v")
         run(sys.executable, "tests/rolling.py", "-v")
+        run(sys.executable, "tests/readiness.py", "Readiness.test_python", "-v")
         run(sys.executable, "tests/delivery.py", "-v")
         run(sys.executable, "tests/signals.py", "-v")
         run(sys.executable, "tests/managed.py", "Retained", "-v")

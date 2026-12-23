@@ -22,6 +22,7 @@ class Readiness(Client):
                 argv=argv,
                 cwd=str(self.root),
                 interval_ms=500,
+                preparation_ms=30_000,
                 checks={
                     "stdout": "1777\r\n"
                     if os.name == "nt" and source.startswith("python.")
@@ -38,9 +39,10 @@ class Readiness(Client):
             rid = self.run_op("record", plan=plan, preview=review, request=f"{source}-{optional}")[
                 "id"
             ]
-            item = self.run_op("wait", id=rid, timeout_ms=15000, expected_exit=int(not optional))
+            item = self.run_op("wait", id=rid, timeout_ms=25_000, expected_exit=int(not optional))
             report = item["summary"]
             execution = report["execution"]
+            self.assertEqual(len(report["sources"]), 2, report)
             process, helper = report["sources"]
             self.assertEqual(execution["released"], optional, report)
             self.assertTrue(execution["exited"])
@@ -180,12 +182,13 @@ Session.prototype.post = function (method, options, callback) {
                     guide["plan"],
                     cwd=str(self.root),
                     env=dict(FAIL=failure),
+                    interval_ms=50,
                     checks=dict(exit_code=0, stdout="1777\n"),
                     sources=["process", other, dict(id=bad, optional=optional)],
                 )
                 rid = self.run_op("record", plan=plan, request=f"{failure}-{optional}")["id"]
                 held = failure == "busy" and not optional
-                item = self.run_op("wait", id=rid, timeout_ms=15000, expected_exit=int(held))
+                item = self.run_op("wait", id=rid, timeout_ms=25_000, expected_exit=int(held))
                 report = item["summary"]
                 execution = report["execution"]
                 owner = str(execution["pid"])
@@ -204,7 +207,19 @@ Session.prototype.post = function (method, options, callback) {
                 self.assertEqual(item["status"], "complete" if optional else "partial", report)
                 self.assertEqual(execution["stdout"], "1777\n")
                 process, good, missing = report["sources"]
-                self.assertGreater(process["observations"], 0)
+                self.assertEqual(process["status"], "complete")
+                rows = self.run_op("query", id=rid, source="process", limit=1000)["rows"]
+                self.assertTrue(
+                    all(
+                        row["pid"] == int(owner) and row["target"] == execution["target"]
+                        for row in rows
+                    )
+                )
+                for metric in ("cpu_time", "resident_memory"):
+                    stamps = {
+                        r["time_ns"] for r in rows if r["name"] == metric and r["value"] is not None
+                    }
+                    self.assertGreaterEqual(len(stamps), 2, metric)
                 self.assertEqual(good["status"], "complete")
                 self.assertNotEqual(missing["status"], "complete")
                 if failure == "busy":
@@ -220,6 +235,14 @@ Session.prototype.post = function (method, options, callback) {
                     self.assertEqual(item["originals"][0]["interpretation"], "unavailable")
                 else:
                     self.assertEqual(item["originals"][0]["interpretation"], "complete")
+                    samples = self.run_op(
+                        "query",
+                        id=rid,
+                        source="go.cpu",
+                        query=dict(where=dict(kind="pprof.sample"), anywhere="main.measured"),
+                        limit=1,
+                    )
+                    self.assertTrue(samples["rows"])
                 if failure != "sdk":
                     rows = self.run_op("query", id=rid, source="sdk")["rows"]
                     self.assertEqual(

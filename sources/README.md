@@ -248,6 +248,8 @@ explicit portable `.pdb` files in `inputs` supply optional managed source lines,
 
 run `python3 scripts/test.py managed` with the JDK and .NET 10 SDK on `PATH`, `JAVA_HOME` set, and `HUNIN_TRACE_EXPORT` pointing to the built converter. [the live controls](../tests/managed.py) reopen both native files and check overloaded methods, waits, task handoffs, allocations, gc phases and a mismatched symbol file.
 
+run `python3 scripts/test.py disruption` for prepared launch failures and interrupted profiles. the controls use the available Python, PyPy, Ruby, PHP, Go, Node and JDK tools on `PATH`. set `HUNIN_XDEBUG` for monitored PHP calls and `HUNIN_TRACE_EXPORT` for EventPipe on Unix. each combined run checks the program output, independent process and function entry logs, process samples and SDK result against the profile status. missing tools are reported as skips.
+
 ## browsers and devices
 
 the `chromium`, `firefox` and `safari` bundles contain a document and script. typescript variants are `browser-typescript`, `firefox-typescript` and `safari-typescript`. set `browser_page` and end `argv` with `{page}`. a private loopback listener serves the bound page as `index.html`. optional `browser_script`, `browser_frame` and `browser_worker` inputs are served as `probe.js`, `frame.html` and `worker.js` under the same random path. keep profiles and page urls private. prepared mode also serves `hunin.js`. sdk delivery is synchronous and can change timings. omitting `sdk` makes `observe` a no-op. by default, attachment by pid observes process resources without connecting to existing documents.
