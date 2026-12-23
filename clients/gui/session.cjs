@@ -1,4 +1,7 @@
 // Tests drive the distributed binary with a fresh project, browser and server per case.
+// Playwright reads PWDEBUG at import and its inspector overrides headless:true.
+process.env.PWDEBUG = '0';
+delete process.env.SELENIUM_REMOTE_URL;
 const { chromium } = require('playwright-core');
 const { spawn, execFileSync } = require('node:child_process');
 const { mkdtempSync, rmSync } = require('node:fs');
@@ -38,7 +41,7 @@ async function gui(start) {
     assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/#/);
     const response = await fetch(new URL('/api',url),{method:'POST',body:'{}'});
     assert.equal(response.status,403);
-    browser = await chromium.launch({executablePath:process.env.HUNIN_CHROMIUM});
+    browser = await chromium.launch({headless:true,executablePath:process.env.HUNIN_CHROMIUM});
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     page.on('pageerror',e => errors.push(e.message));
