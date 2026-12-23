@@ -68,7 +68,7 @@ pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
     )?;
     let thread = Regex::new(r"^(\s*)([0-9]+) Thread_([0-9]+)(.*)$")?;
     let frame = Regex::new(
-        r"^([ +|:!]*)([0-9]+) (.+?)\s+\(in (.+?)\)(?: \+ ([^\[]+))?\s+\[([^\]]+)\](?:\s+(.+))?$",
+        r"^([ +|:!]*)([0-9]+) (.+?)\s+\(in (.+?)\)(?:\s+load address 0x[[:xdigit:]]+)?(?: \+ ([^\[]+))?\s+\[([^\]]+)\](?:\s+(.+))?$",
     )?;
     let mut mappings = BTreeMap::new();
     let mut rows = vec![
@@ -188,4 +188,17 @@ pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
         "sample report contains no call graph frames"
     );
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn stripped_image_offsets_are_not_function_offsets() {
+        let input=b"Report Version: 7\nCall graph:\n    2 Thread_1\n    + 2 ???  (in deno)  load address 0x1000 + 0x20  [0x1020]\nBinary Images:\n  0x1000 - 0x2000 deno <AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE> /usr/bin/deno\n";
+        let rows = super::sample(input).unwrap();
+        let frame = &rows.last().unwrap()["stack"][0];
+        assert_eq!(frame["address"], 0x1020);
+        assert!(frame["name"].is_null());
+        assert_eq!(frame["id"][1], 0x1020);
+    }
 }
