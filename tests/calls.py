@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from workspace import Client
 
@@ -511,6 +512,20 @@ puts Thread.new { work }.value
                 self.assertIn("fiber_switch", [r["name"] for r in own])
 
     @unittest.skipUnless(shutil.which("ruby"), "CRuby required")
+    def test_disabled_tracepoint_is_not_zero(self):
+        rows = self.trace(
+            """def work; 1777; end
+ObjectSpace.each_object(TracePoint) { |t| t.disable if t.enabled? }
+puts work
+""",
+            "ruby.calls",
+            "partial",
+        )
+        self.assertEqual(rows[0]["value"], 0)
+        self.assertFalse(rows[0]["trace_active_at_close"])
+        self.assertFalse(rows[0]["events_complete"] or rows[0]["complete"])
+
+    @unittest.skipUnless(shutil.which("ruby"), "CRuby required")
     def test_ruby_wall_observes_both_sleepers(self):
         script = self.root / "blocked.rb"
         script.write_text("""def blocked
@@ -586,6 +601,29 @@ puts 1777
         self.assertEqual(
             item["summary"]["sources"][0]["reason"], "producer dropped events"
         )
+
+    @unittest.skipUnless(os.getenv("HUNIN_XDEBUG"), "Xdebug required")
+    def test_inactive_monitor_never_releases_target(self):
+        script = self.root / "inactive.php"
+        script.write_text("<?php file_put_contents('started', 'yes');")
+        plan = {
+            "mode": "prepared",
+            "cwd": str(self.root),
+            "argv": ["php", str(script)],
+            "sources": ["php.calls"],
+            "function": "work",
+            "xdebug": os.environ["HUNIN_XDEBUG"],
+        }
+        with patch.dict(os.environ, XDEBUG_MODE="off"):
+            preview = self.run_op("preview", plan=plan)
+            self.assertTrue(preview["admissible"], preview)
+            self.assertFalse((self.root / "started").exists())
+            rid = self.run_op("record", plan=plan, preview=preview, request="off")["id"]
+        item = self.run_op("wait", id=rid, timeout_ms=20000, expected_exit=1)
+        self.assertEqual(item["status"], "failed")
+        self.assertFalse((self.root / "started").exists())
+        self.assertIn("inactive Xdebug monitor", str(item["summary"]["execution"]))
+        self.assertEqual(item["summary"]["sources"][0]["observations"], 0)
 
     @unittest.skipUnless(os.getenv("HUNIN_XDEBUG"), "Xdebug required")
     def test_monitor_disabled_is_not_zero(self):

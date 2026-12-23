@@ -138,9 +138,11 @@ begin
   load script
   complete = true
 ensure
+  active = trace.enabled?
   trace.disable
   finish = clock.call
   if Process.pid == root
+    complete &&= active && depths.empty?
     sites = counts.map do |(kind, file, line, thread, fiber), n|
       { event: kind, file: file, line: line, thread: thread, fiber: fiber, calls: n }
     end
@@ -149,8 +151,8 @@ ensure
                             calls_without_location: omitted,
                             unit: 'calls', sites: sites, start_source_ns: start,
                             end_source_ns: finish, events: events.length, dropped: dropped,
-                            events_complete: complete && dropped.zero? && depths.empty?,
-                            complete: complete && depths.empty?)
+                            trace_active_at_close: active, events_complete: complete && dropped.zero?,
+                            complete: complete)
       events.each { |row| io.puts JSON.generate(row) }
     end
   end
