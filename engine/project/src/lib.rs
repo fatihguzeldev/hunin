@@ -242,6 +242,18 @@ impl View<'_> {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Removal erases the item's versions. Its committed receipt survives.
+    pub fn removals_since(&self, from: &str, id: Option<&str>) -> Result<Vec<Value>> {
+        let mut stmt = self.db.prepare(
+            "SELECT receipt FROM receipts JOIN revisions r ON json_extract(receipt,'$.revision')=r.token
+             WHERE operation='remove' AND r.seq>?1 AND r.seq<=?2
+             AND (?3 IS NULL OR json_extract(receipt,'$.id')=?3) ORDER BY r.seq",
+        )?;
+        Ok(stmt
+            .query_map(params![self.at(from)?.seq, self.seq, id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn space(&self) -> Result<Value> {
         let (used,quota):(i64,Option<i64>)=self.db.query_row("SELECT (page_count-freelist_count)*page_size,quota FROM pragma_page_count,pragma_freelist_count,pragma_page_size,identity",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
         Ok(

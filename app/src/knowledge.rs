@@ -350,7 +350,7 @@ fn relevance(v: &View, args: &Value, scope: Option<&Scope>) -> Result<Value> {
 }
 
 // Changes are ordered by publication, independent of possibly unrelated
-// acquisition clocks. Each item state can be reopened with get(id, revision).
+// acquisition clocks. Removed items leave a notice in place of their history.
 fn changes(v: &View, scope: Option<&Scope>, args: &Value) -> Result<Vec<Value>> {
     let from = text(args, "from")?;
     let order: BTreeMap<String, usize> = v
@@ -360,12 +360,27 @@ fn changes(v: &View, scope: Option<&Scope>, args: &Value) -> Result<Vec<Value>> 
         .enumerate()
         .map(|(i, token)| (token, i))
         .collect();
-    let items = if let Some(id) = args["id"].as_str() {
+    let filter = args["id"].as_str();
+    let mut events = vec![];
+    for receipt in v.removals_since(from, filter)? {
+        let id = text(&receipt, "id")?;
+        if scope.is_some_and(|policy| !policy.removal_visible(id)) {
+            continue;
+        }
+        let token = text(&receipt, "revision")?;
+        let mut event = json!({"kind":"removal","id":id,"status":"removed","revision":token});
+        if scope.is_none() {
+            event["affected"] = receipt["affected"].clone();
+        }
+        events.push((order[token], event));
+    }
+    let items = if filter.is_some() && !events.is_empty() {
+        vec![]
+    } else if let Some(id) = filter {
         vec![visible(v, scope, id)?]
     } else {
         v.list()?
     };
-    let mut events = vec![];
     for item in items {
         let id = text(&item, "id")?;
         let Ok(current) = visible(v, scope, id) else {

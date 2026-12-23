@@ -256,6 +256,34 @@ class Knowledge(Client):
                 self.run_op("get", id=decision["id"])["versions"][old["id"]], old["version"]
             )
 
+    def test_removals_are_bounded_by_revision_and_visibility(self):
+        source = self.run_op("contribute", request="r", source="lab", rows=[{"value": 11}])
+        rid = source["id"]
+        finding = self.contribute("finding", "finding", "private finding", rid)
+        args = {"from": finding["revision"]}
+        other = self.contribute("other", "question", "unrelated")
+        first = self.run_op("changes", limit=1, **args)
+        preview = self.run_op("remove_preview", id=rid)
+        removed = self.run_op("remove", id=rid, request="private-delete", preview=preview)
+        event = dict(kind="removal", id=rid, status="removed", revision=removed["revision"])
+        full = dict(event, affected=[finding["id"]])
+        self.assertEqual(self.run_op("changes", **args)["items"], first["items"] + [full])
+        self.assertEqual(self.run_op("changes", **args, revision=other["revision"]), first)
+        self.assertEqual(self.run_op("changes", **args, id=rid)["items"], [full])
+        self.assertEqual(self.run_op("changes", **{"from": removed["revision"]})["items"], [])
+        page = self.run_op("changes", limit=1, **args)
+        self.contribute("later", "question", "after the page")
+        tail = self.run_op("changes", cursor=page["cursor"], **args)
+        self.assertEqual(tail["items"], [full])
+        policy = self.root / "scope.json"
+        with patch.dict(os.environ, {"HUNIN_SCOPE_FILE": str(policy)}):
+            policy.write_text(json.dumps({"project": self.identity, "items": {rid: True}}))
+            self.assertEqual(self.run_op("changes", **args)["items"], [event])
+            self.assertEqual(self.run_op("changes", **args, id=rid)["items"], [event])
+            policy.write_text(json.dumps({"project": self.identity, "items": {}}))
+            self.assertEqual(self.run_op("changes", **args)["total"], 0)
+            self.run_op("changes", **args, id=rid, reject=True)
+
 
 if __name__ == "__main__":
     unittest.main()
