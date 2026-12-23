@@ -57,11 +57,52 @@ fn unresolved(frame: &Value) -> bool {
         || (frame.is_object() && frame["name"].as_str().is_none_or(str::is_empty))
 }
 
-pub(crate) fn analyze(
-    rows: &[&Value],
-    rejected: &[&Value],
+// The index borrows the already-authorized view before applying the user's
+// interval. Identical dictionary IDs in independent exports never alias.
+type StackKey<'a> = [&'a str; 4];
+#[derive(Default)]
+pub(crate) struct Definitions<'a>(BTreeMap<StackKey<'a>, &'a [Value]>);
+
+impl<'a> Definitions<'a> {
+    fn key(row: &'a Value) -> Option<StackKey<'a>> {
+        if row["kind"] != "instruments.event" {
+            return None;
+        }
+        Some([
+            row["_recording"].as_str().unwrap_or_default(),
+            row["_source"].as_str().unwrap_or_default(),
+            row["_artifact"].as_str().unwrap_or_default(),
+            row["stack_ref"].as_str()?,
+        ])
+    }
+    pub fn index(rows: &'a [Value]) -> Result<Self> {
+        let mut definitions = BTreeMap::new();
+        for row in rows {
+            if let Some(key) = Self::key(row)
+                && let Some(stack) = row["stack"].as_array()
+            {
+                ensure!(
+                    definitions.insert(key, stack.as_slice()).is_none(),
+                    "ambiguous stack definition"
+                );
+            }
+        }
+        Ok(Self(definitions))
+    }
+    pub fn get(&self, row: &'a Value) -> Option<&'a [Value]> {
+        row["stack"]
+            .as_array()
+            .map(Vec::as_slice)
+            .or_else(|| self.0.get(&Self::key(row)?).copied())
+    }
+}
+
+pub(crate) fn analyze<'a>(
+    rows: &[&'a Value],
+    rejected: &[&'a Value],
     spec: &Value,
     output: &mut Value,
+    definitions: &Definitions<'a>,
 ) -> Result<Vec<Value>> {
     let op = spec["op"].as_str().context("missing operation")?;
     let mut measure = spec
@@ -80,7 +121,11 @@ pub(crate) fn analyze(
     let mut scope = None;
     let mut count = 0;
     for row in rows {
-        let Some(stack) = row["stack"].as_array() else {
+        let Some(stack) = definitions.get(row) else {
+            ensure!(
+                Definitions::key(row).is_none(),
+                "stack definition unavailable in this view"
+            );
             unknown_loss |= row["lost"] == true;
             continue;
         };
@@ -173,7 +218,7 @@ pub(crate) fn analyze(
         }
     }
     let mut unknown_filter = false;
-    for row in rejected.iter().filter(|row| row["stack"].is_array()) {
+    for row in rejected.iter().filter(|row| definitions.get(row).is_some()) {
         if let Ok((value, u)) = weight(row, &mut measure) {
             unit = Some(u);
             filtered = add(&filtered, &value)?;

@@ -103,17 +103,13 @@ impl Tool {
                 .spawn()?,
         ))
     }
-    fn wait(&mut self) -> Result<()> {
-        let start = Instant::now();
+    fn wait(&mut self, deadline: Instant) -> Result<()> {
         loop {
             if let Some(s) = self.0.try_wait()? {
                 ensure!(s.success(), "Instruments tool failed: {s}");
                 return Ok(());
             }
-            ensure!(
-                start.elapsed() < Duration::from_secs(35),
-                "Instruments tool deadline"
-            );
+            ensure!(Instant::now() < deadline, "Instruments tool deadline");
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -254,7 +250,8 @@ impl Instruments {
             }
         }
     }
-    fn export(&self, xpath: Option<&str>, output: &str) -> Result<Vec<u8>> {
+    fn export(&self, xpath: Option<&str>, output: &str, deadline: Instant) -> Result<Vec<u8>> {
+        ensure!(Instant::now() < deadline, "Instruments export deadline");
         let mut cmd = Command::new(&self.path);
         cmd.args(["export", "--input", "run.trace", "--output", output]);
         if let Some(expression) = xpath {
@@ -262,19 +259,31 @@ impl Instruments {
         } else {
             cmd.arg("--toc");
         }
-        Tool::run(cmd, self.dir.path())?.wait()?;
-        let (bytes, large) = original(&self.dir.path().join(output), 32 << 20)?;
-        ensure!(!large, "Instruments XML exceeds 32 MiB");
+        Tool::run(cmd, self.dir.path())?.wait(deadline)?;
+        let (bytes, large) = original(&self.dir.path().join(output), 64 << 20)?;
+        ensure!(!large, "Instruments XML exceeds 64 MiB");
         Ok(bytes)
     }
-    fn save(&self, source: &mut Source, at: u64, emit: &mut Emit) -> Result<()> {
+    fn archive(
+        &self,
+        source: &mut Source,
+        at: u64,
+        emit: &mut Emit,
+        deadline: Instant,
+    ) -> Result<()> {
         let mut zip = Command::new("/usr/bin/ditto");
         zip.args(["-c", "-k", "--keepParent", "run.trace", "run.zip"]);
-        Tool::run(zip, self.dir.path())?.wait()?;
+        Tool::run(zip, self.dir.path())?.wait(deadline)?;
         let (raw, large) = original(&self.dir.path().join("run.zip"), 64 << 20)?;
         ensure!(!large, "Instruments bundle exceeds 64 MiB");
         source.publish(json!({"artifact":{"format":"instruments-trace-zip","base64":STANDARD.encode(raw),"raw_only":true}}),at,emit);
-        let toc = self.export(None, "toc.xml")?;
+        Ok(())
+    }
+    fn save(&self, source: &mut Source, at: u64, emit: &mut Emit, deadline: Instant) -> Result<()> {
+        if let Err(err) = self.archive(source, at, emit, deadline) {
+            source.reject(format!("Instruments bundle retention failed: {err}"));
+        }
+        let toc = self.export(None, "toc.xml", deadline)?;
         source.publish(json!({"artifact":{"format":"instruments-toc","base64":STANDARD.encode(&toc),"raw_only":true}}),at,emit);
         let doc = roxmltree::Document::parse(std::str::from_utf8(&toc)?)?;
         let runs = doc
@@ -305,23 +314,28 @@ impl Instruments {
             .map(|n| n.attribute("schema").unwrap_or(""))
             .collect::<Vec<_>>();
         let bindings = json!({"tables":tables,"target":self.instance.id()});
-        let mut publish = |expr: &str, file: &str, format: &str| -> Result<()> {
-            let data = self.export(Some(expr), file)?;
+        let mut publish = |expr: &str, file: &str, format: &str| {
+            let data = match self.export(Some(expr), file, deadline) {
+                Ok(data) => data,
+                Err(e) => {
+                    source.reject(format!("Instruments export {file} failed: {e}"));
+                    return;
+                }
+            };
             source.publish(json!({"artifact":{"format":format,"base64":STANDARD.encode(data),"bindings":bindings}}),at,emit);
-            Ok(())
         };
         if self.mode == "metal" {
             publish(
                 "//table[@schema='gpu-counter-info' or @schema='gpu-counter-value' or @schema='metal-application-command-buffer-submissions' or @schema='metal-application-encoders-list' or @schema='metal-gpu-counter-intervals' or @schema='metal-gpu-counter-profile' or @schema='metal-resource-allocations' or @schema='metal-command-buffer-completed' or @schema='metal-application-intervals' or @schema='metal-object-label' or @schema='metal-command-buffer-to-accelerator-id' or @schema='metal-residency-set-interval']",
                 "metal.xml",
                 "metal-xml",
-            )?;
+            );
         } else {
             publish(
                 "//table[@schema='time-profile']",
                 "time.xml",
                 "instruments-xml",
-            )?;
+            );
             if self.mode == "system" {
                 let mut count = 0;
                 for (i, schema) in tables.iter().enumerate() {
@@ -339,8 +353,8 @@ impl Instruments {
                         "file-access",
                         "disk-io",
                     ]
-                    .iter()
-                    .any(|needle| schema == needle || schema.starts_with("network-connection-"))
+                    .contains(schema)
+                        || schema.starts_with("network-connection-")
                     {
                         count += 1;
                         ensure!(count <= 20, "too many system instrument tables");
@@ -348,7 +362,7 @@ impl Instruments {
                             &format!("//trace-toc/run/data/table[{}]", i + 1),
                             &format!("system-{i}.xml"),
                             "instruments-xml",
-                        )?;
+                        );
                     }
                 }
                 ensure!(count > 0, "expected scheduler or I/O tables unavailable");
@@ -357,6 +371,7 @@ impl Instruments {
         Ok(())
     }
     pub fn close(mut self, sources: &mut [Source], at: u64, emit: &mut Emit) {
+        let deadline = Instant::now() + Duration::from_secs(90);
         let source = &mut sources[self.index];
         if !self.ready {
             source.reject("target never observed ready under Instruments")
@@ -367,11 +382,11 @@ impl Instruments {
                 libc::kill(self.tool.0.id() as i32, libc::SIGINT);
             }
         }
-        if let Err(e) = self.tool.wait() {
+        if let Err(e) = self.tool.wait(deadline) {
             source.reject(e);
         }
         if self.tool.0.try_wait().ok().flatten().is_some()
-            && let Err(e) = self.save(source, at, emit)
+            && let Err(e) = self.save(source, at, emit, deadline)
         {
             source.reject(e);
         }

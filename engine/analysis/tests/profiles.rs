@@ -61,3 +61,37 @@ fn rolling_stack_references_choose_the_recursive_leaf_and_preserve_loss() {
     assert_eq!(flat["rows"][0]["refs"][0]["position"], 1);
     assert!(flat["lost"].is_null());
 }
+
+#[test]
+fn instruments_resolves_backtraces_within_one_authorized_original_before_filtering() {
+    let xml = br#"<trace-query-result><node><schema name="syscall">
+     <col><mnemonic>start</mnemonic></col><col><mnemonic>duration</mnemonic></col>
+     <col><mnemonic>thread</mnemonic></col><col><mnemonic>made-runnable-by-thread</mnemonic></col>
+     <col><mnemonic>backtrace</mnemonic></col><col><mnemonic>syscall-duration</mnemonic></col>
+    </schema>
+    <row><start-time>10</start-time><duration>2</duration><thread id="1"><tid>7</tid></thread>
+        <thread id="2"><tid>17</tid></thread><tagged-backtrace id="3"><frame name="work"/></tagged-backtrace><duration>1</duration></row>
+    <row><start-time>20</start-time><duration>3</duration><thread ref="1"/><thread ref="2"/>
+        <tagged-backtrace ref="3"/><duration>1</duration></row></node></trace-query-result>"#;
+    let mut rows = decode("instruments-xml", xml).unwrap();
+    assert_eq!(rows[1]["worker"], 7);
+    assert_eq!(rows[1]["end_ns"], 23);
+    assert_eq!(rows[1]["dictionary"]["made-runnable-by-thread"], "2");
+    assert!(rows[1].get("stack").is_none());
+    let selection = json!({"op":"ranking","interval":[19,24],"leaf":"work"});
+    let result = query(&rows, &selection).unwrap();
+    assert_eq!(result["total"], 1);
+    assert_eq!(result["rows"][0]["inclusive"], 1);
+    assert_eq!(query(&rows, &json!({"op":"ranking"})).unwrap()["total"], 2);
+    for key in ["_artifact", "_recording", "_source"] {
+        rows[1][key] = json!("other");
+        let unavailable = query(&rows, &selection).unwrap();
+        assert_eq!(unavailable["indeterminate"], 1);
+        assert_eq!(unavailable["included"], 0);
+        assert_eq!(unavailable["rows"], json!([]));
+        assert!(query(&rows, &json!({"op":"ranking"})).is_err());
+        rows[1].as_object_mut().unwrap().remove(key);
+    }
+    rows.push(rows[0].clone());
+    assert!(query(&rows, &selection).is_err());
+}

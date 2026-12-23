@@ -1,6 +1,7 @@
 """Opt-in live Xcode tests. Profile only these throwaway workloads."""
 
 import subprocess
+import os
 import sys
 import time
 import unittest
@@ -19,6 +20,8 @@ class Instruments(Client):
             interval_ms=200,
             **kw,
         )
+        if "pid" in plan:
+            plan.pop("cwd")
         preview = self.run_op("preview", plan=plan)
         self.assertTrue(preview["admissible"], preview["sources"])
         self.assertEqual(preview["effects"]["instruments"]["mode"], mode)
@@ -38,9 +41,23 @@ class Instruments(Client):
             time.sleep(0.2)
         self.assertEqual(
             report["status"],
-            "complete",
+            "stopped" if "pid" in plan else "complete",
             str([(r["id"], r["reason"]) for r in report["summary"]["sources"]])
-            + str([(a["format"], a.get("reason")) for a in report["originals"]]),
+            + str(
+                [
+                    (a["format"], a["size"], a.get("tables"), a.get("reason"))
+                    for a in report["originals"]
+                ]
+            ),
+        )
+        self.assertEqual(
+            next(
+                s
+                for s in report["summary"]["sources"]
+                if s["id"] == "macos.instruments"
+            )["status"],
+            "complete",
+            str(report["summary"]["sources"])[:2000],
         )
         artifacts = {a["format"]: a for a in report["originals"]}
         self.assertIn("instruments-toc", artifacts)
@@ -55,15 +72,42 @@ class Instruments(Client):
         with zipfile.ZipFile(archive) as bundle:
             self.assertTrue(any(f.startswith("run.trace/") for f in bundle.namelist()))
         self.assertIn("metal-xml" if mode == "metal" else "instruments-xml", artifacts)
-        rows = self.run_op("query", id=rid, source="macos.instruments", limit=1000)[
-            "rows"
-        ]
-        self.assertEqual(rows[0]["kind"], "instruments.ready")
+        source = next(
+            s for s in report["summary"]["sources"] if s["id"] == "macos.instruments"
+        )
+        ready = source["first_delivery_ns"]
         if report["summary"]["execution"]["released_ns"]:
-            self.assertLessEqual(
-                rows[0]["time_ns"], report["summary"]["execution"]["released_ns"]
+            self.assertLessEqual(ready, report["summary"]["execution"]["released_ns"])
+
+        def table_id(name):
+            return next(
+                a["id"] for a in report["originals"] if name in a.get("tables", [])
             )
-        return rows[1:]
+
+        rows = self.run_op(
+            "query",
+            id=rid,
+            source="macos.instruments",
+            artifact=table_id(
+                "gpu-counter-value" if mode == "metal" else "time-profile"
+            ),
+            limit=500,
+        )["rows"]
+        if mode == "system":
+            for table in ("context-switch", "thread-state", "syscall"):
+                result = self.run_op(
+                    "query",
+                    id=rid,
+                    source="macos.instruments",
+                    artifact=table_id(table),
+                    query={
+                        "op": "rows",
+                        "where": {"schema": table, "kind": "instruments.event"},
+                    },
+                    limit=1,
+                )
+                self.assertTrue(result["rows"], table)
+        return rows
 
     def cpu(self, mode):
         workload = self.root / "work.py"
@@ -75,6 +119,13 @@ while time.monotonic()<end:
     sum(range(500))
 print(1777)
 """)
+        if os.getenv("HUNIN_STRESS_IO") and mode == "system":
+            workload.write_text(
+                workload.read_text().replace(
+                    "for i in range(15):",
+                    "for i in range(4096):",
+                )
+            )
         rows = self.capture(
             mode,
             argv=[sys.executable, str(workload)],
@@ -94,6 +145,30 @@ print(1777)
 
     def test_system(self):
         self.cpu("system")
+
+    def test_attach(self):
+        child = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import time\nprint('started',flush=True)\nend=time.monotonic()+60\nwhile time.monotonic()<end: sum(range(500))",
+            ],
+            stdout=subprocess.PIPE,
+        )
+        try:
+            with child.stdout:
+                self.assertEqual(child.stdout.readline(), b"started\n")
+            rows = self.capture(
+                "time", pid=child.pid, duration_ms=6000, sources=["macos.instruments"]
+            )
+            self.assertTrue(
+                any(r.get("pid") == child.pid and r.get("stack") for r in rows)
+            )
+            self.assertIsNone(child.poll())
+        finally:
+            if child.poll() is None:
+                child.terminate()
+            child.wait(timeout=5)
 
     def test_metal(self):
         sdk = self.run_op("sdk", language="metal")

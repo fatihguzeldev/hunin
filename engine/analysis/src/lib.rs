@@ -22,9 +22,10 @@ pub fn decode(format: &str, bytes: &[u8]) -> Result<Vec<Value>> {
 }
 
 pub fn decode_bound(format: &str, bytes: &[u8], bindings: Option<&Value>) -> Result<Vec<Value>> {
+    let limit = if format == "instruments-xml" { 64 } else { 32 };
     ensure!(
-        bytes.len() <= 32 * 1024 * 1024,
-        "input exceeds 32 MiB decoding limit"
+        bytes.len() <= limit * 1024 * 1024,
+        "input exceeds {limit} MiB decoding limit"
     );
     let mut rows = match format {
         #[cfg(windows)]
@@ -485,7 +486,16 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
         .map(|v| v.as_str().context("invalid operation"))
         .transpose()?
         .unwrap_or("rows");
-    let selected = select::select(rows, spec)?;
+    let stacks = if matches!(op, "paths" | "ranking" | "callers" | "callees")
+        || ["leaf", "anywhere", "path"]
+            .iter()
+            .any(|k| spec.get(k).is_some())
+    {
+        stacks::Definitions::index(rows)?
+    } else {
+        stacks::Definitions::default()
+    };
+    let selected = select::select(rows, spec, &stacks)?;
     let raw = matches!(op, "rows" | "timeline" | "fields" | "series");
     let population = spec["population"]
         .as_str()
@@ -582,7 +592,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             "relations" => relations::relations(&evidence, spec)?,
 
             "paths" | "ranking" | "callers" | "callees" => {
-                stacks::analyze(&evidence, &selected.rejected, spec, &mut result)?
+                stacks::analyze(&evidence, &selected.rejected, spec, &mut result, &stacks)?
             }
             _ => grouped(&evidence, spec, op, selected.unknown == 0)?,
         }

@@ -31,7 +31,7 @@ impl<'a> Table<'a> {
         self.remaining = self
             .remaining
             .checked_sub(
-                128 + v.attributes().map(|a| a.value().len()).sum::<usize>()
+                64 + v.attributes().map(|a| a.value().len()).sum::<usize>()
                     + v.text().map_or(0, str::len),
             )
             .context("Instruments expansion limit")?;
@@ -48,7 +48,7 @@ impl<'a> Table<'a> {
         for f in n.children().filter(|v| v.has_tag_name("frame")) {
             let f = self.resolve(f)?;
             let binary = self.child(f, "binary")?;
-            let mut frame = json!({"name":f.attribute("name").or_else(||f.attribute("addr")),"address":f.attribute("addr")});
+            let mut frame = json!({"name":f.attribute("name"),"address":f.attribute("addr")});
             if let Some(b) = binary {
                 frame["image"] = json!(b.attribute("name"));
                 frame["build_id"] = json!(b.attribute("UUID"));
@@ -64,7 +64,6 @@ impl<'a> Table<'a> {
     }
     fn cell(&mut self, n: Element<'a>, depth: usize) -> Result<Value> {
         ensure!(depth <= 12, "unexpected nested Instruments value");
-        let n = self.resolve(n)?;
         let mut out =
             json!({"type":n.tag_name().name(),"text":n.text(),"formatted":n.attribute("fmt")});
         if let Some(id) = n.attribute("id") {
@@ -75,7 +74,8 @@ impl<'a> Table<'a> {
         }
         let mut children = Vec::new();
         for c in n.children().filter(Node::is_element) {
-            children.push(self.cell(c, depth + 1)?);
+            let child = self.resolve(c)?;
+            children.push(self.cell(child, depth + 1)?);
         }
         if !children.is_empty() {
             out["children"] = Value::Array(children);
@@ -94,7 +94,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
     let doc = Document::parse_with_options(
         std::str::from_utf8(bytes)?,
         ParsingOptions {
-            nodes_limit: 1_000_000,
+            nodes_limit: 2_500_000,
             ..Default::default()
         },
     )?;
@@ -104,9 +104,10 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
         "expected Instruments XML export"
     );
     let mut rows = vec![];
+    let mut output_bytes = 112usize << 20;
     let mut table = Table {
         ids: BTreeMap::new(),
-        remaining: 64 << 20,
+        remaining: 256 << 20,
     };
     for n in root.descendants().filter(Node::is_element) {
         if let Some(id) = n.attribute("id") {
@@ -151,17 +152,23 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
             let mut row = json!({"kind":"instruments.event","name":name,"schema":name,"clock":"instruments.run","record":i});
             let mut cells = r.children().filter(Node::is_element);
             for key in &cols {
-                let n = table.resolve(cells.next().context("missing Instruments column")?)?;
+                let cell = cells.next().context("missing Instruments column")?;
+                let n = table.resolve(cell)?;
                 table.remaining = table
                     .remaining
                     .checked_sub(key.len())
                     .context("Instruments field limit")?;
                 match n.tag_name().name() {
+                    // Absent cells are distinct from explicit nulls. In
+                    // Thread Activity the majority of columns are absent.
+                    "sentinel" if name != "time-profile" => continue,
                     "sentinel" | "null" => {}
-                    "sample-time" | "start-time" | "timestamp" | "event-time" => {
-                        row["source_time_ns"] = json!(number(n)?)
+                    "sample-time" | "start-time" | "timestamp" | "event-time"
+                        if row.get("start_ns").is_none() =>
+                    {
+                        row["start_ns"] = json!(number(n)?)
                     }
-                    "duration" => row["duration_ns"] = json!(number(n)?),
+                    "duration" if *key == "duration" => row["duration_ns"] = json!(number(n)?),
                     "weight" if name == "time-profile" => {
                         row["kind"] = json!("instruments.sample");
                         row["name"] = json!("sample_weight");
@@ -169,33 +176,84 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
                         row["unit"] = json!("ns");
                         row["definition"] = json!("nominal sampling weight, not CPU duration");
                     }
-                    "thread" => {
+                    "thread" if *key == "thread" => {
                         if let Some(t) = table.child(n, "tid")? {
                             row["worker"] = json!(number(t)?);
                         }
                     }
-                    "pid" => row["pid"] = json!(number(n)?),
-                    "process" => {
+                    "pid" if *key == "pid" => row["pid"] = json!(number(n)?),
+                    "process" if *key == "process" => {
                         if let Some(p) = table.child(n, "pid")? {
                             row["pid"] = json!(number(p)?);
                         }
                     }
                     "tagged-backtrace" | "backtrace" => {
-                        row["stack"] = table.stack(n)?;
+                        ensure!(
+                            row.get("stack").is_none() && row.get("stack_ref").is_none(),
+                            "ambiguous event backtrace"
+                        );
+                        if name != "time-profile" {
+                            row["value"] = json!(1);
+                            row["unit"] = json!("count");
+                        }
+                        if name != "time-profile"
+                            && let Some(id) = n.attribute("id")
+                        {
+                            // A syscall trace can reference one deep stack millions
+                            // of times. Keep its definition once in this export.
+                            row["stack_ref"] = json!(id);
+                            if cell.attribute("ref").is_none() {
+                                row["stack"] = table.stack(n)?;
+                            }
+                        } else {
+                            row["stack"] = table.stack(n)?;
+                        }
                         row["native"][key] =
                             json!({"type":n.tag_name().name(),"id":n.attribute("id")});
                         continue;
                     }
                     _ => {}
                 }
-                row["native"][key] = table.cell(n, 0)?;
+                if name == "time-profile" {
+                    row["native"][key] = table.cell(n, 0)?;
+                } else {
+                    // System tables can have tens of thousands of references to
+                    // one thread or process. Keep raw scalars and display labels
+                    // compact. The XML retains the type and dictionary entry.
+                    let text = n.text();
+                    let label = n.attribute("fmt");
+                    row["native"][key] = json!(text.or(label));
+                    if label.is_some() && text.is_some() && label != text {
+                        row["formatted"][key] = json!(label);
+                    }
+                    if n.children().any(|c| c.is_element()) {
+                        if let Some(id) = n.attribute("id") {
+                            row["dictionary"][key] = json!(id);
+                        }
+                        if cell.attribute("ref").is_none() {
+                            row["definitions"][key] = table.cell(n, 0)?;
+                        }
+                    }
+                }
             }
             ensure!(cells.next().is_none(), "extra Instruments column");
             ensure!(
-                name != "time-profile" || row["value"].is_u64() && row["source_time_ns"].is_u64(),
+                name != "time-profile" || row["value"].is_u64() && row["start_ns"].is_u64(),
                 "incomplete time sample"
             );
+            if let (Some(start), Some(duration)) =
+                (row["start_ns"].as_u64(), row["duration_ns"].as_u64())
+            {
+                row["end_ns"] = json!(
+                    start
+                        .checked_add(duration)
+                        .context("Instruments interval overflow")?
+                );
+            }
             ensure!(rows.len() < 500_000, "Instruments row limit");
+            output_bytes = output_bytes
+                .checked_sub(serde_json::to_vec(&row)?.len() + 384)
+                .context("expanded Instruments rows exceed 112 MiB")?;
             rows.push(row);
         }
     }
@@ -212,6 +270,7 @@ fn dictionary_preserves_recursion_and_weight() {
     assert_eq!(rows[1]["stack"][0]["name"], "entry");
     assert_eq!(rows[1]["stack"][2]["name"], "leaf");
     assert_eq!(rows[1]["value"], 1000);
+    assert_eq!(rows[1]["start_ns"], 42);
     assert!(rows[0].get("duration_ns").is_none());
     for bad in [
         xml.replace("ref=\"3\"", "ref=\"6\""),
@@ -220,4 +279,15 @@ fn dictionary_preserves_recursion_and_weight() {
     ] {
         assert!(decode(bad.as_bytes()).is_err());
     }
+}
+
+#[test]
+fn unresolved_addresses_are_not_symbols_and_duration_bounds_are_checked() {
+    let xml = r#"<trace-query-result><node><schema name="thread-state"><col><mnemonic>start</mnemonic></col><col><mnemonic>duration</mnemonic></col><col><mnemonic>trace</mnemonic></col></schema>
+    <row><start-time>17</start-time><duration>9</duration><backtrace><frame addr="0x8000"/></backtrace></row></node></trace-query-result>"#;
+    let row = &decode(xml.as_bytes()).unwrap()[0];
+    assert!(row["stack"][0]["name"].is_null());
+    assert_eq!(row["stack"][0]["address"], "0x8000");
+    assert_eq!(row["end_ns"], 26);
+    assert!(decode(xml.replace(">17<", ">18446744073709551615<").as_bytes()).is_err());
 }

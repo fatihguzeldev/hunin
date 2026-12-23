@@ -290,14 +290,18 @@ pub(crate) fn frame_matches(frame: &Value, needle: &Value) -> bool {
             && (frame.get("name") == Some(needle) || frame.get("id") == Some(needle)))
 }
 
-fn stack_filter(row: &Value, spec: &Value) -> Result<Option<bool>> {
+fn stack_filter<'a>(
+    row: &'a Value,
+    spec: &Value,
+    defs: &super::stacks::Definitions<'a>,
+) -> Result<Option<bool>> {
     if !["leaf", "anywhere", "path"]
         .iter()
         .any(|k| spec.get(k).is_some())
     {
         return Ok(Some(true));
     }
-    let Some(stack) = row["stack"].as_array() else {
+    let Some(stack) = defs.get(row) else {
         return Ok(None);
     };
     if let Some(v) = spec.get("leaf")
@@ -325,7 +329,11 @@ pub(crate) struct Selection<'a> {
     pub unknown: usize,
 }
 
-pub(crate) fn select<'a>(rows: &'a [Value], spec: &Value) -> Result<Selection<'a>> {
+pub(crate) fn select<'a>(
+    rows: &'a [Value],
+    spec: &Value,
+    defs: &super::stacks::Definitions<'a>,
+) -> Result<Selection<'a>> {
     let interval = time::bounds(spec)?;
     let test = spec.get("where");
     if let Some(v) = test {
@@ -345,7 +353,7 @@ pub(crate) fn select<'a>(rows: &'a [Value], spec: &Value) -> Result<Selection<'a
             None => Some(true),
         };
         if keep != Some(false) {
-            let stack = stack_filter(row, spec)?;
+            let stack = stack_filter(row, spec, defs)?;
             stacks |= stack.is_some();
             keep = both(keep, stack);
             if let Some(range) = interval {
