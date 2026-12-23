@@ -1,6 +1,11 @@
 use super::*;
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 
+struct Provenance<'a> {
+    artifact: Option<&'a str>,
+    imported: Option<&'a Value>,
+}
+
 impl View<'_> {
     pub fn deliveries(&self, recording: &str, source: &str) -> Result<Vec<Value>> {
         let mut stmt=self.db.prepare("SELECT receipt FROM deliveries d JOIN revisions r ON r.token=json_extract(d.receipt,'$.revision') WHERE d.recording=? AND d.source=? AND r.seq<=? ORDER BY r.seq LIMIT 10001")?;
@@ -113,6 +118,51 @@ impl Change<'_> {
         rows: &[Value],
         artifact: Option<&str>,
     ) -> Result<Value> {
+        self.publish_batch(
+            recording,
+            source,
+            generation,
+            delivery,
+            rows,
+            Provenance {
+                artifact,
+                imported: None,
+            },
+        )
+    }
+
+    pub fn publish_portable(
+        &self,
+        recording: &str,
+        source: &str,
+        generation: &str,
+        row: &Value,
+        artifact: Option<&str>,
+        origin: &Value,
+    ) -> Result<Value> {
+        self.publish_batch(
+            recording,
+            source,
+            generation,
+            &id(),
+            std::slice::from_ref(row),
+            Provenance {
+                artifact,
+                imported: Some(origin),
+            },
+        )
+    }
+
+    fn publish_batch(
+        &self,
+        recording: &str,
+        source: &str,
+        generation: &str,
+        delivery: &str,
+        rows: &[Value],
+        provenance: Provenance<'_>,
+    ) -> Result<Value> {
+        let Provenance { artifact, imported } = provenance;
         key(source)?;
         key(delivery)?;
         key(generation)?;
@@ -139,6 +189,9 @@ impl Change<'_> {
                 !obj.keys().any(|s| s.starts_with('_')),
                 "reserved observation metadata"
             );
+            if let Some(origin) = imported {
+                row["_portable_origin"] = origin.clone();
+            }
             row["_row"] = json!(id());
             row["_recording"] = json!(recording);
             row["_revision"] = json!(self.revision);

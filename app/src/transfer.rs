@@ -138,17 +138,20 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
                 true
             }
         });
-        if let Some(prior) = object.remove("portable_origin") {
+        if let Some(prior) = provenance
+            .as_object_mut()
+            .unwrap()
+            .remove("_portable_origin")
+        {
             provenance["previous"] = prior;
         }
-        object.insert("portable_origin".into(), provenance);
-        c.publish(
+        c.publish_portable(
             &subject,
             &source,
             &generation,
-            &id(),
-            std::slice::from_ref(row),
+            row,
             artifact.map(String::as_str),
+            &provenance,
         )?;
     }
     item["status"] = json!("complete");

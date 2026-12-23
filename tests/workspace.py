@@ -205,6 +205,22 @@ class Workspace(Client):
         late = self.run_op("contribute", request="late", source="requests", late_for=rid, rows=[r1])
         self.assertEqual(self.run_op("get", id=late["id"])["links"], [rid])
 
+    def test_portable_provenance_is_independent_of_producer_data(self):
+        event = {"event_id": "a", "value": 3, "unit": "ns", "portable_origin": "from producer"}
+        r = self.run_op("contribute", request="events", source="api", rows=[event, event])
+        bundle = self.root / "events.json"
+        self.run_op("export", request="export", id=r["id"], path=str(bundle))
+        restored = self.run_op("restore", request="restore", path=str(bundle))
+        for recording in [r["id"], restored["id"]]:
+            total = self.run_op("query", id=recording, query={"op": "total"})
+            self.assertEqual(total["rows"][0]["value"], 3)
+            self.assertEqual(total["result"]["reported"], 2)
+        rows = self.run_op("query", id=restored["id"])["rows"]
+        self.assertEqual([row["portable_origin"] for row in rows], ["from producer"] * 2)
+        self.assertNotEqual(
+            rows[0]["_portable_origin"]["_row"], rows[1]["_portable_origin"]["_row"]
+        )
+
     def test_portability(self):
         original = self.root / "a.json"
         original.write_bytes(b'[{"value":9007199254740993}]')
@@ -245,7 +261,7 @@ class Workspace(Client):
         self.run_op("export", id=restored["id"], request="again", path=str(second))
         copied = self.run_op("restore", path=str(second), request="copy")
         row = self.run_op("query", id=copied["id"])["rows"][0]
-        self.assertEqual(row["portable_origin"]["previous"]["_recording"], r["id"])
+        self.assertEqual(row["_portable_origin"]["previous"]["_recording"], r["id"])
         invalid = json.loads(bundle.read_text())
         invalid["rows"][0]["_recording"] = "wrong recording"
         bundle.write_text(json.dumps(invalid))
