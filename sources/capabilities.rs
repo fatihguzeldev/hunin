@@ -56,7 +56,7 @@ impl Provider {
                         "cpu hardware counter cycles instructions branch cache translation stall"
                     }
                     "macos" => "cpu hardware counter cycles instructions",
-                    _ => "cpu hardware counter cycles",
+                    _ => "cpu hardware counter cycles frequency power",
                 },
                 "interval_ms",
                 "periodic cumulative counts, independently scheduled where applicable",
@@ -81,7 +81,7 @@ impl Provider {
             ),
             "linux.host" => (
                 "*",
-                "cpu host frequency quota affinity namespace",
+                "cpu host frequency quota affinity namespace thermal throttling",
                 "interval_ms",
                 "kernel CPU ticks and cpufreq snapshots in kHz",
             ),
@@ -153,7 +153,7 @@ impl Provider {
             ),
             "macos.host" => (
                 "*",
-                "cpu host system capacity processor",
+                "cpu host system capacity processor thermal power",
                 "interval_ms",
                 "Mach user, system, idle and nice ticks by logical processor and host",
             ),

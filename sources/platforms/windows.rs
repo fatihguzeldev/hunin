@@ -66,7 +66,7 @@ fn unavailable() -> Value {
 }
 
 mod limits;
-pub(crate) use limits::frequency;
+pub(crate) use limits::{frequency, power};
 
 fn processor_capacity(handle: HANDLE) -> Value {
     let (mut process, mut system) = (0, 0);

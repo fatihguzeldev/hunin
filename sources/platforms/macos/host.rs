@@ -83,7 +83,7 @@ pub(crate) fn rows(root: &Instance) -> Result<Vec<Value>> {
         "ticks":total,"units":{"ticks":units},"ticks_per_second":hz,
         "quantity":"cumulative","counter_width":32,"wraps":"unknown",
         "meaning":"overlapping host and processor counts in adjacent snapshots. other tasks included. processor index gives no core class or task placement",
-        "unavailable":"actual operating frequency, throttling, process affinity and CPU quota are not supplied by these interfaces"});
+        "unavailable":"actual operating frequency, process affinity and CPU quota are not supplied by these interfaces"});
     match cpus {
         Ok(data) => {
             for name in data.as_object().unwrap().keys() {
@@ -112,6 +112,24 @@ pub(crate) fn rows(root: &Instance) -> Result<Vec<Value>> {
             row["units"]["frequency"][field] = json!("Hz");
         }
     }
+    let power = power(&row["host_id"]);
     root.verify(&sample(root.pid)?.instance)?;
-    Ok(vec![row])
+    Ok(vec![row, power])
+}
+
+fn power(host: &Value) -> Value {
+    unsafe extern "C" {
+        fn hunin_power(state: *mut i64, low_power: *mut i64);
+    }
+    let (mut state, mut low) = (-1, -1);
+    // NSProcessInfo reports system state. The older IOKit warning query
+    // can block an entire sampling interval and is deliberately excluded.
+    unsafe { hunin_power(&mut state, &mut low) };
+    json!({"kind":"event","name":"host_power","scope":"system","host_id":host,
+        "quantity":"gauge","provider":"NSProcessInfo",
+        "thermal_state_raw":state,"thermal_state":match state {
+            0=>"nominal",1=>"fair",2=>"serious",3=>"critical",_=>"unknown"
+        },
+        "low_power_mode":matches!(low,0|1).then_some(low==1),
+        "meaning":"system policy and thermal state only. no per-task attribution, measured frequency or throttle duration"})
 }

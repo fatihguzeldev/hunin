@@ -77,6 +77,13 @@ fn busy_and_parked_siblings_have_distinct_thread_process_and_host_readings() {
         // Restrict thread comparisons to samples entirely bracketed by process reads.
         let start = cpu[0]["time_ns"].as_u64().unwrap();
         let end = cpu.last().unwrap()["read_start_ns"].as_u64().unwrap();
+        eprintln!(
+            "cpu_samples={} rows={} sample_bounds={}..{}ns",
+            cpu.len(),
+            rows.len(),
+            start,
+            end
+        );
         let mut sum = 0;
         for (i, reference) in measured.iter().enumerate() {
             let name = format!("peer{i}");
@@ -112,6 +119,18 @@ fn busy_and_parked_siblings_have_distinct_thread_process_and_host_readings() {
             .filter(|r| r["name"] == "host_cpu")
             .collect::<Vec<_>>();
         assert!(hosts.len() > 1);
+        let power = rows
+            .iter()
+            .filter(|r| r["name"] == "host_power")
+            .collect::<Vec<_>>();
+        assert_eq!(power.len(), hosts.len());
+        for row in power {
+            assert_eq!(row["target"], hosts[0]["target"]);
+            assert_eq!(row["scope"], "system");
+            assert!(row["thermal_state_raw"].is_i64());
+            assert_eq!(row["provider"], "NSProcessInfo");
+            assert!(row["low_power_mode"].is_boolean() || row["low_power_mode"].is_null());
+        }
         for host in hosts {
             assert_eq!(host["scope"], "system");
             assert_eq!(host["target"], host["host_id"]);

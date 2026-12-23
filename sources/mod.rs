@@ -156,7 +156,7 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         Provider{
             id:"linux.host",output:Process,modes:MODES,hold:false,
             scope:"visible host CPU counters, frequency policies, root process resource and namespace limits",
-            setup:"Reads /proc/stat including up to 1024 logical processors, procfs process status and limits, and visible cpufreq policies. Host CPU totals include unrelated work. Quotas require linux.cgroup."
+            setup:"Reads /proc/stat including up to 1024 logical processors, procfs process status and limits, and visible cpufreq policies and thermal throttle counters for up to 64 visible CPUs. Host CPU totals include unrelated work. Quotas require linux.cgroup."
         },
         #[cfg(target_os="linux")]
         Provider{
@@ -192,7 +192,7 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         Provider{
             id:"macos.host",output:Process,modes:MODES,hold:false,
             scope:"system-wide CPU ticks for the whole host and each logical processor, including unrelated activity",
-            setup:"Reads Mach host statistics each tick. Includes CPU counts and available frequency specifications. 32-bit tick counters can wrap. No process affinity or measured clock frequency."
+            setup:"Reads Mach host statistics each tick. Includes CPU counts, available frequency specifications, system thermal state and low power mode. 32-bit tick counters can wrap. No process affinity or measured clock frequency."
         },
         #[cfg(target_os="macos")]
         Provider{
@@ -233,7 +233,7 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         Provider{
             id:"hardware",output:Process,modes:MODES,
             scope:"process hardware counters on macOS and Windows, leader thread on Linux",
-            setup:"macOS rusage cycles and instructions plus performance-core fields where exposed. Windows QueryProcessCycleTime and system power-state MHz. Linux perf_event_open user-mode cycles, instructions, cache and branch counts by default. Use linux_events to select named events, CPU PMUs, groups and privilege filters from host.profile_sources. Each group needs simultaneous slots. Access and scheduling checked after target binding. No automatic replay or scaling.",hold:false
+            setup:"macOS rusage cycles and instructions plus performance-core fields where exposed. Windows QueryProcessCycleTime, system power-state MHz, AC and power-saver flags. Linux perf_event_open user-mode cycles, instructions, cache and branch counts by default. Use linux_events to select named events, CPU PMUs, groups and privilege filters from host.profile_sources. Each group needs simultaneous slots. Access and scheduling checked after target binding. No automatic replay or scaling.",hold:false
         },
         Provider{
             id:"sdk",output:Stream("sdk.jsonl"),modes:PREPARED,

@@ -284,6 +284,15 @@ fn profile_discovery_and_frequency_keep_their_system_scope() {
             || sources["unavailable"].is_string()
     );
     let readings = attach(json!(["hardware"]));
+    let power = &readings.first().unwrap()["power"];
+    if power["ac_line_status"].is_u64() {
+        assert_eq!(power["scope"], "system");
+        if power["ac_line_status"] == 255 {
+            assert!(power["ac_online"].is_null())
+        }
+    } else {
+        assert!(!power["unavailable"].is_null());
+    }
     let frequency = &readings.first().unwrap()["frequency"];
     if frequency["processors"].is_array() {
         assert_eq!(frequency["unit"], "MHz");

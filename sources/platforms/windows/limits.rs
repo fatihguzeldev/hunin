@@ -179,3 +179,15 @@ pub(crate) fn frequency() -> Value {
     json!({"provider":"CallNtPowerInformation","unit":"MHz","scope":"system logical processors",
         "meaning":"reported power state at read time, no attribution to a task","processors":processors})
 }
+
+pub(crate) fn power() -> Value {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut status = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+        return unavailable();
+    }
+    json!({"provider":"GetSystemPowerStatus","scope":"system",
+        "ac_line_status":status.ACLineStatus,"system_status_flag":status.SystemStatusFlag,
+        "ac_online":(status.ACLineStatus<=1).then_some(status.ACLineStatus==1),
+        "meaning":"SystemStatusFlag reports battery saver on Windows 10 and later. power policy does not measure throttling."})
+}

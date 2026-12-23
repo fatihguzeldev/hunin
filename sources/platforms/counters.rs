@@ -39,7 +39,7 @@ impl Counters {
             let raw = super::cycles(instance.pid)?;
             rows.push(json!({"kind":"metric","name":"cycles","value":raw,"raw_count":raw,
                 "quantity":"cumulative","unit":"count","provider":"QueryProcessCycleTime",
-                "frequency":super::frequency(),"scope":"process","core_type":"all",
+                "frequency":super::frequency(),"power":super::power(),"scope":"process","core_type":"all",
                 "mode":"counting","window":"process lifetime","reported_width":64,"scaled":false,
                 "counter_width":"unknown","overflow":"unknown","reset_reporting":"unavailable",
                 "privilege_filter":"unknown","multiplexing":"unknown","enabled_ns":null,"running_ns":null,
