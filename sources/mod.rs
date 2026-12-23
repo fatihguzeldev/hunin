@@ -151,7 +151,7 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         Provider{
             id:"hardware",output:Process,modes:MODES,
             scope:"process hardware counters on macOS and Windows, user-only leader thread on Linux",
-            setup:"macOS rusage cycles and instructions. Windows QueryProcessCycleTime. Linux perf_event_open cycles, instructions, cache and branch totals, subject to access and multiplexing.",hold:false
+            setup:"macOS rusage cycles and instructions. Windows QueryProcessCycleTime and system power-state MHz. Linux perf_event_open cycles, instructions, cache and branch totals by default. Select linux_events from host.profile_sources.events. Subject to per-event access and multiplexing.",hold:false
         },
         Provider{
             id:"sdk",output:Stream("sdk.jsonl"),modes:PREPARED,

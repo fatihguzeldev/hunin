@@ -1,7 +1,12 @@
 // Generic perf_event_open selectors. Host support remains unknown until
 // each requested event is opened against the bound thread.
 use super::*;
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::{self, Read},
+    os::fd::FromRawFd,
+};
 
 const HARDWARE: &[&str] = &[
     "cycles",
@@ -108,4 +113,145 @@ fn cache_selector_keeps_operation_and_result_bytes_separate() {
     ] {
         assert!(selection(&json!({"linux_events":invalid})).is_err());
     }
+}
+
+impl Event {
+    fn open(self, pid: u32) -> io::Result<File> {
+        // perf_event_attr v0, task scope, user space, time enabled/running.
+        if !cfg!(target_endian = "little") {
+            return Err(io::Error::other("requires little-endian perf bitfields"));
+        }
+        let mut attr = [0u64; 8];
+        attr[0] = (64u64 << 32) | u64::from(self.event_type);
+        attr[1] = self.selector;
+        attr[4] = 3;
+        attr[5] = (1 << 5) | (1 << 6);
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_perf_event_open,
+                attr.as_mut_ptr(),
+                pid as i32,
+                -1,
+                -1,
+                8,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_fd(fd as i32) })
+    }
+
+    fn unavailable(self, error: io::Error) -> Value {
+        json!({"kind":"event","name":"counter_unavailable","event":self.name,
+            "provider":"perf_event_open","event_type":self.event_type,"selector":self.selector,
+            "scope":"leader_thread","reason":format!("{}: {error}",self.name),"errno":error.raw_os_error()})
+    }
+
+    fn read(self, file: &mut File) -> io::Result<Value> {
+        let mut data = [0; 24];
+        file.read_exact(&mut data)?;
+        let field = |i| u64::from_ne_bytes(data[i..i + 8].try_into().unwrap());
+        let (value, enabled, running) = (field(0), field(8), field(16));
+        if running > enabled {
+            return Err(io::Error::other("invalid perf scheduling times"));
+        }
+        let mut row = json!({"provider":"perf_event_open","scope":"leader_thread",
+            "event_type":self.event_type,"selector":self.selector,"privilege_filter":"user",
+            "enabled_ns":enabled,"running_ns":running,"scaled":false,"group":"independent",
+            "raw_count":value,"counter_width":"unknown","reported_width":64,"extension":"kernel"});
+        if running == 0 {
+            row["kind"] = json!("event");
+            row["name"] = json!("counter_unscheduled");
+            row["event"] = json!(self.name);
+        } else {
+            row["kind"] = json!("metric");
+            row["name"] = json!(self.name);
+            row["quantity"] = json!("cumulative");
+            row["unit"] = json!("count");
+            row["value"] = json!(value);
+            row["multiplexed"] = json!(running < enabled);
+        }
+        Ok(row)
+    }
+}
+
+pub(crate) struct Set {
+    pub selected: Vec<Event>,
+    active: Option<Vec<(Event, File)>>,
+}
+impl Default for Set {
+    fn default() -> Self {
+        Self {
+            selected: defaults(),
+            active: None,
+        }
+    }
+}
+impl Set {
+    pub fn read(&mut self, pid: u32, rows: &mut Vec<Value>) {
+        let active = self.active.get_or_insert_with(|| {
+            self.selected
+                .iter()
+                .filter_map(|&event| match event.open(pid) {
+                    Ok(file) => Some((event, file)),
+                    Err(error) => {
+                        rows.push(event.unavailable(error));
+                        None
+                    }
+                })
+                .collect()
+        });
+        active.retain_mut(|(event, file)| match event.read(file) {
+            Ok(row) => {
+                rows.push(row);
+                true
+            }
+            Err(error) => {
+                rows.push(event.unavailable(error));
+                false
+            }
+        });
+    }
+}
+
+#[test]
+fn a_broken_counter_does_not_discard_hardware_readings() {
+    use std::os::unix::fs::FileExt;
+    let fixture = tempfile::tempfile().unwrap();
+    let data = [43u64, 100, 51, 45, 200, 95];
+    for (i, n) in data.iter().enumerate() {
+        fixture
+            .write_all_at(&n.to_ne_bytes(), (8 * i) as u64)
+            .unwrap();
+    }
+    let idle = tempfile::tempfile().unwrap();
+    idle.set_len(24).unwrap();
+    let chosen = defaults();
+    let active = vec![
+        (chosen[0], tempfile::tempfile().unwrap()),
+        (chosen[1], fixture),
+        (chosen[2], idle),
+    ];
+    let mut set = Set {
+        selected: chosen,
+        active: Some(active),
+    };
+    let mut rows = Vec::new();
+    set.read(1, &mut rows);
+    assert_eq!(rows[0]["event"], "cycles");
+    assert_eq!(rows[0]["name"], "counter_unavailable");
+    assert_eq!(rows[1]["name"], "instructions");
+    assert_eq!(rows[1]["value"], 43);
+    assert_eq!(rows[1]["enabled_ns"], 100);
+    assert_eq!(rows[1]["running_ns"], 51);
+    assert_eq!(rows[1]["multiplexed"], true);
+    assert_eq!(rows[1]["scaled"], false);
+    assert_eq!(rows[2]["name"], "counter_unscheduled");
+    assert!(rows[2]["value"].is_null());
+    rows.clear();
+    set.read(1, &mut rows);
+    assert_eq!(rows[0]["name"], "instructions");
+    assert_eq!(rows[0]["value"], 45);
+    assert!(!rows.iter().any(|r| r["event"] == "cycles"));
 }

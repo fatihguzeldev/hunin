@@ -113,3 +113,50 @@ fn linux_perf_busy_and_sleeping_worker() {
             .any(|r| r["scheduled_ns"].as_u64().is_some_and(|n| n > 0))
     );
 }
+
+#[test]
+fn hardware_event_selection_reports_each_kernel_decision() {
+    let events = [
+        "instructions",
+        "stalled_cycles_backend",
+        "l1d_read_misses",
+        "itlb_read_misses",
+    ];
+    let mut plan = json!({"pid":std::process::id(),"duration_ms":100,"interval_ms":15,
+        "sources":["process",{"id":"hardware","optional":true}],"linux_events":events});
+    let offer = preview(&plan).unwrap();
+    let requested = &offer["sources"][1]["events"];
+    assert_eq!(requested.as_array().unwrap().len(), events.len());
+    let mut rows = Vec::new();
+    let result = record(
+        &plan,
+        &offer,
+        &mut |_, row| {
+            rows.push(row);
+            Ok(())
+        },
+        &mut || Ok(None),
+    )
+    .unwrap();
+    assert!(rows.iter().any(|r| r["name"] == "cpu_time"));
+    for (i, event) in events.iter().enumerate() {
+        assert_eq!(requested[i]["name"], *event);
+        let item = rows
+            .iter()
+            .find(|r| r["name"] == *event || r["event"] == *event)
+            .unwrap();
+        assert_eq!(item["event_type"], requested[i]["event_type"]);
+        assert_eq!(item["selector"], requested[i]["selector"]);
+        if item["name"] == "counter_unavailable" {
+            assert!(item["reason"].is_string());
+            assert!(item["value"].is_null());
+            assert_eq!(result["sources"][1]["status"], "partial");
+        } else {
+            assert_eq!(item["scaled"], false);
+            assert!(item["running_ns"].as_u64() <= item["enabled_ns"].as_u64());
+        }
+    }
+    eprintln!("hardware outcome: {}", result["sources"][1]);
+    plan["sources"] = json!(["process"]);
+    assert!(preview(&plan).is_err());
+}

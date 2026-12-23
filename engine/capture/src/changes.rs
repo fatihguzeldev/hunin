@@ -57,7 +57,7 @@ impl LiveSources<'_> {
             Some("remove_source") => {
                 let index = current.context("source not active")?;
                 if id == "hardware" {
-                    *self.counters = Counters::default()
+                    *self.counters = self.counters.fresh()
                 }
                 Ok(self.sources[index].remove(self.start.elapsed().as_nanos() as u64))
             }
@@ -77,13 +77,19 @@ impl LiveSources<'_> {
                 offer["required"] = json!(!optional);
                 offer["generation"] = json!(generation);
                 let root = self.root.context("target binding lost")?;
-                let mut counters = Counters::default();
+                let mut counters = self.counters.fresh();
                 match id {
                     "threads" => {
                         platforms::thread_rows(root)?;
                     }
                     "hardware" => {
-                        counters.read(root)?;
+                        #[cfg(target_os = "linux")]
+                        {
+                            offer["events"] = json!(counters.events.selected);
+                        }
+                        for row in counters.read(root)? {
+                            ensure!(row["name"] != "counter_unavailable", "{}", row["reason"]);
+                        }
                     }
                     _ => root.verify(&platforms::sample(root.pid)?.instance)?,
                 }

@@ -435,6 +435,10 @@ pub fn record_with_lifecycle(
     let mut previous_tick = None;
     let mut counters = platforms::counters::Counters::default();
     #[cfg(target_os = "linux")]
+    {
+        counters.events.selected = platforms::events::selection(plan)?;
+    }
+    #[cfg(target_os = "linux")]
     let mut images = platforms::images::Images::default();
     #[cfg(windows)]
     let mut images = platforms::Images::default();
@@ -560,6 +564,11 @@ pub fn record_with_lifecycle(
                                 }
                                 row["read_start_ns"] = json!(before);
                                 row["time_ns"] = json!(at);
+                                if row["name"] == "counter_unavailable" {
+                                    source.reject(
+                                        row["reason"].as_str().unwrap_or("counter unavailable"),
+                                    );
+                                }
                                 if row["name"] == "thread_unavailable" {
                                     source.reject("partial thread enumeration");
                                 }
