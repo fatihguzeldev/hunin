@@ -186,7 +186,7 @@ pub fn schedule(method: &Value) -> Result<Value> {
     for check in checks.as_array().context("checks must be an array")? {
         validate_keys(check, &["field", "equals", "due", "available", "case"])?;
         ensure!(
-            check["field"].is_string() && check.get("equals").is_some(),
+            check["field"].as_str().is_some_and(|s| !s.is_empty()) && check.get("equals").is_some(),
             "check needs a field and expected value"
         );
         let due = check
@@ -324,6 +324,29 @@ pub fn schedule(method: &Value) -> Result<Value> {
     Ok(plan)
 }
 
+// A retained prefix is useful evidence but cannot establish an equality or
+// justify continuing because the program did not print a stop value.
+fn observation<'a>(actual: &'a Value, key: &str) -> Option<&'a Value> {
+    let path = key.strip_prefix("execution.").unwrap_or(key);
+    let lookup = |record| match path {
+        "exit" => field(record, "exit").or_else(|| field(record, "exit_code")),
+        _ => field(record, path),
+    };
+    let (subject, value) = [actual, &actual["execution"]]
+        .into_iter()
+        .skip(usize::from(path != key))
+        .find_map(|record| lookup(record).map(|value| (record, value)))?;
+    match path.split('.').next()? {
+        stream @ ("stdout" | "stderr")
+            if subject["exited"] == false || subject[format!("{stream}_truncated")] == true =>
+        {
+            None
+        }
+        "exit" | "exit_code" if subject["exited"] == false || value.is_null() => None,
+        _ => Some(value),
+    }
+}
+
 pub fn outcome(schedule: &Value, position: usize, actual: &Value) -> Result<Value> {
     let trial = schedule["trials"]
         .get(position)
@@ -334,18 +357,14 @@ pub fn outcome(schedule: &Value, position: usize, actual: &Value) -> Result<Valu
             continue;
         }
         let key = check["field"].as_str().context("missing check field")?;
-        let observed = field(actual, key).or_else(|| {
-            field(
-                &actual["execution"],
-                if key == "exit" { "exit_code" } else { key },
-            )
-        });
+        let observed = observation(actual, key);
         let verdict = match observed {
             None => "unavailable",
             Some(v) if v == &check["equals"] => "passed",
             Some(_) => "failed",
         };
-        verdicts.push(json!({"check":check,"verdict":verdict,"observed":observed,"due":check["due"].as_str().unwrap_or("trial")}));
+        verdicts.push(json!({"check":check,"verdict":verdict,"observed":observed,
+            "rule":"trial.field.equal/1","source":"trial","due":check["due"].as_str().unwrap_or("trial")}));
     }
     let mut blockers = Vec::new();
     let results = actual["checks"]
@@ -461,12 +480,10 @@ pub fn admit(schedule: &Value, history: &[Value]) -> Result<()> {
             );
         }
         if let Some(key) = schedule["stop_when"]["field"].as_str() {
+            let value = observation(&item["actual"], key)
+                .with_context(|| format!("missing stopping observation {key}"))?;
             ensure!(
-                field(&item["actual"], key).is_some(),
-                "missing stopping observation {key}"
-            );
-            ensure!(
-                field(&item["actual"], key) != schedule["stop_when"].get("equals"),
+                Some(value) != schedule["stop_when"].get("equals"),
                 "stop condition reached at trial {i}"
             );
         }

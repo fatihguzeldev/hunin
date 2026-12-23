@@ -38,6 +38,49 @@ fn decisions_precede_warmup_and_unsupported_settings_are_rejected() {
 }
 
 #[test]
+fn incomplete_stdio_cannot_pass_a_check_or_clear_a_stopping_rule() {
+    for (key, prefix, actual) in [
+        (
+            "stdout",
+            "ok",
+            json!({"stdout":"ok","stdout_truncated":true}),
+        ),
+        (
+            "stderr.base64",
+            "/w==",
+            json!({"stderr":{"base64":"/w=="},"stderr_truncated":true}),
+        ),
+        (
+            "execution.stdout",
+            "ok",
+            json!({"execution":{"stdout":"ok","exited":false}}),
+        ),
+    ] {
+        let mut method = two_cases();
+        method["continue_on"] = json!(["measurement"]);
+        method["checks"] = json!([{"field":key,"equals":prefix}]);
+        let mut report = actual;
+        report["status"] = json!("partial");
+        let plan = schedule(&method).unwrap();
+        let item = outcome(&plan, 0, &report).unwrap();
+        assert_eq!(item["checks"][0]["verdict"], "unavailable");
+        assert_eq!(item["actual"], report);
+        assert!(admit(&plan, &[item]).is_err());
+
+        method["checks"] = json!([]);
+        method["stop_when"] = json!({"field":key,"equals":"different"});
+        let plan = schedule(&method).unwrap();
+        let item = outcome(&plan, 0, &report).unwrap();
+        assert!(
+            admit(&plan, &[item])
+                .unwrap_err()
+                .to_string()
+                .contains("missing stopping observation")
+        );
+    }
+}
+
+#[test]
 fn pair_checks_defer_only_the_named_property() {
     let mut method = two_cases();
     method["checks"][0]["due"] = json!("pair");
