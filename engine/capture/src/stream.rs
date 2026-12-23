@@ -122,7 +122,8 @@ impl Source {
         self.reason.get_or_insert_with(|| error.to_string());
     }
     pub fn gap(&mut self, previous: u64, current: u64, period: u64) {
-        let missed = (current - previous) / period;
+        let previous = previous.max(self.offer["joined_ns"].as_u64().unwrap_or_default());
+        let missed = current.saturating_sub(previous) / period;
         if missed >= 2 {
             self.missed += missed - 1;
             if self.gaps.len() == 256 {

@@ -114,3 +114,57 @@ fn writer_then_blocked_pipe_reader_keeps_io_totals_and_wait_evidence_separate() 
     assert_eq!(entry["position"], 65536);
     assert!(entry["inode"].is_u64());
 }
+
+#[test]
+fn late_observers_rejoin_with_fresh_image_membership_and_generation() {
+    use std::time::Instant;
+    let plan = json!({"pid":std::process::id(),"interval_ms":30,"duration_ms":1300});
+    let mut events = Vec::new();
+    let mut step = 0;
+    let start = Instant::now();
+    let result = record(
+        &plan,
+        &preview(&plan).unwrap(),
+        &mut |id, row| {
+            events.push((id.to_owned(), row));
+            Ok(())
+        },
+        &mut || {
+            let changes = [
+                ("add_source", "linux.images"),
+                ("remove_source", "linux.images"),
+                ("add_source", "linux.images"),
+                ("add_source", "linux.io"),
+                ("add_source", "linux.host"),
+            ];
+            if step >= changes.len() || start.elapsed().as_millis() < 100 + step as u128 * 180 {
+                return Ok(None);
+            }
+            let (action, source) = changes[step];
+            step += 1;
+            Ok(Some(
+                json!({"id":format!("ctl-{step}"),"source":source,"action":action}).to_string(),
+            ))
+        },
+    )
+    .unwrap();
+    let controls: Vec<_> = events.iter().filter(|(id, _)| id == "@control").collect();
+    assert_eq!(controls.len(), 5, "{result}");
+    assert!(
+        controls.iter().all(|(_, r)| r["status"] == "applied"),
+        "{controls:?}"
+    );
+    for (id, generation) in [
+        ("linux.images", "ctl-1"),
+        ("linux.images", "ctl-3"),
+        ("linux.io", "ctl-4"),
+        ("linux.host", "ctl-5"),
+    ] {
+        assert!(
+            events
+                .iter()
+                .any(|(source, row)| source == id && row["source_generation"] == generation),
+            "{id} {generation}"
+        );
+    }
+}

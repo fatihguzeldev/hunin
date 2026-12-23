@@ -438,15 +438,11 @@ pub fn record_with_lifecycle(
     let mut end = None;
     let mut next = Duration::ZERO;
     let mut previous_tick = None;
-    let mut counters = platforms::counters::Counters::default();
+    let mut snapshots = crate::changes::Snapshots::default();
     #[cfg(target_os = "linux")]
     {
-        counters.events.selected = platforms::events::selection(plan)?;
+        snapshots.counters.events.selected = platforms::events::selection(plan)?;
     }
-    #[cfg(target_os = "linux")]
-    let mut images = platforms::images::Images::default();
-    #[cfg(windows)]
-    let mut images = platforms::Images::default();
     let mut cleanup = None;
     let mut journal_error = lifecycle(Lifecycle::Observing(
         json!({"state":"observing","pid":pid,"target":target}),
@@ -480,7 +476,7 @@ pub fn record_with_lifecycle(
                 crate::changes::LiveSources {
                     root: instances.get(&pid),
                     sources: &mut sources,
-                    counters: &mut counters,
+                    snapshots: &mut snapshots,
                     start,
                     deadline,
                 }
@@ -522,34 +518,12 @@ pub fn record_with_lifecycle(
                 }
             }
             if let Some(root) = instances.get(&pid) {
-                for source in sources.iter_mut().filter(|s| {
-                    s.enabled
-                        && matches!(
-                            s.id.as_str(),
-                            "threads"
-                                | "hardware"
-                                | "linux.io"
-                                | "linux.host"
-                                | "linux.images"
-                                | "linux.cgroup"
-                                | "windows.images"
-                        )
-                }) {
+                for source in sources
+                    .iter_mut()
+                    .filter(|s| s.enabled && s.periodic() && s.id != "process")
+                {
                     let before = ns(start);
-                    let readings = match source.id.as_str() {
-                        "hardware" => counters.read(root),
-                        #[cfg(target_os = "linux")]
-                        "linux.images" => images.read(root),
-                        #[cfg(windows)]
-                        "windows.images" => images.read(root),
-                        #[cfg(target_os = "linux")]
-                        "linux.cgroup" => platforms::cgroup::rows(root),
-                        #[cfg(target_os = "linux")]
-                        "linux.host" => platforms::host::rows(root),
-                        #[cfg(target_os = "linux")]
-                        "linux.io" => platforms::io::rows(root),
-                        _ => platforms::thread_rows(root),
-                    };
+                    let readings = snapshots.read(&source.id, root);
                     let at = ns(start);
                     match readings {
                         Err(e) => {

@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 impl Provider {
+    pub fn live_change(&self) -> bool {
+        matches!(self.output, Output::Process) && self.modes.contains(&"attach")
+    }
     pub fn rolling(&self) -> bool {
         matches!(self.output, Output::Process)
             || matches!(self.id, "python.wall" | "python.memory" | "linux.perf")
@@ -225,6 +228,7 @@ impl Provider {
         item["plan_fields"] = list(options);
         item["timing"] = json!(time);
         item["rolling"] = json!(self.rolling());
+        item["live_change"] = json!(self.live_change());
         item["host_blocker"] = json!(self.host_blocker());
         item["access"] = json!("unverified until collection");
         if self.id == "hardware" && cfg!(target_os = "linux") {

@@ -14,8 +14,8 @@ use std::{
 
 pub fn live_change(source: &str) -> Result<()> {
     ensure!(
-        matches!(source, "process" | "threads" | "hardware"),
-        "source cannot join this execution. Select process, threads or hardware"
+        provider(source).is_some_and(|source| source.live_change()),
+        "source cannot join this execution. See live_change in discover"
     );
     Ok(())
 }
@@ -26,10 +26,47 @@ pub(crate) fn refuse_before_release(command: &str, emit: &mut Emit) -> Result<()
         json!({"id":cmd["id"],"action":cmd["action"],"source":cmd["source"],"status":"refused","reason":"work not released","effective_ns":null}),
     )
 }
+#[derive(Default)]
+pub(crate) struct Snapshots {
+    pub counters: Counters,
+    #[cfg(target_os = "linux")]
+    images: platforms::images::Images,
+    #[cfg(windows)]
+    images: platforms::Images,
+}
+impl Snapshots {
+    pub fn read(&mut self, id: &str, root: &Instance) -> Result<Vec<Value>> {
+        match id {
+            "threads" => platforms::thread_rows(root),
+            "hardware" => self.counters.read(root),
+            #[cfg(target_os = "linux")]
+            "linux.images" => self.images.read(root),
+            #[cfg(windows)]
+            "windows.images" => self.images.read(root),
+            #[cfg(target_os = "linux")]
+            "linux.cgroup" => platforms::cgroup::rows(root),
+            #[cfg(target_os = "linux")]
+            "linux.host" => platforms::host::rows(root),
+            #[cfg(target_os = "linux")]
+            "linux.io" => platforms::io::rows(root),
+            _ => bail!("unknown snapshot source {id}"),
+        }
+    }
+    fn reset(&mut self, id: &str) {
+        if id == "hardware" {
+            self.counters = self.counters.fresh()
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        if matches!(id, "linux.images" | "windows.images") {
+            self.images = Default::default();
+        }
+    }
+}
+
 pub(crate) struct LiveSources<'a> {
     pub root: Option<&'a Instance>,
     pub sources: &'a mut Vec<Source>,
-    pub counters: &'a mut Counters,
+    pub snapshots: &'a mut Snapshots,
     pub start: Instant,
     pub deadline: Duration,
 }
@@ -56,9 +93,7 @@ impl LiveSources<'_> {
         match cmd["action"].as_str() {
             Some("remove_source") => {
                 let index = current.context("source not active")?;
-                if id == "hardware" {
-                    *self.counters = self.counters.fresh()
-                }
+                self.snapshots.reset(id);
                 Ok(self.sources[index].remove(self.start.elapsed().as_nanos() as u64))
             }
             Some("add_source") => {
@@ -72,26 +107,31 @@ impl LiveSources<'_> {
                     .map(|x| x.as_bool().context("invalid optional flag"))
                     .transpose()?
                     .unwrap_or(false);
-                let mut offer = provider(id).context("source unavailable")?.describe();
+                let provider = provider(id).context("source unavailable")?;
+                if let Some(reason) = provider.host_blocker() {
+                    bail!(reason)
+                }
+                let mut offer = provider.describe();
                 offer["available"] = json!(true);
                 offer["required"] = json!(!optional);
                 offer["generation"] = json!(generation);
                 let root = self.root.context("target binding lost")?;
-                let mut counters = self.counters.fresh();
-                match id {
-                    "threads" => {
-                        platforms::thread_rows(root)?;
-                    }
-                    "hardware" => {
+                // Probe a new generation independently. Its first published
+                // image snapshot must include everything visible at that point.
+                let mut probe = Snapshots::default();
+                if id == "process" {
+                    root.verify(&platforms::sample(root.pid)?.instance)?;
+                } else {
+                    if id == "hardware" {
+                        probe.counters = self.snapshots.counters.fresh();
                         #[cfg(target_os = "linux")]
                         {
-                            offer["events"] = json!(counters.events.selected);
-                        }
-                        for row in counters.read(root)? {
-                            ensure!(row["name"] != "counter_unavailable", "{}", row["reason"]);
+                            offer["events"] = json!(probe.counters.events.selected);
                         }
                     }
-                    _ => root.verify(&platforms::sample(root.pid)?.instance)?,
+                    for row in probe.read(id, root)? {
+                        ensure!(row["name"] != "counter_unavailable", "{}", row["reason"]);
+                    }
                 }
                 ensure!(
                     since.elapsed() < self.deadline,
@@ -101,7 +141,9 @@ impl LiveSources<'_> {
                 // All joinable providers read OS handles and create no files.
                 self.sources.push(Source::start(&offer, Path::new(""))?);
                 if id == "hardware" {
-                    *self.counters = counters;
+                    self.snapshots.counters = probe.counters;
+                } else {
+                    self.snapshots.reset(id);
                 }
                 Ok(json!(generation))
             }
