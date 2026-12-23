@@ -1,0 +1,65 @@
+"""Run project tests or an opt-in live control on the selected host."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+CONTROLS = {
+    "sdk": "installed_bundles",
+    "go": "go_profile_and_sdk_are_independent",
+    "stacks": "call_counters_and_stacks",
+    "browser": "chromium_startup_trace",
+    "managed": "managed_profiles",
+    "bun": "bun_cpu",
+    "xdebug": "xdebug_calls",
+}
+
+
+def run(*command):
+    subprocess.run(command, cwd=ROOT, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("suite", choices=["default", "list", "gui", *CONTROLS])
+    args = parser.parse_args()
+    if args.suite == "list":
+        print("default     workspace, doctests and cross-process contracts")
+        print("gui         browser controls with HUNIN_CHROMIUM and playwright-core")
+        for name, case in CONTROLS.items():
+            print(f"{name:11} {case}")
+        return
+    if args.suite in {"default", "gui", "go"}:
+        run("cargo", "build", "--workspace", "--locked")
+    if args.suite == "gui":
+        run("node", "--test", "clients/gui/test.cjs")
+    elif args.suite == "default":
+        if shutil.which("cargo-nextest"):
+            run("cargo", "nextest", "run", "--locked", "--workspace")
+            run("cargo", "test", "--workspace", "--locked", "--doc")
+        else:
+            run("cargo", "test", "--workspace", "--locked")
+        run(sys.executable, "tests/workspace.py", "Workspace", "-v")
+    else:
+        case = CONTROLS[args.suite]
+        if args.suite == "go" and not shutil.which("go"):
+            parser.error("Go must be present on PATH")
+        if args.suite == "sdk" and not os.environ.get("HUNIN_TEST_SDK"):
+            parser.error("select installed languages via HUNIN_TEST_SDK, e.g. c,cpp,python")
+        args_list = ["cargo", "test", "-p", "hunin-capture", "--locked", "--tests"]
+        cases = subprocess.check_output(
+            [*args_list, "--", "--list", "--ignored"], cwd=ROOT, text=True
+        )
+        if f"{case}: test" not in cases.splitlines():
+            parser.error("missing test on this platform")
+        run(*args_list, case, "--", "--ignored", "--exact")
+        if args.suite == "go":
+            run(sys.executable, "tests/workspace.py", "Profiles", "-v")
+
+
+if __name__ == "__main__":
+    main()
