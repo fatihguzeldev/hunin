@@ -66,6 +66,24 @@ test('inspect and save a pinned stack selection from a live workspace', async t 
   assert.equal(await page.isChecked('#follow'),false);
 });
 
+test('running process drafts retain the selected lifetime without attaching',async t => {
+  const {cli,start,cleanup} = project();
+  const {page,close} = await gui(start);
+  t.after(async () => { await close(); cleanup(); });
+  const before = cli('status').revision;
+  await page.getByRole('button',{name:'discover capabilities'}).click();
+  await page.getByRole('button',{name:'running processes',exact:true}).click();
+  const {targets} = JSON.parse(await page.textContent('#raw'));
+  const index = targets.processes.findIndex(item => item.pid === process.pid);
+  assert.ok(index >= 0);
+  await page.locator('#results tbody tr').nth(index).getByRole('button',{name:'inspect'}).click();
+  const {plan} = JSON.parse(await page.inputValue('#arguments'));
+  assert.deepEqual(plan,{mode:'attach',pid:process.pid,lifetime:targets.processes[index].lifetime});
+  assert.equal(await page.getByLabel('existing process id').isEditable(),false);
+  await page.click('#close');
+  assert.equal(cli('status').revision,before);
+});
+
 test('a pending wait leaves rolling controls available for a borrowed process',async t => {
   const {cli,start,cleanup} = project();
   const {page,close} = await gui(start);
@@ -93,6 +111,11 @@ test('a pending wait leaves rolling controls available for a borrowed process',a
   assert.deepEqual(draft.plan.sources,['process']);
   await page.fill('#arguments',JSON.stringify({plan:{...draft.plan,...plan}}));
   await page.click('#submit');
+  await page.getByRole('button',{name:'review recording'}).waitFor();
+  const preview = JSON.parse(await page.textContent('#raw'));
+  await page.locator('#summary').getByText('rolling history · up to 400 rows or ' + preview.rolling.max_bytes + ' bytes').waitFor();
+  assert.match(await page.textContent('#summary'),/save an interval before analysis/);
+  assert.match(await page.textContent('#summary'),/cpu_time \(ns\).*resident_memory \(bytes\)/);
   await page.getByRole('button',{name:'review recording'}).click();
   await page.click('#submit');
   const active = page.locator('nav button').filter({hasText:/active|accepted/}).first();
@@ -102,7 +125,41 @@ test('a pending wait leaves rolling controls available for a borrowed process',a
   await page.locator('#live strong').first().waitFor();
   assert.match(await page.textContent('#live'),/missed intervals/);
   assert.match(await page.textContent('#live'),/received within polling interval|stale/);
+  assert.match(await page.textContent('#live'),/observed from \d+ to \d+ ns/);
+  assert.match(await page.textContent('#live'),/receipt age at update \d+ ns/);
   assert.equal(await page.getByRole('button',{name:'terminate workload'}).count(),0);
+  await page.uncheck('#monitor');
+  await page.locator('#live').getByText(/monitor paused/).waitFor();
+  const failed = route => route.request().postDataJSON().operation === 'monitor' ?
+    route.fulfill({status:503,json:{error:'monitor offline'}}) : route.continue();
+  await page.route('**/api',failed);
+  await page.check('#monitor');
+  await page.locator('#live').getByText(/monitor update failed/).waitFor();
+  assert.match(await page.textContent('#live strong:first-of-type'),/cpu_time|resident_memory/);
+  const labels = await page.locator('#live > small').allTextContents();
+  assert.ok(labels.some(text => text.includes('stale')));
+  assert.ok(labels.every(text => !text.includes('received within polling interval')));
+  await page.unroute('**/api',failed);
+  // Test device and clock metadata without changing the local source set.
+  const gauges = async route => {
+    if (route.request().postDataJSON().operation !== 'monitor') return route.continue();
+    const response = await route.fetch();
+    const live = await response.json();
+    live.metrics.disk = {source:'linux.disk',name:'disk_in_flight',scope:'system',target:'boot-1',
+      device:'sda:8:0:unknown',continuity:'device may be reused',time_ns:12,time_bounds:[8,12],
+      value:3,unit:'requests',freshness:'unknown'};
+    live.metrics.memory = {source:'python.memory',name:'traced_live',scope:'python_interpreter',
+      target:'one',time_ns:19,alignment_uncertainty_ns:3,value:234,unit:'bytes',freshness:'unknown'};
+    await route.fulfill({response,json:live});
+  };
+  await page.route('**/api',gauges);
+  await page.click('#refresh');
+  await page.locator('#live strong').filter({hasText:'sda:8:0:unknown'}).waitFor();
+  const current = await page.locator('#live > small').allTextContents();
+  assert.ok(current.some(text => text.includes('boot-1 · device may be reused · observed from 8 to 12 ns')));
+  assert.ok(current.some(text => text.includes('observed at 19 ± 3 ns')));
+  assert.equal(await page.locator('#live .warning').count(),0);
+  await page.unroute('**/api',gauges);
   await page.locator('#actions').getByRole('button',{name:'wait'}).click();
   await page.click('#submit');
   await page.locator('#waiting button').waitFor();

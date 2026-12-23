@@ -160,6 +160,7 @@ async function refresh({cursor,revision,keepHistory} = {}) {
     }
     if (!revision) await monitor(status.revision);
   } catch (error) {
+    if ($('monitor')?.checked && rolling) renderRolling('monitor update failed');
     notify(error.message,true);
     if (!project && allowed('init')) $('actions').replaceChildren(button('create project',() => edit('init')));
   } finally {
@@ -198,32 +199,48 @@ async function monitor(revision) {
     if (active(item) && item.plan?.rolling && allowed('monitor')) {
       const metrics = await api('monitor',{id});
       if (!historical && subject?.id === id && $('monitor').checked) {
-        rolling = {...metrics,id};
-        const time = new Date().toLocaleTimeString();
-        const live = $('live');
-        live.replaceChildren(element('p','received ' + time + ' · rolling history ' + metrics.first_ns + ' to ' + metrics.last_ns +
-          ' ns · ' + metrics.available_rows + ' rows · ' + metrics.evictions + ' evicted'));
-        for (const [source,window] of Object.entries(metrics.sources || {})) {
-          live.append(element('small',source + ' · ' + window.state + ' · ' + window.available_rows +
-            ' rows · ' + (window.missed_intervals_in_latest_generation ?? 'unknown') + ' missed intervals'));
-        }
-        if (metrics.omitted_metric_updates) live.append(element('p',metrics.omitted_metric_updates + ' omitted metric updates'));
-        for (const row of Object.values(metrics.metrics)) {
-          const worker = row.worker == null ? '' : ' · ' + row.worker + (row.identity ? ' (' + row.identity + ')' : '');
-          live.append(element('strong', row.source + ' · ' + row.name + worker + ' · ' + row.value + ' ' + row.unit),
-            element('small',row.scope + ' · ' + row.target + ' · observed at ' + row.time_ns + ' ns · ' + row.freshness));
-        }
-        const raw = element('details');
-        raw.append(element('summary','exact live metrics'),element('pre',json(metrics,true)));
-        live.append(raw);
+        rolling = {id,metrics,received:new Date().toLocaleTimeString()};
+        renderRolling();
       }
     } else {
+      rolling = null;
       $('live').textContent = 'latest status · ' + item.status + ' · evidence below stays at the selected revision';
     }
   }
 }
 
 let rolling;
+function renderRolling(stale) {
+  const live = $('live');
+  const {id,metrics,received} = rolling;
+  if (!live || historical || subject?.id !== id) return;
+  const range = window => window.first_ns == null ? 'empty' : window.first_ns + ' to ' + window.last_ns + ' ns';
+  live.replaceChildren();
+  if (stale) live.append(element('p',stale + ' · displayed readings are stale','warning'));
+  live.append(element('p','received ' + received + ' · rolling history ' + range(metrics) +
+    ' · ' + metrics.available_rows + ' of ' + metrics.max_rows + ' rows · ' +
+    metrics.bytes + ' of ' + metrics.max_bytes + ' bytes · ' + metrics.evictions + ' evicted'));
+  for (const [source,window] of Object.entries(metrics.sources || {})) {
+    live.append(element('small',source + ' · ' + window.state + ' · ' + range(window) + ' · ' +
+      window.available_rows + ' rows · ' + (window.missed_intervals_in_latest_generation ?? 'unknown') + ' missed intervals'));
+  }
+  if (metrics.omitted_metric_updates) live.append(element('p',metrics.omitted_metric_updates + ' omitted metric updates'));
+  for (const row of Object.values(metrics.metrics)) {
+    const worker = row.worker == null ? '' : ' · ' + row.worker + (row.identity ? ' (' + row.identity + ')' : '');
+    const device = row.device == null ? '' : ' · ' + row.device;
+    const uncertainty = row.alignment_uncertainty_ns ?? row.uncertainty_ns;
+    const time = row.time_bounds ? 'observed from ' + row.time_bounds.join(' to ') :
+      'observed at ' + row.time_ns + (uncertainty ? ' ± ' + uncertainty : '');
+    const age = row.receipt_age_ns == null ? 'unknown' : row.receipt_age_ns + ' ns';
+    live.append(element('strong',row.source + ' · ' + row.name + worker + device + ' · ' + row.value + ' ' + row.unit),
+      element('small',[row.scope,row.target,row.continuity,time + ' ns',stale ? 'stale' : row.freshness,
+        'receipt age at update ' + age].filter(Boolean).join(' · ')));
+  }
+  const raw = element('details');
+  raw.append(element('summary','exact metrics at last update'),element('pre',json(metrics,true)));
+  live.append(raw);
+}
+
 function activeControls(item) {
   const actions = element('div',null,'tools');
   if (item.kind === 'experiment' && item.status === 'paused' && item.admission === 'pause' && allowed('resume')) {
@@ -262,9 +279,9 @@ function activeControls(item) {
       (item.kind === 'experiment' ? 'stop experiment' : 'stop observing') : 'terminate workload';
     actions.append(button(text,() => {
       const input = {id:item.id,action};
-      if (action === 'save' && rolling?.id === item.id && rolling.last_ns != null) {
-        input.start_ns = rolling.first_ns;
-        input.end_ns = BigInt(rolling.last_ns) + 1n;
+      if (action === 'save' && rolling?.id === item.id && rolling.metrics.last_ns != null) {
+        input.start_ns = rolling.metrics.first_ns;
+        input.end_ns = BigInt(rolling.metrics.last_ns) + 1n;
       }
       edit('control',input);
     }));
@@ -987,9 +1004,9 @@ async function execute(name,input,signal) {
     const showSources = discovery($('summary'),$('results'),response,input,args => execute('discover',args),plan);
     evidence(response.host);
     actions.append(button('sources',showSources),button('host inventory',() => evidence(response.host)),
-      button('devices',() => evidence(response.gpu)),
-      button('running processes',() => table(response.targets.processes,plan ?
-        item => plan({mode:'attach',pid:item.pid}) : evidence)));
+      button('devices',() => evidence(response.gpu)));
+    if (response.targets.processes) actions.append(button('running processes',() =>
+      table(response.targets.processes,plan ? item => plan({mode:'attach',pid:item.pid,lifetime:item.lifetime}) : evidence)));
     if (allowed('browser_contexts') && response.targets.processes) {
       actions.append(button('choose a Chromium process',() =>
         table(response.targets.processes,({pid,lifetime}) => edit('browser_contexts',{pid,lifetime}))));
@@ -998,8 +1015,18 @@ async function execute(name,input,signal) {
     browserChoices(response);
   } else if (name === 'preview') {
     $('summary').append(element('h3',response.admissible ? 'available for review' : 'blocked'),
-      element('p',response.mode + ' · preparation deadline ' + response.preparation_ms + ' ms · interval ' + response.interval_ms + ' ms'),
-      element('pre',json(response.effects,true)));
+      element('p',response.mode + ' · preparation deadline ' + response.preparation_ms + ' ms · interval ' + response.interval_ms + ' ms'));
+    if (response.rolling) {
+      const {max_rows,max_bytes} = response.rolling;
+      $('summary').append(element('h3','rolling history · up to ' + max_rows + ' rows or ' + max_bytes + ' bytes'),
+        element('p','the oldest rows expire at either limit. save an interval before analysis. stopping observation discards unsaved history.','warning'));
+      for (const source of response.sources) {
+        if (!source.available || !source.monitoring) continue;
+        const names = Object.entries(source.monitoring.metrics).map(([name,unit]) => name + ' (' + unit + ')');
+        $('summary').append(element('p',[source.id,...names,source.monitoring.updates].join(' · ')));
+      }
+    }
+    $('summary').append(element('pre',json(response.effects,true)));
     for (const source of response.sources) {
       const conversion = source.conversion;
       if (conversion) $('summary').append(element('h3',source.id + ' · ' + conversion.effect),
@@ -1056,7 +1083,8 @@ $('monitor').onchange = () => {
   if ($('monitor').checked) refresh({keepHistory:true});
   else {
     freeze();
-    $('live').prepend(element('p','monitor paused · displayed readings are stale','warning'));
+    if (rolling) renderRolling('monitor paused');
+    else $('live').prepend(element('p','monitor paused · displayed readings are stale','warning'));
   }
 };
 $('apply').onclick = () => query(selectedQuery()).catch(error => notify(error.message,true));
