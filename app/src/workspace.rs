@@ -294,9 +294,10 @@ fn read_rows(
     scope: Option<&Scope>,
     id: &str,
     source: Option<&str>,
+    query: &Value,
 ) -> Result<Vec<Value>> {
     match scope {
-        Some(policy) => policy.rows(v, id, source),
+        Some(policy) => policy.rows(v, id, source, query),
         None => v.rows(id, source),
     }
 }
@@ -370,7 +371,13 @@ fn query(v: &View, args: &Value, scope: Option<&Scope>, freeze: bool) -> Result<
                 text(args, "artifact")?,
             )?);
         } else {
-            rows.extend(read_rows(&pinned, scope, &name, args["source"].as_str())?);
+            rows.extend(read_rows(
+                &pinned,
+                scope,
+                &name,
+                args["source"].as_str(),
+                &query,
+            )?);
         }
         ensure!(rows.len() <= 500_000, "query work limit exceeded");
     }

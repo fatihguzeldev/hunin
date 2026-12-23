@@ -389,3 +389,152 @@ fn transferred_eventpipe_task_evidence_has_the_same_scope_over_stdio() {
         expected
     );
 }
+
+#[test]
+fn delegated_fields_keep_unit_conflicts_and_do_not_upgrade_observations_to_totals() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let project = project.as_path();
+    cli(project, "init", json!({}));
+    let record = |source: &str, rows: Value| {
+        cli(
+            project,
+            "contribute",
+            json!({"request":source,"source":source,"rows":rows}),
+        )
+    };
+    let timer_rows=json!([0,7,7,null,{}]).as_array().unwrap().iter().map(|delay|{
+        let mut row=json!({"fields":{"queue.delay":{"unit":"ns","meaning":"private definition","additive":false},"hidden":{"unit":"secret"}}});
+        if !delay.is_object(){row["queue"]=json!({"delay":delay});}
+        row
+    }).collect::<Vec<Value>>();
+    let timer = record("timer", Value::Array(timer_rows));
+    let cycles = record(
+        "cycles",
+        json!([{"queue":{"delay":7},"units":{"queue":{"delay":"cycles"}}}]),
+    );
+    let counters = record(
+        "counter",
+        json!([
+            {"quantity":"cumulative","unit":"ns","value":10},{"quantity":"cumulative","unit":"ns","value":20}
+        ]),
+    );
+    let loss = record(
+        "loss",
+        json!([
+            {"value":4,"coverage":"partial","units":{"value":{"secret":"private unit"}}}
+        ]),
+    );
+    let whole = record(
+        "whole",
+        json!([{"value":4,"unit":"ns"},{"value":6,"unit":"ns"}]),
+    );
+    let policy = dir.path().join("policy.json");
+    let grants = |timer_fields: Value| {
+        std::fs::write(
+            &policy,
+            json!({"project":timer["project"],"items":{
+                (timer["id"].as_str().unwrap()):{"sources":{"timer":timer_fields}},
+                (cycles["id"].as_str().unwrap()):{"sources":{"cycles":["queue"]}},
+                (counters["id"].as_str().unwrap()):{"sources":{"counter":["value"]}},
+                (loss["id"].as_str().unwrap()):{"sources":{"loss":["value"]}},
+                (whole["id"].as_str().unwrap()):{"sources":{"whole":true}}
+            }})
+            .to_string(),
+        )
+        .unwrap()
+    };
+    grants(json!(["queue.delay"]));
+    let mut child = command(project)
+        .env("HUNIN_SCOPE_FILE", &policy)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rpc = session(&mut child);
+    rpc(1, "initialize", json!({}));
+    let mut id = 1;
+    let mut compare = |args: Value, available: bool| -> Value {
+        let out = command(project)
+            .env("HUNIN_SCOPE_FILE", &policy)
+            .args(["--json", "query", &args.to_string()])
+            .output()
+            .unwrap();
+        id += 1;
+        let response = rpc(id, "tools/call", json!({"name":"query","arguments":args}));
+        assert_eq!(out.status.success(), available, "{args} {response}");
+        assert_eq!(response["isError"], !available, "{args} {response}");
+        for hidden in ["private definition", "private unit", "secret"] {
+            assert!(!response.to_string().contains(hidden), "{response}");
+            assert!(!String::from_utf8_lossy(&out.stderr).contains(hidden));
+        }
+        if !available {
+            return Value::Null;
+        }
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(answer, response["structuredContent"]);
+        assert_eq!(answer["provisional"], true);
+        answer
+    };
+    let fields = compare(json!({"id":timer["id"],"query":{"op":"fields"}}), true);
+    let delay = fields["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "queue.delay")
+        .unwrap();
+    assert_eq!(delay["unit"], "ns");
+    assert_eq!(delay["present"], 4);
+    assert_eq!(delay["null"], 1);
+    assert_eq!(delay["absent"], 1);
+    let rows = compare(json!({"id":timer["id"]}), true);
+    assert_eq!(rows["rows"][0]["fields"]["queue.delay"]["additive"], false);
+    let group = json!({"op":"count","group_by":"queue.delay","where":{"queue.delay":{"min":7,"unit":"ns"}}});
+    assert_eq!(
+        compare(json!({"id":timer["id"],"query":group}), true)["rows"][0]["count"],
+        2
+    );
+    for (predicate, count) in [
+        (json!(0), 1),
+        (json!(null), 1),
+        (json!({"present":false}), 1),
+        (json!({"present":true}), 4),
+    ] {
+        assert_eq!(
+            compare(
+                json!({"id":timer["id"],"query":{"op":"count","where":{"queue.delay":predicate}}}),
+                true
+            )["rows"][0]["count"],
+            count
+        );
+    }
+    let together = json!({"id":timer["id"],"also":[cycles["id"]],"query":{"op":"count","group_by":"queue.delay"}});
+    compare(together.clone(), false);
+    let by_source = compare(
+        json!({"id":timer["id"],"also":[cycles["id"]],"query":{"op":"count","group_by":["_source","queue.delay"]}}),
+        true,
+    );
+    assert_eq!(by_source["rows"].as_array().unwrap().len(), 5);
+    compare(
+        json!({"id":timer["id"],"query":{"op":"total","field":"queue.delay"}}),
+        false,
+    );
+    let labels = compare(json!({"id":counters["id"]}), true);
+    assert_eq!(labels["rows"][0]["units"]["value"], "ns");
+    compare(json!({"id":counters["id"],"query":{"op":"total"}}), false);
+    compare(json!({"id":loss["id"]}), true);
+    compare(
+        json!({"id":loss["id"],"query":{"op":"distribution"}}),
+        false,
+    );
+    let total = compare(
+        json!({"id":whole["id"],"also":[timer["id"]],"source":"whole","query":{"op":"total"}}),
+        true,
+    );
+    assert_eq!(total["rows"][0]["value"], 10);
+    grants(json!([]));
+    compare(together, false);
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
+}

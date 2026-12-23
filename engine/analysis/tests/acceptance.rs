@@ -182,6 +182,13 @@ fn nested_presence_zero_null_absence_and_source_units() {
     rows[1]["units"]["queue.delay"] = json!("cycles");
     assert!(query(&rows, &spec).is_err());
     assert!(query(&rows, &json!({"group_by":"queue.delay"})).is_err());
+    let per_source = json!({"group_by":["_source","queue.delay"]});
+    for row in &mut rows {
+        row["_source"] = json!("timer");
+    }
+    assert!(query(&rows, &per_source).is_err());
+    rows[1]["_source"] = json!("counter");
+    assert!(query(&rows, &per_source).is_ok());
 }
 
 #[test]

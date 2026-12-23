@@ -8,6 +8,114 @@ pub struct Scope {
     grants: Value,
     pub fingerprint: String,
 }
+
+// An authorized value keeps its unit and any prohibition on summing it.
+// Never copy a producer's whole declaration, which may contain private notes.
+fn safe_unit(unit: &Value) -> bool {
+    unit.as_str().is_some_and(|s| {
+        (1..=128).contains(&s.len())
+            && s.trim() == s
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || "_-./%+*^() ".contains(c))
+    })
+}
+
+fn qualifiers(row: &Value, visible: &mut Value, name: &str, value: Option<&Value>) {
+    if name.len() >= 4096 {
+        return;
+    }
+    if (value.is_some()
+        || hunin_analysis::field(&row["units"], name).is_some()
+        || row["fields"].get(name).is_some())
+        && let Some(unit) = hunin_analysis::unit(row, name).filter(|v| safe_unit(v))
+        && visible.get("units").is_none_or(Value::is_object)
+        && hunin_analysis::unit(visible, name).is_none()
+    {
+        visible["units"][name] = unit.clone();
+    }
+    if (row["fields"][name]["additive"] == false
+        || (value.is_some_and(Value::is_number) && hunin_analysis::non_additive(row)))
+        && visible.get("fields").is_none_or(Value::is_object)
+        && visible["fields"].get(name).is_none_or(Value::is_object)
+        && hunin_analysis::field(visible, &format!("fields.{name}.additive")).is_none()
+    {
+        visible["fields"][name]["additive"] = json!(false);
+    }
+    // A parent object grant also authorizes its leaves. Keep their qualifiers
+    // under the same dotted identities that field discovery uses.
+    if let Some(object) = value.and_then(Value::as_object) {
+        for (key, child) in object {
+            qualifiers(row, visible, &format!("{name}.{key}"), Some(child))
+        }
+    } else if let Some(array) = value.and_then(Value::as_array)
+        && (row["units"].is_object() || row["fields"].is_object())
+    {
+        for (i, child) in array.iter().enumerate() {
+            qualifiers(row, visible, &format!("{name}.{i}"), Some(child))
+        }
+    }
+}
+
+fn projected_query(fields: &Value, query: &Value) -> Result<()> {
+    // Redaction can hide event identity, conflicts, counter resets, losses,
+    // weights and clocks. Eligibility depends on the grant, never on whether
+    // a particular hidden value was present.
+    let op = query.get("op").and_then(Value::as_str).unwrap_or("rows");
+    ensure!(
+        matches!(op, "rows" | "fields" | "references" | "series" | "count")
+            && query.get("population").is_none_or(|v| v == "rows")
+            && ["interval", "path", "anywhere", "leaf"]
+                .iter()
+                .all(|key| query.get(*key).is_none()),
+        "this calculation requires complete source access. select a permitted whole source, inspect the visible rows or count reported rows"
+    );
+    let allowed = fields.as_array().context("invalid field grant")?;
+    let accessible = |path: &str| {
+        let includes = |name: &str| {
+            allowed.iter().filter_map(Value::as_str).any(|field| {
+                name == field
+                    || name
+                        .strip_prefix(field)
+                        .is_some_and(|rest| rest.starts_with('.'))
+            })
+        };
+        matches!(
+            path,
+            "_source" | "_recording" | "_row" | "_revision" | "_origin"
+        ) || includes(path)
+            || path.strip_prefix("units.").is_some_and(includes)
+            || path
+                .strip_prefix("fields.")
+                .and_then(|s| s.strip_suffix(".additive"))
+                .is_some_and(includes)
+    };
+    fn validate(condition: &Value, accessible: &impl Fn(&str) -> bool) -> Result<()> {
+        for (name, value) in condition.as_object().into_iter().flatten() {
+            if matches!(name.as_str(), "or" | "and") {
+                for clause in value.as_array().into_iter().flatten() {
+                    validate(clause, accessible)?;
+                }
+            } else {
+                ensure!(accessible(name), "unsupported field {name}");
+            }
+        }
+        Ok(())
+    }
+    validate(&query["where"], &accessible)?;
+    for key in group_fields(query) {
+        ensure!(accessible(key), "unsupported grouping field {key}");
+    }
+    Ok(())
+}
+fn group_fields(query: &Value) -> impl Iterator<Item = &str> {
+    let key = &query["group_by"];
+    key.as_str().into_iter().chain(
+        key.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    )
+}
 impl Scope {
     pub fn load() -> Result<Option<Self>> {
         let Some(path) = std::env::var_os("HUNIN_SCOPE_FILE") else {
@@ -169,8 +277,14 @@ impl Scope {
         }
     }
 
-    pub fn rows(&self, v: &View, id: &str, only: Option<&str>) -> Result<Vec<Value>> {
-        self.rows_for_view(v, id, only, None)
+    pub fn rows(
+        &self,
+        v: &View,
+        id: &str,
+        only: Option<&str>,
+        query: &Value,
+    ) -> Result<Vec<Value>> {
+        self.rows_for_view(v, id, only, None, Some(query))
     }
     pub fn rows_since(
         &self,
@@ -179,7 +293,7 @@ impl Scope {
         only: Option<&str>,
         from: &str,
     ) -> Result<Vec<Value>> {
-        self.rows_for_view(v, id, only, Some(from))
+        self.rows_for_view(v, id, only, Some(from), None)
     }
 
     fn project_row(&self, id: &str, source: &str, fields: &Value, row: Value) -> Result<Value> {
@@ -190,13 +304,16 @@ impl Scope {
         if let Some(origin) = row.get("_origin") {
             visible["_origin"] = json!(digest(&serde_json::to_vec(&(&self.fingerprint, origin))?));
         }
-        for field in fields.as_array().context("invalid field grant")? {
+        let names = fields.as_array().context("invalid field grant")?;
+        for field in names {
             let name = field.as_str().context("invalid field grant")?;
             if let Some(value) = hunin_analysis::field(&row, name) {
                 visible[name] = value.clone();
-                if let Some(unit) = row["units"].get(name) {
-                    visible["units"][name] = unit.clone();
-                }
+            }
+        }
+        for name in names.iter().filter_map(Value::as_str) {
+            if !matches!(name, "units" | "fields") {
+                qualifiers(&row, &mut visible, name, hunin_analysis::field(&row, name));
             }
         }
         Ok(visible)
@@ -235,6 +352,7 @@ impl Scope {
         id: &str,
         only: Option<&str>,
         from: Option<&str>,
+        query: Option<&Value>,
     ) -> Result<Vec<Value>> {
         self.item(v, id)?;
         let read = |source: Option<&str>| match from {
@@ -250,7 +368,24 @@ impl Scope {
             if only.is_some_and(|s| s != source) {
                 continue;
             }
-            for row in read(Some(source))? {
+            let raw = read(Some(source))?;
+            if fields == true {
+                rows.extend(raw);
+                continue;
+            }
+            if !raw.is_empty()
+                && let Some(query) = query
+            {
+                projected_query(fields, query)?;
+            }
+            for row in raw {
+                if let Some(query) = query {
+                    for path in group_fields(query) {
+                        if let Some(unit) = hunin_analysis::unit(&row, path) {
+                            ensure!(safe_unit(unit), "invalid unit for {path}");
+                        }
+                    }
+                }
                 rows.push(self.project_row(id, source, fields, row)?);
             }
         }

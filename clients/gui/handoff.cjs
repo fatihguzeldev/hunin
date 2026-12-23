@@ -269,3 +269,47 @@ test('discover a nested measure across sources and reopen both contributing rows
     assert.deepEqual(await agent.read('query',selection),expected);
   }
 });
+
+test('field grants keep units and provisional counts without private declarations',async t => {
+  const {dir,start,cleanup,cli} = project();
+  const fields = {'queue.delay':{unit:'ns',meaning:'private interpretation',additive:false}};
+  const receipt = cli('contribute',{request:'sample',source:'timer',rows:[
+    ...[0,7,7,null].map(delay => ({queue:{delay},fields})),{fields}
+  ]});
+  const policy = join(dir,'access.json');
+  writeFileSync(policy,JSON.stringify({
+    project:receipt.project,items:{[receipt.id]:{sources:{timer:['queue.delay']}}}
+  }));
+  const scoped = op => start(op,{HUNIN_SCOPE_FILE:policy});
+  const agent = await mcp(scoped);
+  const {page,close} = await gui(scoped);
+  t.after(async () => { await close(); await agent.close(); cleanup(); });
+  const raw = async () => JSON.parse(await page.textContent('#raw'));
+  const settle = async op => page.waitForFunction(op =>
+    JSON.parse(document.getElementById('raw').textContent || '{}').result?.op === op,op);
+  await page.locator('nav button[data-id="' + receipt.id + '"]').click();
+  await settle('rows');
+  assert.equal((await raw()).rows[0].units['queue.delay'],'ns');
+  assert.match(await page.textContent('#summary'),/provisional · restricted view/);
+  await page.selectOption('#view','fields');
+  await page.click('#apply');
+  await settle('fields');
+  const delay = (await raw()).rows.find(r => r.path === 'queue.delay');
+  assert.deepEqual([delay.present,delay.null,delay.absent,delay.unit],[4,1,1,'ns']);
+  assert.equal((await page.textContent('body')).includes('private interpretation'),false);
+  const query = {op:'count',group_by:'queue.delay',where:{'queue.delay':{min:7,unit:'ns'}}};
+  await page.selectOption('#view',query.op);
+  await page.locator('#expression summary').click();
+  await page.fill('#criteria',JSON.stringify(query));
+  await page.click('#apply');
+  await settle('count');
+  assert.deepEqual(await raw(),await agent.read('query',{id:receipt.id,query}));
+  assert.equal((await raw()).rows[0].count,2);
+  await page.selectOption('#view','total');
+  await page.fill('#criteria',JSON.stringify({field:'queue.delay'}));
+  await page.click('#apply');
+  await page.locator('#notice.error').waitFor();
+  assert.match(await page.textContent('#notice'),/requires complete source access/);
+  assert.equal((await raw()).result.op,'count');
+  assert.equal((await page.textContent('body')).includes('private interpretation'),false);
+});

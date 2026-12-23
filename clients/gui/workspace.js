@@ -498,7 +498,10 @@ function renderQuery(input,response) {
   if (response.cursor || input.cursor || result.next_offset != null) {
     summary.append(element('p','partial page · the chart and table show only the rows here','warning'));
   }
-  if (response.provisional) summary.append(element('p','provisional · sources may still publish data','warning'));
+  if (response.provisional) summary.append(element('p',
+    response.subjects?.some(item => item.status === 'restricted') ?
+      'provisional · restricted view of the permitted evidence' :
+      'provisional · sources may still publish data','warning'));
   if (response.subjects?.length > 1) {
     for (const member of response.subjects) {
       summary.append(button(short(member.id) + ' · ' + member.status,() => evidence(member)));

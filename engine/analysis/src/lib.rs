@@ -10,8 +10,8 @@ mod stacks;
 mod statistics;
 mod time;
 use anyhow::{Context, Result, bail, ensure};
-pub use select::{field, same_report};
-use select::{reference, unit};
+use select::reference;
+pub use select::{field, same_report, unit};
 use serde_json::{Value, json};
 pub use statistics::{deterioration, difference, distribution, finite, numeric};
 use statistics::{order, sum};
@@ -121,6 +121,12 @@ pub fn completed_work(row: &Value) -> Option<&Value> {
     }
 }
 
+pub fn non_additive(row: &Value) -> bool {
+    row["additive"] == false
+        || matches!(row["quantity"].as_str(), Some("cumulative" | "gauge"))
+        || matches!(row["kind"].as_str(), Some("gauge" | "counter"))
+}
+
 fn check_sum(rows: &[&Value], key: &str) -> Result<()> {
     if rows.len() > 1 {
         ensure!(
@@ -226,9 +232,7 @@ fn reduce<'a>(
     if matches!(op, "total" | "ratio" | "share") && !paired {
         check_sum(rows, key)?;
         ensure!(
-            !rows.iter().any(|r| r["additive"] == false
-                || matches!(r["quantity"].as_str(), Some("cumulative" | "gauge"))
-                || matches!(r["kind"].as_str(), Some("gauge" | "counter"))),
+            !rows.iter().any(|r| non_additive(r)),
             "quantity has no additive projection, select change, rate, or a distribution"
         );
     }
@@ -453,13 +457,27 @@ fn grouped<'a>(
             .collect::<Result<Vec<_>>>()?
     };
     ensure!(!keys.is_empty(), "empty group_by");
+    let mut by_source = BTreeMap::<Option<&str>, Vec<&Value>>::new();
+    if keys.contains(&"_source") {
+        // A source label can recur across recordings with incompatible units.
+        for &row in rows {
+            by_source
+                .entry(row["_source"].as_str())
+                .or_default()
+                .push(row);
+        }
+    }
     for &key in &keys {
         ensure!(
             rows.is_empty() || rows.iter().any(|r| field(r, key).is_some()),
             "unsupported grouping field {key}"
         );
-        if !keys.contains(&"_source") {
+        if by_source.is_empty() {
             validate_unit(rows, key, None)?;
+        } else {
+            for source in by_source.values() {
+                validate_unit(source, key, None)?;
+            }
         }
     }
     let mut groups = BTreeMap::<String, (Value, Vec<&Value>)>::new();

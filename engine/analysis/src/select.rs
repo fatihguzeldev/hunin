@@ -31,7 +31,7 @@ pub fn field<'a>(mut item: &'a Value, mut path: &str) -> Option<&'a Value> {
     }
 }
 
-pub(crate) fn unit<'a>(row: &'a Value, path: &str) -> Option<&'a Value> {
+pub fn unit<'a>(row: &'a Value, path: &str) -> Option<&'a Value> {
     field(&row["units"], path)
         .or_else(|| row["fields"].get(path)?.get("unit"))
         .or_else(|| {
