@@ -55,12 +55,31 @@ operations! {
 "recover","control","settle interrupted ownership without retrying or signalling a process","request id","";
 }
 
+fn browser_context() -> Value {
+    let id = json!({"type":"string","pattern":"^[0-9A-F]{32}$"});
+    json!({
+        "type":"object","required":["port","target","loader"],"additionalProperties":false,
+        "description":"Select a Chromium page and top loader. Optionally select one nested frame and its loader, one dedicated worker target, or follow page workers.",
+        "properties":{
+            "port":{"type":"integer","minimum":1,"maximum":65535},
+            "target":id,"loader":id,"frame":id,"frame_loader":id,"worker":id,
+            "follow_workers":{"type":"boolean"}
+        },
+        "oneOf":[
+            {"maxProperties":3},
+            {"required":["frame","frame_loader"],"maxProperties":5},
+            {"required":["worker"],"maxProperties":4},
+            {"required":["follow_workers"],"maxProperties":4}
+        ]
+    })
+}
+
 fn property(key: &str) -> Value {
     match key {
         "language" => json!({"type":"string","enum":hunin_capture::LANGUAGES}),
         "plan" => {
             json!({"type":"object","description":"mode launch or prepared with argv, or attach with pid. use discover for source ids. rolling accepts max_rows and max_bytes.",
-          "properties":{"jfr_events":{"type":"array","minItems":1,"maxItems":64,"items":{"oneOf":[{"type":"string"},{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"threshold_ns":{"type":"integer","minimum":0},"period_ns":{"type":"integer","minimum":1},"stackTrace":{"type":"boolean"}},"additionalProperties":false}]}},"eventpipe_providers":{"type":"array","items":{"type":"object","required":["name","keywords","level"],"properties":{"name":{"type":"string"},"keywords":{"type":"string"},"level":{"type":"integer"}}}},"browser_context":{"type":"object","required":["port","target","loader"],"additionalProperties":false,"properties":{"port":{"type":"integer","minimum":1,"maximum":65535},"target":{"type":"string","pattern":"^[0-9A-F]{32}$"},"loader":{"type":"string","pattern":"^[0-9A-F]{32}$"}}},"browser_wait":{"type":"string"},"browser_worker":{"type":"string"},"browser_frame":{"type":"string"},"browser_instrument":{"type":"string"},"gpu":{"type":"object"},"etw_scope":{"enum":["system"]},"etw_io":{"type":"boolean"},"linux_events":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"instruments_tables":{"type":"array","items":{"type":"string","minLength":1,"maxLength":256},"minItems":1,"maxItems":8,"uniqueItems":true},"instruments":{"enum":["time","system","metal","counters"]},"mode":{"enum":["launch","prepared","attach"]},"argv":{"type":"array","items":{"type":"string"}},"redact_args":{"type":"array","items":{"type":"integer","minimum":1}},"pid":{"type":"integer"},"sources":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","required":["id"],"properties":{"id":{"type":"string"},"optional":{"type":"boolean"}}}]}},"interval_ms":{"type":"integer"},"duration_ms":{"type":"integer"},"preparation_ms":{"type":"integer"},"checks":{"type":"object"},"env":{"type":"object"},"inputs":{"type":"array"},"browser_page":{"type":"string"},"browser_script":{"type":"string"},"cwd":{"type":"string"},"rolling":{"type":"object"}}})
+          "properties":{"jfr_events":{"type":"array","minItems":1,"maxItems":64,"items":{"oneOf":[{"type":"string"},{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"threshold_ns":{"type":"integer","minimum":0},"period_ns":{"type":"integer","minimum":1},"stackTrace":{"type":"boolean"}},"additionalProperties":false}]}},"eventpipe_providers":{"type":"array","items":{"type":"object","required":["name","keywords","level"],"properties":{"name":{"type":"string"},"keywords":{"type":"string"},"level":{"type":"integer"}}}},"browser_context":browser_context(),"browser_wait":{"type":"string"},"browser_worker":{"type":"string"},"browser_frame":{"type":"string"},"browser_instrument":{"type":"string"},"gpu":{"type":"object"},"etw_scope":{"enum":["system"]},"etw_io":{"type":"boolean"},"linux_events":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"instruments_tables":{"type":"array","items":{"type":"string","minLength":1,"maxLength":256},"minItems":1,"maxItems":8,"uniqueItems":true},"instruments":{"enum":["time","system","metal","counters"]},"mode":{"enum":["launch","prepared","attach"]},"argv":{"type":"array","items":{"type":"string"}},"redact_args":{"type":"array","items":{"type":"integer","minimum":1}},"pid":{"type":"integer"},"sources":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","required":["id"],"properties":{"id":{"type":"string"},"optional":{"type":"boolean"}}}]}},"interval_ms":{"type":"integer"},"duration_ms":{"type":"integer"},"preparation_ms":{"type":"integer"},"checks":{"type":"object"},"env":{"type":"object"},"inputs":{"type":"array"},"browser_page":{"type":"string"},"browser_script":{"type":"string"},"cwd":{"type":"string"},"rolling":{"type":"object"}}})
         }
         "query" => {
             json!({"type":"object","description":"op rows, fields, count, references, exact_count, total, distribution, ranking, paths, gpu, operations, relations, change, rate, ratio, share, weighted_mean or timeline. repeat a count selection with op references at its revision to page the full membership. ratios of cumulative fields require separate counter and denominator_counter definitions. select field, unit, where, group_by, interval, measure as applicable"})
