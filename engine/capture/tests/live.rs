@@ -454,3 +454,47 @@ fn stale_transport_and_large_output_are_isolated() {
     let invalid = json!({"argv":["/bin/sh"],"stdin":42});
     assert!(preview(&invalid).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn pre_dispatch_cancellation_is_confirmed_unstarted() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = json!({"argv":["/bin/sh","-c","echo started > marker"],"cwd":dir.path()});
+    let review = preview(&plan).unwrap();
+    for action in ["stop", "terminate"] {
+        let result = record(&plan, &review, &mut |_, _| panic!(), &mut || {
+            Ok(Some(action.into()))
+        })
+        .unwrap();
+        assert_eq!(result["status"], "stopped");
+        assert_eq!(result["execution"]["started"], false);
+        assert_eq!(result["execution"]["released"], false);
+        assert_eq!(result["execution"]["stop_reason"], action);
+        assert!(!dir.path().join("marker").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_control_takes_priority_over_a_simultaneous_deadline() {
+    let plan = json!({"argv":["/bin/sleep","0.25"],"duration_ms":20});
+    let review = preview(&plan).unwrap();
+    for action in ["stop", "terminate"] {
+        let mut before_launch = true;
+        let result = record(&plan, &review, &mut |_, _| Ok(()), &mut || {
+            if std::mem::take(&mut before_launch) {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(30));
+            Ok(Some(action.into()))
+        })
+        .unwrap();
+        assert_eq!(result["execution"]["stop_reason"], action);
+        assert_eq!(result["execution"]["started"], true);
+        assert_eq!(result["execution"]["exited"], action == "terminate");
+        if action == "terminate" {
+            assert_eq!(result["execution"]["signal"], libc::SIGKILL);
+        }
+    }
+    hunin_capture::drain_cleanup();
+}

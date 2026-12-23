@@ -227,7 +227,14 @@ pub fn record(
         Some(launch_command(plan, &actual, dir, &sources, page.as_ref())?)
     };
     if let Some(cmd) = control()? {
-        ensure!(cmd.starts_with('{'), "stopped before launch");
+        if matches!(cmd.as_str(), "stop" | "terminate") {
+            return Ok(json!({
+                "status":"stopped", "checks":[], "sources":[], "elapsed_ns":0,
+                "execution":{"mode":actual["mode"], "started":false, "released":false,
+                             "exited":false, "stop_reason":cmd, "duration_ns":0}
+            }));
+        }
+        ensure!(cmd.starts_with('{'), "unknown control");
         crate::changes::refuse_before_release(&cmd, emit)?;
     }
     ensure!(
@@ -327,14 +334,16 @@ pub fn record(
             };
             stop = result.err().map(|e| format!("control failed: {e}"));
         }
-        if !released && sources.iter().any(|s| s.failed_required()) {
-            stop = Some("required source preparation failed".into());
-        }
-        if !released && preparation.elapsed() >= deadline {
-            stop = Some("preparation timeout".into())
-        }
-        if !duration.is_zero() && start.elapsed() >= duration {
-            stop = Some("duration".into())
+        // A queued termination must still kill the owned child when the
+        // same poll also reaches a preparation or observation deadline.
+        if stop.is_none() {
+            if !released && sources.iter().any(|s| s.failed_required()) {
+                stop = Some("required source preparation failed".into());
+            } else if !released && preparation.elapsed() >= deadline {
+                stop = Some("preparation timeout".into())
+            } else if !duration.is_zero() && start.elapsed() >= duration {
+                stop = Some("duration".into())
+            }
         }
         if let Some(reason) = stop {
             if (!released || reason == "terminate")
@@ -517,7 +526,7 @@ pub fn record(
     {
         sources[index].reject(error)
     }
-    let mut execution = json!({"pid":pid,"target":target,"mode":actual["mode"],"exited":exited,"exit_code":end.and_then(|s|s.code()),"signal":signal(end),"duration_ns":duration_ns,
+    let mut execution = json!({"pid":pid,"target":target,"mode":actual["mode"],"started":true,"exited":exited,"exit_code":end.and_then(|s|s.code()),"signal":signal(end),"duration_ns":duration_ns,
         "duration_scope":"observation start through stop or observed exit","released":released,"released_ns":released_ns,"runtime":version,"stop_reason":reason,"cleanup_error":cleanup});
     if let Some(pipes) = outputs {
         for (name, pipe) in pipes {
