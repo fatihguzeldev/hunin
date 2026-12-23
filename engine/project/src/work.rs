@@ -86,6 +86,9 @@ impl View<'_> {
 }
 impl Project {
     pub fn monitor(&self, owner: &str) -> Result<Option<Value>> {
+        // A copied heartbeat belongs to the original worker and host clock.
+        let path = Path::new(self.db.path().context("project path unavailable")?);
+        Authority::verify_live_reader(path, &self.identity)?;
         Ok(self
             .db
             .query_row("SELECT metrics FROM monitor WHERE id=?", [owner], |r| {

@@ -56,6 +56,19 @@ impl Authority {
         Ok(authority)
     }
 
+    pub(super) fn verify_live_reader(path: &Path, project: &str) -> Result<()> {
+        let journal = Connection::open_with_flags(
+            path.with_file_name("dispatch.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        journal.execute_batch("PRAGMA trusted_schema=OFF;")?;
+        Self {
+            path: path.into(),
+            journal,
+        }
+        .check(project)
+    }
+
     pub(super) fn check(&self, project: &str) -> Result<()> {
         let original: String = self
             .journal

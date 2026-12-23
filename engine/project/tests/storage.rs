@@ -152,12 +152,23 @@ fn copied_store_and_rolled_back_receipts_cannot_authorize_a_second_launch() -> R
     let old = fs::read(&path)?;
     let args = json!({"request":"dispatch"});
     db.submit("record", &args, |_| Ok(json!({"id":"original"})))?;
+    db.change(|c| {
+        c.reserve("worker", "secret")?;
+        c.claim("worker", "secret")
+    })?;
+    let metrics = json!({"temporary":true,"available_rows":9});
+    db.update_monitor("worker", "secret", &metrics)?;
+    assert_eq!(
+        Project::open(root.path(), false)?.monitor("worker")?,
+        Some(metrics)
+    );
     drop(db);
     let duplicate = tempfile::tempdir()?;
     for name in ["project.sqlite", "dispatch.sqlite"] {
         fs::copy(root.path().join(name), duplicate.path().join(name))?;
     }
-    assert!(Project::open(duplicate.path(), false).is_ok());
+    let snapshot = Project::open(duplicate.path(), false)?;
+    assert!(snapshot.monitor("worker").is_err());
     assert!(Project::open(duplicate.path(), true).is_err());
     fs::write(&path, old)?;
     let mut db = Project::open(root.path(), true)?;
