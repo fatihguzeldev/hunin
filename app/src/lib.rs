@@ -142,6 +142,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
         _ => Ok(db
             .submit(op, &args, |c| match op {
                 "import" => workspace::import(c, &args),
+                "save_inspection" => workspace::save_inspection(c, &args),
                 "restore" => transfer::restore(c, &args),
                 "contribute" => delivery::contribute(c, &args),
                 "save_comparison" => comparisons::save(c, &args),

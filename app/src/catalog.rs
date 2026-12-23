@@ -28,7 +28,8 @@ operations! {
 "wait","read","follow a known id for up to timeout_ms without cancelling its work","id","timeout_ms";
 "request","read","recover acceptance and latest status by the original request identity","request","";
 "monitor","read","read current metrics and available rolling bounds without saving a window","id","";
-"inspect","read","decode a local file without retaining it. use sha256 to bind a later import","path format","query limit";
+"inspect","read","decode a local file without retaining it. pass sha256 to continue on the same bytes, or pass the returned inspection to save_inspection","path format","query limit sha256";
+"save_inspection","write","save an inspected selection across all pages. original copies the full file, including excluded data. selected keeps only matching rows when self-contained. supply the destination project identity from status","request project path inspection retention","title";
 "import","write","keep verified original bytes and decode as pprof, cpuprofile, cprofile, chromium-trace, firefox-profiler, jfr-json, jfr-configuration, instruments-toc, eventpipe-json, macos-sample, instruments-xml, metal-xml, windows-etl (on Windows), ncu-csv, nsys-csv, json or jsonl. late_for requires the digest and format of a retained late file. it creates separate evidence without running a converter","request path format","sha256 title late_for";
 "contribute","write","publish external rows without launching a producer. omit id to start a new recording","request source rows","id delivery generation close title sequence completion loss late_for";
 "query","read","select evidence at a fixed revision. repeat the same query with cursor for another page","id","revision query limit cursor source artifact also";
@@ -98,6 +99,10 @@ fn property(key: &str) -> Value {
         "method" => {
             json!({"type":"object","description":"for execution supply cases [{name,plan}], order, repetitions, budget, optional warmups and checks. for comparisons specify the statistical method"})
         }
+        "inspection" => {
+            json!({"type":"object","description":"unchanged inspection object from inspect"})
+        }
+        "retention" => json!({"type":"string","enum":["original","selected"]}),
         "boundary" => json!({"type":"string","enum":["begin","finish"]}),
         "action" => {
             json!({"enum":["stop","terminate","save","add_source","remove_source","pause","stop_admission","cancel"]})

@@ -416,6 +416,99 @@ print(checksum)
             )
         self.assertEqual(self.run_op("status")["revision"], revision)
 
+    def test_file_selection(self):
+        path = self.root / "input.json"
+        rows = [
+            {"time_ns": 1, "fields": {"worker": 1}, "secret": "unselected-canary"},
+            {"time_ns": 2, "fields": {"worker": 2}, "value": 2**54 + 1},
+            {"time_ns": 3, "fields": {"worker": 2}, "value": 7},
+        ]
+        raw = json.dumps(rows).encode()
+        path.write_bytes(raw)
+        before = self.run_op("status")
+        read = dict(path=str(path), format="json", project=self.identity, limit=1)
+        q = {"where": {"fields.worker": 2}}
+        first = self.run_op("inspect", **read, query=q)
+        proof = first["inspection"]
+        self.assertEqual(proof["outside"], 1)
+        self.assertEqual(proof["members"], 2)
+        self.assertIsNone(proof["selected_unavailable"])
+        page = self.run_op(
+            "inspect", **read, query=dict(q, offset=1), sha256=first["sha256"]
+        )
+        self.assertEqual(page["inspection"], proof)
+        self.assertEqual(page["result"]["rows"][0]["value"], 7)
+        write = dict(
+            request="keep", project=self.identity, path=str(path), inspection=proof,
+            title="worker 2", retention="selected",
+        )
+        with patch.dict(os.environ, HUNIN_PERMISSIONS="read"):
+            self.run_op("save_inspection", **write, reject=True)
+        for change in [
+            {"project": "elsewhere"}, {"retention": "unknown"},
+            {"inspection": dict(proof, query={})}, {"inspection": dict(proof, decoded="wrong")},
+            {"inspection": dict(proof, query=dict(op="total", field="_index"))},
+        ]:
+            self.run_op("save_inspection", **{**write, **change}, reject=True)
+        path.write_bytes(b"[]")
+        self.run_op("inspect", **read, sha256=first["sha256"], reject=True)
+        self.assertIn("changed", self.run_op("save_inspection", **write, reject=True))
+        self.assertEqual(before, self.run_op("status"))
+        path.write_bytes(raw)
+        receipt = self.run_op("save_inspection", **write)
+        self.assertEqual(path.read_bytes(), raw)
+        path.unlink()
+        self.assertEqual(self.run_op("save_inspection", **write), receipt)
+        self.assertEqual(receipt["retained"]["omitted"], 1)
+        self.assertEqual(self.run_op("space")["original_payload_bytes"], 0)
+        stored = self.run_op("get", id=receipt["recording"])
+        self.assertEqual(stored["originals"], [])
+        self.assertEqual(stored["original_indices"], [1, 2])
+        item = self.run_op("get", id=receipt["id"])
+        self.assertEqual(item["view"], receipt["revision"])
+        self.assertEqual(item["result"]["inspection"], proof)
+        self.assertEqual([row["value"] for row in item["result"]["rows"]], [2**54 + 1, 7])
+        saved = self.run_op("query", id=receipt["recording"])["rows"]
+        self.assertEqual(saved, item["result"]["rows"])
+        self.assertEqual(
+            [ref["_row"] for ref in item["result"]["result"]["inputs"]],
+            [row["_row"] for row in saved],
+        )
+        for f in self.project.glob("project.sqlite*"):
+            self.assertNotIn(b"unselected-canary", f.read_bytes())
+
+    def test_file_scope(self):
+        path = self.root / "input.json"
+        a = dict(time_ns=5, event_id=1, value=2, unit="ns", worker="one")
+        b = dict(time_ns=7, event_id=2, value=3, unit="ns", worker="two")
+        raw = json.dumps([a, a, b]).encode()
+        path.write_bytes(raw)
+        read = dict(path=str(path), format="json")
+        timeline = self.run_op("inspect", **read, query={"op": "timeline"})
+        track = timeline["result"]["rows"][0]["_timeline"]["track"]
+        q = dict(op="total", field="value", unit="ns", track=track)
+        preview = self.run_op("inspect", **read, query=q)
+        self.assertEqual(preview["result"]["included"], 1)
+        self.assertEqual(preview["inspection"]["members"], 2)
+        write = dict(request="all", project=self.identity, path=str(path),
+                     inspection=preview["inspection"], retention="original")
+        receipt = self.run_op("save_inspection", **write)
+        self.assertEqual(receipt["retained"]["original"]["sha256"], preview["sha256"])
+        self.assertEqual(receipt["retained"]["rows"], 3)
+        self.assertEqual(self.run_op("space")["original_payload_bytes"], len(raw))
+        item = self.run_op("get", id=receipt["id"])
+        self.assertEqual(item["query"]["track"]["_recording"], receipt["recording"])
+        self.assertEqual(item["result"]["result"]["included"], 1)
+        self.assertEqual(item["result"]["rows"][0]["value"], 2)
+        path.write_text(json.dumps([a, {**a, "value": 10}]))
+        preview = self.run_op("inspect", **read, query=dict(op="count", population="events",
+                                                          where={"value": 2}))
+        self.assertTrue(preview["inspection"]["selected_unavailable"])
+        before = self.run_op("status")
+        write.update(inspection=preview["inspection"], request="conflict", retention="selected")
+        self.run_op("save_inspection", **write, reject=True)
+        self.assertEqual(before, self.run_op("status"))
+
     def test_portability(self):
         original = self.root / "a.json"
         original.write_bytes(b'[{"value":9007199254740993}]')

@@ -35,15 +35,8 @@ fn limit(args: &Value, default: u64, max: u64) -> Result<usize> {
     Ok(n as usize)
 }
 
-pub fn inspect(args: &Value) -> Result<Value> {
-    let bytes = file(args)?;
-    let rows = hunin_analysis::decode(text(args, "format")?, &bytes)?;
-    let mut q = args.get("query").cloned().unwrap_or(json!({}));
-    q["limit"] = json!(limit(args, 100, 1000)?);
-    Ok(
-        json!({"sha256":digest(&bytes),"size":bytes.len(),"temporary":true,"result":hunin_analysis::query(&rows,&q)?}),
-    )
-}
+mod inspection;
+pub use inspection::{inspect, save_inspection};
 
 pub fn artifact(
     c: &Change,
@@ -54,7 +47,26 @@ pub fn artifact(
     bindings: Option<&Value>,
 ) -> Result<Value> {
     let mut metadata = c.retain(recording, source, format, bytes)?;
-    let interpretation = hunin_analysis::decode_bound(format, bytes, bindings).and_then(|rows| {
+    interpret(
+        c,
+        recording,
+        source,
+        format,
+        &mut metadata,
+        hunin_analysis::decode_bound(format, bytes, bindings),
+    )?;
+    Ok(metadata)
+}
+
+fn interpret(
+    c: &Change,
+    recording: &str,
+    source: &str,
+    format: &str,
+    metadata: &mut Value,
+    decoded: Result<Vec<Value>>,
+) -> Result<()> {
+    let interpretation = decoded.and_then(|rows| {
         if matches!(format, "instruments-xml" | "metal-xml") {
             let tables = rows
                 .iter()
@@ -62,7 +74,7 @@ pub fn artifact(
                 .collect::<std::collections::BTreeSet<_>>();
             metadata["tables"] = json!(tables);
         }
-        let receipt = c.interpret(recording, source, text(&metadata, "id")?, &rows)?;
+        let receipt = c.interpret(recording, source, text(metadata, "id")?, &rows)?;
         metadata["delivery"] = receipt;
         ensure!(
             !rows.iter().any(|r| r["lost"] == true),
@@ -81,8 +93,7 @@ pub fn artifact(
             metadata["reason"] = json!(format!("{e:#}"));
         }
     }
-    c.record_interpretation(recording, &metadata)?;
-    Ok(metadata)
+    c.record_interpretation(recording, metadata)
 }
 
 pub fn import(c: &Change, args: &Value) -> Result<Value> {
@@ -414,7 +425,11 @@ fn query(v: &View, args: &Value, scope: Option<&Scope>, freeze: bool) -> Result<
 pub fn save(c: &Change, args: &Value) -> Result<Value> {
     let v = c.at(text(args, "revision")?)?;
     let answer = query(&v, args, None, true)?;
+    put_selection(c, args, &v.revision, answer)
+}
+
+fn put_selection(c: &Change, args: &Value, revision: &str, answer: Value) -> Result<Value> {
     let dependencies = args.get("dependencies").cloned().unwrap_or(json!({}));
-    let item=c.put(json!({"id":id(),"kind":"selection","title":args["title"],"links":members(args)?,"input":args["id"],"dependencies":dependencies,"source":args["source"],"artifact":args["artifact"],"view":v.revision,"query":args["query"],"method_version":1,"result":answer}))?;
+    let item=c.put(json!({"id":id(),"kind":"selection","title":args["title"],"links":members(args)?,"input":args["id"],"dependencies":dependencies,"source":args["source"],"artifact":args["artifact"],"view":revision,"query":args["query"],"method_version":1,"result":answer}))?;
     Ok(json!({"status":"saved","id":item["id"]}))
 }
