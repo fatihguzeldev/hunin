@@ -1,5 +1,6 @@
 use super::*;
-use anyhow::Context;
+use anyhow::{Context, bail};
+pub(crate) mod images;
 use std::{fs, os::unix::fs::MetadataExt};
 
 pub const RESIDENT: &str = "linux.proc.stat.rss_pages (approximate)";

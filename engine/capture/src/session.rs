@@ -270,6 +270,8 @@ pub fn record(
     let mut next = Duration::ZERO;
     let mut previous_tick = None;
     let mut counters = platforms::counters::Counters::default();
+    #[cfg(target_os = "linux")]
+    let mut images = platforms::images::Images::default();
     let mut cleanup = None;
     let reason = 'observe: loop {
         if let Some(child) = child.as_mut() {
@@ -342,15 +344,15 @@ pub fn record(
                 }
             }
             if let Some(root) = instances.get(&pid) {
-                for source in sources
-                    .iter_mut()
-                    .filter(|s| s.enabled && matches!(s.id.as_str(), "threads" | "hardware"))
-                {
+                for source in sources.iter_mut().filter(|s| {
+                    s.enabled && matches!(s.id.as_str(), "threads" | "hardware" | "linux.images")
+                }) {
                     let before = ns(start);
-                    let readings = if source.id == "hardware" {
-                        counters.read(root)
-                    } else {
-                        platforms::thread_rows(root)
+                    let readings = match source.id.as_str() {
+                        "hardware" => counters.read(root),
+                        #[cfg(target_os = "linux")]
+                        "linux.images" => images.read(root),
+                        _ => platforms::thread_rows(root),
                     };
                     let at = ns(start);
                     match readings {

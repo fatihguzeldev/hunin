@@ -263,7 +263,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 Some("existing CPU profiler options conflict")
             } else if !matches!(
                 id,
-                "sdk" | "process" | "threads" | "hardware" | "macos.sample"
+                "sdk" | "process" | "threads" | "hardware" | "macos.sample" | "linux.images"
             ) && profile.is_some()
                 && !matches!(
                     (id, profile),
@@ -274,7 +274,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
             } else {
                 if !matches!(
                     id,
-                    "sdk" | "process" | "threads" | "hardware" | "macos.sample"
+                    "sdk" | "process" | "threads" | "hardware" | "macos.sample" | "linux.images"
                 ) {
                     profile = Some(id);
                 }

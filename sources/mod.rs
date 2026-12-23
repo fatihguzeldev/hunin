@@ -36,7 +36,7 @@ impl Provider {
         plan: &Value,
     ) -> Result<()> {
         match self.id {
-            "process" | "threads" | "hardware" | "macos.sample" => Ok(()),
+            "process" | "threads" | "hardware" | "macos.sample" | "linux.images" => Ok(()),
             "sdk" => {
                 cmd.env("HUNIN_SDK", dir.join("sdk.jsonl"));
                 Ok(())
@@ -64,6 +64,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"threads",output:Process,modes:MODES,
             scope:"individual thread CPU counters (ns) in root process",
             setup:"OS snapshots. Short threads may escape detection. Mac thread handles have snapshot scope.",hold:false
+        },
+        #[cfg(target_os="linux")]
+        Provider{
+            id:"linux.images",output:Process,modes:MODES,
+            scope:"executable file mappings and main ELF64 little endian function symbols",
+            setup:"Reads /proc/PID/maps and /proc/PID/exe on change. 64 MiB image and 16384 symbol limits. No execution attribution.",hold:false
         },
         Provider{
             id:"hardware",output:Process,modes:MODES,

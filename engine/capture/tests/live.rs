@@ -343,3 +343,25 @@ fn owned_exit_between_accounting_reads_is_not_a_lost_binding() {
     assert_eq!(result["execution"]["exit_code"], 0);
     assert_eq!(result["sources"][1]["rejected"], 0, "{result}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn elf_symbols_belong_to_the_observed_executable() {
+    let binary = std::env::current_exe().unwrap();
+    let plan = json!({"pid":std::process::id(),"sources":["linux.images"],"interval_ms":50,"duration_ms":500});
+    let (out, rows) = run(&plan);
+    let row = &rows.first().unwrap_or_else(|| panic!("{out}")).1;
+    assert!(
+        row["maps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().contains(binary.to_str().unwrap()))
+    );
+    assert!(
+        row["elf"]["symbols"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty()),
+        "{out}"
+    );
+}
