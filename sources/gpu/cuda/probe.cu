@@ -16,7 +16,7 @@ __global__ void add(unsigned* values, unsigned stride, unsigned rounds) {
     values[i] = value;
 }
 
-static void ready(int driver) {
+static void ready(int driver, const std::string& withdrawal) {
     const char* signal = std::getenv("HUNIN_READY");
     const char* gate = std::getenv("HUNIN_GO");
     const char* limit = std::getenv("HUNIN_PREPARATION_MS");
@@ -26,13 +26,14 @@ static void ready(int driver) {
     if (ms <= 0 || ms > 86400000) throw std::runtime_error("invalid preparation deadline");
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     std::ofstream file(signal);
-    file << driver;
+    if (withdrawal.empty()) file << driver;
+    else file << "!cuda.events " << withdrawal.substr(0,1024) << '\n';
     file.close();
     if (!file) throw std::runtime_error("cannot signal preparation");
     while (std::chrono::steady_clock::now() < deadline && std::ifstream(signal)) {
         std::ifstream input(gate);
         std::string message;
-        if (input >> message && message == "release") return;
+        if (std::getline(input,message,'\0') && message == "release" && input.eof()) return;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     throw std::runtime_error("preparation expired");
@@ -44,11 +45,36 @@ struct RangeSession {
     std::vector<uint8_t> available;
     std::vector<std::unique_ptr<MetricGroup>> groups;
 
-    void prepare(CUcontext context, int device, const char* selection) {
+    static const char* support(CUpti_Profiler_Support_Level level) {
+        switch (level) {
+        case CUPTI_PROFILER_CONFIGURATION_SUPPORTED: return "supported";
+        case CUPTI_PROFILER_CONFIGURATION_DISABLED: return "disabled";
+        case CUPTI_PROFILER_CONFIGURATION_UNSUPPORTED: return "unsupported";
+        default: return "unknown";
+        }
+    }
+
+    void prepare(CUcontext context, uint32_t contextId, int device, const char* selection) {
         if (!selection || !*selection) return;
         PARAM(start, Profiler_Initialize);
         CUPTI(cuptiProfilerInitialize(&start));
         initialized = true;
+        PARAM(info, Profiler_DeviceSupported);
+        info.cuDevice = device;
+        info.api = CUPTI_PROFILER_RANGE_PROFILING;
+        CUPTI(cuptiProfilerDeviceSupported(&info));
+        std::ostringstream status;
+        status << "\"kind\":\"gpu.activity\",\"name\":\"CUPTI range support\",\"scope\":\"configuration\""
+               << ",\"device\":" << device << ",\"context\":" << contextId
+               << ",\"support\":{\"overall\":" << quote(support(info.isSupported))
+               << ",\"architecture\":" << quote(support(info.architecture))
+               << ",\"sli\":" << quote(support(info.sli)) << ",\"vgpu\":" << quote(support(info.vGpu))
+               << ",\"confidential_compute\":" << quote(support(info.confidentialCompute))
+               << ",\"cmp\":" << quote(support(info.cmp)) << ",\"wsl\":" << quote(support(info.wsl)) << '}';
+        trace::write(status.str());
+        if (info.isSupported == CUPTI_PROFILER_CONFIGURATION_UNSUPPORTED ||
+            info.isSupported == CUPTI_PROFILER_CONFIGURATION_DISABLED)
+            throw std::runtime_error(std::string("CUPTI range profiling ") + support(info.isSupported));
         PARAM(chip, Device_GetChipName);
         chip.deviceIndex = device;
         CUPTI(cuptiDeviceGetChipName(&chip));
@@ -62,6 +88,7 @@ struct RangeSession {
             auto group = std::make_unique<MetricGroup>(chip.pChipName,available.data());
             auto n = group->schedule(names);
             trace::write("\"kind\":\"event\",\"name\":\"counter_schedule\",\"chip\":" + quote(chip.pChipName)
+                + ",\"planned_pass\":" + std::to_string(groups.size())
                 + ",\"metrics\":" + quote(names.c_str()) + ",\"required_passes\":" + std::to_string(n));
             if (n != 1) throw std::runtime_error("requested group needs " + std::to_string(n)
                 + " passes, split into single-pass subsets and explicitly authorize replay");
@@ -73,25 +100,54 @@ struct RangeSession {
         profiler = enable.pRangeProfilerObject;
         for (auto& group : groups) group->prepare(profiler);
         groups.front()->configure();
+        trace::write("\"kind\":\"gpu.activity\",\"name\":\"counter_access\",\"mode\":\"CUPTI_UserReplay\","
+            "\"scope\":\"selected context\",\"range_profiler_enabled\":true,\"prepared_groups\":" +
+            std::to_string(groups.size()) + ",\"device\":" + std::to_string(device) +
+            ",\"context\":" + std::to_string(contextId));
     }
 
-    ~RangeSession() {
+    void close() {
         if (profiler) {
             PARAM(stop, RangeProfiler_Disable);
             stop.pRangeProfilerObject = profiler;
-            cuptiRangeProfilerDisable(&stop);
+            CUPTI(cuptiRangeProfilerDisable(&stop));
+            profiler = nullptr;
         }
         groups.clear();
         if (initialized) {
             PARAM(done, Profiler_DeInitialize);
-            cuptiProfilerDeInitialize(&done);
+            CUPTI(cuptiProfilerDeInitialize(&done));
+            initialized = false;
         }
+    }
+    ~RangeSession() {
+        try { close(); } catch (...) {} // Preserve the original failure when unwinding.
     }
 };
 
 static void run(unsigned stride, unsigned rounds) {
     const char* path = std::getenv("HUNIN_STREAM");
-    if (path) trace::open(path);
+    const bool held = path != nullptr;
+    RangeSession session;
+    std::string withdrawal;
+    auto arm = [&](auto setup) {
+        if (!path) return;
+        try { setup(); }
+        catch (const std::exception& error) {
+            auto optional = std::getenv("HUNIN_OPTIONAL");
+            if (!optional || std::string(optional) != "cuda.events") throw;
+            // A workload error or failed teardown cannot be treated as missing
+            // observations. Only roll back our own instrumentation before work.
+            session.close();
+            trace::disable();
+            std::lock_guard<std::mutex> guard(trace::lock);
+            if (trace::stream.is_open()) trace::stream.close();
+            withdrawal = error.what();
+            if (withdrawal.empty()) withdrawal = "CUPTI unavailable";
+            path = nullptr;
+        }
+    };
+    arm([&] { trace::open(path); });
     int device, driver, runtime, devices;
     CHECK(cudaGetDeviceCount(&devices));
     CHECK(cudaGetDevice(&device));
@@ -110,7 +166,8 @@ static void run(unsigned stride, unsigned rounds) {
             << ",\"warp_size\":" << item.warpSize << ",\"max_threads_per_sm\":" << item.maxThreadsPerMultiProcessor
             << ",\"registers_per_sm\":" << item.regsPerMultiprocessor << ",\"shared_bytes_per_sm\":" << item.sharedMemPerMultiprocessor
             << ",\"pci_domain\":" << item.pciDomainID << ",\"pci_bus\":" << item.pciBusID
-            << ",\"pci_device\":" << item.pciDeviceID << ",\"driver\":" << driver << ",\"runtime\":" << runtime;
+            << ",\"pci_device\":" << item.pciDeviceID << ",\"driver\":" << driver << ",\"runtime\":" << runtime
+            << ",\"selected\":" << (i == device ? "true" : "false");
         trace::write(row.str());
     }
     CHECK(cudaSetDevice(device));
@@ -128,16 +185,13 @@ static void run(unsigned stride, unsigned rounds) {
     CUcontext ctx = nullptr;
     if (cuCtxGetCurrent(&ctx) != CUDA_SUCCESS || !ctx) throw std::runtime_error("no CUDA context");
     uint32_t context = 0, streamId = 0, peerId = 0;
-    if (path) {
+    arm([&] {
         CUPTI(cuptiGetContextId(ctx,&context));
         CUPTI(cuptiGetStreamIdEx(ctx,stream,0,&streamId));
         CUPTI(cuptiGetStreamIdEx(ctx,peer,0,&peerId));
-    }
-    RangeSession session;
-    if (path) {
-        session.prepare(ctx,device,std::getenv("HUNIN_GPU_PASSES"));
-        ready(driver);
-    }
+        session.prepare(ctx,context,device,std::getenv("HUNIN_GPU_PASSES"));
+    });
+    if (held) ready(driver,withdrawal);
     const size_t passes = session.groups.empty() ? 1 : session.groups.size();
     for (size_t p = 0; p < passes; ++p) {
         auto metrics = session.groups.empty() ? nullptr : session.groups[p].get();
@@ -248,6 +302,7 @@ static void run(unsigned stride, unsigned rounds) {
         if (path) trace::finish(p + 1 == passes, checks);
         if (p + 1 == passes) std::cout << output[0] << '\n';
     }
+    session.close();
     CHECK(cudaEventDestroy(start));
     CHECK(cudaEventDestroy(end));
     CHECK(cudaEventDestroy(peerDone));
@@ -262,11 +317,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("expected baseline, strided or arithmetic");
         run(mode == "strided" ? 17 : 1, mode == "arithmetic" ? 64 : 0);
     } catch (const std::exception& error) {
-        if (trace::subscriber) {
-            for (auto kind : trace::enabled) cuptiActivityDisable(kind);
-            cuptiActivityFlushAll(0);
-            cuptiUnsubscribe(trace::subscriber);
-        }
+        try { trace::disable(); } catch (...) {}
         std::cerr << error.what() << '\n';
         return 1;
     }

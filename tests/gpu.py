@@ -14,14 +14,81 @@ from workspace import Client, ROOT
 
 
 class GPU(Client):
-    def build(self, language):
+    def build(self, language, witness=False, busy=False):
         bundle = self.run_op("sdk", language=language)
         for name, source in bundle["files"].items():
+            if witness and name == "main.swift":
+                begin = "for passIndex in 0..<capture.passCount {"
+                self.assertIn(begin, source)
+                source = source.replace(
+                    begin,
+                    begin + r' try Data().write(to: URL(fileURLWithPath: "pass-\(passIndex)"))',
+                )
+            if witness and name == "probe.cu":
+                begin = "for (size_t p = 0; p < passes; ++p) {"
+                self.assertIn(begin, source)
+                source = source.replace(
+                    begin, begin + ' std::ofstream("pass-" + std::to_string(p)) << p;'
+                )
+                if busy:
+                    source = source.replace(
+                        "std::string mode =",
+                        "CUpti_SubscriberHandle prior; CUPTI(cuptiSubscribe(&prior,trace::cloned,nullptr)); "
+                        "std::string mode =",
+                    ).replace("? 64 : 0);", "? 64 : 0); CUPTI(cuptiUnsubscribe(prior));")
             (self.root / name).write_text(source)
         subprocess.run(bundle["build"], cwd=self.root, timeout=120, check=True)
         plan = bundle["plan"]
         plan["cwd"] = str(self.root)
         return plan
+
+    def check_unavailable(self, language, helper, counter, busy=False):
+        plan = self.build(language, witness=True, busy=busy)
+        plan["gpu"] = dict(passes=[[counter], [counter]], max_passes=2)
+        self.run_op("preview", reject=True, plan=plan)
+        self.run_op("record", reject=True, request="denied", plan=plan)
+        self.assertEqual(list(self.root.glob("pass-*")), [])
+        plan["gpu"]["allow_replay"] = True
+        for optional in (False, True):
+            plan["sources"] = ["process", dict(id=helper, optional=optional)]
+            preview = self.run_op("preview", plan=plan)
+            self.assertTrue(preview["admissible"])
+            rid = self.run_op("record", plan=plan, preview=preview, request=f"denied-{optional}")[
+                "id"
+            ]
+            item = self.run_op("wait", id=rid, timeout_ms=30000, expected_exit=int(not optional))
+            process, source = item["summary"]["sources"]
+            self.assertEqual(item["summary"]["execution"]["released"], optional, item)
+            if optional:
+                self.assertEqual(item["status"], "complete", item)
+                self.assertEqual(process["status"], "complete")
+                self.assertEqual(source["status"], "unavailable")
+                self.assertEqual(source["unavailable_at"], "preparation")
+                self.assertTrue(source["reason"])
+                if busy:
+                    self.assertIn("another CUPTI subscriber", source["reason"])
+                self.assertEqual(source["observations"], 0)
+                self.assertFalse(item["originals"])
+                self.assertEqual(list(self.root.glob("pass-*")), [self.root / "pass-0"])
+            else:
+                self.assertEqual(item["status"], "failed")
+                self.assertEqual(list(self.root.glob("pass-*")), [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Apple Silicon required")
+    def test_metal_unavailable(self):
+        self.check_unavailable("metal", "metal.compute", "missing_counter_set")
+
+    @unittest.skipUnless(
+        shutil.which("nvcc") and os.environ.get("HUNIN_CUDA_TEST"), "CUDA 12.9 device required"
+    )
+    def test_cuda_unavailable(self):
+        self.check_unavailable("cuda", "cuda.events", "missing_counter.sum")
+
+    @unittest.skipUnless(
+        shutil.which("nvcc") and os.environ.get("HUNIN_CUDA_TEST"), "CUDA 12.9 device required"
+    )
+    def test_cuda_busy(self):
+        self.check_unavailable("cuda", "cuda.events", "dram__bytes.sum", busy=True)
 
     def record(self, plan, name):
         preview = self.run_op("preview", plan=plan)
@@ -185,6 +252,12 @@ class GPU(Client):
         plan["gpu"]["allow_replay"] = True
         rid = self.record(plan, "cuda")
         report = self.query(rid, "cuda.events")
+        by_name = {r["name"]: r for r in report["rows"]}
+        access = by_name["counter_access"]
+        self.assertTrue(access["result"]["range_profiler_enabled"])
+        self.assertEqual(access["result"]["prepared_groups"], 2)
+        self.assertEqual(access["context"], by_name["CUPTI range support"]["context"])
+        self.assertIsInstance(by_name["CUPTI device"]["result"]["mig_enabled"], bool)
         self.assertEqual(report["result"]["pass_membership"][0]["execution_count"], 2)
         for i in (0, 1):
             rows = [r for r in report["rows"] if r["pass"] == i]
@@ -215,6 +288,14 @@ class GPU(Client):
         self.assertEqual(len(images), 2)
         catalog = self.root / ("catalog.exe" if os.name == "nt" else "catalog")
         for schedule, image, metric in zip(schedules, images, metrics, strict=True):
+            definition = json.loads(
+                subprocess.check_output(
+                    [catalog, "--describe", schedule["chip"], schedule["metrics"]],
+                    cwd=self.root,
+                    timeout=30,
+                )
+            )
+            self.assertEqual(definition["name"], metric["metric"])
             data = self.root / "image.bin"
             data.write_bytes(bytes.fromhex(image["counter_data_hex"]))
             offline = subprocess.check_output(
@@ -222,7 +303,10 @@ class GPU(Client):
                 cwd=self.root,
                 timeout=30,
             )
-            self.assertEqual(json.loads(offline)["value"], metric["value"])
+            projected = json.loads(offline)
+            for key, value in definition.items():
+                self.assertEqual(projected[key], value)
+            self.assertEqual(projected["value"], metric["value"])
 
 
 if __name__ == "__main__":

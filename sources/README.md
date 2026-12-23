@@ -292,6 +292,10 @@ the network projection omits urls, headers and bodies. protect the original file
 
 ### gpu controls
 
+the bundled probes check access during preparation. a required setup failure prevents the first workload pass. if the GPU source is optional and its setup can be unwound, the probe runs once without GPU reports. even an approved second pass is skipped. inspect `unavailable_at` and `reason` on the source. failures after work starts never trigger another attempt.
+
+CUDA activity collection needs the process's CUPTI subscriber slot. the probe leaves another subscriber alone. on withdrawal it disables its own activity kinds and releases any range profiler and subscriber it acquired. use a dedicated process because CUPTI buffer callbacks and latency settings can persist until exit. device records retain MIG instance IDs and context records retain assigned multiprocessors when provided. range support indicates configuration compatibility. `counter_access` records successful profiler setup on a specific context. inspect the actual metrics and pass checks separately.
+
 `discover` lists the devices, Apple family IDs, counter sets and sampling points visible to Metal on this host. the preview's `observer_devices` lists the advertised stage sets for each requested pass in order. a null result means unknown. preparation verifies the target's access on its selected device by allocating sample buffers before release.
 
 run the bundle build in a private directory. the returned plan binds the source files and compiled executable. `baseline`, `strided` and `arithmetic` are optional first arguments. they change memory locality and arithmetic work independently. the probes check every element. the expected first word on stdout is 1777 for baseline and strided. update the plan's stdout check to 2134454577 for arithmetic on Metal. on CUDA the arithmetic output is 1204694065 after five kernel calls with 64 generator steps each.

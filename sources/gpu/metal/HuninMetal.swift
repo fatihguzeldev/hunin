@@ -13,13 +13,22 @@ private final class MetalSession {
     private let lock = NSLock()
     private let objects = NSMapTable<AnyObject, NSString>(
         keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
-    private let stream: FileHandle?
+    private var stream: FileHandle?
+    private(set) var withdrawal: String?
     var pass = 0
     var workload: [String: Any] = [:]
     let execution = UUID().uuidString
 
     init(path: String?) throws {
         stream = try path.map { try FileHandle(forWritingTo: URL(fileURLWithPath: $0)) }
+    }
+
+    // All queues share the same decision. An optional sampler that could
+    // not arm provides no stream and never authorizes an extra execution.
+    func decline(_ error: Error) throws {
+        try stream?.close()
+        stream = nil
+        withdrawal = "!metal.compute \(String(describing: error).prefix(512))\n"
     }
 
     func identity(_ object: AnyObject) -> String {
@@ -56,9 +65,11 @@ final class HuninMetal {
     let counters: [MTLCounterSet]
     private let sets: [String]
     private let buffers: [MTLCounterSampleBuffer]
-    var passCount: Int { sets.count }
+    var passCount: Int { session.withdrawal == nil ? sets.count : 1 }
     var setName: String { sets[session.pass] }
-    var sample: MTLCounterSampleBuffer? { buffers.isEmpty ? nil : buffers[session.pass] }
+    var sample: MTLCounterSampleBuffer? {
+        buffers.isEmpty || session.withdrawal != nil ? nil : buffers[session.pass]
+    }
 
     init(queue: MTLCommandQueue, sharing other: HuninMetal? = nil) throws {
         self.queue = queue
@@ -81,17 +92,26 @@ final class HuninMetal {
         } else {
             sets = [env["HUNIN_METAL_SET"] ?? MTLCommonCounterSet.timestamp.rawValue]
         }
-        guard (1...32).contains(sets.count), device.supportsCounterSampling(.atStageBoundary)
-        else { throw CaptureError.unavailable("stage sampling or pass count") }
+        guard (1...32).contains(sets.count) else { throw CaptureError.failed("invalid pass count") }
         var samples: [MTLCounterSampleBuffer] = []
-        for name in sets {
-            guard let set = counters.first(where: { $0.name == name })
-            else { throw CaptureError.unavailable("counter set \(name)") }
-            let desc = MTLCounterSampleBufferDescriptor()
-            desc.counterSet = set
-            desc.sampleCount = 6
-            desc.storageMode = .shared
-            samples.append(try device.makeCounterSampleBuffer(descriptor: desc))
+        if session.withdrawal == nil {
+            do {
+                guard device.supportsCounterSampling(.atStageBoundary)
+                else { throw CaptureError.unavailable("stage sampling") }
+                for name in sets {
+                    guard let set = counters.first(where: { $0.name == name })
+                    else { throw CaptureError.unavailable("counter set \(name)") }
+                    let desc = MTLCounterSampleBufferDescriptor()
+                    desc.counterSet = set
+                    desc.sampleCount = 6
+                    desc.storageMode = .shared
+                    samples.append(try device.makeCounterSampleBuffer(descriptor: desc))
+                }
+            } catch {
+                guard env["HUNIN_OPTIONAL"] == "metal.compute" else { throw error }
+                try session.decline(error)
+                samples.removeAll()
+            }
         }
         buffers = samples
     }
@@ -130,7 +150,7 @@ final class HuninMetal {
         let ready = URL(fileURLWithPath: readyPath)
         let gate = URL(fileURLWithPath: gatePath)
         let deadline = CACurrentMediaTime() + limit / 1000
-        try device.name.write(to: ready, atomically: true, encoding: .utf8)
+        try (session.withdrawal ?? device.name).write(to: ready, atomically: true, encoding: .utf8)
         while true {
             guard CACurrentMediaTime() < deadline, getppid() != 1,
                 FileManager.default.fileExists(atPath: ready.path)
@@ -143,14 +163,14 @@ final class HuninMetal {
     }
 
     func begin(pass: Int, workload: [String: Any]) throws {
-        guard sets.indices.contains(pass), session.pass == pass else {
+        guard (0..<passCount).contains(pass), session.pass == pass else {
             throw CaptureError.failed("unexpected pass order")
         }
         session.workload = workload
     }
 
     func finish(checks: [String: Any]) throws {
-        guard session.pass < sets.count else { throw CaptureError.failed("uncounted pass") }
+        guard session.pass < passCount else { throw CaptureError.failed("uncounted pass") }
         try session.write(["kind": "event", "name": "gpu_pass_end", "complete": true, "checks": checks])
         session.pass += 1
     }
@@ -367,9 +387,17 @@ final class HuninMetal {
         default: layout = counters.first(where: { $0.name == setName })?.counters.map { $0.name } ?? []
         }
         let available = Set(counters.first(where: { $0.name == setName })?.counters.map { $0.name } ?? [])
-        func usable(_ values: [UInt64], count: Int) -> Bool {
-            guard !available.isEmpty, !layout.isEmpty, values.count == count * layout.count else {
+        func usable(_ values: [UInt64], count: Int, bytes: Int) -> Bool {
+            guard !available.isEmpty, available.isSubset(of: Set(layout)),
+                Set(layout).count == layout.count, values.count == count * layout.count,
+                bytes == values.count * MemoryLayout<UInt64>.size
+            else {
                 return false
+            }
+            if setName == MTLCommonCounterSet.timestamp.rawValue {
+                return stride(from: 0, to: count, by: 2).allSatisfy {
+                    values[$0] <= values[$0 + 1] && values[$0 + 1] != UInt64.max
+                }
             }
             return values.enumerated().allSatisfy { i, value in
                 !available.contains(layout[i % layout.count]) || value != UInt64.max
@@ -390,7 +418,7 @@ final class HuninMetal {
             "counter_layout": layout, "context": device.registryID,
             "clock": "CACurrentMediaTime", "start_ns": UInt64(command.gpuStartTime * 1e9),
             "end_ns": UInt64(command.gpuEndTime * 1e9),
-            "complete": usable(values, count: primaryCount),
+            "complete": usable(values, count: primaryCount, bytes: data.count),
             "counter_status": values.contains(UInt64.max) ? "sentinels present" : "sampled",
             "sampling_effect": "two paired timestamp reads and a synchronous wait per command buffer",
             "unified_memory": device.hasUnifiedMemory,
@@ -411,7 +439,7 @@ final class HuninMetal {
             extra["encoder"] = invocation + "/1"
             let values = data.withUnsafeBytes { Array($0.bindMemory(to: UInt64.self)) }
             extra["raw_uint64_samples"] = values
-            if !usable(values, count: 2) { event["complete"] = false }
+            if !usable(values, count: 2, bytes: data.count) { event["complete"] = false }
             extra["counter_bytes"] = data.base64EncodedString()
             event["additional_encoder"] = extra
         }

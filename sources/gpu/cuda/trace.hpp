@@ -21,6 +21,7 @@ inline std::atomic<size_t> loss{0};
 inline std::vector<CUpti_ActivityKind> enabled;
 inline unsigned long long seq = 0;
 inline CUpti_SubscriberHandle subscriber = nullptr;
+inline bool registered = false;
 
 inline void write(const std::string& fields) {
     std::lock_guard<std::mutex> guard(lock);
@@ -50,6 +51,37 @@ inline void activity(const CUpti_Activity* record) {
     std::ostringstream row;
     row << "\"clock\":\"CUPTI\",\"activity_kind\":" << record->kind;
     switch (record->kind) {
+    case CUPTI_ACTIVITY_KIND_DEVICE: {
+        auto& r = *reinterpret_cast<const CUpti_ActivityDevice5*>(record);
+        if (!r.isCudaVisible) return;
+        row << ",\"kind\":\"gpu.activity\",\"name\":\"CUPTI device\",\"scope\":\"visible device\""
+            << ",\"device\":" << r.id << ",\"device_name\":" << quote(r.name)
+            << ",\"uuid\":\"" << hexBytes(reinterpret_cast<const uint8_t*>(r.uuid.bytes),16)
+            << "\",\"global_memory_bytes\":" << r.globalMemorySize
+            << ",\"nominal_global_bandwidth_kB_per_s\":" << r.globalMemoryBandwidth
+            << ",\"l2_cache_bytes\":" << r.l2CacheSize << ",\"copy_engines\":" << r.numMemcpyEngines
+            << ",\"max_warps_per_sm\":" << r.maxWarpsPerMultiprocessor
+            << ",\"max_blocks_per_sm\":" << r.maxBlocksPerMultiprocessor
+            << ",\"max_registers_per_block\":" << r.maxRegistersPerBlock
+            << ",\"max_shared_bytes_per_block\":" << r.maxSharedMemoryPerBlock
+            << ",\"mig_enabled\":" << (r.isMigEnabled ? "true" : "false");
+        if (r.isMigEnabled) {
+            if (r.gpuInstanceId != UINT32_MAX) row << ",\"gpu_instance\":" << r.gpuInstanceId;
+            if (r.computeInstanceId != UINT32_MAX) row << ",\"compute_instance\":" << r.computeInstanceId;
+            row << ",\"mig_uuid\":\"" << hexBytes(reinterpret_cast<const uint8_t*>(r.migUuid.bytes),16) << "\"";
+        }
+        break;
+    }
+    case CUPTI_ACTIVITY_KIND_CONTEXT: {
+        auto& r = *reinterpret_cast<const CUpti_ActivityContext3*>(record);
+        row << ",\"kind\":\"gpu.activity\",\"name\":\"CUDA context\",\"scope\":\"context\""
+            << ",\"device\":" << r.deviceId << ",\"context\":" << r.contextId
+            << ",\"green_context\":" << (r.isGreenContext ? "true" : "false")
+            << ",\"null_stream\":" << r.nullStreamId << ",\"compute_api\":" << r.computeApiKind;
+        if (r.parentContextId) row << ",\"parent_context\":" << r.parentContextId;
+        if (r.isGreenContext) row << ",\"assigned_sm_count\":" << r.numMultiprocessors;
+        break;
+    }
     case CUPTI_ACTIVITY_KIND_RUNTIME:
     case CUPTI_ACTIVITY_KIND_DRIVER: {
         auto& r = *reinterpret_cast<const CUpti_ActivityAPI*>(record);
@@ -198,12 +230,16 @@ inline void open(const char* path) {
     if (version != CUPTI_API_VERSION || version != 28) throw std::runtime_error("requires matching CUPTI 12.9");
     CUPTI(cuptiEnableCallback(1,subscriber,CUPTI_CB_DOMAIN_RESOURCE,CUPTI_CBID_RESOURCE_GRAPHNODE_CLONED));
     CUPTI(cuptiActivityRegisterCallbacks(request,receive));
+    registered = true;
     auto latency = cuptiActivityEnableLatencyTimestamps(1);
     write("\"kind\":\"event\",\"name\":\"cupti_version\",\"api\":" + std::to_string(version)
-        + ",\"latency_access_result\":" + std::to_string(latency));
-    for (auto kind : {CUPTI_ACTIVITY_KIND_RUNTIME,CUPTI_ACTIVITY_KIND_DRIVER,CUPTI_ACTIVITY_KIND_EXTERNAL_CORRELATION,
+        + ",\"subscriber_acquired\":true,\"latency_access_result\":" + std::to_string(latency));
+    auto kinds = {CUPTI_ACTIVITY_KIND_DEVICE,CUPTI_ACTIVITY_KIND_CONTEXT,
+                      CUPTI_ACTIVITY_KIND_RUNTIME,CUPTI_ACTIVITY_KIND_DRIVER,CUPTI_ACTIVITY_KIND_EXTERNAL_CORRELATION,
                       CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL,CUPTI_ACTIVITY_KIND_MEMCPY,CUPTI_ACTIVITY_KIND_MEMORY2,
-                      CUPTI_ACTIVITY_KIND_CUDA_EVENT,CUPTI_ACTIVITY_KIND_SYNCHRONIZATION}) {
+                      CUPTI_ACTIVITY_KIND_CUDA_EVENT,CUPTI_ACTIVITY_KIND_SYNCHRONIZATION};
+    enabled.reserve(kinds.size()+1); // Include optional managed-memory tracing.
+    for (auto kind : kinds) {
         CUPTI(cuptiActivityEnable(kind));
         enabled.push_back(kind);
     }
@@ -217,15 +253,22 @@ inline void open(const char* path) {
     write("\"kind\":\"event\",\"name\":\"managed_copy_access\",\"result\":" + std::to_string(status));
 }
 
+// Never touch a foreign subscriber. An optional setup failure is recoverable
+// only if all of the activity kinds we enabled can be shut down.
+inline void disable() {
+    if (!subscriber) return;
+    while (!enabled.empty()) {
+        CUPTI(cuptiActivityDisable(enabled.back()));
+        enabled.pop_back();
+    }
+    if (registered) CUPTI(cuptiActivityFlushAll(0));
+    CUPTI(cuptiUnsubscribe(subscriber));
+    subscriber = nullptr;
+}
+
 inline void finish(bool last, const std::string& checks) {
     CUPTI(cuptiActivityFlushAll(0));
-    if (last) {
-        for (auto kind : enabled) CUPTI(cuptiActivityDisable(kind));
-        enabled.clear();
-        CUPTI(cuptiActivityFlushAll(0));
-        CUPTI(cuptiUnsubscribe(subscriber));
-        subscriber=nullptr;
-    }
+    if (last) disable();
     auto dropped = loss.exchange(0);
     write("\"kind\":\"event\",\"name\":\"gpu_pass_end\",\"complete\":true,\"dropped\":" +
           std::to_string(dropped) + "," + checks);

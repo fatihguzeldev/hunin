@@ -20,7 +20,7 @@ pub(super) fn providers() -> [Provider; 2] {
             id: "cuda.events",
             output: Stream("cuda.jsonl"),
             scope: "CUDA context, stream, graph, API, kernel, memory, sync and CUPTI user range",
-            setup: "build the CUDA 12.9 probe with CUPTI. activity tracing preserves concurrent launches. request native metrics as gpu.passes. each group needs a single-pass CUPTI schedule and counter access before work. range synchronization and tracing can change timing.",
+            setup: "build the CUDA 12.9 probe with CUPTI. requires its own subscriber slot. activity callbacks and latency configuration can persist in this dedicated process until exit. request native metrics as gpu.passes. each group needs a single-pass CUPTI schedule and counter access before work. range synchronization and tracing can change timing.",
             modes: PREPARED,
             hold: true,
         },
@@ -89,7 +89,7 @@ pub(crate) fn example(language: &str) -> Option<Value> {
         ),
         _ => return None,
     };
-    let mut bundle = json!({"language":language,"version":2,"build":build,
+    let mut bundle = json!({"language":language,"version":3,"build":build,
         "plan":{"mode":"prepared","argv":["./probe"],"sources":["process",source],"inputs":files.as_object()?.keys().collect::<Vec<_>>(),"checks":{"stdout":if cfg!(windows){"1777\r\n"}else{"1777\n"},"exit_code":0}},
         "files":files,"instructions":"build in a clean directory using the vendor toolchain, then run the plan there. check the output and each gpu_pass_end. counter access and scheduling are checked during preparation."});
     if language == "cuda" {
@@ -141,7 +141,7 @@ pub(super) fn inventory() -> Value {
             "counters":"one native set per pass at stage boundaries. null devices means inventory unavailable."},
         "cuda":{"linux_pci_devices":nvidia,"source":"cuda.events","device_access":"unknown until preparation",
             "profiler":"CUPTI 12.9 activity and user range APIs","inventory":"sdk cuda includes a host-only chip metric catalog and pass planner",
-            "activities":["driver","runtime","external correlation","concurrent kernel","copy","memory","CUDA event","synchronization","managed copy if available"],
+            "activities":["visible device","context","driver","runtime","external correlation","concurrent kernel","copy","memory","CUDA event","synchronization","managed copy if available"],
             "counter_scope":"one explicit user range per pass, no implicit retries","verification":"live device and privilege checks required"},
         "replay":{"default":false,"plan":"gpu.passes, gpu.max_passes and gpu.allow_replay", "limit":32},
         "limitations":["no attach","no automatic replay","no per-draw tile attribution","no inferred dependency cost"]})

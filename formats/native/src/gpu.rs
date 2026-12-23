@@ -422,6 +422,53 @@ pub fn project(row: &Value) -> Result<Option<Value>> {
                 }
                 Some("host API") => output["host_call_ns"] = row["duration_ns"].clone(),
                 Some("host synchronization") => output["host_wait_ns"] = row["duration_ns"].clone(),
+                Some("visible device" | "context" | "configuration" | "selected context") => {
+                    for key in [
+                        "selected",
+                        "device_name",
+                        "uuid",
+                        "compute_capability",
+                        "driver",
+                        "runtime",
+                        "sm_count",
+                        "warp_size",
+                        "max_threads_per_sm",
+                        "registers_per_sm",
+                        "shared_bytes_per_sm",
+                        "global_memory_bytes",
+                        "nominal_global_bandwidth_kB_per_s",
+                        "l2_cache_bytes",
+                        "copy_engines",
+                        "max_warps_per_sm",
+                        "max_blocks_per_sm",
+                        "max_registers_per_block",
+                        "max_shared_bytes_per_block",
+                        "mig_enabled",
+                        "gpu_instance",
+                        "compute_instance",
+                        "mig_uuid",
+                        "parent_context",
+                        "green_context",
+                        "assigned_sm_count",
+                        "null_stream",
+                        "compute_api",
+                        "support",
+                        "mode",
+                        "range_profiler_enabled",
+                        "prepared_groups",
+                        "stage_sampling",
+                        "draw_sampling",
+                        "tile_sampling",
+                        "blit_sampling",
+                        "dispatch_sampling",
+                        "available_counter_sets",
+                        "unified_memory",
+                    ] {
+                        if let Some(value) = row.get(key) {
+                            output[key] = value.clone();
+                        }
+                    }
+                }
                 _ => {}
             }
             for key in [

@@ -121,7 +121,14 @@ pub(crate) fn plan(plan: &Value, seen: &BTreeSet<&str>) -> Result<Value> {
         "preflight":if metal {"observer visibility does not establish target access. validate all counter sets and allocate stage buffers on the selected device before release"} else {"CUPTI must schedule each requested group in one pass before release. Split incompatible groups explicitly. An empty group requests only activity and CUDA events."},
         "effects":"the target restores inputs and checks outputs on each pass. synchronization may serialize work. caches and clocks are not reset. writes the source stream and retained original. no automatic retries.",
         "additional_executions":count-1,"independent_trials_added":0,
-        "exclusive_access":if cuda && groups[0] != json!([]) {"CUPTI range profiler, acquired on the selected device context during preparation"} else {"none requested"}
+        "exclusive_access":if metal {
+            "no exclusive device access requested. existing encoder counters can conflict"
+        } else if groups[0] == json!([]) {
+            "requires the process CUPTI subscriber slot, checked during preparation"
+        } else {
+            "requires the process CUPTI subscriber slot and range profiler access on the selected context, checked during preparation"
+        },
+        "if_unavailable":"the bundled probe does not enter the workload if required setup fails. if optional and setup can be unwound it runs once without GPU collection or replay."
     }))
 }
 
@@ -153,12 +160,25 @@ mod tests {
     #[test]
     fn only_explicit_bounded_groups_enable_replay() {
         let sources = BTreeSet::from(["cuda.events"]);
+        let trace = plan(&json!({}), &sources).unwrap();
+        assert!(
+            trace["exclusive_access"]
+                .as_str()
+                .unwrap()
+                .contains("subscriber")
+        );
         let mut request = json!({"gpu":{"passes":[["sm__cycles_active.sum"],["dram__bytes.sum"]]}});
         assert!(plan(&request, &sources).is_err());
         request["gpu"]["allow_replay"] = json!(true);
         assert!(plan(&request, &sources).is_err());
         request["gpu"]["max_passes"] = json!(2);
         let effects = plan(&request, &sources).unwrap();
+        assert!(
+            effects["exclusive_access"]
+                .as_str()
+                .unwrap()
+                .contains("range profiler")
+        );
         assert_eq!(effects["passes"], 2);
         assert_eq!(effects["additional_executions"], 1);
         assert_eq!(effects["independent_trials_added"], 0);

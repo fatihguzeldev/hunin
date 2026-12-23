@@ -53,6 +53,27 @@ fn project(row: Value) -> Value {
 }
 
 #[test]
+fn partition_and_configuration_reports_do_not_grant_counter_access() {
+    let partition = project(json!({"kind":"gpu.activity","scope":"visible device",
+        "device":0,"gpu_instance":0,"compute_instance":3,"mig_uuid":"m","mig_enabled":true,
+        "max_warps_per_sm":32,"nominal_global_bandwidth_kB_per_s":100}));
+    assert_eq!(partition["gpu_instance"], 0);
+    assert_eq!(partition["compute_instance"], 3);
+    assert_eq!(partition["max_warps_per_sm"], 32);
+    assert!(partition.get("elapsed_bandwidth").is_none());
+    let report = project(
+        json!({"kind":"gpu.activity","scope":"configuration","device":0,
+        "context":2,"support":{"overall":"supported","wsl":"unknown"}}),
+    );
+    assert_eq!(report["support"]["overall"], "supported");
+    assert!(report.get("range_profiler_enabled").is_none());
+    let context = project(json!({"kind":"gpu.activity","scope":"context","device":0,
+        "context":7,"green_context":true,"parent_context":2,"assigned_sm_count":10}));
+    assert_eq!(context["assigned_sm_count"], 10);
+    assert!(context.get("sm_count").is_none());
+}
+
+#[test]
 fn theoretical_cuda_limits_do_not_supply_achieved_occupancy() {
     let result = project(
         json!({"name":"cuda_interval","scope":"stream","value":2.1,"unit":"ms",
