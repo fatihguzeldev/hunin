@@ -124,6 +124,8 @@ fn producer_links_require_unique_scoped_identity_and_honor_pass_boundaries() {
         "pass",
         "context",
         "stream",
+        "queue_id",
+        "operation_id",
         "correlation",
         "node",
         "graph_launch",
@@ -192,4 +194,44 @@ fn metal_clock_endpoints_do_not_become_per_draw_time_or_traffic() {
         16384.
     );
     assert!(answer["memory"].get("traffic").is_none());
+}
+
+#[test]
+fn metal_pairing_preserves_queue_identity_and_rejects_unbracketed_ticks() {
+    let mut first = json!({"name":"gpu_execution","unit":"s","scope":"command_buffer","operation":"work",
+        "gpu_start_s":3.0,"gpu_end_s":3.5,"submit_s":1.0,"wait_begin_s":1.5,"wait_end_s":4.0,
+        "counter_set":"timestamp","counter_scope":"compute_encoder","raw_uint64_samples":[42,63],
+        "available_counter_sets":[{"name":"timestamp","counters":["GPUTimestamp"]}],
+        "queue":"probe","queue_id":"first","operation_id":"invocation-1","pipeline_id":"pipeline",
+        "clock_samples":[{"host_before_ns":990,"host_after_ns":1001,"cpu":1000,"gpu":40},
+                         {"host_before_ns":1057,"host_after_ns":1067,"cpu":1060,"gpu":70}]});
+    let mut second = first.clone();
+    second["queue_id"] = json!("second");
+    second["operation_id"] = json!("invocation-2");
+    second["clock_samples"][1]["gpu"] = json!(62);
+    let output = query(&[first.clone(), second], &json!({"op":"gpu"})).unwrap();
+    let rows = &output["rows"];
+    assert_ne!(rows[0]["queue_id"], rows[1]["queue_id"]);
+    assert_ne!(rows[0]["operation_id"], rows[1]["operation_id"]);
+    assert_eq!(rows[0]["pipeline_id"], rows[1]["pipeline_id"]);
+    assert_eq!(
+        rows[0]["result"]["counter_pairs"][0]["estimated_duration_ns"],
+        42.0
+    );
+    assert!(rows[1]["result"]["counter_pairs"][0]["estimated_duration_ns"].is_null());
+    first["clock_samples"][0]["host_before_ns"] = json!(1001);
+    assert!(project(first)["counter_pairs"][0]["estimated_duration_ns"].is_null());
+}
+
+#[test]
+fn metal_command_duration_round_trips_through_json() {
+    // Observed M4 Pro clock values. Parsing with a rounded mantissa changes
+    // the derived command interval by one floating point step on reopen.
+    let result = project(
+        json!({"name":"gpu_execution","unit":"s","scope":"command_buffer",
+        "gpu_start_s":1217594.933924,"gpu_end_s":1217594.9339331668,
+        "wait_begin_s":1217594.932,"wait_end_s":1217594.934}),
+    );
+    let reopened: Value = serde_json::from_slice(&serde_json::to_vec(&result).unwrap()).unwrap();
+    assert_eq!(reopened, result);
 }

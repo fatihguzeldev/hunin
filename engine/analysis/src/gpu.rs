@@ -35,6 +35,8 @@ fn key(row: &Value, relation: &str) -> Option<String> {
             row["correlation"],
             row["stream"],
             row["queue"],
+            row["queue_id"],
+            row["operation_id"],
             row["graph"],
             row["graph_launch"],
             row["node"]
@@ -88,6 +90,9 @@ pub(super) fn analyze(rows: &[&Value], result: &mut Value) -> Result<Vec<Value>>
             "green_context",
             "stream",
             "queue",
+            "queue_id",
+            "operation_id",
+            "pipeline_id",
             "role",
             "operation",
             "dispatch",

@@ -470,6 +470,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
                                 row["_source"],
                                 row["device"],
                                 row["stream"],
+                                row["queue_id"],
                                 row["pass"],
                                 row["execution"],
                                 row["replay"],

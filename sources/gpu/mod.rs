@@ -8,7 +8,7 @@ pub(super) fn providers() -> [Provider; 2] {
             id: "metal.compute",
             output: Stream("metal.jsonl"),
             scope: "Metal command buffer and compute, render or blit encoder",
-            setup: "Link HuninMetal.swift. One synchronous command buffer per operation, two stage counter samples per stage. Select metal_set by native name. No replay.",
+            setup: "link HuninMetal.swift. each operation uses one synchronous command buffer, two paired CPU and GPU timestamp reads and two counter samples per stage. select metal_set by native name. no replay.",
             modes: PREPARED,
             hold: true,
         },

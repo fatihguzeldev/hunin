@@ -45,12 +45,44 @@ fn bandwidth(bytes: &Value, seconds: f64) -> Result<Value> {
     )
 }
 
+/// Interpolate only between paired device samples whose CPU readings fall
+/// in the corresponding CACurrentMediaTime brackets expressed in ns.
+fn metal_duration(row: &Value, start: u64, end: u64) -> Option<f64> {
+    let [before, after] = row["clock_samples"].as_array()?.as_slice() else {
+        return None;
+    };
+    let pair = |point: &Value| {
+        let cpu = point["cpu"].as_u64()?;
+        let host = point["host_before_ns"].as_u64()?..=point["host_after_ns"].as_u64()?;
+        host.contains(&cpu).then_some((cpu, point["gpu"].as_u64()?))
+    };
+    let (cpu0, gpu0) = pair(before)?;
+    let (cpu1, gpu1) = pair(after)?;
+    let ns = cpu1.checked_sub(cpu0)?;
+    let ticks = gpu1.checked_sub(gpu0)?;
+    if start < gpu0 || end > gpu1 || ns == 0 || ticks == 0 || ns.max(ticks) > (1 << 53) {
+        return None;
+    }
+    Some((end - start) as f64 * (ns as f64 / ticks as f64))
+}
+
 fn metal(row: &Value) -> Result<Value> {
     let duration = seconds(row, "gpu_start_s", "gpu_end_s")?;
     let host_wait = seconds(row, "wait_begin_s", "wait_end_s")?;
     let mut result = json!({"device_execution_s":duration,"host_wait_s":host_wait,
         "scope":"command_buffer","counter_scope":row["counter_scope"],"counter_set":row["counter_set"],
         "queue_delay":null,"device_work":row["operation"],"draw_attribution":null});
+    for k in [
+        "unified_memory",
+        "device_allocated_bytes_after",
+        "recommended_working_set_bytes",
+        "sampling_effect",
+        "clock_samples",
+    ] {
+        if let Some(value) = row.get(k) {
+            result[k] = value.clone();
+        }
+    }
     result["gpu_interval_s"] = json!([row["gpu_start_s"], row["gpu_end_s"]]);
     result["host_wait_interval_s"] = json!([row["wait_begin_s"], row["wait_end_s"]]);
     if row.get("submit_s").is_some() {
@@ -111,6 +143,14 @@ fn metal(row: &Value) -> Result<Value> {
                 if let Some(delta) = end.checked_sub(start) {
                     sample["observed_tick_difference"] = json!(delta);
                     sample["clock"] = json!("Metal GPU timestamp");
+                    if let Some(ns) = metal_duration(row, start, end) {
+                        sample["estimated_duration_ns"] = json!(ns);
+                        sample["method"] = json!(
+                            "linear interpolation between paired timestamps, drift unbounded"
+                        );
+                    } else {
+                        sample["reason"] = json!("missing or incompatible clock samples");
+                    }
                 } else {
                     sample["valid"] = json!(false);
                     sample["reason"] = json!("timestamp order or continuity unknown");

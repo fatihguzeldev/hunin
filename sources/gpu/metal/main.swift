@@ -4,9 +4,11 @@ import Metal
 func run() throws {
     guard let device = MTLCreateSystemDefaultDevice(),
           let queue = device.makeCommandQueue(),
+          let secondQueue = device.makeCommandQueue(),
           let value = device.makeBuffer(length: 4, options: .storageModeShared)
     else { throw CaptureError.unavailable("Metal device") }
     queue.label = "probe"
+    secondQueue.label = "probe"
     let library = try device.makeLibrary(source: """
         #include <metal_stdlib>
         using namespace metal;
@@ -33,10 +35,11 @@ func run() throws {
           let destination = device.makeBuffer(length: 64 * 64 * 4, options: .storageModeShared)
     else { throw CaptureError.failed("render target") }
     let capture = try HuninMetal(queue: queue)
+    let second = try HuninMetal(queue: secondQueue, sharing: capture)
     let result = value.contents().assumingMemoryBound(to: UInt32.self)
     result.pointee = 223
     for i in 1...2 {
-        try capture.compute(pipeline, operation: "dispatch-\(i)") { encoder in
+        try (i == 1 ? capture : second).compute(pipeline, operation: "dispatch-\(i)") { encoder in
             encoder.setBuffer(value, offset: 0, index: 0)
             let one = MTLSize(width: 1, height: 1, depth: 1)
             encoder.dispatchThreads(one, threadsPerThreadgroup: one)
@@ -50,7 +53,8 @@ func run() throws {
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     }
-    try capture.blit(operation: "transfer-1", requestedBytes: 64 * 64 * 4) { encoder in
+    try capture.blit(operation: "transfer-1", requestedBytes: 64 * 64 * 4,
+                     source: color, destination: destination) { encoder in
         encoder.copy(from: color, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
             sourceSize: MTLSize(width: 64, height: 64, depth: 1), to: destination, destinationOffset: 0,
             destinationBytesPerRow: 64 * 4, destinationBytesPerImage: 64 * 64 * 4)

@@ -7,28 +7,61 @@ enum CaptureError: Error {
     case failed(String)
 }
 
-// One instrument per queue. The application owns encoding and dispatch count.
-// The caller supplies a unique operation ID per invocation.
-struct HuninMetal {
+// Queue and pipeline identities follow object lifetime, not display labels or
+// addresses. A launch shares one writer and completes its preparation once.
+private final class MetalSession {
+    private let lock = NSLock()
+    private let objects = NSMapTable<AnyObject, NSString>(
+        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+    private let stream: FileHandle?
+
+    init(path: String?) throws {
+        stream = try path.map { try FileHandle(forWritingTo: URL(fileURLWithPath: $0)) }
+    }
+
+    func identity(_ object: AnyObject) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        if let key = objects.object(forKey: object) { return key as String }
+        let key = UUID().uuidString
+        objects.setObject(key as NSString, forKey: object)
+        return key
+    }
+
+    func write(_ event: [String: Any]) throws {
+        var line = try JSONSerialization.data(withJSONObject: event)
+        line.append(10)
+        lock.lock()
+        defer { lock.unlock() }
+        try stream?.write(contentsOf: line)
+    }
+}
+
+final class HuninMetal {
+    private let session: MetalSession
+    private let submitLock = NSLock()
     let queue: MTLCommandQueue
     let counters: [MTLCounterSet]
     let setName: String
     let sample: MTLCounterSampleBuffer?
-    let stream: FileHandle?
 
-    init(queue: MTLCommandQueue) throws {
+    init(queue: MTLCommandQueue, sharing other: HuninMetal? = nil) throws {
         self.queue = queue
         let env = ProcessInfo.processInfo.environment
         let device = queue.device
         counters = device.counterSets ?? []
         let name = env["HUNIN_METAL_SET"] ?? MTLCommonCounterSet.timestamp.rawValue
         setName = name
-        guard let path = env["HUNIN_STREAM"] else {
-            stream = nil
+        session = try other?.session ?? MetalSession(path: env["HUNIN_STREAM"])
+        guard env["HUNIN_STREAM"] != nil else {
             sample = nil
             return
         }
-        stream = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        if let other = other {
+            guard other.queue.device.registryID == device.registryID, other.queue !== queue else {
+                throw CaptureError.failed("expected another queue on the prepared device")
+            }
+        }
         guard device.supportsCounterSampling(.atStageBoundary),
               let set = counters.first(where: { $0.name == name })
         else { throw CaptureError.unavailable("stage sampling or counter set \(setName)") }
@@ -37,6 +70,7 @@ struct HuninMetal {
         desc.sampleCount = 4
         desc.storageMode = .shared
         sample = try device.makeCounterSampleBuffer(descriptor: desc)
+        if other != nil { return }
         guard let readyPath = env["HUNIN_READY"], let gatePath = env["HUNIN_GO"],
               let limit = Double(env["HUNIN_PREPARATION_MS"] ?? ""), limit > 0, limit <= 86400000,
               !FileManager.default.fileExists(atPath: gatePath),
@@ -73,6 +107,7 @@ struct HuninMetal {
         encode(encoder)
         encoder.endEncoding()
         try submit(command, operation: operation, type: "compute", details: [
+            "pipeline_id": session.identity(pipeline),
             "pipeline": pipeline.label ?? "", "thread_execution_width": pipeline.threadExecutionWidth,
             "max_threads": pipeline.maxTotalThreadsPerThreadgroup,
             "static_threadgroup_bytes": pipeline.staticThreadgroupMemoryLength,
@@ -102,11 +137,15 @@ struct HuninMetal {
         encode(encoder)
         encoder.endEncoding()
         try submit(command, operation: operation, type: "render", details: [
+            "pipeline_id": session.identity(pipeline),
             "pipeline": pipeline.label ?? "", "stage_order": ["vertex", "fragment"]
         ])
     }
 
-    func blit(operation: String, requestedBytes: Int, encode: (MTLBlitCommandEncoder) -> Void) throws {
+    func blit(operation: String, requestedBytes: Int,
+              source: MTLResource? = nil, destination: MTLResource? = nil,
+              encode: (MTLBlitCommandEncoder) -> Void) throws {
+        guard requestedBytes >= 0 else { throw CaptureError.failed("invalid requested bytes") }
         let pass = MTLBlitPassDescriptor()
         if let buffer = sample {
             let attachment = pass.sampleBufferAttachments[0]!
@@ -120,18 +159,40 @@ struct HuninMetal {
         command.label = operation
         encode(encoder)
         encoder.endEncoding()
-        try submit(command, operation: operation, type: "blit", details: ["requested_bytes": requestedBytes])
+        var details: [String: Any] = ["requested_bytes": requestedBytes]
+        for (role, resource) in [("source_memory", source), ("destination_memory", destination)] {
+            if let resource = resource {
+                details[role] = ["resource": session.identity(resource),
+                                 "storage_mode": resource.storageMode.rawValue,
+                                 "allocated_bytes": resource.allocatedSize,
+                                 "authority": "declared by encoder caller"] as [String: Any]
+            }
+        }
+        try submit(command, operation: operation, type: "blit", details: details)
+    }
+
+    // Keep the host bracket even if the device and host use unrelated ticks.
+    private func sampleClocks() -> [String: UInt64] {
+        let begin = UInt64(CACurrentMediaTime() * 1e9)
+        let pair = queue.device.sampleTimestamps()
+        let end = UInt64(CACurrentMediaTime() * 1e9)
+        return ["host_before_ns": begin, "host_after_ns": end, "cpu": pair.cpu, "gpu": pair.gpu]
     }
 
     private func submit(_ command: MTLCommandBuffer, operation: String, type: String,
                         details: [String: Any]) throws {
+        // One sample buffer per instrument. Separate queues may overlap.
+        submitLock.lock()
+        defer { submitLock.unlock() }
+        let before = sample == nil ? nil : sampleClocks()
         let submit = CACurrentMediaTime()
         command.commit()
         let wait = CACurrentMediaTime()
         command.waitUntilCompleted()
         let completed = CACurrentMediaTime()
         guard command.status == .completed else { throw CaptureError.failed("command failed") }
-        guard let stream = stream, let sample = sample else { return }
+        guard let sample = sample, let before = before else { return }
+        let after = sampleClocks()
         guard let data = try sample.resolveCounterRange(0..<(type == "render" ? 4 : 2)) else {
             throw CaptureError.failed("counter resolution")
         }
@@ -141,11 +202,21 @@ struct HuninMetal {
               !values.isEmpty, !values.contains(UInt64.max) else {
             throw CaptureError.failed("unavailable device time or counter data")
         }
+        let invocation = UUID().uuidString
+        var thread: UInt64 = 0
+        guard pthread_threadid_np(nil, &thread) == 0 else { throw CaptureError.failed("thread identity") }
         var event: [String: Any] = [
             "kind": "value", "name": "gpu_execution", "unit": "s", "scope": "command_buffer",
             "value": command.gpuEndTime - command.gpuStartTime,
             "pid": ProcessInfo.processInfo.processIdentifier, "operation": operation,
             "device": device.name, "registry_id": device.registryID, "queue": queue.label ?? "",
+            "queue_id": session.identity(queue), "worker": thread,
+            "operation_id": invocation, "event_id": invocation, "command_buffer": invocation,
+            "encoder": invocation + "/0", "clock_samples": [before, after],
+            "sampling_effect": "two paired timestamp reads and a synchronous wait per command buffer",
+            "unified_memory": device.hasUnifiedMemory,
+            "device_allocated_bytes_after": device.currentAllocatedSize,
+            "recommended_working_set_bytes": device.recommendedMaxWorkingSetSize,
             "submit_s": submit, "wait_begin_s": wait, "wait_end_s": completed,
             "gpu_start_s": command.gpuStartTime, "gpu_end_s": command.gpuEndTime,
             "kernel_start_s": command.kernelStartTime, "kernel_end_s": command.kernelEndTime,
@@ -156,8 +227,6 @@ struct HuninMetal {
             },
         ]
         event.merge(details) { current, _ in current }
-        var line = try JSONSerialization.data(withJSONObject: event)
-        line.append(10)
-        try stream.write(contentsOf: line)
+        try session.write(event)
     }
 }
