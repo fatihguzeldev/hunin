@@ -1,0 +1,111 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
+use hunin_capture::{preview, record, sdk};
+use serde_json::{Value, json};
+use std::{fs, process::Command};
+
+fn invoke(plan: Value) -> (Value, Vec<Value>) {
+    let mut rows = vec![];
+    let result = record(
+        &plan,
+        &preview(&plan).unwrap(),
+        &mut |_, mut row| {
+            if let Some(artifact) = row.get("artifact") {
+                let data = STANDARD
+                    .decode(artifact["base64"].as_str().unwrap())
+                    .unwrap();
+                if artifact["raw_only"] == true {
+                    row = json!({"native_bytes":data.len()});
+                } else {
+                    row = serde_json::from_slice(&data).unwrap();
+                }
+            }
+            rows.push(row);
+            Ok(())
+        },
+        &mut || Ok(None),
+    )
+    .unwrap();
+    (result, rows)
+}
+#[test]
+#[ignore = "requires JDK, dotnet and prebuilt TraceExport"]
+fn managed_profiles() {
+    for (language, source, tool, converter) in [
+        (
+            "java",
+            "hotspot.jfr",
+            "jfr_tool",
+            std::path::Path::new(&std::env::var("JAVA_HOME").unwrap()).join("bin/jfr"),
+        ),
+        (
+            "csharp",
+            "coreclr.eventpipe",
+            "eventpipe_tool",
+            std::path::PathBuf::from(std::env::var("HUNIN_TRACE_EXPORT").unwrap()),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = sdk(language).unwrap();
+        for (name, text) in bundle["files"].as_object().unwrap() {
+            fs::write(dir.path().join(name), text.as_str().unwrap()).unwrap();
+        }
+        let mut args = bundle["build"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap());
+        let mut cmd = Command::new(args.next().unwrap());
+        cmd.args(args).current_dir(dir.path());
+        if language == "csharp" {
+            cmd.args(["--disable-build-servers", "-p:UseSharedCompilation=false"]);
+        }
+        assert!(cmd.status().unwrap().success());
+        let mut plan = bundle["plan"].clone();
+        plan["sources"] = json!(["sdk", source]);
+        plan[tool] = json!(converter);
+        plan["cwd"] = json!(dir.path());
+        let (result, rows) = invoke(plan);
+        assert_eq!(result["status"], "complete", "{result}");
+        assert!(
+            rows.iter()
+                .any(|r| r["native_bytes"].as_u64().is_some_and(|n| n > 100))
+        );
+        if language == "java" {
+            assert!(rows.last().unwrap()["recording"]["events"].is_array())
+        } else {
+            assert!(
+                rows.last().unwrap()["events"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty())
+            )
+        }
+    }
+}
+#[test]
+#[ignore = "requires Bun"]
+fn bun_cpu() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.ts"),"function work(n:number):number{return Math.sqrt(n)}; let x=0; for(let i=0;i<1e7;i++) x+=work(i); console.log(x)").unwrap();
+    let (result, rows) = invoke(
+        json!({"mode":"prepared","argv":["bun","a.ts"],"sources":["bun.cpu"],"cwd":dir.path()}),
+    );
+    assert_eq!(result["status"], "complete", "{result}");
+    assert!(rows[0]["nodes"].is_array());
+}
+#[test]
+#[ignore = "requires Xdebug"]
+fn xdebug_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("work.php"),
+        "<?php function recursive($n){if ($n>0) recursive($n-1);} recursive(7);",
+    )
+    .unwrap();
+    for (name, calls) in [("recursive", 8), ("absent", 0)] {
+        let (result, rows) = invoke(
+            json!({"mode":"prepared","argv":["php","work.php"],"function":name,"xdebug":std::env::var("HUNIN_XDEBUG").unwrap(),"sources":["php.calls"],"cwd":dir.path()}),
+        );
+        assert_eq!(result["status"], "complete", "{result}");
+        assert_eq!(rows[0]["value"], calls);
+    }
+}

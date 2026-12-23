@@ -242,11 +242,16 @@ impl Source {
                 self.reject("exit-only output pending, instrumentation may continue")
             } else {
                 match original(&dir.join(name), 64 * 1024 * 1024) {
-                    Ok((bytes, false)) if !bytes.is_empty() => self.publish(
-                        json!({"artifact":{"format":format,"base64":STANDARD.encode(bytes)}}),
-                        now,
-                        emit,
-                    ),
+                    Ok((bytes, false)) if !bytes.is_empty() => {
+                        let conversion = self.offer.get("conversion").cloned();
+                        self.publish(json!({"artifact":{"format":format,"base64":STANDARD.encode(&bytes),"raw_only":conversion.is_some()}}),now,emit);
+                        if let Some(spec) = conversion {
+                            match crate::sources::convert(&spec,&bytes){
+                                Ok(data)=>self.publish(json!({"artifact":{"format":spec["format"],"base64":STANDARD.encode(data)}}),now,emit),
+                                Err(e)=>self.reject(e)
+                            }
+                        }
+                    }
                     Ok(_) => self.reject("empty or oversized profile"),
                     Err(e) => self.reject(e),
                 }

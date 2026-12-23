@@ -2,6 +2,7 @@ mod browsers;
 mod gpu;
 mod runtimes;
 use anyhow::Result;
+pub(crate) use runtimes::export::{conversion, convert};
 use serde_json::{Value, json};
 use std::{path::Path, process::Command};
 

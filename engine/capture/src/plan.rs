@@ -16,7 +16,7 @@ pub fn discover() -> Value {
     inventory["effects"] = json!("passive OS process inspection only");
     inventory
 }
-fn file_binding(path: &Path) -> Result<Value> {
+pub(crate) fn file_binding(path: &Path) -> Result<Value> {
     let path = path
         .canonicalize()
         .with_context(|| format!("cannot resolve input {}", path.display()))?;
@@ -91,6 +91,9 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "inputs"
                     | "checks"
                     | "rolling"
+                    | "jfr_tool"
+                    | "eventpipe_tool"
+                    | "xdebug"
                     | "function"
             ),
             "unknown recording setting {key}"
@@ -243,7 +246,9 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 && args.get(1).is_none_or(|a| !cwd.join(a).is_file())
             {
                 Some("expected script path immediately after interpreter")
-            } else if id == "node.cpu" && args.iter().any(|a| a.starts_with("--cpu-prof")) {
+            } else if matches!(id, "node.cpu" | "bun.cpu")
+                && args.iter().any(|a| a.starts_with("--cpu-prof"))
+            {
                 Some("existing CPU profiler options conflict")
             } else if !matches!(id, "sdk" | "process") && profile.is_some() {
                 Some("incompatible launch helpers")
@@ -256,6 +261,12 @@ pub fn preview(plan: &Value) -> Result<Value> {
         } else {
             Some("unimplemented source")
         };
+        if reason.is_none()
+            && let Some(spec) = sources::conversion(id, plan, &cwd)?
+        {
+            binding["conversion"] = spec.clone();
+            offer["conversion"] = spec;
+        }
         offer["available"] = json!(reason.is_none());
         offer["required"] = json!(required);
         offer["reason"] = json!(reason);
@@ -268,6 +279,21 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 .any(|s| s["id"] == "sdk" && s["required"] == true),
         "SDK checks require a required sdk source"
     );
+    for (key, source) in [
+        ("jfr_tool", "hotspot.jfr"),
+        ("eventpipe_tool", "coreclr.eventpipe"),
+        ("xdebug", "php.calls"),
+    ] {
+        ensure!(
+            plan.get(key).is_none() || seen.contains(source),
+            "{key} requires {source}"
+        );
+    }
+    if let Some(path) = plan.get("xdebug") {
+        let extension = Path::new(path.as_str().context("expected absolute Xdebug path")?);
+        ensure!(extension.is_absolute(), "Xdebug extension must be absolute");
+        binding["xdebug"] = file_binding(extension)?;
+    }
     let admissible = offers
         .iter()
         .all(|s| s["required"] == false || s["available"] == true);

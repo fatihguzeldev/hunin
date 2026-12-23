@@ -1,3 +1,4 @@
+pub(super) mod export;
 use super::{Output::*, PREPARED, Provider};
 use anyhow::{Result, bail};
 use serde_json::Value;
@@ -10,8 +11,9 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
         ("ruby.calls",Stream("ruby.jsonl"),"CRuby calls by thread and fiber","TracePoint wrapper around load. Select method with plan.function.",true),
         ("php.calls",Stream("php.jsonl"),"Zend function call count","Requires Xdebug develop mode with function monitor. Select function with plan.function.",true),
         ("node.cpu",File("node.cpuprofile","cpuprofile"),"V8 isolate CPU samples","Node --cpu-prof, --cpu-prof-dir and --cpu-prof-name. Exclusive CPU profiler.",false),
-        ("hotspot.jfr",File("java.jfr","jfr"),"HotSpot runtime events","-XX:StartFlightRecording with profile settings and dumponexit. Native file only.",false),
-        ("coreclr.eventpipe",File("clr.nettrace","nettrace"),"CoreCLR runtime events","DOTNET_EnableEventPipe and EventPipe output path. Native file only.",false),
+        ("bun.cpu",File("node.cpuprofile","cpuprofile"),"JavaScriptCore CPU samples","Bun --cpu-prof, --cpu-prof-dir and --cpu-prof-name. Exclusive CPU profiler.",false),
+        ("hotspot.jfr",File("java.jfr","jfr"),"HotSpot runtime events","-XX:StartFlightRecording with profile settings and dumponexit. Select jfr_tool to convert execution and native method samples.",false),
+        ("coreclr.eventpipe",File("clr.nettrace","nettrace"),"CoreCLR runtime events","DOTNET_EnableEventPipe and EventPipe output path. Select eventpipe_tool for a separate TraceExport conversion.",false),
     ].into_iter().map(|(id,output,scope,setup,hold)|Provider{id,output,scope,setup,hold,modes:PREPARED})
 }
 pub(super) fn prepare(
@@ -29,7 +31,7 @@ pub(super) fn prepare(
         "python.wall" | "python.calls" => Some(("python.py", include_str!("python.py"))),
         "ruby.calls" => Some(("ruby.rb", include_str!("ruby.rb"))),
         "php.calls" => Some(("php.php", include_str!("php.php"))),
-        "node.cpu" => {
+        "node.cpu" | "bun.cpu" => {
             args.splice(
                 0..0,
                 [
@@ -41,6 +43,7 @@ pub(super) fn prepare(
             None
         }
         "hotspot.jfr" => {
+            args.insert(0, "-Xlog:jfr+startup=off".into());
             args.insert(
                 0,
                 format!(
@@ -52,6 +55,7 @@ pub(super) fn prepare(
         }
         "coreclr.eventpipe" => {
             cmd.env("DOTNET_EnableEventPipe", "1")
+                .env("DOTNET_EventPipeConfig","Microsoft-DotNETCore-SampleProfiler:0xF00000000000:4,Microsoft-Windows-DotNETRuntime:0x100003801D:4")
                 .env("DOTNET_EventPipeOutputPath", dir.join("clr.nettrace"));
             None
         }
@@ -60,6 +64,19 @@ pub(super) fn prepare(
     if let Some((name, code)) = helper {
         std::fs::write(dir.join(name), code)?;
         args.insert(0, dir.join(name).display().to_string());
+        if id == "php.calls"
+            && let Some(path) = plan["xdebug"].as_str()
+        {
+            args.splice(
+                0..0,
+                [
+                    "-d".into(),
+                    format!("zend_extension={path}"),
+                    "-d".into(),
+                    "xdebug.mode=develop".into(),
+                ],
+            );
+        }
         cmd.env(
             "HUNIN_FUNCTION",
             plan["function"].as_str().unwrap_or_default(),
