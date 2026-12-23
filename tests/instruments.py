@@ -235,6 +235,18 @@ class Instruments(Client):
             limit=500,
         )["rows"]
         if mode == "counters":
+            provider = self.run_op(
+                "query",
+                id=rid,
+                artifact=artifacts["instruments-toc"]["id"],
+                query={"where": {"name": "kdebug-counters-with-time-sample"}},
+            )["rows"][0]
+            self.assertEqual(provider["mode"], "sampling")
+            if "sample-rate-micro-seconds" in provider["native"]:
+                self.assertEqual(
+                    provider["nominal_period_ns"],
+                    int(provider["native"]["sample-rate-micro-seconds"]) * 1000,
+                )
             raw = self.run_op(
                 "query",
                 id=rid,
@@ -270,6 +282,34 @@ class Instruments(Client):
                     for r in named
                 )
             )
+            for metric in named:
+                if metric["native"].get("core"):
+                    self.assertEqual(metric["core_type"], metric["native"]["core"])
+            tables = {t for a in report["originals"] for t in a.get("tables", [])}
+            for table in ("CoreTypeByThread", "CoreTypeByProcess", "MetricAggregationForProcess"):
+                if table not in tables:
+                    continue
+                observed = self.run_op(
+                    "query", id=rid, artifact=table_id(table), limit=500
+                )["rows"]
+                for row in observed:
+                    if row["kind"] == "instruments.table":
+                        continue
+                    expected = "thread" if table == "CoreTypeByThread" else "process"
+                    self.assertEqual(row["scope"], expected)
+                    if "is-precise" in row["native"]:
+                        self.assertEqual(row["is_precise"], row["native"]["is-precise"] == "1")
+                    if table == "MetricAggregationForProcess":
+                        self.assertNotIn("value", row)
+                        self.assertEqual(
+                            row["reported_integer"], int(row["native"]["metric-value-int"])
+                        )
+                        self.assertEqual(
+                            row["reported_decimal"], float(row["native"]["metric-value-double"])
+                        )
+                    if "core-ratios" in row["native"]:
+                        ratios = list(map(int, row["native"]["core-ratios"].split()))
+                        self.assertEqual(row["core_ratios"], ratios)
         if mode == "system":
             for table in ("context-switch", "thread-state", "syscall"):
                 result = self.run_op(

@@ -216,6 +216,45 @@ fn thread_metric(row: &mut Value) -> Result<()> {
     row["value"] = value;
     row["unit"] = json!(unit);
     row["quantity"] = json!(quantity);
+    if row["native"]["core"].is_string() {
+        row["core_type"] = row["native"]["core"].clone();
+    }
+    Ok(())
+}
+
+fn vector(n: Element<'_>) -> Result<Vec<u64>> {
+    let values = n
+        .text()
+        .context("missing counter values")?
+        .split_whitespace()
+        .map(str::parse::<u64>)
+        .take(257)
+        .collect::<Result<Vec<_>, _>>()?;
+    ensure!(
+        !values.is_empty() && values.len() <= 256,
+        "invalid counter vector"
+    );
+    Ok(values)
+}
+
+// The template emits overlapping aggregations at different resolutions.
+// Keep both native numeric fields. A process decimal can exceed one and
+// does not have the same definition as a thread's average fraction.
+fn process_metric(row: &mut Value) -> Result<()> {
+    row["scope"] = json!("process");
+    row["aggregation"] = json!("overlapping CPU Counters buckets, separate by is_precise");
+    row["metric"] = row["native"]["metric-name"].clone();
+    if let Some(n) = row["native"]["metric-value-int"].as_str() {
+        row["reported_integer"] = json!(n.parse::<u64>()?);
+        if row["metric"] == "cycle" {
+            row["units"]["reported_integer"] = json!("cycles");
+        }
+    }
+    if let Some(n) = row["native"]["metric-value-double"].as_str() {
+        let decimal = n.parse::<f64>()?;
+        ensure!(decimal.is_finite(), "nonfinite CPU metric");
+        row["reported_decimal"] = json!(decimal);
+    }
     Ok(())
 }
 
@@ -307,26 +346,50 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
                         row["definition"] = json!("nominal sampling weight, not CPU duration");
                     }
                     "pmc-events" if *key == "counters-array" => {
-                        let counters = n
-                            .text()
-                            .context("missing counter values")?
-                            .split_whitespace()
-                            .map(str::parse::<u64>)
-                            .take(257)
-                            .collect::<Result<Vec<_>, _>>()?;
-                        ensure!(
-                            !counters.is_empty() && counters.len() <= 256,
-                            "invalid counter vector"
-                        );
-                        row["counter_values"] = json!(counters);
+                        row["counter_values"] = json!(vector(n)?);
                         row["scope"] = json!("core");
+                        row["mode"] = json!("sampling");
                         row["counter_mapping"] = json!("template-specific, unassigned slots");
                     }
+                    "uint64-array"
+                        if *key == "value"
+                            && matches!(
+                                name,
+                                "CounterMetricByThread"
+                                    | "CounterMetricByCore"
+                                    | "CounterMetricAggregatedForProcess"
+                            ) =>
+                    {
+                        row["metric_values"] = json!(vector(n)?);
+                        row["metric_mapping"] = json!("template-specific, unassigned slots");
+                        row["scope"] = json!(match name {
+                            "CounterMetricByThread" => "thread",
+                            "CounterMetricByCore" => "core",
+                            _ => "process",
+                        });
+                    }
+                    "uint64-array"
+                        if *key == "core-ratios"
+                            && matches!(name, "CoreTypeByThread" | "CoreTypeByProcess") =>
+                    {
+                        row["core_ratios"] = json!(vector(n)?);
+                        row["core_mapping"] =
+                            json!("template-specific, unassigned slots and scale");
+                    }
+                    "core-type" if name == "CoreTypeByThread" && *key == "core-type" => {
+                        row["core_type"] = json!(n.text());
+                    }
+                    "boolean" if *key == "is-precise" => match n.text() {
+                        Some("1") => row["is_precise"] = json!(true),
+                        Some("0") => row["is_precise"] = json!(false),
+                        _ => {}
+                    },
                     "core"
                         if *key == "core-index"
                             || matches!(
                                 (name, *key),
-                                ("thread-state", "core") | ("context-switch", "cpu")
+                                ("thread-state" | "CounterMetricByThread", "core")
+                                    | ("context-switch", "cpu")
                             ) =>
                     {
                         row["core_index"] = json!(number(n)?);
@@ -448,9 +511,14 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
                     row["wait_event_address"] = row["note_address"].take();
                 }
                 "MetricTableForThread" => thread_metric(&mut row)?,
+                "MetricAggregationForProcess" => process_metric(&mut row)?,
+                "CoreTypeByThread" => row["scope"] = json!("thread"),
+                "CoreTypeByProcess" => row["scope"] = json!("process"),
                 "CountingModeSamples" if row["native"]["weight"].is_string() => {
                     row["value"] = json!(row["native"]["weight"].as_str().unwrap().parse::<u64>()?);
                     row["unit"] = json!("ns");
+                    row["remark"] = row["native"]["remark"].clone();
+                    row["scope"] = json!("thread");
                     row["definition"] = json!("nominal sampling weight for a CPU Counters remark");
                 }
                 "virtual-memory" => {
@@ -655,6 +723,26 @@ pub fn contents(bytes: &[u8]) -> Result<Vec<Value>> {
             for field in table.attributes() {
                 row["native"][field.name()] = json!(field.value());
             }
+            if matches!(
+                table.attribute("schema"),
+                Some("kdebug-counters-with-time-sample" | "kdebug-counters-with-kdebug-sample")
+            ) {
+                row["mode"] = json!("sampling");
+                if let Some(mode) = table.attribute("counting-mode") {
+                    row["counting_mode"] = json!(mode);
+                    if mode.split_whitespace().last() == Some("EL0") {
+                        row["privilege_filter"] = json!("user");
+                    }
+                }
+                if let Some(period) = table
+                    .attribute("sample-rate-micro-seconds")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .and_then(|v| v.checked_mul(1000))
+                    .filter(|&v| v > 0)
+                {
+                    row["nominal_period_ns"] = json!(period);
+                }
+            }
             rows.push(row);
         }
     }
@@ -673,4 +761,42 @@ fn native_tables_keep_different_settings_for_duplicate_schemas() {
     assert_eq!(rows[2]["native"]["counting-mode"], "b");
     assert!(rows[3]["name"].is_null());
     assert_eq!(rows[3]["native"]["source"], "unknown");
+}
+
+#[test]
+fn cpu_counter_sampling_options_keep_native_units_and_unknown_levels() {
+    let rows = contents(br#"<trace-toc><run><data>
+        <table schema="kdebug-counters-with-time-sample" counting-mode="bottleneck bottlenecks EL0" sample-rate-micro-seconds="1000"/>
+        <table schema="kdebug-counters-with-kdebug-sample" counting-mode="unknown" sample-rate-micro-seconds="18446744073709551615"/>
+        </data></run></trace-toc>"#).unwrap();
+    assert_eq!(rows[1]["native"]["sample-rate-micro-seconds"], "1000");
+    assert_eq!(rows[1]["nominal_period_ns"], 1_000_000);
+    assert_eq!(rows[1]["privilege_filter"], "user");
+    assert_eq!(rows[2]["counting_mode"], "unknown");
+    assert!(rows[2].get("privilege_filter").is_none());
+    assert!(rows[2].get("nominal_period_ns").is_none());
+}
+
+#[test]
+fn counter_process_buckets_and_core_slots_remain_distinct_from_thread_fractions() {
+    let rows = decode(br#"<trace-query-result>
+        <node><schema name="MetricAggregationForProcess">
+        <col><mnemonic>metric-name</mnemonic></col><col><mnemonic>metric-value-double</mnemonic></col>
+        <col><mnemonic>is-precise</mnemonic></col></schema>
+        <row><string id="1">delivery</string><fixed-decimal>1.080904384</fixed-decimal><boolean>0</boolean></row>
+        <row><string ref="1"/><fixed-decimal>0.376038067</fixed-decimal><boolean>1</boolean></row></node>
+        <node><schema name="CoreTypeByThread">
+        <col><mnemonic>core-type</mnemonic></col><col><mnemonic>core-ratios</mnemonic></col></schema>
+        <row><sentinel/><uint64-array>1589168 0</uint64-array></row>
+        <row><core-type>Performance</core-type><sentinel/></row></node>
+        </trace-query-result>"#).unwrap();
+    assert_eq!(rows[0]["scope"], "process");
+    assert_eq!(rows[0]["reported_decimal"], 1.080904384);
+    assert_eq!(rows[0]["is_precise"], false);
+    assert_eq!(rows[1]["is_precise"], true);
+    assert!(rows[0].get("value").is_none());
+    assert!(rows[2].get("core_type").is_none());
+    assert_eq!(rows[2]["core_ratios"], json!([1589168, 0]));
+    assert_eq!(rows[3]["core_type"], "Performance");
+    assert_eq!(rows[3]["scope"], "thread");
 }

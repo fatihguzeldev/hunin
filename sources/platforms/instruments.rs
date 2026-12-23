@@ -530,6 +530,8 @@ impl Instruments {
                     "CounterMetricAggregatedForProcess",
                     "MetricAggregationForProcess",
                     "MetricTableForThread",
+                    "CoreTypeByThread",
+                    "CoreTypeByProcess",
                     "CountingModeSamples",
                 ] {
                     if tables.contains(&table) {
