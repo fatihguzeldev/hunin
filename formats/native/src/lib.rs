@@ -175,10 +175,12 @@ pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
             }
         }
         let pc = *addresses.first().context("missing frame address")?;
+        // The sample command can collapse several PCs into one row. A
+        // mapping on the row must cover every contributing PC.
         let image = mappings
             .range(..=pc)
             .next_back()
-            .filter(|(_, (hi, _))| *hi >= pc);
+            .filter(|(lo, (hi, _))| !truncated && addresses.iter().all(|v| *lo <= v && v <= hi));
         let offset = item
             .get(5)
             .and_then(|s| s.as_str().split(',').next()?.trim().parse::<u64>().ok());
@@ -219,6 +221,29 @@ pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aggregate_build_requires_all_reported_addresses_in_one_mapping() {
+        let frame = |addresses: &str| {
+            let report = format!(
+                "Report Version: 7\nCall graph:\n    2 Thread_1\n    + 2 measured  (in probe)  [{addresses}]\nBinary Images:\n  0x1000 - 0x1fff probe <AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE> /tmp/probe\n  0x2000 - 0x2fff probe <AAAAAAAA-BBBB-CCCC-DDDD-FFFFFFFFFFFF> /tmp/other\n"
+            );
+            let mut rows = super::sample(report.as_bytes()).unwrap();
+            rows.pop().unwrap()["stack"][0].take()
+        };
+        assert_eq!(frame("0x1000, 0x1fff")["mapping"], 0x1000);
+        for addresses in [
+            "0x1fff, 0x2000",
+            "0x2010, 0x1010",
+            "0x1010, 0x9876",
+            "0x1020, ...",
+        ] {
+            let raw = frame(addresses);
+            assert_eq!(raw["name"], "measured");
+            assert!(raw["build"].is_null());
+            assert!(raw["mapping"].is_null());
+        }
+    }
+
     #[test]
     fn explicitly_missing_images_preserve_each_thread_block_without_a_build() {
         let graph = "Report Version: 7\nCall graph:\n    2 Thread_1: Main Thread\n    + 2 _dyld_start  (in dyld) + 0  [0x1010]\n    3 Thread_1\n      3 measured  (in probe) + 8  [0x2020]  probe.c:4\n";
