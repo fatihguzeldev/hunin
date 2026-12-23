@@ -108,6 +108,43 @@ fn malformed_input_is_rejected_and_loss_does_not_erase_weight() {
 }
 
 #[test]
+fn unsymbolized_location_keeps_mapping_and_weights_without_reading_external_files() {
+    for pc in [0x3fff, 0x4010, 0x5000] {
+        let mut raw = profile(2);
+        raw.extend(data(6, b"absent.so"));
+        raw.extend(data(6, b"f01dbad2"));
+        raw.extend(data(
+            3,
+            &[
+                number(1, 4),
+                number(2, 0x4000),
+                number(3, 0x5000),
+                number(4, 0x2000),
+                number(5, 9),
+                number(6, 10),
+            ]
+            .concat(),
+        ));
+        raw.extend(data(
+            4,
+            &[number(1, 2), number(2, 4), number(3, pc)].concat(),
+        ));
+        let rows = decode(&zip(&raw)).unwrap();
+        let sample = rows.last().unwrap();
+        assert_eq!(sample["values"], serde_json::json!([30_000_000, 3]));
+        let frame = &sample["stack"][0];
+        assert!(frame["name"].is_null());
+        assert_eq!(frame["address"], pc);
+        assert_eq!(frame["mapping"], 4);
+        assert_eq!(frame["build"], "f01dbad2");
+        assert_eq!(
+            frame["file_offset"].as_u64(),
+            (pc == 0x4010).then_some(0x2010)
+        );
+    }
+}
+
+#[test]
 fn mixed_packed_and_unpacked_recursion() {
     let mut raw = profile(1);
     let sample = [

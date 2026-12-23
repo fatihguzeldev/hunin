@@ -10,6 +10,13 @@ use wire::{Message, Wire, children, extensions, message, number, packed};
 
 const LIMIT: usize = 32 * 1024 * 1024;
 
+struct Mapping<'a> {
+    build: &'a str,
+    start: u64,
+    limit: u64,
+    offset: u64,
+}
+
 fn project(remaining: &mut usize, value: &Value) -> Result<()> {
     *remaining = remaining
         .checked_sub(serde_json::to_vec(value)?.len())
@@ -89,17 +96,22 @@ pub fn decode(input: &[u8]) -> Result<Vec<Value>> {
     for m in children(&root, 3) {
         let m = m?;
         let id = number(&m, 1)?;
-        let build = text(&m, 6)?;
-        ensure!(
-            id != 0 && mappings.insert(id, build).is_none(),
-            "duplicate/zero pprof mapping id"
-        );
-        ensure!(number(&m, 2)? <= number(&m, 3)?, "reversed pprof mapping");
-        let row = json!({"kind":"pprof.mapping","id":id,"build_id":build,"memory_start":number(&m,2)?,
-            "memory_limit":number(&m,3)?,"file_offset":number(&m,4)?,"filename":text(&m,5)?,
+        let mapping = Mapping {
+            start: number(&m, 2)?,
+            limit: number(&m, 3)?,
+            offset: number(&m, 4)?,
+            build: text(&m, 6)?,
+        };
+        ensure!(mapping.start <= mapping.limit, "reversed pprof mapping");
+        let row = json!({"kind":"pprof.mapping","id":id,"build_id":mapping.build,"memory_start":mapping.start,
+            "memory_limit":mapping.limit,"file_offset":mapping.offset,"filename":text(&m,5)?,
             "has_functions":number(&m,7)?!=0,"has_filenames":number(&m,8)?!=0,
             "has_line_numbers":number(&m,9)?!=0,"has_inline_frames":number(&m,10)?!=0,
             "extensions":extensions(&m,&[1,2,3,4,5,6,7,8,9,10])});
+        ensure!(
+            id != 0 && mappings.insert(id, mapping).is_none(),
+            "duplicate/zero pprof mapping id"
+        );
         project(&mut budget, &row)?;
         out.push(row);
     }
@@ -125,10 +137,19 @@ pub fn decode(input: &[u8]) -> Result<Vec<Value>> {
         let id = number(&l, 1)?;
         let mapping = number(&l, 2)?;
         let address = number(&l, 3)?;
-        ensure!(
-            mapping == 0 || mappings.contains_key(&mapping),
-            "missing pprof mapping"
-        );
+        // A location can be a bare PC. Keep its image and offset even if
+        // the file named in the profile is absent and no lines were embedded.
+        let mut base = json!({"name":null,"mapping":mapping,"address":address,"location_id":id});
+        if mapping != 0 {
+            let image = mappings.get(&mapping).context("missing pprof mapping")?;
+            base["build"] = json!(image.build);
+            base["mapping_start"] = json!(image.start);
+            base["mapping_end"] = json!(image.limit);
+            base["mapping_offset"] = json!(image.offset);
+            if (image.start..image.limit).contains(&address) {
+                base["file_offset"] = json!(image.offset.checked_add(address - image.start));
+            }
+        }
         let mut lines = vec![];
         let mut frames = vec![];
         for line in children(&l, 4) {
@@ -139,15 +160,20 @@ pub fn decode(input: &[u8]) -> Result<Vec<Value>> {
                 .context("pprof inline frame references missing function")?;
             let line_number = number(&line, 2)? as i64;
             let column = number(&line, 3)? as i64;
-            let frame = json!({"name":name,"file":file,"id":function,"mapping":mapping,
-                "build":mappings.get(&mapping),"line":line_number,"column":column,
-                "address":address,"location_id":id,"inline_depth":frames.len()});
+            let mut frame = base.clone();
+            frame["name"] = json!(name);
+            frame["file"] = json!(file);
+            frame["id"] = json!(function);
+            frame["line"] = json!(line_number);
+            frame["column"] = json!(column);
+            frame["inline_depth"] = json!(frames.len());
             project(&mut budget, &frame)?;
             frames.push(frame);
             lines.push(json!({"function_id":function,"line":line_number,"column":column,"extensions":extensions(&line,&[1,2,3])}));
         }
         if frames.is_empty() {
-            frames.push(json!({"name":null,"mapping":mapping,"address":address,"location_id":id}));
+            project(&mut budget, &base)?;
+            frames.push(base);
         }
         ensure!(
             id != 0 && locations.insert(id, frames).is_none(),

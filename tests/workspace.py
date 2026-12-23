@@ -834,6 +834,104 @@ print(checksum)
 
 class Profiles(Client):
     @unittest.skipUnless(shutil.which("go"), "requires Go")
+    def test_recursive_cpu_profile_matches_go_without_executable(self):
+        guide = self.run_op("sdk", language="go")
+        code = (ROOT / "tests/fixtures/recursive.go").read_text()
+        for path, text in guide["files"].items():
+            (self.root / path).write_text(code if path == "probe.go" else text)
+        subprocess.run(guide["build"], cwd=self.root, check=True)
+        plan = dict(guide["plan"], cwd=str(self.root))
+        starts = self.root / "starts"
+        pids = []
+        for damage in (False, True):
+            plan["env"] = {"DAMAGE_PROFILE": str(int(damage))}
+            preview = self.run_op("preview", plan=plan)
+            self.assertEqual(starts.exists(), damage)
+            rid = self.run_op("record", request=f"run{damage}", plan=plan, preview=preview)["id"]
+            item = self.wait(rid)
+            self.assertEqual(item["status"], "partial" if damage else "complete", item["summary"])
+            execution = item["summary"]["execution"]
+            pids.append(str(execution["pid"]))
+            self.assertEqual(starts.read_text().splitlines(), pids)
+            for source in ("sdk", "process"):
+                rows = self.run_op("query", id=rid, source=source)["rows"]
+                self.assertTrue(rows)
+                self.assertEqual({row["pid"] for row in rows}, {execution["pid"]})
+                if source == "sdk":
+                    self.assertEqual(rows[0]["value"], int(execution["stdout"]))
+            profile = next(a for a in item["originals"] if a["format"] == "pprof")
+            if damage:
+                self.assertEqual(profile["size"], 10)
+                self.assertEqual(profile["interpretation"], "unavailable")
+                continue
+            file = self.root / "kept.pprof"
+            self.run_op("export", id=rid, artifact=profile["id"], path=str(file), request="cpu")
+            live = rid
+
+        (self.root / plan["argv"][0]).unlink()
+        for path in guide["files"]:
+            (self.root / path).unlink()
+        captured = self.project
+        portable = self.root / "standalone"
+        self.project = portable
+        self.run_op("init")
+        with patch.dict(os.environ, PATH=""):
+            again = self.run_op("import", request="only", format="pprof", path=str(file))["id"]
+        samples = self.run_op("query", id=again, query=dict(leaf="main.measured"))["rows"]
+        self.assertTrue(samples)
+        depths = [sum(f["name"] == "main.measured" for f in row["stack"]) for row in samples]
+        self.assertEqual(max(depths), 4)
+        for row in samples:
+            labels = {v["key"]: v["string"] for v in row["labels"]}
+            self.assertEqual(labels["phase"], "recursive")
+            self.assertEqual([v["type"] for v in row["weights"]], ["samples", "cpu"])
+        for measure, units in [("samples/count", "count"), ("cpu/nanoseconds", "ns")]:
+            # Disable external symbols. Tied weights share one competition rank.
+            top = subprocess.check_output(
+                [
+                    "go",
+                    "tool",
+                    "pprof",
+                    "-top",
+                    "-cum",
+                    "-symbolize=none",
+                    "-nodecount=0",
+                    "-nodefraction=0",
+                    "-sample_index=" + measure.split("/")[0],
+                    "-unit=" + units,
+                    str(file),
+                ],
+                text=True,
+            )
+            values = []
+            for line in top.splitlines():
+                fields = line.split()
+                if len(fields) >= 6 and fields[1].endswith("%") and fields[4].endswith("%"):
+                    values.append(
+                        (
+                            fields[5],
+                            int(fields[0].removesuffix("ns")),
+                            int(fields[3].removesuffix("ns")),
+                        )
+                    )
+            _, flat, cum = next(v for v in values if v[0] == "main.measured")
+            self.assertGreater(flat, 0)
+            rank = 1 + sum(v[2] > cum for v in values)
+            for recording, source in [(live, "go.cpu"), (again, None)]:
+                self.project = captured if source else portable
+                args = dict(id=recording, query=dict(op="ranking", measure=measure), limit=1000)
+                if source:
+                    args["source"] = source
+                with patch.dict(os.environ, PATH=""):
+                    report = self.run_op("query", **args)
+                rows = report["rows"]
+                [known] = [r for r in rows if r["frame"]["name"] == "main.measured"]
+                self.assertEqual((known["self"], known["inclusive"]), (flat, cum))
+                self.assertEqual(1 + sum(r["inclusive"] > cum for r in rows), rank)
+                self.assertEqual(report["result"]["total"], sum(v[1] for v in values))
+        self.assertEqual(starts.read_text().splitlines(), pids)
+
+    @unittest.skipUnless(shutil.which("go"), "requires Go")
     def test_three_contributions(self):
         guide = self.run_op("sdk", language="go")
         for path, content in guide["files"].items():
