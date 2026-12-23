@@ -48,14 +48,22 @@ func ArmCPU() (func() error, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = pprof.StartCPUProfile(&capProfile{file: f, left: (64 << 20) + 1}); err != nil {
-		f.Close()
-		return nil, err
-	}
+	notice := runtime.Version()
 	finish := func() error { pprof.StopCPUProfile(); return f.Close() }
+	if err = pprof.StartCPUProfile(&capProfile{file: f, left: (64 << 20) + 1}); err != nil {
+		// This invocation never owned the active profiler. Leave it running.
+		if closeErr := f.Close(); closeErr != nil {
+			return nil, closeErr
+		}
+		if os.Getenv("HUNIN_OPTIONAL") != "go.cpu" {
+			return nil, err
+		}
+		finish = func() error { return nil }
+		notice = "!go.cpu runtime CPU profiler already active\n"
+	}
 	flag, err := os.OpenFile(ready, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err == nil {
-		_, err = flag.WriteString(runtime.Version())
+		_, err = flag.WriteString(notice)
 		if closeErr := flag.Close(); err == nil {
 			err = closeErr
 		}
@@ -65,15 +73,15 @@ func ArmCPU() (func() error, error) {
 		return nil, err
 	}
 	for time.Now().Before(deadline) {
+		if _, err = os.Stat(ready); err != nil {
+			finish()
+			return nil, err
+		}
 		goFile, err := os.ReadFile(release)
 		if err == nil && string(goFile) == "release" {
 			return finish, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) && err != nil {
-			finish()
-			return nil, err
-		}
-		if _, err = os.Stat(ready); err != nil {
 			finish()
 			return nil, err
 		}
