@@ -108,9 +108,14 @@ Path(os.environ["HUNIN_PPROF"]).write_bytes(b"late output")
         os.name == "posix" and shutil.which("ps"), "requires process status and signals"
     )
     def test_recovery_is_local_to_the_lost_observer(self):
-        target = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
+        target = subprocess.Popen(
+            [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(15)"],
+            stdout=subprocess.PIPE,
+        )
         self.addCleanup(target.wait, timeout=3)
         self.addCleanup(target.terminate)
+        with target.stdout:
+            self.assertEqual(target.stdout.readline(), b"ready\n")
         plan = dict(
             mode="attach", pid=target.pid, sources=["process"], interval_ms=25, duration_ms=8000
         )
