@@ -191,3 +191,43 @@ fn call_counters_and_stacks() {
     assert_eq!(out["status"], "complete", "{out}");
     assert_eq!(events[0].1["artifact"]["format"], "cpuprofile");
 }
+
+#[test]
+#[ignore = "requires the configured SDK language toolchains"]
+fn installed_bundles() {
+    let selection = std::env::var("HUNIN_TEST_SDK")
+        .unwrap_or_else(|_| "c,cpp,rust,node,python,ruby,php".into());
+    for language in selection.split(',') {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = sdk(language).unwrap();
+        for (name, contents) in bundle["files"].as_object().unwrap() {
+            fs::write(dir.path().join(name), contents.as_str().unwrap()).unwrap();
+        }
+        if let Some(command) = bundle["build"].as_array() {
+            let mut args = command.iter().map(|a| a.as_str().unwrap());
+            let status = Command::new(args.next().unwrap())
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success(), "{language}");
+        }
+        let mut plan = bundle["plan"].clone();
+        plan["cwd"] = json!(dir.path());
+        let (out, events) = run(&plan);
+        assert!(
+            out["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["passed"] == true),
+            "{language} {out}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|(id, row)| id == "sdk" && row["name"] == "checksum" && row["value"] == 1777),
+            "{language} {out}"
+        );
+    }
+}

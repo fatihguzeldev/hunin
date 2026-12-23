@@ -10,6 +10,7 @@ use std::{
 
 pub fn discover() -> Value {
     let mut inventory = sources::inventory();
+    inventory["sdk_languages"] = json!(crate::bindings::LANGUAGES);
     inventory["host"] = json!({"os":env::consts::OS,"architecture":env::consts::ARCH,"logical_parallelism":std::thread::available_parallelism().ok().map(|n|n.get()),"ci":env::var_os("CI").is_some()});
     inventory["targets"] = platforms::targets();
     inventory["effects"] = json!("passive OS process inspection only");
