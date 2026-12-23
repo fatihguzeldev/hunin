@@ -312,57 +312,63 @@ impl Worker<'_> {
 
     fn control(&self, buffer: Option<&Buffer>, recording: Option<&str>) -> Result<Option<String>> {
         let mut db = self.db.borrow_mut();
-        let Some(cmd) = db.read(None, |v| {
-            v.authorized(self.owner, self.secret)?;
-            v.control(self.owner)
-        })?
-        else {
-            return Ok(None);
-        };
-        let action = text(&cmd, "action")?.to_owned();
-        if action == "cancel" {
-            let matches = recording.is_some() && recording == cmd["trial"].as_str();
+        for _ in 0..1024 {
+            let Some(cmd) = db.read(None, |v| {
+                v.authorized(self.owner, self.secret)?;
+                v.control(self.owner)
+            })?
+            else {
+                return Ok(None);
+            };
+            let action = text(&cmd, "action")?.to_owned();
+            if action == "cancel" {
+                let matches = recording.is_some() && recording == cmd["trial"].as_str();
+                db.finalize(|c| {
+                    c.authorized(self.owner, self.secret)?;
+                    c.settle(
+                        self.owner,
+                        cmd,
+                        json!({"status":if matches{"delivered"}else{"refused"},"action":action}),
+                    )
+                })?;
+                if matches {
+                    return Ok(Some("terminate".into()));
+                }
+                continue;
+            }
+            if matches!(action.as_str(), "add_source" | "remove_source") {
+                return Ok(Some(serde_json::to_string(&cmd)?));
+            }
+            if action == "save" {
+                let saved = db.change(|c| {
+                    c.authorized(self.owner, self.secret)?;
+                    let outcome = buffer
+                        .context("no rolling session")?
+                        .save(c, self.owner, &cmd)?;
+                    c.settle(self.owner, cmd.clone(), outcome)
+                });
+                if let Err(error) = saved {
+                    db.finalize(|c| {
+                        c.settle(
+                            self.owner,
+                            cmd,
+                            json!({"status":"failed","reason":error.to_string()}),
+                        )
+                    })?;
+                }
+                continue;
+            }
             db.finalize(|c| {
                 c.authorized(self.owner, self.secret)?;
                 c.settle(
                     self.owner,
                     cmd,
-                    json!({"status":if matches{"delivered"}else{"refused"},"action":action}),
+                    json!({"status":"delivered","action":action}),
                 )
             })?;
-            return Ok(matches.then(|| "terminate".to_owned()));
+            return Ok(Some(action));
         }
-        if matches!(action.as_str(), "add_source" | "remove_source") {
-            return Ok(Some(serde_json::to_string(&cmd)?));
-        }
-        if action == "save" {
-            let saved = db.change(|c| {
-                c.authorized(self.owner, self.secret)?;
-                let outcome = buffer
-                    .context("no rolling session")?
-                    .save(c, self.owner, &cmd)?;
-                c.settle(self.owner, cmd.clone(), outcome)
-            });
-            if let Err(error) = saved {
-                db.finalize(|c| {
-                    c.settle(
-                        self.owner,
-                        cmd,
-                        json!({"status":"failed","reason":error.to_string()}),
-                    )
-                })?;
-            }
-            return Ok(None);
-        }
-        db.finalize(|c| {
-            c.authorized(self.owner, self.secret)?;
-            c.settle(
-                self.owner,
-                cmd,
-                json!({"status":"delivered","action":action}),
-            )
-        })?;
-        Ok(Some(action))
+        anyhow::bail!("control backlog exceeded before dispatch")
     }
 
     fn record(&self, recording: &str, plan: &Value, review: &Value) -> Result<Value> {

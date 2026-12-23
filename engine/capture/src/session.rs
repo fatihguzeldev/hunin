@@ -259,7 +259,7 @@ pub fn record(
     } else {
         Some(launch_command(plan, &actual, dir, &sources, page.as_ref())?)
     };
-    if let Some(cmd) = control()? {
+    while let Some(cmd) = control()? {
         if matches!(cmd.as_str(), "stop" | "terminate") {
             return Ok(json!({
                 "status":"stopped", "checks":[], "sources":[], "elapsed_ns":0,
@@ -269,6 +269,10 @@ pub fn record(
         }
         ensure!(cmd.starts_with('{'), "unknown control");
         crate::changes::refuse_before_release(&cmd, emit)?;
+        ensure!(
+            preparation.elapsed() < deadline,
+            "preparation deadline draining controls"
+        );
     }
     ensure!(
         preparation.elapsed() < deadline,

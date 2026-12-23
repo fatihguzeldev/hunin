@@ -579,3 +579,30 @@ fn sampled_rust_stacks_are_bound_to_the_running_elf() {
         .unwrap();
     assert_eq!(summary.1["samples"], samples.len());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_pending_source_change_cannot_hide_a_queued_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = json!({"argv":["/bin/sh","-c","echo started > marker"],"cwd":dir.path()});
+    let review = preview(&plan).unwrap();
+    let change =
+        json!({"action":"add_source","source":"threads","id":"source-change","optional":false});
+    let mut commands = [change.to_string(), "stop".to_owned()].into_iter();
+    let mut refused = false;
+    let result = record(
+        &plan,
+        &review,
+        &mut |source, row| {
+            assert_eq!(source, "@control");
+            assert_eq!(row["status"], "refused");
+            refused = true;
+            Ok(())
+        },
+        &mut || Ok(commands.next()),
+    )
+    .unwrap();
+    assert!(refused);
+    assert_eq!(result["execution"]["started"], false);
+    assert!(!dir.path().join("marker").exists());
+}
