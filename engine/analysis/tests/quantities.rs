@@ -51,7 +51,29 @@ fn a_session_cannot_resolve_overlapping_deliveries_for_one_writer() {
     reports[1]["producer"] = json!(1);
     assert_eq!(row(&reports, total.clone())["value"], 4);
     reports[1]["_generation"] = json!("r2");
-    assert_eq!(row(&reports, total)["value"], 8);
+    assert_eq!(row(&reports, total.clone())["value"], 8);
+    reports[0]["_recording"] = json!("a");
+    reports[1]["_recording"] = json!("b");
+    reports[1]["_generation"] = json!("r1");
+    reports[0].as_object_mut().unwrap().remove("session");
+    reports[1].as_object_mut().unwrap().remove("event_id");
+    for _ in 0..2 {
+        assert_eq!(query(&reports, &total).unwrap()["rows"], json!([]));
+        reports.reverse();
+    }
+}
+
+#[test]
+fn same_clock_and_name_cannot_join_counters_from_different_writers() {
+    let readings = [
+        json!({"producer":7,"quantity":"cumulative","unit":"ns","name":"busy","time_ns":1,"value":0}),
+        json!({"producer":"7","quantity":"cumulative","unit":"ns","name":"busy","time_ns":2,"value":5,"reset":true}),
+        json!({"producer":7,"quantity":"cumulative","unit":"ns","name":"busy","time_ns":3,"value":10}),
+    ];
+    let mut spec = json!({"op":"change","continuous":true,"extended":true});
+    assert!(query(&readings, &spec).is_err());
+    spec["where"] = json!({"producer":7});
+    assert_eq!(row(&readings, spec)["value"], 10);
 }
 
 #[test]

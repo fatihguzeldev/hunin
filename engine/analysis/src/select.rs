@@ -437,7 +437,7 @@ pub(crate) fn select<'a>(
     Ok(selected)
 }
 
-fn producer(row: &Value) -> &Value {
+pub(crate) fn producer(row: &Value) -> &Value {
     if row["producer"].is_null() && row["scope"] == "browser_document" {
         &row["context"]
     } else {
@@ -488,19 +488,18 @@ struct Window<'a> {
     id: &'a Value,
 }
 
-fn window(row: &Value) -> Option<Window<'_>> {
-    let session = !row["session"].is_null();
-    let id = if session {
-        &row["session"]
-    } else {
-        &row["_generation"]
-    };
-    (!id.is_null()).then(|| Window {
-        source: &row["_source"],
-        producer: producer(row),
-        session,
-        id,
-    })
+fn windows(row: &Value) -> impl Iterator<Item = Window<'_>> {
+    [("session", true), ("_generation", false)]
+        .into_iter()
+        .filter_map(move |(key, session)| {
+            let id = row.get(key).filter(|v| !v.is_null())?;
+            Some(Window {
+                source: &row["_source"],
+                producer: producer(row),
+                session,
+                id,
+            })
+        })
 }
 
 /// Select event identities first. A predicate on a conflicting value may
@@ -527,8 +526,10 @@ pub(crate) fn events<'a>(
                 continue;
             };
             slot.insert(row);
-        } else if let Some(scope) = window(row) {
-            anonymous.entry(scope).or_insert(row);
+        } else {
+            for scope in windows(row) {
+                anonymous.entry(scope).or_insert(row);
+            }
         }
         unique.push(row);
     }
@@ -536,19 +537,22 @@ pub(crate) fn events<'a>(
     // known ID on just one side cannot prove disjointness in either order.
     if !anonymous.is_empty() {
         for &row in selected {
-            let Some(scope) = window(row) else { continue };
-            let Some(&other) = anonymous.get(&scope) else {
-                continue;
-            };
-            if other["_recording"] != row["_recording"]
-                || scope.session && other["_delivery"] != row["_delivery"]
-            {
+            let mut overlap = None;
+            for scope in windows(row) {
+                if let Some(&other) = anonymous.get(&scope)
+                    && (other["_recording"] != row["_recording"]
+                        || scope.session && other["_delivery"] != row["_delivery"])
+                {
+                    anonymous.remove(&scope);
+                    overlap.get_or_insert(other);
+                }
+            }
+            if let Some(other) = overlap {
                 let report = json!({"reason":"uncertain overlap","row":reference(row),"other":reference(other)});
                 budget = budget
                     .checked_sub(serde_json::to_vec(&report)?.len())
                     .context("conflict detail exceeds limit")?;
                 conflicts.push(report);
-                anonymous.remove(&scope);
             }
         }
     }

@@ -104,6 +104,13 @@ class Delivery(Client):
         self.assertEqual([r["scope"] for r in refs], ["browser_document"] * 3)
         self.assertEqual(refs[0]["_origin"], refs[2]["_origin"])
         self.assertNotEqual(refs[0]["_origin"], refs[1]["_origin"])
+        self.run_op(
+            "contribute",
+            source="external",
+            request="empty-id",
+            rows=[dict(self.event, event_id="")],
+            reject=True,
+        )
         for n, invalid in enumerate(["", {}, [], True, -1, 3.5]):
             self.run_op(
                 "contribute",

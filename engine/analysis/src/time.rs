@@ -237,17 +237,17 @@ pub(crate) fn occupancy(rows: &[&Value], spec: &Value) -> Result<Value> {
 
 // A predicate or display group chooses endpoints, never the continuity
 // history. Index only the visible population and bound repeated group scans.
-type Series<'a> = [&'a Value; 6];
+type Series<'a> = [&'a Value; 7];
 fn series(row: &Value) -> Series<'_> {
     [
-        "_source",
-        "_generation",
-        "target",
-        "name",
-        "worker",
-        "selector",
+        &row["_source"],
+        &row["_generation"],
+        super::select::producer(row),
+        &row["target"],
+        &row["name"],
+        &row["worker"],
+        &row["selector"],
     ]
-    .map(|k| &row[k])
 }
 
 /// Independent retention must preserve intervening evidence even if the

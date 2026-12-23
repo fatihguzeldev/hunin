@@ -8,7 +8,7 @@ pub fn event_origin(source: &str, generation: &str, row: &Value) -> Result<Optio
         return Ok(None);
     };
     ensure!(
-        event.is_string() || event.is_u64(),
+        event.is_u64() || event.as_str().is_some_and(|s| !s.is_empty()),
         "invalid event identity"
     );
     let producer = row
