@@ -151,6 +151,18 @@ fn system_wide_tracing_is_never_implicitly_authorized() {
     assert_eq!(offer["sources"][1]["etw_io"], false);
     plan["etw_io"] = json!(true);
     assert_eq!(preview(&plan).unwrap()["sources"][1]["etw_io"], true);
+    for invalid in [
+        json!([]),
+        json!([1, 1]),
+        json!([-1]),
+        json!(["1"]),
+        json!([4294967296_u64]),
+    ] {
+        plan["etw_pmcs"] = invalid;
+        assert!(preview(&plan).is_err());
+    }
+    plan["etw_pmcs"] = json!([1]);
+    plan.as_object_mut().unwrap().remove("etw_io");
     plan.as_object_mut().unwrap().remove("etw_scope");
     assert!(preview(&plan).is_err());
 }
@@ -191,10 +203,14 @@ fn windows_etw_roundtrip() {
         }
         return;
     }
-    let plan = json!({"argv":[exe,args[0],args[1],args[2]],"env":{"WINDOWS_ETW_ACTOR":"root"},
+    let mut plan = json!({"argv":[exe,args[0],args[1],args[2]],"env":{"WINDOWS_ETW_ACTOR":"root"},
         "sources":["process","windows.etw"],"descendants":true,"interval_ms":20,"preparation_ms":15000,
         "etw_scope":"system","etw_io":true,"checks":{"exit_code":0}});
+    if let Ok(selected) = std::env::var("HUNIN_TEST_ETW_PMCS") {
+        plan["etw_pmcs"] = serde_json::from_str(&selected).unwrap();
+    }
     let reviewed = preview(&plan).unwrap();
+    assert_eq!(reviewed["admissible"], true, "{}", reviewed["sources"]);
     let mut unrelated = actor("unrelated");
     let mut members = BTreeSet::new();
     let mut trace = None;
@@ -225,6 +241,13 @@ fn windows_etw_roundtrip() {
         .unwrap();
     let first = hunin_native_formats::windows::etl(&bytes, original.get("bindings")).unwrap();
     assert_eq!(first[0]["lost"], false);
+    if plan.get("etw_pmcs").is_some() {
+        assert!(first[0]["pmc"]["matching_width"].as_u64().unwrap() > 0);
+        assert!(first.iter().any(|r| r["kind"] == "windows.etw.pmc"
+            && r["scope"] == "logical_processor"
+            && r["requested_sources"] == plan["etw_pmcs"]
+            && r.get("target").is_none()));
+    }
     let count = first[0]["events"].clone();
     assert!(first.iter().any(|r| r["name"] == "CSwitch"));
     assert!(

@@ -150,8 +150,8 @@ impl Provider {
             ),
             "windows.etw" => (
                 "*",
-                "cpu stack sample scheduling thread process module io network file",
-                "etw_scope etw_io inputs",
+                "cpu stack sample scheduling thread process module io network file hardware counter pmc",
+                "etw_scope etw_io etw_pmcs inputs",
                 "ETW session timestamps and provider events",
             ),
             "sdk" => (
