@@ -65,9 +65,10 @@ else:
         raise RuntimeError("Python thread stack access unavailable")
     sampler = threading.Thread(target=sample, daemon=True)
 
+deadline = time.monotonic() + int(os.environ["HUNIN_PREPARATION_MS"]) / 1000
 ready.write_text(sys.version)
 while not (release.is_file() and release.read_bytes() == b"release"):
-    if not ready.exists():
+    if time.monotonic() >= deadline or not ready.exists():
         raise RuntimeError("coordinator gone")
     time.sleep(0.001)
 

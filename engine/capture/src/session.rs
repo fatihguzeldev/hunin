@@ -203,7 +203,9 @@ pub fn record(
         "preparation deadline before launch"
     );
     let start = Instant::now();
-    if let Some(source) = sources.iter_mut().find(|s| s.id == "python.wall")
+    if let Some(source) = sources
+        .iter_mut()
+        .find(|s| matches!(s.id.as_str(), "python.wall" | "python.memory"))
         && let Some(zero) = platforms::python_clock()
     {
         source.clock_origin = Some((zero, ns(start)));

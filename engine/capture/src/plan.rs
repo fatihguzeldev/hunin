@@ -247,10 +247,16 @@ pub fn preview(plan: &Value) -> Result<Value> {
             } else if id.ends_with(".calls") && plan["function"].as_str().is_none_or(str::is_empty)
             {
                 Some("missing plan.function")
-            } else if (id.ends_with(".calls") || id == "python.wall")
+            } else if (id.ends_with(".calls") || matches!(id, "python.wall" | "python.memory"))
                 && args.get(1).is_none_or(|a| !cwd.join(a).is_file())
             {
                 Some("expected script path immediately after interpreter")
+            } else if id == "deno.cpu"
+                && (args.get(1) != Some(&"run")
+                    || !args.contains(&"--allow-write")
+                    || !args.contains(&"--allow-sys=inspector"))
+            {
+                Some("use deno run with explicitly authorized --allow-write --allow-sys=inspector")
             } else if matches!(id, "node.cpu" | "bun.cpu")
                 && args.iter().any(|a| a.starts_with("--cpu-prof"))
             {
@@ -259,6 +265,10 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 id,
                 "sdk" | "process" | "threads" | "hardware" | "macos.sample"
             ) && profile.is_some()
+                && !matches!(
+                    (id, profile),
+                    ("node.cpu", Some("node.memory")) | ("node.memory", Some("node.cpu"))
+                )
             {
                 Some("incompatible launch helpers")
             } else {

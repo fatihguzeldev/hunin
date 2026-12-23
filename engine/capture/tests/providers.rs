@@ -201,3 +201,49 @@ int main(void){hot();puts("done");return 0;}"#,
         report.chars().take(1700).collect::<String>()
     );
 }
+
+#[test]
+#[ignore = "requires CPython and Node.js"]
+fn allocations_and_gc() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("work.py"),"import gc\nitems = [bytearray(2000) for _ in range(5000)]\ngc.collect()\nprint(len(items))").unwrap();
+    fs::write(dir.path().join("work.cjs"),"global.items = Array.from({length:5000},(_,i)=>({i,data:Array(100).fill(i)}));global.gc();console.log(global.items.length);setTimeout(()=>{},120);").unwrap();
+    for (argv, sources, metric) in [
+        (
+            json!(["python3", "work.py"]),
+            json!(["python.memory"]),
+            "traced_peak",
+        ),
+        (
+            json!(["node", "--expose-gc", "work.cjs"]),
+            json!(["node.memory", "node.cpu"]),
+            "used_heap_size",
+        ),
+    ] {
+        let plan = json!({"mode":"prepared","argv":argv,"sources":sources,"cwd":dir.path(),"checks":{"stdout":"5000\n"}});
+        let (result, rows) = invoke(plan);
+        assert_eq!(result["status"], "complete", "{result}");
+        assert!(
+            rows.iter()
+                .any(|r| r["name"] == metric && r["value"].as_u64().is_some_and(|n| n > 100_000))
+        );
+        assert!(rows.iter().any(|r| r["name"] == "gc_duration"));
+        assert!(
+            rows.iter()
+                .any(|r| r["kind"] == "sample" && r["stack"].is_array() && r["unit"] == "bytes")
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Deno"]
+fn deno_cpu() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("work.ts"),"function measured(n:number):number{return Math.sin(n)}; let x=0;for(let i=0;i<1e7;i++) x+=measured(i);console.log(x)").unwrap();
+    let mut plan = json!({"mode":"prepared","argv":["deno","run","--allow-write","--allow-sys=inspector","work.ts"],"sources":["deno.cpu"],"cwd":dir.path()});
+    let (result, rows) = invoke(plan.clone());
+    assert_eq!(result["status"], "complete", "{result}");
+    assert!(rows[0]["samples"].as_array().is_some_and(|s| !s.is_empty()));
+    plan["argv"] = json!(["deno", "run", "work.ts"]);
+    assert_eq!(preview(&plan).unwrap()["admissible"], false);
+}

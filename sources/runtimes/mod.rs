@@ -6,11 +6,14 @@ use std::{path::Path, process::Command};
 pub(super) fn providers() -> impl Iterator<Item = Provider> {
     [
         ("go.cpu",File("cpu.pprof","pprof"),"Go process CPU samples","Build cpu.go into the target and call ArmCPU before work. Exclusive runtime/pprof profiler, HUNIN_PPROF and file release gate.",true),
+        ("python.memory",Stream("python-memory.jsonl"),"interpreter live allocations and GC callback intervals","runpy + tracemalloc depth 16, up to 4096 sites, gc.callbacks. Includes helper activity and omits untraced allocators.",true),
+        ("node.memory",Stream("node-memory.jsonl"),"main V8 isolate live heap samples and GC entries","--require preload, inspector HeapProfiler at 32768 bytes, perf_hooks and heap statistics. Allocations surviving at beforeExit include helper activity.",true),
         ("python.wall",Stream("wall.jsonl"),"wall stack snapshots by Python thread","runpy wrapper for CPython or PyPy script with a sampling thread. Can miss GIL-held intervals.",true),
         ("python.calls",Stream("calls.jsonl"),"named Python calls on main thread","runpy wrapper and sys.setprofile. Select function by code name in plan.function.",true),
         ("ruby.calls",Stream("ruby.jsonl"),"CRuby calls by thread and fiber","TracePoint wrapper around load. Select method with plan.function.",true),
         ("php.calls",Stream("php.jsonl"),"Zend function call count","Requires Xdebug develop mode with function monitor. Select function with plan.function.",true),
         ("node.cpu",File("node.cpuprofile","cpuprofile"),"V8 isolate CPU samples","Node --cpu-prof, --cpu-prof-dir and --cpu-prof-name. Exclusive CPU profiler.",false),
+        ("deno.cpu",File("deno.cpuprofile","cpuprofile"),"Deno V8 isolate CPU samples","deno run --preload with node:inspector and beforeunload export. Requires explicit --allow-write --allow-sys=inspector. Explicit exit bypasses export.",false),
         ("bun.cpu",File("node.cpuprofile","cpuprofile"),"JavaScriptCore CPU samples","Bun --cpu-prof, --cpu-prof-dir and --cpu-prof-name. Exclusive CPU profiler.",false),
         ("hotspot.jfr",File("java.jfr","jfr"),"HotSpot runtime events","-XX:StartFlightRecording with profile settings and dumponexit. Select jfr_tool to convert execution and native method samples.",false),
         ("coreclr.eventpipe",File("clr.nettrace","nettrace"),"CoreCLR runtime events","DOTNET_EnableEventPipe and EventPipe output path. Select eventpipe_tool for a separate TraceExport conversion.",false),
@@ -28,9 +31,17 @@ pub(super) fn prepare(
             cmd.env("HUNIN_PPROF", dir.join("cpu.pprof"));
             None
         }
+        "python.memory" => Some(("python_memory.py", include_str!("python_memory.py"))),
+        "node.memory" => Some(("node_memory.cjs", include_str!("node_memory.cjs"))),
         "python.wall" | "python.calls" => Some(("python.py", include_str!("python.py"))),
         "ruby.calls" => Some(("ruby.rb", include_str!("ruby.rb"))),
         "php.calls" => Some(("php.php", include_str!("php.php"))),
+        "deno.cpu" => {
+            let preload = dir.join("deno.mjs");
+            std::fs::write(&preload, include_str!("deno.mjs"))?;
+            args.splice(1..1, ["--preload".into(), preload.display().to_string()]);
+            None
+        }
         "node.cpu" | "bun.cpu" => {
             args.splice(
                 0..0,
@@ -63,7 +74,11 @@ pub(super) fn prepare(
     };
     if let Some((name, code)) = helper {
         std::fs::write(dir.join(name), code)?;
-        args.insert(0, dir.join(name).display().to_string());
+        if id == "node.memory" {
+            args.insert(0, format!("--require={}", dir.join(name).display()));
+        } else {
+            args.insert(0, dir.join(name).display().to_string());
+        }
         if id == "php.calls"
             && let Some(path) = plan["xdebug"].as_str()
         {
@@ -79,7 +94,11 @@ pub(super) fn prepare(
         }
         cmd.env(
             "HUNIN_FUNCTION",
-            plan["function"].as_str().unwrap_or_default(),
+            if id.ends_with(".calls") {
+                plan["function"].as_str().unwrap_or_default()
+            } else {
+                ""
+            },
         )
         .env(
             "HUNIN_INTERVAL_MS",

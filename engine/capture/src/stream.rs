@@ -26,6 +26,7 @@ pub(crate) struct Source {
     open: BTreeSet<String>,
     seen: BTreeSet<String>,
     sequence: Option<u64>,
+    completed: bool,
     pub values: BTreeMap<String, Value>,
     gaps: Vec<Value>,
     missed: u64,
@@ -76,6 +77,7 @@ impl Source {
             open: BTreeSet::new(),
             seen: BTreeSet::new(),
             sequence: None,
+            completed: false,
             values: BTreeMap::new(),
             gaps: vec![],
             missed: 0,
@@ -179,10 +181,13 @@ impl Source {
         }
         row["target"] = json!(target);
         row["received_ns"] = json!(now);
+        if row["name"] == "memory_end" && row["complete"] == true {
+            self.completed = true;
+        }
         if row["complete"] == false {
             self.reject("incomplete producer interval")
         }
-        if self.id == "python.wall"
+        if matches!(self.id.as_str(), "python.wall" | "python.memory")
             && let Some((zero, uncertainty)) = self.clock_origin
             && let Some(stamp) = row["source_ns"]
                 .as_u64()
@@ -262,6 +267,9 @@ impl Source {
                     Err(e) => self.reject(e),
                 }
             }
+        }
+        if self.id.ends_with(".memory") && !self.completed {
+            self.reject("missing final allocation snapshot");
         }
         if !self.open.is_empty() {
             self.reject("abandoned operations")
