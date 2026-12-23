@@ -110,3 +110,36 @@ fn control_and_cleanup_survive_quota() -> Result<()> {
     assert!(db.read(None, |v| v.get("oversize")).is_err());
     Ok(())
 }
+
+#[test]
+fn history_and_indirect_users_are_part_of_removal_approval() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut db = Project::init(root.path(), None)?;
+    let a = db.change(|c| c.put(json!({"id":"a"})))?;
+    let b = db.change(|c| c.put(json!({"id":"b","links":["a"]})))?;
+    let d = db.change(|c| c.put(json!({"id":"d","links":["b"]})))?;
+    let impact = db.read(None, |v| {
+        let before = v.at(b["version"].as_str().unwrap())?;
+        assert!(
+            before
+                .revisions_since(d["version"].as_str().unwrap())
+                .is_err()
+        );
+        assert_eq!(
+            v.revisions_since(a["version"].as_str().unwrap())?,
+            [
+                b["version"].as_str().unwrap(),
+                d["version"].as_str().unwrap()
+            ]
+        );
+        v.impact("a")
+    })?;
+    assert_eq!(impact["affected"], json!(["b", "d"]));
+    db.change(|c| c.put(json!({"id":"d","links":[]})))?;
+    assert!(db.change(|c| c.remove("a", &impact)).is_err());
+    assert_eq!(
+        db.read(None, |v| v.impact("a"))?["affected"],
+        json!(["b", "d"])
+    );
+    Ok(())
+}

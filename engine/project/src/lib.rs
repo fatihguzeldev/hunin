@@ -214,6 +214,16 @@ impl View<'_> {
         })
     }
 
+    pub fn revisions_since(&self, from: &str) -> Result<Vec<String>> {
+        let start = self.at(from)?.seq;
+        let mut stmt = self
+            .db
+            .prepare("SELECT token FROM revisions WHERE seq>? AND seq<=? ORDER BY seq")?;
+        Ok(stmt
+            .query_map(params![start, self.seq], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn space(&self) -> Result<Value> {
         let (used,quota):(i64,Option<i64>)=self.db.query_row("SELECT (page_count-freelist_count)*page_size,quota FROM pragma_page_count,pragma_freelist_count,pragma_page_size,identity",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
         Ok(
@@ -264,14 +274,29 @@ impl View<'_> {
             ),
             "active or unsettled work"
         );
-        let mut stmt = self
-            .db
-            .prepare("SELECT DISTINCT l.id FROM links l WHERE l.ref=? AND l.rev=(SELECT max(rev) FROM history WHERE id=l.id AND rev<=?) ORDER BY l.id")?;
+        // Historical links still pin earlier versions. UNION also terminates
+        // when two investigations reference each other.
+        let mut stmt = self.db.prepare(
+            "WITH RECURSIVE dependents(id) AS (
+                SELECT ?1 UNION SELECT l.id FROM links l JOIN dependents d ON l.ref=d.id WHERE l.rev<=?2
+            ) SELECT id FROM dependents WHERE id<>?1 ORDER BY id")?;
         let affected: Vec<String> = stmt
             .query_map(params![id, self.seq], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let mut versions = json!({});
+        for dependent in &affected {
+            let body = self.get(dependent)?;
+            ensure!(
+                !matches!(
+                    body["status"].as_str(),
+                    Some("active" | "accepted" | "pending" | "running" | "uncertain")
+                ),
+                "dependent work remains unsettled"
+            );
+            versions[dependent] = body["version"].clone();
+        }
         Ok(
-            json!({"project":self.project,"id":id,"version":item["version"],"affected":affected,"originals":self.originals(id)?}),
+            json!({"project":self.project,"id":id,"version":item["version"],"affected":affected,"versions":versions,"originals":self.originals(id)?}),
         )
     }
 }
@@ -291,6 +316,10 @@ impl Change<'_> {
         let id = key(body["id"].as_str().context("missing id")?)?.to_owned();
         body["project"] = json!(self.project);
         body["version"] = json!(self.revision);
+        self.db.execute(
+            "DELETE FROM links WHERE id=? AND rev=?",
+            params![id, self.seq],
+        )?;
         if let Some(links) = body["links"].as_array() {
             for target in links {
                 let other = target.as_str().context("invalid linked identity")?;
