@@ -206,6 +206,8 @@ pub(crate) fn rows(root: &Instance) -> Result<Vec<Value>> {
     );
     let incomplete = skipped != 0 || truncated || !unavailable.is_empty();
     rows.push(json!({"kind":"event","name":if incomplete {"sockets_incomplete"}else{"socket_snapshot"},
+        "quantity":"gauge","units":{"matched_sockets":"sockets","unresolved_descriptors":"descriptors",
+            "changed_or_unreadable_descriptors":"descriptors"},
         "scope":"leader_thread","network_namespace":namespace,"matched_sockets":rows.len(),
         "unresolved_descriptors":unresolved,"changed_or_unreadable_descriptors":skipped,
         "descriptor_limit_exceeded":truncated,"unavailable_tables":unavailable,

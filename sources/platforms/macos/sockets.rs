@@ -90,12 +90,19 @@ pub(crate) fn rows(root: &Instance) -> Result<Vec<Value>> {
     ];
     let size = mem::size_of_val(fds.as_slice()) as i32;
     // PROC_PIDLISTFDS returns the byte length written into the descriptor array.
-    let n =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), size) };
+    // libproc can return zero both on error and for a process with no open fds.
+    let n = unsafe {
+        *libc::__error() = 0;
+        libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), size)
+    };
+    let error = io::Error::last_os_error();
     ensure!(
-        n > 0 && n <= size && n % libc::PROC_PIDLISTFD_SIZE == 0,
-        "descriptor list unavailable: {}",
-        io::Error::last_os_error()
+        n > 0 || (n == 0 && error.raw_os_error() == Some(0)),
+        "descriptor list unavailable: {error}"
+    );
+    ensure!(
+        n <= size && n % libc::PROC_PIDLISTFD_SIZE == 0,
+        "invalid descriptor list size: {n}"
     );
     fds.truncate((n / libc::PROC_PIDLISTFD_SIZE) as usize);
     let mut skipped = 0;
@@ -129,6 +136,8 @@ pub(crate) fn rows(root: &Instance) -> Result<Vec<Value>> {
     );
     let incomplete = n == size || skipped > 0 || unreadable > 0;
     rows.push(json!({"kind":"event","scope":"process","name":if incomplete{"sockets_incomplete"}else{"socket_snapshot"},
+        "quantity":"gauge","units":{"descriptors_scanned":"descriptors",
+          "observed_inet_descriptors":"descriptors","skipped":"descriptors","unreadable":"descriptors"},
         "descriptors_scanned":fds.len(),"descriptor_list_at_limit":n==size,
         "observed_inet_descriptors":rows.len(),"skipped":skipped,"unreadable":unreadable,
         "reason":if incomplete{Some(reason.as_deref().unwrap_or("socket snapshot limit reached"))}else{None}}));

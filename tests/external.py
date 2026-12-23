@@ -2,6 +2,7 @@
 
 import os
 import socket
+import subprocess
 import sys
 import time
 import unittest
@@ -10,6 +11,24 @@ from workspace import Client
 
 
 class External(Client):
+    @unittest.skipUnless(sys.platform == "darwin", "libproc")
+    def test_empty_descriptor_list_is_observed(self):
+        script = "import os,time; os.closerange(0, 4096); time.sleep(5)"
+        with subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE) as child:
+            try:
+                self.assertEqual(child.stdout.read(), b"")
+                plan = dict(pid=child.pid, sources=["macos.sockets"], duration_ms=150)
+                rid = self.run_op("record", request="empty", plan=plan)["id"]
+                item = self.wait(rid)
+                rows = self.run_op("query", id=rid, source="macos.sockets")["rows"]
+                self.assertTrue(rows, item["summary"])
+                for row in rows:
+                    self.assertEqual(row["name"], "socket_snapshot")
+                    self.assertEqual(row["descriptors_scanned"], 0)
+                    self.assertEqual(row["observed_inet_descriptors"], 0)
+            finally:
+                child.terminate()
+
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "libproc and procfs")
     def test_socket_snapshot_does_not_consume_or_sum_payloads(self):
         mac = sys.platform == "darwin"
@@ -47,6 +66,10 @@ class External(Client):
             self.assertEqual(row[metric], len(data))
             self.assertLessEqual(row["read_start_ns"], row["time_ns"])
         query = dict(where=where, op="total", field=metric)
+        error = self.run_op("query", reject=True, id=rid, source=source, query=query)
+        self.assertIn("additive", error)
+        field = "observed_inet_descriptors" if mac else "matched_sockets"
+        query = dict(where=dict(name="socket_snapshot"), op="total", field=field)
         error = self.run_op("query", reject=True, id=rid, source=source, query=query)
         self.assertIn("additive", error)
 
