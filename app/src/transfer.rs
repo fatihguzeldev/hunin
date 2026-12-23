@@ -62,6 +62,59 @@ pub fn export(db: &mut Project, input: &Value) -> Result<Value> {
     })
 }
 
+struct ImportedOriginal {
+    local: Value,
+    rows: u64,
+}
+
+impl ImportedOriginal {
+    fn bind(&mut self, row: &Value) -> Result<&str> {
+        ensure!(
+            row["_source"] == self.local["source"],
+            "original belongs to a different source"
+        );
+        let history = &self.local["historical"];
+        if let Some(delivery) = history.get("delivery") {
+            ensure!(
+                row["_delivery"] == delivery["delivery"]
+                    && row["_revision"] == delivery["revision"]
+                    && row["_index"] == self.rows,
+                "observation differs from the original delivery"
+            );
+        }
+        ensure!(
+            history["interpretation"] != "unavailable",
+            "unavailable projection has rows"
+        );
+        self.rows += 1;
+        text(&self.local, "id")
+    }
+
+    fn finish(mut self, c: &Change, subject: &str) -> Result<()> {
+        let history = &self.local["historical"];
+        for expected in [
+            history.get("projected_rows"),
+            history["delivery"].get("rows"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ensure!(
+                expected == self.rows,
+                "original projection row count changed"
+            );
+        }
+        // A raw-only original without a delivery cannot establish a zero.
+        if self.rows > 0
+            || history.get("delivery").is_some()
+            || history.get("projected_rows").is_some()
+        {
+            self.local["projected_rows"] = json!(self.rows);
+        }
+        c.record_interpretation(subject, &self.local)
+    }
+}
+
 pub fn restore(c: &Change, args: &Value) -> Result<Value> {
     let bytes = workspace::file(args)?;
     let mut package: Value = serde_json::from_slice(&bytes)?;
@@ -94,17 +147,63 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
             meta["sha256"] == digest(&data) && meta["size"] == data.len(),
             "invalid original"
         );
-        let original = c.retain(
+        let mut original = c.retain(
             &subject,
-            text(meta, "source")?,
+            hunin_project::key(text(meta, "source")?)?,
             text(meta, "format")?,
             &data,
         )?;
+        let key = hunin_project::key(text(meta, "id")?)?;
+        ensure!(
+            meta.get("interpretation")
+                .is_none_or(|status| match status.as_str() {
+                    Some("unavailable") =>
+                        meta.get("delivery").is_none() && meta.get("projected_rows").is_none(),
+                    Some("complete" | "partial") => meta.get("delivery").is_some(),
+                    _ => false,
+                })
+                && meta
+                    .get("projected_rows")
+                    .is_none_or(|n| n.is_u64() && meta["historical"].is_object()),
+            "invalid original interpretation"
+        );
+        if let Some(delivery) = meta.get("delivery") {
+            ensure!(
+                delivery["recording"] == historic_id
+                    && delivery["source"] == meta["source"]
+                    && delivery["revision"] == meta["revision"]
+                    && delivery["rows"].is_u64()
+                    && delivery["delivery"].is_string(),
+                "invalid original delivery"
+            );
+        }
+        // Local publications receive fresh identities. Foreign receipts describe
+        // the exporting project and cannot authorize a delivery here.
+        let mut history = json!({"project":prior["project"],"recording":historic_id,
+            "artifact":key,"source":meta["source"],"revision":text(meta, "revision")?});
+        for field in [
+            "interpretation",
+            "reason",
+            "tables",
+            "delivery",
+            "projected_rows",
+        ] {
+            if let Some(value) = meta.get(field) {
+                history[field] = value.clone();
+            }
+        }
+        if let Some(previous) = meta.get("historical") {
+            history["previous"] = previous.clone();
+        }
+        original["historical"] = history;
         ensure!(
             artifacts
                 .insert(
-                    text(meta, "id")?.to_owned(),
-                    text(&original, "id")?.to_owned()
+                    key.to_owned(),
+                    ImportedOriginal {
+                        local: original,
+                        rows: 0
+                    }
                 )
                 .is_none(),
             "duplicate artifact"
@@ -125,10 +224,15 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
             "invalid artifact identity"
         );
         let generation = digest(&serde_json::to_vec(&(&subject, text(row, "_generation")?))?);
-        let artifact = row["_artifact"]
-            .as_str()
-            .map(|key| artifacts.get(key).context("unresolved original"))
-            .transpose()?;
+        let artifact = match row["_artifact"].as_str() {
+            Some(key) => Some(
+                artifacts
+                    .get_mut(key)
+                    .context("unresolved original")?
+                    .bind(row)?,
+            ),
+            None => None,
+        };
         let object = row.as_object_mut().context("invalid row")?;
         let mut provenance = json!({});
         object.retain(|k, v| {
@@ -146,14 +250,10 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
         {
             provenance["previous"] = prior;
         }
-        c.publish_portable(
-            &subject,
-            &source,
-            &generation,
-            row,
-            artifact.map(String::as_str),
-            &provenance,
-        )?;
+        c.publish_portable(&subject, &source, &generation, row, artifact, &provenance)?;
+    }
+    for artifact in artifacts.into_values() {
+        artifact.finish(c, &subject)?;
     }
     item["status"] = json!("complete");
     item["summary"] = json!({"delivery":"complete","coverage":"unknown","provenance":"imported recording, no live control"});

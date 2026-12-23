@@ -88,6 +88,7 @@ impl Evidence {
                 trace["view"] = item["view"].clone();
                 trace["query"] = item["query"].clone();
                 trace["source"] = item["source"].clone();
+                trace["artifact"] = item["artifact"].clone();
                 trace["dependencies"] = item["dependencies"].clone();
                 arm.push(from_selection(item, input, key)?);
             } else {
