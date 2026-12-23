@@ -245,7 +245,7 @@ pub fn record(
     if let Some(source) = sources.iter_mut().find(|s| {
         matches!(
             s.id.as_str(),
-            "python.wall" | "python.memory" | "linux.calls"
+            "python.wall" | "python.memory" | "linux.calls" | "linux.wall"
         )
     }) && let Some(zero) = platforms::python_clock()
     {
@@ -278,6 +278,17 @@ pub fn record(
         .get(&pid)
         .map(|p| p.id())
         .unwrap_or_else(|| format!("unresolved:{pid}"));
+    #[cfg(target_os = "linux")]
+    if let Some(source) = sources
+        .iter_mut()
+        .find(|s| s.enabled && s.id == "linux.wall")
+        && let Err(e) = instances
+            .get(&pid)
+            .context("missing target lifetime")
+            .and_then(|root| source.symbols.bind(root))
+    {
+        source.reject(e);
+    }
     let mut observer = None;
     let native = sources
         .iter()

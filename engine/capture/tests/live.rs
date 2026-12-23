@@ -498,3 +498,61 @@ fn explicit_control_takes_priority_over_a_simultaneous_deadline() {
     }
     hunin_capture::drain_cleanup();
 }
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+#[ignore = "requires Linux glibc, cc and rustc"]
+fn sampled_rust_stacks_are_bound_to_the_running_elf() {
+    let dir = tempfile::tempdir().unwrap();
+    let guide = sdk("linux-wall").unwrap();
+    for (name, text) in guide["files"].as_object().unwrap() {
+        fs::write(dir.path().join(name), text.as_str().unwrap()).unwrap();
+    }
+    for action in ["prepare", "build"] {
+        let mut args = guide[action]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap());
+        assert!(
+            Command::new(args.next().unwrap())
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let mut plan = guide["plan"].clone();
+    plan["cwd"] = json!(dir.path());
+    let (out, rows) = run(&plan);
+    assert_eq!(out["execution"]["stdout"], "1777\n", "{out}");
+    let samples = rows
+        .iter()
+        .filter(|(_, row)| row["name"] == "wall")
+        .collect::<Vec<_>>();
+    assert!(samples.len() >= 3, "{out}");
+    assert!(
+        samples
+            .iter()
+            .any(|(_, row)| row["stack"]
+                .as_array()
+                .unwrap()
+                .windows(2)
+                .any(|p| p[0]["name"] == "measured_parent"
+                    && p[1]["name"] == "measured_leaf"
+                    && p[1]["image_id"].is_string()
+                    && row["time_ns"].is_u64())),
+        "{out} {:?}",
+        samples.first()
+    );
+    let summary = rows
+        .iter()
+        .find(|(_, row)| row["name"] == "wall_end")
+        .unwrap();
+    assert_eq!(summary.1["samples"], samples.len());
+}

@@ -22,6 +22,7 @@ pub const LANGUAGES: &[&str] = &[
     "chromium",
     "firefox",
     "linux-calls",
+    "linux-wall",
     "browser-typescript",
     "firefox-typescript",
 ];
@@ -32,6 +33,16 @@ macro_rules! files {
     }
 }
 pub fn sdk(language: &str) -> Result<Value> {
+    if language == "linux-wall" {
+        return Ok(json!({
+            "language":language,"version":1,
+            "files":{"wall.c":include_str!("../sources/platforms/linux/wall.c").replace("#include \"arm.h\"", include_str!("../sources/platforms/linux/arm.h")),"probe.rs":include_str!("../sources/platforms/linux/probe.rs")},
+            "prepare":["cc","-O2","-fPIC","-c","wall.c","-o","wall.o"],
+            "build":["rustc","--edition=2024","-C","force-frame-pointers=yes","-C","link-arg=wall.o","-C","link-arg=-lc","probe.rs","-o","probe"],
+            "plan":{"mode":"prepared","argv":["./probe"],"interval_ms":10,"sources":["process","linux.wall"],"inputs":["wall.c","probe.rs"],"checks":{"stdout":"1777\n","exit_code":0}},
+            "instructions":"Linux glibc on aarch64 and x86_64. Run prepare and then build in an empty directory. For C and C++ compile with -fno-omit-frame-pointer and link wall.o -lrt. Reserve SIGRTMIN+7 throughout, including in libraries. Expect measured_parent and measured_leaf in initial-thread wall/count samples. No attribution for other threads."
+        }));
+    }
     if language == "linux-calls" {
         return Ok(
             json!({"language":language,"version":1,"files":{"calls.c":include_str!("../sources/platforms/linux/calls.c").replace("#include \"arm.h\"", include_str!("../sources/platforms/linux/arm.h")),"probe.c":include_str!("../sources/platforms/linux/probe.c")},

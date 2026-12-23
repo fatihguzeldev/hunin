@@ -165,3 +165,84 @@ fn inaccessible_and_stale_identity_never_publish_mappings() {
     assert!(images.last.is_none());
     assert!(symbols(b"\x7fELF\x02\x01\x01").is_err());
 }
+
+// A return address belongs to the calling instruction immediately before it.
+// Resolve only sized functions in the bound main executable. Other images,
+// JIT code and anonymous ranges keep their raw PCs and an unknown label.
+#[derive(Default)]
+pub(crate) struct MainSymbols {
+    image: Option<String>,
+    id: Option<String>,
+    functions: Vec<(u64, u64, String)>,
+}
+
+impl MainSymbols {
+    pub fn bind(&mut self, root: &Instance) -> Result<()> {
+        let mut rows = Images::default().read(root)?;
+        let image = rows.pop().context("no executable binding")?;
+        self.image = image["image"].as_str().map(str::to_owned);
+        self.id = image["image_id"].as_str().map(str::to_owned);
+        let symbols = image["elf"]["symbols"]
+            .as_array()
+            .context("no ELF symbols")?;
+        for symbol in symbols {
+            let start = symbol["virtual_address"].as_u64().unwrap();
+            let size = symbol["size"].as_u64().unwrap();
+            if size != 0
+                && let Some(end) = start.checked_add(size)
+            {
+                self.functions
+                    .push((start, end, symbol["name"].as_str().unwrap().to_owned()));
+            }
+        }
+        self.functions.sort_unstable();
+        ensure!(!self.functions.is_empty(), "no sized ELF functions");
+        ensure!(
+            image["elf"]["truncated"] == false,
+            "truncated ELF symbol table"
+        );
+        Ok(())
+    }
+    fn frame(&self, address: u64, base: u64, caller: bool) -> Value {
+        let mut raw = json!({"address":format!("0x{address:x}"), "name":null});
+        let Some(relative) = address
+            .checked_sub(base)
+            .and_then(|a| a.checked_sub(caller as u64))
+        else {
+            return raw;
+        };
+        let index = self
+            .functions
+            .partition_point(|(start, _, _)| *start <= relative);
+        if let Some((start, end, name)) = self.functions[..index].last()
+            && relative < *end
+        {
+            raw["name"] = json!(name);
+            raw["image"] = json!(self.image);
+            raw["image_id"] = json!(self.id);
+            raw["virtual_address"] = json!(relative);
+            raw["symbol_offset"] = json!(relative - start);
+        }
+        raw
+    }
+    pub fn wall_sample(&self, fields: &[Value]) -> Result<Value> {
+        ensure!(
+            (5..=68).contains(&fields.len()),
+            "invalid native stack depth"
+        );
+        let args = fields
+            .iter()
+            .map(|v| v.as_u64().context("invalid numeric sample field"))
+            .collect::<Result<Vec<_>>>()?;
+        let stack = args[4..]
+            .iter()
+            .enumerate()
+            .map(|(i, &addr)| self.frame(addr, args[2], i + 5 != args.len()))
+            .collect::<Vec<_>>();
+        Ok(
+            json!({"kind":"sample","name":"wall","unit":"count","value":1,
+            "pid":args[0],"worker":args[0],"scope":"initial_thread","source_ns":args[1],
+            "load_bias":args[2],"truncated":args[3]!=0,"stack":stack}),
+        )
+    }
+}

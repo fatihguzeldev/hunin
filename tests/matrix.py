@@ -113,10 +113,27 @@ def prepare(root, runtime, variant):
         files["Probe.cs"] = "System.Threading.Thread.Sleep(450);\n" + files["Probe.cs"]
     if runtime in ("c", "cpp") and sys.platform == "linux":
         files["calls.c"] = cli(root, "sdk", language="linux-calls")["files"]["calls.c"]
+    if runtime == "rust" and sys.platform == "linux":
+        files["wall.c"] = cli(root, "sdk", language="linux-wall")["files"]["wall.c"]
     for path, data in files.items():
         (root / path).write_text(data)
     if guide["build"]:
         build = guide["build"].copy()
+        if "wall.c" in files:
+            subprocess.run(
+                ["cc", "-O2", "-fPIC", "-c", "wall.c", "-o", "wall.o"],
+                cwd=root,
+                check=True,
+                timeout=30,
+            )
+            build += [
+                "-C",
+                "force-frame-pointers=yes",
+                "-C",
+                "link-arg=wall.o",
+                "-C",
+                "link-arg=-lc",
+            ]
         if "calls.c" in files:
             subprocess.run(
                 ["cc", "-c", "calls.c", "-o", "calls.o"], cwd=root, check=True, timeout=30
@@ -182,6 +199,8 @@ def exercise(root, runtime, mode, base):
         }.get(runtime)
         if sys.platform == "linux" and runtime in ("c", "cpp"):
             profile = "linux.calls"
+        if runtime == "rust" and sys.platform == "linux":
+            profile = "linux.wall"
         if profile is None and sys.platform == "darwin":
             profile = "macos.sample"
         if profile is None:

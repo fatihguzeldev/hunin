@@ -26,6 +26,8 @@ pub(crate) struct Source {
     open: BTreeSet<String>,
     seen: BTreeSet<String>,
     sequence: Option<u64>,
+    #[cfg(target_os = "linux")]
+    pub symbols: crate::platforms::images::MainSymbols,
     completed: bool,
     pub values: BTreeMap<String, Value>,
     gaps: Vec<Value>,
@@ -77,6 +79,8 @@ impl Source {
             open: BTreeSet::new(),
             seen: BTreeSet::new(),
             sequence: None,
+            #[cfg(target_os = "linux")]
+            symbols: Default::default(),
             completed: false,
             values: BTreeMap::new(),
             gaps: vec![],
@@ -133,6 +137,17 @@ impl Source {
         emit: &mut Emit,
     ) -> Result<()> {
         let mut row: Value = serde_json::from_slice(line)?;
+        #[cfg(target_os = "linux")]
+        if self.id == "linux.wall" {
+            if let Some(fields) = row.as_array() {
+                row = self.symbols.wall_sample(fields)?;
+            } else {
+                ensure!(
+                    row["name"] == "wall_end" && row["samples"] == self.accepted,
+                    "unmatched native sample summary"
+                );
+            }
+        }
         ensure!(row.is_object() && row["pid"] == pid, "unbound producer PID");
         ensure!(
             row.get("artifact").is_none()
@@ -192,8 +207,10 @@ impl Source {
         }
         row["target"] = json!(target);
         row["received_ns"] = json!(now);
-        if matches!(row["name"].as_str(), Some("memory_end" | "calls_end"))
-            && row["complete"] == true
+        if matches!(
+            row["name"].as_str(),
+            Some("memory_end" | "calls_end" | "wall_end")
+        ) && row["complete"] == true
         {
             self.completed = true;
         }
@@ -202,7 +219,7 @@ impl Source {
         }
         if matches!(
             self.id.as_str(),
-            "python.wall" | "python.memory" | "linux.calls"
+            "python.wall" | "python.memory" | "linux.calls" | "linux.wall"
         ) && let Some((zero, uncertainty)) = self.clock_origin
             && let Some(stamp) = row["source_ns"]
                 .as_u64()
@@ -210,7 +227,7 @@ impl Source {
                 .filter(|&t| t <= now + uncertainty)
         {
             row["time_ns"] = json!(stamp);
-            row["clock"] = json!(if self.id == "linux.calls" {
+            row["clock"] = json!(if self.id.starts_with("linux.") {
                 "CLOCK_MONOTONIC"
             } else {
                 "time.monotonic_ns"
@@ -286,6 +303,9 @@ impl Source {
                     Err(e) => self.reject(e),
                 }
             }
+        }
+        if self.id == "linux.wall" && !self.completed {
+            self.reject("missing or incomplete native sample summary");
         }
         if self.id == "linux.calls" && !self.completed {
             self.reject("missing instrumented call summary");

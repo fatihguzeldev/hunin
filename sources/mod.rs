@@ -40,6 +40,14 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "linux.images" => Ok(()),
+            "linux.wall" => {
+                cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
+                    .env(
+                        "HUNIN_INTERVAL_MS",
+                        plan["interval_ms"].as_u64().unwrap_or(50).to_string(),
+                    );
+                Ok(())
+            }
             "linux.calls" => {
                 cmd.env("HUNIN_LINUX_CALLS", dir.join("calls.jsonl"));
                 Ok(())
@@ -78,6 +86,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             scope:"function entries and root-to-leaf stacks in instrumented translation units",
             setup:"Link calls.c, -finstrument-functions, -rdynamic and -ldl. 8192 events and 128 frames. Excludes code without hooks. Not async signal safe.",hold:true
         },
+        #[cfg(all(target_os="linux",target_env="gnu",any(target_arch="aarch64",target_arch="x86_64")))]
+        Provider{
+            id:"linux.wall",output:Stream("linux-wall.jsonl"),modes:PREPARED,
+            scope:"initial-thread wall samples by frame pointer, main ELF symbols and raw addresses",
+            setup:"Link wall.c into the target. Reserves SIGRTMIN+7. Uses a monotonic timer, process_vm_readv and frame pointers. Can interrupt syscalls. Up to 8192 samples, 64 frames each. Missing frame pointers, blocked signals and optimized frames limit visibility.",hold:true
+        },
         #[cfg(target_os="linux")]
         Provider{
             id:"linux.images",output:Process,modes:MODES,
@@ -101,6 +115,6 @@ pub(crate) fn provider(id: &str) -> Option<Provider> {
 }
 pub(crate) fn inventory() -> Value {
     json!({"sources":registered().map(|p|p.describe()).collect::<Vec<_>>(),"gpu":gpu::inventory(),
-        "unimplemented":["full provider enumeration","scheduler traces","per-sample native unwind","full device counters","managed task attribution","browser context attachment","address symbolization"],
+        "unimplemented":["full provider enumeration","scheduler traces","general DWARF unwind","full device counters","managed task attribution","browser context attachment","shared library symbolization"],
         "platform_checks":"actual per-target access is checked at binding"})
 }
