@@ -5,8 +5,10 @@ import concurrent.futures
 import hashlib
 import json
 import os
+from contextlib import closing
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -233,6 +235,132 @@ print(checksum)
         self.assertEqual(len({r["_row"] for r in refs}), 20)
         self.assertEqual(refs[: len(group["refs"])], group["refs"])
         self.assertEqual([r["event_id"] for r in refs], list(range(1, 40, 2)))
+
+    def test_tied_paths_pin_each_position_until_access_changes(self):
+        def sample(i):
+            frame = f"method-{i:04d}"
+            return dict(event_id=i, stack=[frame, "shared", frame], value=1, unit="count")
+
+        n = 1153
+        rid = self.run_op(
+            "contribute",
+            request="ties",
+            source="profile",
+            rows=[sample(i) for i in range(n)],
+            close=False,
+        )["id"]
+        absent = self.run_op(
+            "contribute",
+            request="no-stacks",
+            source="profile",
+            rows=[dict(event_id=i, value=1) for i in range(n + 1)] + [dict(event_id=0, value=2)],
+        )["id"]
+        policy = self.root / "policy.json"
+
+        def permit(grant):
+            policy.write_text(
+                json.dumps(dict(project=self.identity, items={rid: grant, absent: grant}))
+            )
+
+        params = dict(id=rid, query=dict(op="paths", sort="inclusive"), limit=421)
+        permit(True)
+        with patch.dict(os.environ, HUNIN_SCOPE_FILE=str(policy)):
+            first = self.run_op("query", **params)
+        self.assertEqual(first["result"]["total_rows"], 3 * n)
+        # A writer changes the result between pages, then adds a
+        # contradictory report for one event while the reader is paging.
+        self.run_op(
+            "contribute",
+            request="append",
+            id=rid,
+            source="profile",
+            rows=[sample(n)],
+            close=False,
+        )
+        self.assertEqual(self.run_op("query", **params)["result"]["total_rows"], 3 * (n + 1))
+        with patch.dict(os.environ, HUNIN_SCOPE_FILE=str(policy)):
+            page = self.run_op("query", **params, cursor=first["cursor"])
+        self.run_op(
+            "contribute", request="late", id=rid, source="profile", rows=[dict(sample(0), value=2)]
+        )
+        with patch.dict(os.environ, HUNIN_SCOPE_FILE=str(policy)):
+            fresh = self.run_op("query", **params)
+            self.assertEqual(fresh["rows"], [])
+            self.assertTrue(fresh["result"]["conflicts"])
+            rows = first["rows"] + page["rows"]
+            while page["cursor"]:
+                page = self.run_op("query", **params, cursor=page["cursor"])
+                self.assertEqual(page["revision"], first["revision"])
+                rows.extend(page["rows"])
+            self.assertEqual(len(rows), 3 * n)
+            actual = set()
+            for row in rows:
+                [source] = row["refs"]
+                self.assertEqual(row["inclusive"], 1)
+                self.assertEqual(len(row["stack"]), source["position"] + 1)
+                actual.add((source["event_id"], source["position"]))
+            self.assertEqual(actual, {(i, p) for i in range(n) for p in range(3)})
+            permit(dict(sources=dict(profile=["value"])))
+            self.run_op("query", **params, cursor=first["cursor"], reject=True)
+            denied = self.run_op("query", **params, reject=True)
+            self.assertEqual(denied, self.run_op("query", **dict(params, id=absent), reject=True))
+            redacted = self.run_op("query", id=rid, limit=5)
+            self.assertTrue(all("stack" not in r for r in redacted["rows"]))
+            self.assertNotIn("method-", json.dumps(redacted))
+            control = self.run_op("query", id=absent, limit=5)
+            self.assertEqual(redacted["result"], control["result"])
+
+    def test_revision_and_page_do_not_follow_a_diverged_backup(self):
+        first = self.run_op(
+            "contribute",
+            request="open",
+            source="counter",
+            rows=[dict(name="setup", value=0)],
+            close=False,
+        )
+        rid = first["id"]
+        store = self.project / "project.sqlite"
+        backup = self.root / "before.sqlite"
+        with closing(sqlite3.connect(store)) as db, closing(sqlite3.connect(backup)) as prior:
+            db.backup(prior)
+        submission = dict(id=rid, source="counter", delivery="same")
+        self.run_op("contribute", **submission, request="three", rows=[dict(name="S", value=3)])
+        paged = self.run_op("query", id=rid, limit=1)
+        revision = paged["revision"]
+        selection = self.run_op(
+            "save",
+            id=rid,
+            revision=revision,
+            title="before",
+            request="cite",
+            query=dict(where=dict(name="S")),
+        )
+        original = self.project
+        self.project = shutil.copytree(original, self.root / "detached")
+        copied = self.project / "project.sqlite"
+        digest = hashlib.sha256(copied.read_bytes()).digest()
+        self.assertEqual(self.run_op("get", id=selection["id"])["result"]["rows"][0]["value"], 3)
+        page = self.run_op("query", id=rid, cursor=paged["cursor"])
+        self.assertEqual(page["rows"][0]["value"], 3)
+        self.assertEqual(page["revision"], revision)
+        marker = self.root / "unexpected"
+        plan = dict(
+            cwd=str(self.root),
+            sources=["process"],
+            argv=[sys.executable, "-c", "open('unexpected', 'w').close()"],
+        )
+        self.run_op("record", plan=plan, request="forbidden", reject=True)
+        self.assertFalse(marker.exists())
+        self.assertEqual(hashlib.sha256(copied.read_bytes()).digest(), digest)
+
+        self.project = original
+        with closing(sqlite3.connect(store)) as db, closing(sqlite3.connect(backup)) as prior:
+            prior.backup(db)
+        self.run_op("contribute", **submission, request="thirty", rows=[dict(name="S", value=30)])
+        self.assertEqual(self.run_op("query", id=rid)["rows"][1]["value"], 30)
+        self.run_op("query", id=rid, cursor=paged["cursor"], reject=True)
+        self.run_op("query", id=rid, revision=revision, reject=True)
+        self.run_op("get", id=selection["id"], reject=True)
 
     def test_external_delivery_selection_and_backup(self):
         rows = [{"value": v, "unit": "ns", "event_id": i} for i, v in enumerate([2, 30, 4])]
