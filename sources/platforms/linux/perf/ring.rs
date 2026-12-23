@@ -33,22 +33,23 @@ impl Drop for Ring {
 
 impl Ring {
     pub fn open(tid: u32, period: u64, sampling: Option<&super::Sampling>) -> Result<Self> {
-        // Linux uapi perf_event_attr v5. The sample
-        // fields are decoded in kernel order in record.rs.
+        // The sample fields are decoded in kernel order in record.rs.
         ensure!(
             cfg!(target_endian = "little"),
             "requires little-endian perf bitfields"
         );
-        let mut attr = [0u64; 14];
-        if let Some(sampling) = sampling {
-            sampling.event.attr(&mut attr);
+        let mut attr = if let Some(sampling) = sampling {
+            let mut attr = sampling.event.attr(true);
             attr[2] = sampling.period;
             attr[5] |= sampling.precise_ip << 15;
+            attr
         } else {
+            let mut attr = [0; 17];
             attr[0] = (112 << 32) | 1;
             attr[1] = 1;
             attr[2] = period;
-        }
+            attr
+        };
         attr[3] = 1 | 2 | 4 | 32 | 128; // IP, TID, TIME, CALLCHAIN, CPU
         if !sampling.is_some_and(super::Sampling::omit_period) {
             attr[3] |= 256; // PERF_SAMPLE_PERIOD

@@ -72,6 +72,8 @@ pub(crate) struct Event {
     pub selector: u64,
     pub config1: u64,
     pub config2: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config3: Option<u64>,
     pub privilege_filter: String,
     pub pmu: Option<String>,
     pub group: Option<String>,
@@ -89,7 +91,7 @@ impl Event {
         self.event_type == SOFTWARE && self.selector <= 1
     }
 
-    fn unit(&self) -> &'static str {
+    pub(crate) fn unit(&self) -> &'static str {
         if self.clock() { "ns" } else { "count" }
     }
 
@@ -101,6 +103,7 @@ impl Event {
             native,
             config1: 0,
             config2: 0,
+            config3: None,
             pmu: None,
             group: None,
             cpu: None,
@@ -171,8 +174,19 @@ impl Event {
         Ok(event)
     }
 
-    pub(super) fn attr(&self, attr: &mut [u64]) {
-        attr[0] = ((std::mem::size_of_val(attr) as u64) << 32) | u64::from(self.event_type);
+    pub(super) fn attr(&self, sampling: bool) -> [u64; 17] {
+        // perf_event_attr v8 adds config3 at byte 128. Keep the existing
+        // v1 counting and v5 sampling ABI unless a selected term uses it.
+        let mut attr = [0; 17];
+        let size = match self.config3 {
+            Some(word) => {
+                attr[16] = word;
+                136u64
+            }
+            None if sampling => 112,
+            None => 72,
+        };
+        attr[0] = (size << 32) | u64::from(self.event_type);
         attr[1] = self.selector;
         attr[5] = 1 << 6; // exclude hypervisor
         if self.privilege_filter == "user" {
@@ -183,6 +197,7 @@ impl Event {
         }
         attr[7] = self.config1;
         attr[8] = self.config2;
+        attr
     }
 }
 
@@ -244,7 +259,7 @@ pub(crate) fn inventory() -> Value {
         "modes":{"hardware":{"counting":"linux_events","max_events":64,"privilege_filters":["user","kernel","user_kernel"],
             "group":"equal nonempty group labels require one kernel group. no fallback to independent events",
             "cpu":"optional logical CPU number. filters task counting without changing affinity. groups require equal CPU, PMU and privilege filter",
-            "terms":"nonnegative field values from pmus.devices.<pmu>.format. no implicit scale"},
+            "terms":"unsigned field values from pmus.devices.<pmu>.format. fill each ? in an alias using its field name. no implicit scale"},
             "linux.perf":{"sampling":"linux_sample","scope":"observed root process threads","privilege_filter":"user","period":"nanoseconds for software clocks, events otherwise","default":"software task clock","precise_ip":"hardware only"}},
         "coverage":"generic and software selectors are candidates from linux/perf_event.h. platform aliases depend on driver, model, CPU type and layout. per-task reads exclude system-wide and uncore PMUs"})
 }
@@ -460,8 +475,7 @@ fn software_modes_do_not_silently_opt_in_to_privileged_events() {
         assert!(Event::parse(&json!({"name":name, "privilege_filter":"user"})).is_err());
         let event = Event::parse(&json!({"name":name,"privilege_filter":"kernel"})).unwrap();
         assert!(event.scheduler());
-        let mut attr = [0u64; 9];
-        event.attr(&mut attr);
+        let attr = event.attr(false);
         assert_eq!(attr[0] as u32, SOFTWARE);
         assert_eq!(attr[5], (1 << 4) | (1 << 6));
         assert!(sampling(&json!({"event":event.name,"period":10})).is_err());

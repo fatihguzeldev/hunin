@@ -132,7 +132,10 @@ pub(super) fn inventory() -> Value {
             descriptor(&entry.path()).with_context(|| entry.path().display().to_string())
         });
         match data {
-            Ok(device) => {
+            Ok(mut device) => {
+                if device["selectable"] == true {
+                    device["bindings"] = bindings(&device);
+                }
                 known.insert(device["name"].as_str().unwrap().to_owned(), device);
             }
             Err(e) => omitted.push(format!("{e:#}")),
@@ -149,60 +152,119 @@ fn number(text: &str) -> Result<u64> {
     }
 }
 
-// Each comma-separated range consumes the next low bits of the supplied
-// value, including apertures split over multiple disjoint bit fields.
-fn encode(formats: &Value, alias: Option<&str>, explicit: &Value) -> Result<[u64; 3]> {
+fn layout(text: &str) -> Result<(usize, u64)> {
+    let (word, ranges) = text.split_once(':').context("missing PMU bit range")?;
+    let index = match word {
+        "config" => 0,
+        "config1" => 1,
+        "config2" => 2,
+        "config3" => 3,
+        _ => bail!("unsupported PMU field {word}"),
+    };
+    let mut mask = 0u64;
+    for range in ranges.split(',') {
+        let (low, high) = range.split_once('-').unwrap_or((range, range));
+        let (low, high) = (low.parse::<u32>()?, high.parse::<u32>()?);
+        ensure!(low <= high && high < 64, "invalid PMU bit range");
+        for bit in low..=high {
+            ensure!(mask & (1 << bit) == 0, "overlapping PMU bit ranges");
+            mask |= 1 << bit;
+        }
+    }
+    Ok((index, mask))
+}
+
+fn terms<'a>(
+    alias: Option<&'a str>,
+    explicit: &'a Value,
+) -> Result<BTreeMap<&'a str, Option<u64>>> {
     let mut supplied = BTreeMap::new();
     if let Some(alias) = alias {
         for pair in alias.split(',') {
             let (name, value) = pair.trim().split_once('=').unwrap_or((pair.trim(), "1"));
+            let fixed = (value != "?").then(|| number(value)).transpose()?;
             ensure!(
-                supplied.insert(name, number(value)?).is_none(),
+                supplied.insert(name, fixed).is_none(),
                 "ambiguous PMU alias"
             );
         }
     }
     if !explicit.is_null() {
         for (name, value) in explicit.as_object().context("expected PMU terms")? {
+            let value = value.as_u64().context("expected unsigned PMU modifier")?;
             ensure!(
-                supplied
-                    .insert(
-                        name,
-                        value.as_u64().context("expected unsigned PMU modifier")?
-                    )
-                    .is_none(),
+                supplied.insert(name, Some(value)).flatten().is_none(),
                 "duplicate PMU term {name}"
             );
         }
     }
     ensure!(!supplied.is_empty(), "missing PMU event or terms");
-    let mut words = [0_u64; 3];
-    let mut occupied = [0_u64; 3];
-    for (name, mut value) in supplied {
-        let (word, ranges) = formats[name]
+    Ok(supplied)
+}
+
+struct Config {
+    words: [u64; 3],
+    config3: Option<u64>,
+}
+
+fn encode(formats: &Value, alias: Option<&str>, explicit: &Value) -> Result<Config> {
+    let mut words = [0_u64; 4];
+    let mut occupied = [0_u64; 4];
+    for (name, value) in terms(alias, explicit)? {
+        let mut value = value.with_context(|| format!("required PMU term {name} missing"))?;
+        let text = formats[name]
             .as_str()
-            .and_then(|s| s.split_once(':'))
             .with_context(|| format!("unknown PMU term {name}"))?;
-        let index = match word {
-            "config" => 0,
-            "config1" => 1,
-            "config2" => 2,
-            _ => bail!("unsupported PMU field {word}"),
-        };
-        for range in ranges.split(',') {
-            let (low, high) = range.split_once('-').unwrap_or((range, range));
-            let (low, high) = (low.parse::<u32>()?, high.parse::<u32>()?);
-            ensure!(low <= high && high < 64, "invalid PMU bit range");
-            for bit in low..=high {
-                ensure!(occupied[index] & (1 << bit) == 0, "overlapping PMU terms");
-                occupied[index] |= 1 << bit;
-                words[index] |= (value & 1) << bit;
-                value >>= 1;
-            }
+        let (index, mut mask) = layout(text)?;
+        ensure!(occupied[index] & mask == 0, "overlapping PMU terms");
+        occupied[index] |= mask;
+        // As in perf's pmu_format_value, the lowest numbered set bit
+        // receives the least significant input bit, even for split masks.
+        while mask != 0 {
+            words[index] |= (value & 1) << mask.trailing_zeros();
+            value >>= 1;
+            mask &= mask - 1;
         }
         ensure!(value == 0, "PMU modifier {name} exceeds its field");
     }
-    Ok(words)
+    Ok(Config {
+        words: [words[0], words[1], words[2]],
+        config3: (occupied[3] != 0).then_some(words[3]),
+    })
+}
+
+// Discovery describes encoding, not kernel acceptance. Check aliases with
+// required fields set to zero only to validate their bit layout.
+fn bindings(device: &Value) -> Value {
+    let formats = &device["format"];
+    let mut result = json!({"terms":{},"aliases":{},"access":"encoding only. kernel acceptance and scheduling unchecked"});
+    for (key, text) in formats.as_object().unwrap() {
+        result["terms"][key] = match layout(text.as_str().unwrap()) {
+            Ok((_, mask)) => json!({"bits":mask.count_ones(),"mask":format!("{mask:#x}")}),
+            Err(e) => json!({"unsupported":e.to_string()}),
+        };
+    }
+    for (name, alias) in device["events"].as_object().unwrap() {
+        if name.ends_with(".scale") || name.ends_with(".unit") {
+            continue;
+        }
+        let check = || -> Result<Value> {
+            ensure!(valid_name(name), "unsupported PMU alias name");
+            let alias = alias.as_str();
+            let required: Vec<_> = terms(alias, &Value::Null)?
+                .into_iter()
+                .filter_map(|(name, value)| value.is_none().then_some(name))
+                .collect();
+            let mut zero = json!({});
+            for field in &required {
+                zero[*field] = json!(0);
+            }
+            let config = encode(formats, alias, &zero)?;
+            Ok(json!({"required_terms":required,"requires_attr_v8":config.config3.is_some()}))
+        };
+        result["aliases"][name] = check().unwrap_or_else(|e| json!({"unsupported":e.to_string()}));
+    }
+    result
 }
 
 pub(super) fn bind(event: &mut Event, req: &Value, generic: bool) -> Result<()> {
@@ -233,11 +295,15 @@ fn resolve(event: &mut Event, req: &Value, generic: bool, pmu: &Value) -> Result
             !event.name.ends_with(".scale") && !event.name.ends_with(".unit"),
             "expected an event name"
         );
-        let [selector, config1, config2] = encode(&pmu["format"], alias, &req["terms"])?;
+        let Config {
+            words: [selector, config1, config2],
+            config3,
+        } = encode(&pmu["format"], alias, &req["terms"])?;
         event.event_type = id as u32;
         event.selector = selector;
         event.config1 = config1;
         event.config2 = config2;
+        event.config3 = config3;
     } else {
         ensure!(generic, "unknown PMU event {}", event.name);
         // PERF_PMU_TYPE_SHIFT for a generic event on a specified PMU.
@@ -260,7 +326,7 @@ fn alias_and_modifiers_follow_the_kernel_format() {
         &json!({"filter":u64::MAX,"rank":3}),
     )
     .unwrap();
-    assert_eq!(words, [0x000a_0004_17bc, u64::MAX, 68]);
+    assert_eq!(words.words, [0x000a_0004_17bc, u64::MAX, 68]);
     for fields in [
         json!({"umask":256}),
         json!({"event":2}),
@@ -269,6 +335,43 @@ fn alias_and_modifiers_follow_the_kernel_format() {
     ] {
         assert!(encode(&format, Some("event=12"), &fields).is_err());
     }
+}
+
+#[test]
+fn parameterized_aliases_use_the_verified_layout_for_counting_and_sampling() {
+    let pmu = json!({"name":"cpu","event_type":4,"selectable":true,
+        "format":{"event":"config:0-7","mask":"config3:62-63,2,0","bad":"config4:0-3"},
+        "events":{"window":"event=0x17,mask=?","window.unit":"transactions",
+            "broken":"bad=0x1","unknown":"missing=0x1"}});
+    let available = bindings(&pmu);
+    assert_eq!(available["terms"]["mask"]["bits"], 4);
+    assert_eq!(
+        available["aliases"]["window"]["required_terms"],
+        json!(["mask"])
+    );
+    assert_eq!(available["aliases"]["window"]["requires_attr_v8"], true);
+    assert!(available["aliases"].get("window.unit").is_none());
+    for unsupported in ["broken", "unknown"] {
+        assert!(available["aliases"][unsupported]["unsupported"].is_string());
+    }
+    let mut event = Event::new("window".into(), 0, 0, Value::Null);
+    for invalid in [json!({}), json!({"mask":16}), json!({"mask":1,"event":0})] {
+        assert!(resolve(&mut event, &json!({"terms":invalid}), false, &pmu).is_err());
+    }
+    for (value, expected) in [(0, 0u64), (1, 1), (10, (1 << 63) | 4)] {
+        resolve(&mut event, &json!({"terms":{"mask":value}}), false, &pmu).unwrap();
+        assert_eq!(event.native["unit"], "transactions");
+        for sampling in [true, false] {
+            let attr = event.attr(sampling);
+            assert_eq!(attr[0] >> 32, 136);
+            assert_eq!(attr[1], 0x17);
+            assert_eq!(attr[16], expected);
+            assert!(attr[7..16].iter().all(|n| *n == 0));
+        }
+    }
+    let cycles = &defaults()[0];
+    assert_eq!(cycles.attr(false)[0] >> 32, 72);
+    assert_eq!(cycles.attr(true)[0] >> 32, 112);
 }
 
 #[test]

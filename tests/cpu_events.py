@@ -202,6 +202,94 @@ class Hardware(Client):
             if row["unscheduled_ns"]:
                 self.assertIsNone(row["multiplexed"])
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux CPU PMU aliases")
+    def test_cpu_alias_and_raw_fields(self):
+        profile = self.run_op("discover", source="hardware")["host"]["profile_sources"]
+        devices = profile["pmus"].get("devices", {})
+        chosen = None
+        for pmu, device in devices.items():
+            if not device["selectable"]:
+                continue
+            bindings = device["bindings"]
+            self.assertEqual(set(bindings["terms"]), set(device["format"]))
+            for term, layout in device["format"].items():
+                declared = bindings["terms"][term]
+                if "unsupported" in declared:
+                    self.assertTrue(declared["unsupported"])
+                    continue
+                mask = 0
+                for interval in layout.split(":")[1].split(","):
+                    endpoints = [int(n) for n in interval.split("-")]
+                    mask |= sum(1 << bit for bit in range(endpoints[0], endpoints[-1] + 1))
+                self.assertEqual(int(declared["mask"], 16), mask)
+                self.assertEqual(declared["bits"], mask.bit_count())
+            aliases = {k for k in device["events"] if not k.endswith((".unit", ".scale"))}
+            self.assertEqual(set(bindings["aliases"]), aliases)
+            for name in ("cpu_cycles", "cpu-cycles", "cycles", "inst_retired", "instructions"):
+                if name not in aliases:
+                    continue
+                text = (Path(profile["pmus"]["path"]) / pmu / "events" / name).read_text().strip()
+                if re.fullmatch(r"event=(?:0x[0-9a-fA-F]+|[0-9]+)", text):
+                    self.assertEqual(bindings["aliases"][name]["required_terms"], [])
+                    chosen = pmu, name, text
+                    break
+        if not chosen:
+            self.skipTest("no explicit cycle or instruction selector on a selectable CPU PMU")
+        pmu, name, text = chosen
+        native = dict(pmu=pmu, name=name)
+        value = text.split("=")[1]
+        terms = dict(event=int(value, 16 if value.startswith("0x") else 10))
+        raw = dict(pmu=pmu, name="verified_raw", terms=terms)
+        plan = dict(
+            argv=[
+                sys.executable,
+                "-c",
+                "import time; time.sleep(.25); print(sum(range(5000000))); time.sleep(.25)",
+            ],
+            sources=[
+                "process",
+                dict(id="hardware", optional=True),
+                dict(id="linux.perf", optional=True),
+            ],
+            linux_events=[native],
+            linux_sample=dict(event=raw, period=1000000),
+            interval_ms=30,
+        )
+        review = self.run_op("preview", plan=plan)
+        counter = review["sources"][1]["events"][0]
+        sampler = review["sources"][2]["sampling"]["event"]
+        self.assertEqual(counter["native"]["alias"], text)
+        self.assertEqual(sampler["native"]["terms"], terms)
+        for key in ("event_type", "selector", "config1", "config2", "config3"):
+            self.assertEqual(counter.get(key), sampler.get(key), key)
+        rid = self.run_op("record", request="alias", plan=plan, preview=review)["id"]
+        summary = self.wait(rid)["summary"]
+        self.assertEqual(int(summary["execution"]["stdout"]), sum(range(5000000)))
+        rows = self.run_op("query", id=rid, source="hardware", limit=1000)["rows"]
+        self.assertTrue(rows, summary["sources"])
+        for row in rows:
+            self.assertEqual(row["definition"], counter)
+            if row["kind"] == "metric":
+                self.assertEqual(row["name"], name)
+                self.assertGreater(row["running_ns"], 0)
+            else:
+                self.assertTrue(row["reason"])
+                self.assertNotIn("value", row)
+        page = self.run_op("query", id=rid, source="linux.perf", limit=128)
+        samples = page["rows"]
+        while page.get("cursor"):
+            page = self.run_op(
+                "query", id=rid, source="linux.perf", cursor=page["cursor"], limit=1000
+            )
+            samples.extend(page["rows"])
+        self.assertEqual(len(samples), summary["sources"][2]["observations"])
+        self.assertTrue(samples or summary["sources"][2]["reason"])
+        for row in samples:
+            self.assertEqual(row["definition"], sampler)
+            if row["kind"] == "sample":
+                self.assertEqual(row["name"], "verified_raw")
+                self.assertEqual(row["requested_period_events"], 1000000)
+
     def test_same_work_different_branch_order_and_locality(self):
         exe = self.root / "cpu"
         subprocess.run(

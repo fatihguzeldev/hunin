@@ -43,8 +43,7 @@ impl Group {
         let mut members = Vec::new();
         let mut leader = -1;
         for event in events {
-            let mut attr = [0_u64; 9]; // perf_event_attr v1 through config2
-            event.attr(&mut attr);
+            let mut attr = event.attr(false);
             attr[4] = 1 | 2 | 4 | 8; // enabled, running, id, group
             if leader == -1 {
                 attr[5] |= 1;
@@ -152,6 +151,9 @@ impl Group {
                 "overflow":"kernel-extended, decreasing value breaks continuity","sample_period":null,
                 "multiplexed":multiplexed(now.running,now.enabled),"unscheduled_ns":now.enabled-now.running,"units":{"enabled_ns":"ns","running_ns":"ns","unscheduled_ns":"ns"},
                 "definition":e});
+            if let Some(word) = e.config3 {
+                row["config3"] = json!(word);
+            }
             let raw = if e.clock() { "raw_ns" } else { "raw_count" };
             row[raw] = json!(value);
             row["units"][raw] = json!(e.unit());
