@@ -5,9 +5,71 @@ import os
 import sys
 import time
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from workspace import Client
+
+
+@unittest.skipUnless(sys.platform == "darwin", "uses Darwin notifications")
+class Lifecycle(Client):
+    def simulated_tool(self, mode):
+        # A disposable recorder can change its executable or withhold the
+        # readiness handshake, neither of which is safe to test with Xcode.
+        binary = self.root / "usr/bin/xctrace"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(
+            f"#!{sys.executable}\nmode={mode!r}\n"
+            + """import ctypes, os, signal, sys
+from pathlib import Path
+args = sys.argv
+exe = Path(__file__)
+if args[1] != "record":
+    (exe.parent / "exported").touch()
+    sys.exit(1)
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+trace = Path(args[args.index("--output") + 1])
+trace.mkdir()
+(trace / "original").write_bytes(b"owned trace")
+if mode == "replace":
+    new = exe.with_suffix(".next")
+    new.write_text("#!/bin/sh\\ntouch '" + str(exe.parent / "replaced") + "'\\n")
+    new.chmod(0o700)
+    os.replace(new, exe)
+if mode != "unready":
+    name = args[args.index("--notify-tracing-started") + 1]
+    assert ctypes.CDLL(None).notify_post(name.encode()) == 0
+signal.pause()
+"""
+        )
+        binary.chmod(0o700)
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(20)"],
+            stdout=subprocess.PIPE,
+        )
+        self.addCleanup(child.wait, timeout=3)
+        self.addCleanup(child.terminate)
+        with child.stdout:
+            self.assertEqual(child.stdout.readline(), b"ready\n")
+        with patch.dict(os.environ, {"DEVELOPER_DIR": str(self.root), "TMPDIR": str(self.root)}):
+            plan = dict(pid=child.pid, duration_ms=800, sources=["macos.instruments"])
+            rid = self.run_op("record", plan=plan, request="record")["id"]
+            item = self.wait(rid)
+        self.assertEqual(item["status"], "stopped")
+        self.assertIsNone(child.poll())
+        self.assertFalse((binary.parent / "exported").exists())
+        self.assertFalse((binary.parent / "replaced").exists())
+        self.assertEqual(item["summary"]["sources"][0]["status"], "partial")
+        self.assertEqual([a["format"] for a in item["originals"]], ["instruments-trace-zip"])
+        return item
+
+    def test_unverified_target_has_no_projections(self):
+        item = self.simulated_tool("unready")
+        self.assertIn("never observed ready", item["summary"]["sources"][0]["reason"])
+
+    def test_replaced_tool_cannot_export(self):
+        item = self.simulated_tool("replace")
+        self.assertIn("changed since preview", item["summary"]["sources"][0]["reason"])
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Xcode instruments required")

@@ -1,6 +1,9 @@
 //! xctrace is the owned observer. Its target may be a borrowed process.
 use super::{Instance, sample};
-use crate::stream::{Emit, Source, original};
+use crate::{
+    plan::file_binding,
+    stream::{Emit, Source, original},
+};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -90,6 +93,14 @@ impl Drop for Notification {
 
 struct Tool(Child);
 impl Tool {
+    fn command(binding: &Value) -> Result<Command> {
+        let path = Path::new(binding["path"].as_str().context("missing tool binding")?);
+        ensure!(
+            file_binding(path)? == *binding,
+            "xctrace changed since preview"
+        );
+        Ok(Command::new(path))
+    }
     fn run(mut c: Command, dir: &Path) -> Result<Self> {
         let log = File::options()
             .create(true)
@@ -113,6 +124,15 @@ impl Tool {
             thread::sleep(Duration::from_millis(20));
         }
     }
+    fn interrupt(&mut self) -> Result<()> {
+        // This unreaped child cannot have its PID reused. Never signal the target.
+        if self.0.try_wait()?.is_none()
+            && unsafe { libc::kill(self.0.id() as i32, libc::SIGINT) } != 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
 }
 impl Drop for Tool {
     fn drop(&mut self) {
@@ -129,9 +149,9 @@ pub(crate) struct Instruments {
     dir: TempDir,
     instance: Instance,
     mode: String,
-    path: PathBuf,
+    binding: Value,
     ready: bool,
-    failed: bool,
+    failed: Option<Instant>,
     started: Instant,
 }
 impl Instruments {
@@ -159,11 +179,7 @@ impl Instruments {
             .as_str()
             .context("missing Instruments mode")?
             .to_owned();
-        let path = PathBuf::from(
-            actual["binding"]["xctrace"]["path"]
-                .as_str()
-                .context("missing tool binding")?,
-        );
+        let binding = &actual["binding"]["xctrace"];
         let dir = tempfile::Builder::new().prefix("hunin-xc-").tempdir()?;
         let name = format!(
             "org.hunin.trace.{}.{}",
@@ -171,7 +187,7 @@ impl Instruments {
             dir.path().file_name().unwrap().to_string_lossy()
         );
         let signal = Notification::register(&name)?;
-        let mut cmd = Command::new(&path);
+        let mut cmd = Tool::command(binding)?;
         let template = actual["effects"]["instruments"]["template"]
             .as_str()
             .context("missing Instruments template")?;
@@ -213,9 +229,9 @@ impl Instruments {
             dir,
             instance,
             mode,
-            path,
+            binding: binding.clone(),
             ready: false,
-            failed: false,
+            failed: None,
             started: Instant::now(),
         })
     }
@@ -236,7 +252,12 @@ impl Instruments {
         Ok(self.ready)
     }
     pub fn poll(&mut self, sources: &mut [Source], at: u64, emit: &mut Emit) -> bool {
-        if self.failed {
+        if let Some(failed) = self.failed {
+            if failed.elapsed() >= Duration::from_secs(2)
+                && matches!(self.tool.0.try_wait(), Ok(None))
+            {
+                let _ = self.tool.0.kill();
+            }
             return true;
         }
         let was = self.ready;
@@ -248,15 +269,18 @@ impl Instruments {
                 ready
             }
             Err(e) => {
-                self.failed = true;
+                self.failed = Some(Instant::now());
                 sources[self.index].reject(e);
+                if let Err(e) = self.tool.interrupt() {
+                    sources[self.index].reject(e);
+                }
                 true
             }
         }
     }
     fn export(&self, xpath: Option<&str>, output: &str, deadline: Instant) -> Result<Vec<u8>> {
         ensure!(Instant::now() < deadline, "Instruments export deadline");
-        let mut cmd = Command::new(&self.path);
+        let mut cmd = Tool::command(&self.binding)?;
         cmd.args(["export", "--input", "run.trace", "--output", output]);
         if let Some(expression) = xpath {
             cmd.args(["--xpath", expression]);
@@ -286,6 +310,11 @@ impl Instruments {
     fn save(&self, source: &mut Source, at: u64, emit: &mut Emit, deadline: Instant) -> Result<()> {
         if let Err(err) = self.archive(source, at, emit, deadline) {
             source.reject(format!("Instruments bundle retention failed: {err}"));
+        }
+        // A pid in a TOC cannot establish the lifetime that was attached.
+        // Keep the original but do not project it onto an unverified target.
+        if !self.ready {
+            return Ok(());
         }
         let toc = self.export(None, "toc.xml", deadline)?;
         source.publish(json!({"artifact":{"format":"instruments-toc","base64":STANDARD.encode(&toc),"raw_only":true}}),at,emit);
@@ -405,11 +434,10 @@ impl Instruments {
         if !self.ready {
             source.reject("target never observed ready under Instruments")
         }
-        if matches!(self.tool.0.try_wait(), Ok(None)) {
-            // The unreaped child cannot have its PID reused.
-            unsafe {
-                libc::kill(self.tool.0.id() as i32, libc::SIGINT);
-            }
+        if self.failed.is_none()
+            && let Err(e) = self.tool.interrupt()
+        {
+            source.reject(e);
         }
         if let Err(e) = self.tool.wait(deadline) {
             source.reject(e);
