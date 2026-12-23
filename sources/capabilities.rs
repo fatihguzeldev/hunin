@@ -199,7 +199,7 @@ impl Provider {
             "chromium.page" => (
                 "chromium",
                 "browser frame timeline cpu sample code",
-                "browser_context duration_ms",
+                "browser_context duration_ms inputs",
                 "DevTools V8 samples and frame identity in a selected page",
             ),
             "chromium.trace" => (
