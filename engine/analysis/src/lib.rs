@@ -56,7 +56,13 @@ pub fn decode_bound(format: &str, bytes: &[u8], bindings: Option<&Value>) -> Res
     if matches!(format, "chromium-trace" | "firefox-profiler")
         && let Some(script) = bindings
     {
-        browser::bind_script(&mut rows, script)?;
+        let scripts = script
+            .as_array()
+            .context("expected browser script bindings")?;
+        ensure!(scripts.len() <= 2, "too many browser scripts");
+        for binding in scripts {
+            browser::bind_script(&mut rows, binding)?;
+        }
     }
     ensure!(
         rows.len() <= 500_000,

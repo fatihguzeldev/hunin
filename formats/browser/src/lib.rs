@@ -119,6 +119,9 @@ fn gecko_frame(table: &Value, frame: &Value, worker: &str, frame_id: usize, name
         if out["innerWindowID"].as_u64().is_some_and(|n| n != 0) {
             out["id"] = json!([worker, out["innerWindowID"], name]);
         }
+    } else if name.contains("://") {
+        // Worker labels in format 36 can omit both window and source ID.
+        gecko::location(&mut out, name);
     }
     out
 }
