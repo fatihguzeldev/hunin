@@ -47,6 +47,22 @@ class Report(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "interpreter"):
             collect([(path, None)])
 
+    def test_malformed_verdict_cannot_count_as_a_pass(self):
+        for result in [dict(smoke="false"), dict(smoke=1), dict(support="passed")]:
+            with self.assertRaisesRegex(ValueError, "smoke"):
+                collect([(self.control("bad", **result), None)])
+
+    def test_a_later_smoke_does_not_erase_failed_verification(self):
+        failed = self.control("error", support="failed verification", smoke=False)
+        new = self.control("current", smoke=True, configuration={"implementation": "CPython"})
+        report = collect([(failed, None), (new, None)])
+        linux = report["latest_primary_by_host"]["Linux"]
+        self.assertEqual(linux["smoke_passed"], 1)
+        self.assertEqual(linux["earlier_failed_attempts"], 1)
+        self.assertEqual(linux["by_build"], {"build": {"passed": 1}})
+        self.assertEqual(linux["assessments"]["unknown"], 1)
+        self.assertEqual(report["results"][1]["variants"]["default"]["latest_primary_source"], 1)
+
     @unittest.skipIf(os.name == "nt", "cost controls require resource")
     def test_cost_report_requires_all_trials_before_reopening(self):
         import cost
