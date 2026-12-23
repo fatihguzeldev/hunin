@@ -4,10 +4,21 @@ pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 impl View<'_> {
     /// No partial aggregate. Clients may narrow the source before decoding.
     pub fn rows(&self, recording: &str, source: Option<&str>) -> Result<Vec<Value>> {
-        let mut q=self.db.prepare("SELECT body FROM observations WHERE recording=?1 AND rev<=?2 AND (?3 IS NULL OR json_extract(body,'$._source')=?3) ORDER BY seq")?;
+        self.rows_after(recording, source, 0)
+    }
+    pub fn rows_since(
+        &self,
+        recording: &str,
+        source: Option<&str>,
+        from: &str,
+    ) -> Result<Vec<Value>> {
+        self.rows_after(recording, source, self.at(from)?.seq)
+    }
+    fn rows_after(&self, recording: &str, source: Option<&str>, start: i64) -> Result<Vec<Value>> {
+        let mut q=self.db.prepare("SELECT body FROM observations WHERE recording=?1 AND rev<=?2 AND (?3 IS NULL OR json_extract(body,'$._source')=?3) AND rev>?4 ORDER BY seq")?;
         let mut result = Vec::new();
         let mut bytes = 0;
-        let mut rows = q.query(params![recording, self.seq, source])?;
+        let mut rows = q.query(params![recording, self.seq, source, start])?;
         while let Some(row) = rows.next()? {
             let raw = row.get_ref(0)?.as_str()?;
             bytes += raw.len();
