@@ -29,6 +29,15 @@ fn bandwidth(bytes: &Value, seconds: f64) -> Result<Value> {
     if seconds == 0. {
         return Ok(json!({"bytes":n,"reason":"zero duration"}));
     }
+    ensure!(
+        seconds.is_finite() && seconds > 0.,
+        "invalid bandwidth denominator"
+    );
+    if u128::from(n) != (n as f64) as u128 {
+        return Ok(
+            json!({"bytes":n,"seconds":seconds,"reason":"byte count exceeds exact floating precision"}),
+        );
+    }
     let rate = n as f64 / seconds;
     ensure!(rate.is_finite(), "bandwidth overflow");
     Ok(
@@ -42,6 +51,28 @@ fn metal(row: &Value) -> Result<Value> {
     let mut result = json!({"device_execution_s":duration,"host_wait_s":host_wait,
         "scope":"command_buffer","counter_scope":row["counter_scope"],"counter_set":row["counter_set"],
         "queue_delay":null,"device_work":row["operation"],"draw_attribution":null});
+    result["gpu_interval_s"] = json!([row["gpu_start_s"], row["gpu_end_s"]]);
+    result["host_wait_interval_s"] = json!([row["wait_begin_s"], row["wait_end_s"]]);
+    if row.get("submit_s").is_some() {
+        result["host_commit_s"] = json!(seconds(row, "submit_s", "wait_begin_s")?);
+        result["host_elapsed_s"] = json!(seconds(row, "submit_s", "wait_end_s")?);
+    }
+    if row["kernel_start_s"].as_f64().is_some_and(|v| v > 0.)
+        && row["kernel_end_s"].as_f64().is_some_and(|v| v > 0.)
+    {
+        result["command_buffer_kernel_interval_s"] =
+            json!([row["kernel_start_s"], row["kernel_end_s"]]);
+    }
+    for key in [
+        "thread_execution_width",
+        "max_threads",
+        "static_threadgroup_bytes",
+        "stage_order",
+    ] {
+        if let Some(value) = row.get(key) {
+            result["pipeline_properties"][key] = value.clone();
+        }
+    }
     if let Some(bytes) = row.get("requested_bytes") {
         result["requested_command_bandwidth"] = bandwidth(bytes, duration)?;
     }
@@ -72,9 +103,20 @@ fn metal(row: &Value) -> Result<Value> {
             let valid = [&before[i], &after[i]]
                 .iter()
                 .all(|v| v.as_u64().is_some_and(|n| n != u64::MAX));
-            counters.push(
-                json!({"stage":stage,"name":name,"start":before[i],"end":after[i],"valid":valid}),
-            );
+            let mut sample =
+                json!({"stage":stage,"name":name,"start":before[i],"end":after[i],"valid":valid});
+            if valid && row["counter_set"] == "timestamp" && name == "GPUTimestamp" {
+                let start = before[i].as_u64().unwrap();
+                let end = after[i].as_u64().unwrap();
+                if let Some(delta) = end.checked_sub(start) {
+                    sample["observed_tick_difference"] = json!(delta);
+                    sample["clock"] = json!("Metal GPU timestamp");
+                } else {
+                    sample["valid"] = json!(false);
+                    sample["reason"] = json!("timestamp order or continuity unknown");
+                }
+            }
+            counters.push(sample);
         }
     }
     result["counter_pairs"] = json!(counters);
@@ -85,6 +127,25 @@ fn metal(row: &Value) -> Result<Value> {
 fn cuda(row: &Value) -> Result<Value> {
     let mut result = json!({"scope":"stream","stream_interval_ms":row["value"],"device_work":row["operation"],
         "achieved_occupancy":null,"active_cycles":null});
+    ensure!(
+        row["value"].as_f64().is_some_and(|v| v >= 0.),
+        "invalid stream interval"
+    );
+    for key in [
+        "registers_per_thread",
+        "static_shared_bytes",
+        "dynamic_shared_bytes",
+        "warp_size",
+        "sm_count",
+        "threads_per_block",
+        "max_threads_per_sm",
+        "grid",
+        "block",
+    ] {
+        if let Some(value) = row.get(key) {
+            result["launch"][key] = value.clone();
+        }
+    }
     if [
         "theoretical_blocks_per_sm",
         "threads_per_block",
@@ -112,20 +173,95 @@ fn cuda(row: &Value) -> Result<Value> {
     Ok(result)
 }
 
-pub fn project(row: &Value) -> Result<Option<Value>> {
-    let result = match row["kind"].as_str() {
-        Some("ncu.metric") => json!({"metric":row["name"],"value":row["value"],"unit":row["unit"],
-            "reported":row["raw"],"scope":row["scope"],"pass":row["pass"],"calculation":row["calculation"]}),
-        Some("nsys.activity") => {
-            let mut result = json!({"scope":row["scope"],"start_ns":row["start_ns"],"end_ns":row["end_ns"],"clock":row["clock"],"correlation":row["correlation"]});
-            if let Some(bytes) = row.get("transfer_bytes") {
-                let seconds = row["duration_ns"]
-                    .as_u64()
-                    .context("missing GPU transfer duration")? as f64
-                    / 1e9;
-                result["elapsed_bandwidth"] = bandwidth(bytes, seconds)?;
+fn transfer(row: &Value, result: &mut Value) -> Result<()> {
+    let elapsed = row["duration_ns"].as_u64();
+    let active = row["active_ns"].as_u64();
+    if let (Some(t), Some(a)) = (elapsed, active) {
+        ensure!(a <= t, "active time exceeds elapsed time");
+    }
+    for (key, label) in [
+        ("requested_bytes", "requested"),
+        ("traffic_bytes", "traffic"),
+        ("transfer_bytes", "transfer"),
+    ] {
+        let Some(value) = row.get(key).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let mut observation = json!({"bytes":value.as_u64().context("invalid byte count")?,
+            "boundary":row["boundary"],"elapsed_ns":elapsed,"active_ns":active});
+        if row["valid"] == false
+            || row["lost"] == true
+            || matches!(row["coverage"].as_str(), Some("partial" | "unknown"))
+        {
+            observation["reason"] = json!("incomplete measurement");
+        } else if key == "traffic_bytes" && row["boundary"].is_null() {
+            observation["reason"] = json!("missing traffic boundary");
+        } else {
+            for (duration, kind) in [(elapsed, "elapsed_bandwidth"), (active, "active_bandwidth")] {
+                if let Some(duration) = duration {
+                    observation[kind] = if u128::from(duration) != (duration as f64) as u128 {
+                        json!({"reason":"duration exceeds exact floating precision"})
+                    } else {
+                        bandwidth(value, duration as f64 / 1e9)?
+                    };
+                    if key == "transfer_bytes" && kind == "elapsed_bandwidth" {
+                        result[kind] = observation[kind].clone();
+                    }
+                }
             }
-            result
+        }
+        result["memory"][label] = observation;
+    }
+    for key in [
+        "source_memory",
+        "destination_memory",
+        "direction",
+        "resource",
+        "resource_generation",
+        "residency",
+        "allocation_bytes",
+        "lifetime",
+        "memory_event",
+    ] {
+        if let Some(value) = row.get(key) {
+            result["memory"][key] = value.clone();
+        }
+    }
+    Ok(())
+}
+
+pub fn project(row: &Value) -> Result<Option<Value>> {
+    let mut result = match row["kind"].as_str() {
+        Some("ncu.metric" | "gpu.metric") => {
+            json!({"metric":row["name"],"value":row["value"],"unit":row["unit"],
+            "reported":row["raw"],"scope":row["scope"],"pass":row["pass"],"calculation":row["calculation"],
+            "definition":row["definition"],"numerator":row["numerator"],"denominator":row["denominator"],
+            "aggregation":row["aggregation"],"formula":row["formula"]})
+        }
+        Some("nsys.api") => {
+            json!({"scope":"host API","api":row["api"],"api_result":row["api_result"],
+            "host_call_ns":row["duration_ns"],"device_execution_ns":null,"host_wait_ns":null})
+        }
+        Some("nsys.kernel") => json!({"scope":"kernel","api":row["api"],
+            "correlation_basis":"vendor launch and execution record",
+            "host_call_ns":row["host_duration_ns"],"host_interval_ns":[row["host_start_ns"],row["host_end_ns"]],
+            "vendor_queue_interval_ns":row["queue_duration_ns"],"wait_cause":null,
+            "device_execution_ns":row["duration_ns"],"elapsed_ns":row["total_duration_ns"]}),
+        Some("nsys.activity" | "gpu.activity" | "gpu.resource") => {
+            let mut output =
+                json!({"scope":row["scope"],"name":row["name"],"duration_ns":row["duration_ns"]});
+            for key in [
+                "grid",
+                "block",
+                "registers_per_thread",
+                "static_shared_bytes",
+                "dynamic_shared_bytes",
+            ] {
+                if let Some(value) = row.get(key) {
+                    output["launch"][key] = value.clone();
+                }
+            }
+            output
         }
         _ if row["name"] == "gpu_execution"
             && row["scope"] == "command_buffer"
@@ -138,5 +274,25 @@ pub fn project(row: &Value) -> Result<Option<Value>> {
         }
         _ => return Ok(None),
     };
+    if row["kind"] != "nsys.api" {
+        transfer(row, &mut result)?;
+    }
+    for k in [
+        "start_ns",
+        "end_ns",
+        "clock",
+        "epoch",
+        "uncertainty_ns",
+        "correlation",
+        "pass_visibility",
+        "valid",
+        "coverage",
+        "lost",
+        "reason",
+    ] {
+        if let Some(value) = row.get(k) {
+            result[k] = value.clone();
+        }
+    }
     Ok(Some(result))
 }

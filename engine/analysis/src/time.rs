@@ -90,6 +90,9 @@ pub(crate) fn same_domain(a: &Value, b: &Value) -> bool {
     clock(a) == clock(b)
         && tick_unit(a) == tick_unit(b)
         && a["epoch"] == b["epoch"]
+        && a["pass"] == b["pass"]
+        && a["execution"] == b["execution"]
+        && a["replay"] == b["replay"]
         && a["clock_origin_ns"] == b["clock_origin_ns"]
         && (a["_recording"] == b["_recording"] || shared_generation)
         && (!clock(a).is_null() || a["_source"] == b["_source"])
@@ -172,7 +175,12 @@ pub(crate) fn occupancy(rows: &[&Value], spec: &Value) -> Result<Value> {
     let mut total = 0;
     let requested = bounds(spec)?;
     for row in rows {
-        ensure!(same_domain(row, rows[0]), "unrelated clocks or epochs");
+        ensure!(
+            same_domain(row, rows[0])
+                && row["device"] == rows[0]["device"]
+                && row["registry_id"] == rows[0]["registry_id"],
+            "unrelated clocks, epochs or device scopes"
+        );
         ensure!(
             point_bounds(row)?.is_none_or(|(a, b)| a == b),
             "uncertain times cannot yield precise occupancy"

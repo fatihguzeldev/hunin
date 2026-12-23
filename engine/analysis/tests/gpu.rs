@@ -78,3 +78,118 @@ fn render_pass_endpoints_retain_stage_and_counter_scope() {
     assert!(result["queue_delay"].is_null());
     assert!(result["draw_attribution"].is_null());
 }
+
+#[test]
+fn nsys_host_api_launch_duration_and_queue_gaps_are_distinct() {
+    let launches = "API Start (ns),API Dur (ns),Queue Start (ns),Queue Dur (ns),Kernel Start (ns),Kernel Dur (ns),Total Dur (ns),PID,TID,DevId,API Function,Kernel Name\n10,20,30,5,35,9,34,2,3,1,cudaLaunchKernel,work\n100,20,,,110,5,20,2,3,1,cudaLaunchKernel,work\n";
+    let decoded = decode("nsys-csv", launches.as_bytes()).unwrap();
+    let projected = query(&decoded, &json!({"op":"gpu"})).unwrap();
+    let a = &projected["rows"][0]["result"];
+    let b = &projected["rows"][1]["result"];
+    assert_eq!(a["host_call_ns"], 20);
+    assert_eq!(a["vendor_queue_interval_ns"], 5);
+    assert_eq!(a["device_execution_ns"], 9);
+    assert!(a["wait_cause"].is_null());
+    assert!(b["vendor_queue_interval_ns"].is_null());
+    assert_eq!(b["elapsed_ns"], 20);
+    assert!(decode("nsys-csv", launches.replace("30,5", "30,9").as_bytes()).is_err());
+    let api = "Start (ns),Duration (ns),Name,Result,CorrID,Pid,Tid\n22,42,cudaEventSynchronize,0,87,44,88\n";
+    let api = decode("nsys-csv", api.as_bytes()).unwrap();
+    let host = project(api[0].clone());
+    assert_eq!(host["host_call_ns"], 42);
+    assert!(host["host_wait_ns"].is_null());
+    assert!(host["device_execution_ns"].is_null());
+    assert_eq!(host["correlation"], "87");
+}
+
+#[test]
+fn producer_links_require_unique_scoped_identity_and_honor_pass_boundaries() {
+    let start = json!({"kind":"gpu.activity","role":"submission","device":"g","context":"c","target":"t","stream":9,"graph":7,"graph_launch":1,"node":3,"correlation":4,"clock":"trace","time_ns":10,"uncertainty_ns":1,"pass":0});
+    let mut end = start.clone();
+    end["role"] = json!("execution");
+    end["time_ns"] = json!(20);
+    let check = |rows: &[Value]| {
+        query(rows, &json!({"op":"gpu"})).unwrap()["rows"][0]["submission_to_start"].clone()
+    };
+    let pair = check(&[start.clone(), end.clone()]);
+    assert_eq!(pair["duration_bounds"], json!([8, 12]));
+    assert!(pair["duration"].is_null());
+    assert!(pair["wait_cause"].is_null());
+    assert_eq!(
+        check(&[start.clone(), end.clone(), end.clone()])["status"],
+        "ambiguous"
+    );
+    for key in [
+        "target",
+        "pass",
+        "context",
+        "stream",
+        "correlation",
+        "node",
+        "graph_launch",
+        "execution",
+    ] {
+        let mut other = end.clone();
+        other[key] = json!("different");
+        assert_eq!(
+            check(&[start.clone(), other])["status"],
+            "incomplete",
+            "{key}"
+        );
+    }
+    end["clock"] = json!("device only");
+    assert!(check(&[start, end])["duration_bounds"].is_null());
+    let rows = [
+        json!({"pass":0,"start_ns":0,"end_ns":10}),
+        json!({"pass":1,"start_ns":0,"end_ns":10}),
+    ];
+    assert!(query(&rows, &json!({"op":"occupancy"})).is_err());
+    assert_eq!(
+        query(&rows, &json!({"op":"occupancy","group_by":"pass"})).unwrap()["total_rows"],
+        2
+    );
+}
+
+#[test]
+fn resource_lifetimes_keep_useful_bytes_separate_from_boundary_traffic() {
+    let alloc = json!({"kind":"gpu.resource","target":"client","device":"g","context":2,"resource":17,"resource_generation":3,"memory_event":"allocation","allocation_bytes":1000,"time_ns":5,"clock":"gpu"});
+    let mut release = alloc.clone();
+    release["time_ns"] = json!(100);
+    release["memory_event"] = json!("release");
+    let answer = query(&[alloc, release], &json!({"op":"gpu"})).unwrap();
+    assert_eq!(answer["rows"][0]["resource_lifetime"]["duration"], 95);
+    let mut transfer = json!({"kind":"gpu.activity","memory_event":"copy","direction":"device-to-host","duration_ns":20,"active_ns":10,"transfer_bytes":16,"requested_bytes":8,"traffic_bytes":32,"boundary":"L2"});
+    let answer = project(transfer.clone());
+    assert_eq!(answer["memory"]["requested"]["bytes"], 8);
+    assert_eq!(
+        answer["memory"]["traffic"]["elapsed_bandwidth"]["bytes_per_second"],
+        1.6e9
+    );
+    assert_eq!(
+        answer["memory"]["traffic"]["active_bandwidth"]["bytes_per_second"],
+        3.2e9
+    );
+    transfer["lost"] = json!(true);
+    assert!(project(transfer)["memory"]["traffic"]["elapsed_bandwidth"].is_null());
+    let shared =
+        project(json!({"kind":"gpu.activity","memory_event":"shared_access","requested_bytes":8}));
+    assert!(shared["memory"].get("transfer").is_none());
+    assert!(shared["memory"].get("traffic").is_none());
+}
+
+#[test]
+fn metal_clock_endpoints_do_not_become_per_draw_time_or_traffic() {
+    let row = json!({"name":"gpu_execution","unit":"s","scope":"command_buffer","operation":"copy",
+        "gpu_start_s":3.0,"gpu_end_s":3.5,"submit_s":1.0,"wait_begin_s":1.5,"wait_end_s":4.0,
+        "counter_set":"timestamp","counter_scope":"blit_encoder","raw_uint64_samples":[42,63],
+        "available_counter_sets":[{"name":"timestamp","counters":["GPUTimestamp"]}],"requested_bytes":8192});
+    let answer = project(row);
+    assert_eq!(answer["host_commit_s"], 0.5);
+    assert_eq!(answer["host_wait_s"], 2.5);
+    assert_eq!(answer["counter_pairs"][0]["observed_tick_difference"], 21);
+    assert_eq!(
+        answer["requested_command_bandwidth"]["bytes_per_second"],
+        16384.
+    );
+    assert!(answer["memory"].get("traffic").is_none());
+}

@@ -1,6 +1,6 @@
 //! Offline NVIDIA exports. No device access, replay or implicit conversion.
-//! Supported layouts are ncu --csv --page raw and nsys stats cuda_gpu_trace
-//! in CSV with nanosecond columns. Reject summaries and incompatible layouts.
+//! Accept ncu --csv --page raw and nanosecond nsys stats traces for CUDA
+//! activities, launch and execution, or API calls. Reject summary tables.
 use anyhow::{Context, Result, ensure};
 use csv::{Reader, StringRecord};
 use serde_json::{Value, json};
@@ -126,52 +126,168 @@ pub fn ncu(input: &[u8]) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
+type Fields<'a> = BTreeMap<&'a str, &'a str>;
+
+fn optional<'a>(fields: &Fields<'a>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| fields.get(k).copied().filter(|s| !s.trim().is_empty()))
+}
+
+fn integer(fields: &Fields, key: &str) -> Result<i64> {
+    fields
+        .get(key)
+        .and_then(|s| s.parse().ok())
+        .with_context(|| format!("invalid {key}"))
+}
+
+fn interval(fields: &Fields, start: &str, length: &str) -> Result<(i64, i64, i64)> {
+    let begin = integer(fields, start)?;
+    let duration = integer(fields, length)?;
+    ensure!(duration >= 0, "negative trace duration");
+    let end = begin.checked_add(duration).context("trace end overflow")?;
+    Ok((begin, end, duration))
+}
+
+fn launch(fields: &Fields, row: &mut Value) -> Result<()> {
+    let (host_start, host_end, host_ns) = interval(fields, "API Start (ns)", "API Dur (ns)")?;
+    let (start, end, ns) = interval(fields, "Kernel Start (ns)", "Kernel Dur (ns)")?;
+    let total = integer(fields, "Total Dur (ns)")?;
+    ensure!(
+        end.max(host_end).checked_sub(host_start) == Some(total) && host_start <= start,
+        "inconsistent launch span"
+    );
+    row["kind"] = json!("nsys.kernel");
+    row["scope"] = json!("kernel");
+    row["start_ns"] = json!(start);
+    row["end_ns"] = json!(end);
+    row["duration_ns"] = json!(ns);
+    row["host_start_ns"] = json!(host_start);
+    row["host_end_ns"] = json!(host_end);
+    row["host_duration_ns"] = json!(host_ns);
+    row["total_duration_ns"] = json!(total);
+    row["kernel"] = json!(fields["Kernel Name"]);
+    row["name"] = row["kernel"].clone();
+    row["api"] = json!(fields["API Function"]);
+    row["device"] = json!(fields["DevId"]);
+    if optional(fields, &["Queue Start (ns)", "Queue Dur (ns)"]).is_some() {
+        let (queue_start, queue_end, queue_ns) =
+            interval(fields, "Queue Start (ns)", "Queue Dur (ns)")?;
+        ensure!(
+            queue_start == host_end && queue_end == start,
+            "inconsistent launch queue span"
+        );
+        row["queue_duration_ns"] = json!(queue_ns);
+        row["units"]["queue_duration_ns"] = json!("ns");
+    }
+    row["units"]["host_duration_ns"] = json!("ns");
+    row["units"]["total_duration_ns"] = json!("ns");
+    Ok(())
+}
+
+fn activity(fields: &Fields, row: &mut Value) -> Result<()> {
+    row["kind"] = json!("nsys.activity");
+    row["scope"] = json!("GPU activity");
+    row["device"] = json!(fields["Device"]);
+    row["context"] = json!(fields["Ctx"]);
+    row["stream"] = json!(fields["Strm"]);
+    for (key, source) in [
+        ("source_memory", "SrcMemKd"),
+        ("destination_memory", "DstMemKd"),
+        ("green_context", "GreenCtx"),
+        ("graph", "Graph ID"),
+        ("node", "Graph Node ID"),
+        ("graph_launch", "Graph Launch ID"),
+    ] {
+        if let Some(raw) = optional(fields, &[source]) {
+            row[key] = json!(raw)
+        }
+    }
+    for (key, names, unit) in [
+        ("transfer_bytes", &["Bytes", "Bytes (B)"][..], "bytes"),
+        ("static_shared_bytes", &["StcSMem (B)"], "bytes"),
+        ("dynamic_shared_bytes", &["DymSMem (B)"], "bytes"),
+        ("registers_per_thread", &["Reg/Trd"], "count"),
+    ] {
+        if let Some(raw) = optional(fields, names) {
+            row[key] = json!(
+                raw.parse::<u64>()
+                    .with_context(|| format!("invalid {key}"))?
+            );
+            row["units"][key] = json!(unit);
+        }
+    }
+    for (name, keys) in [
+        ("grid", ["GrdX", "GrdY", "GrdZ"]),
+        ("block", ["BlkX", "BlkY", "BlkZ"]),
+    ] {
+        if keys.iter().all(|key| optional(fields, &[key]).is_some()) {
+            row[name] = json!([
+                integer(fields, keys[0])?,
+                integer(fields, keys[1])?,
+                integer(fields, keys[2])?
+            ]);
+        }
+    }
+    Ok(())
+}
+
 pub fn nsys(input: &[u8]) -> Result<Vec<Value>> {
     let (mut reader, header) = open(input)?;
-    for key in [
-        "Start (ns)",
-        "Duration (ns)",
-        "Device",
-        "Ctx",
-        "Strm",
-        "Name",
-    ] {
-        ensure!(
-            header.iter().any(|k| k == key),
-            "expected cuda_gpu_trace CSV with {key}"
-        );
-    }
+    let columns = header.iter().collect::<BTreeSet<_>>();
+    let has = |keys: &[&str]| keys.iter().all(|k| columns.contains(k));
+    let kernel = has(&[
+        "API Start (ns)",
+        "API Dur (ns)",
+        "API Function",
+        "Kernel Start (ns)",
+        "Kernel Dur (ns)",
+        "Kernel Name",
+        "DevId",
+        "PID",
+        "TID",
+        "Total Dur (ns)",
+    ]);
+    let timed = has(&["Start (ns)", "Duration (ns)", "Name"]);
+    let device = timed && has(&["Device", "Ctx", "Strm"]);
+    let api = timed && has(&["Result"]) && (has(&["Pid", "Tid"]) || has(&["PID", "TID"]));
+    ensure!(
+        u8::from(device) + u8::from(kernel) + u8::from(api) == 1,
+        "expected cuda_gpu_trace, cuda_kern_exec_trace or cuda_api_trace with nanosecond columns"
+    );
     let mut rows = vec![];
     let mut remaining = 96usize * 1024 * 1024;
     for (i, recorded) in reader.records().enumerate() {
         let recorded = recorded?;
         let fields = record(&header, &recorded)?;
-        let start = fields["Start (ns)"]
-            .parse::<i64>()
-            .context("invalid start time")?;
-        let duration = fields["Duration (ns)"]
-            .parse::<i64>()
-            .context("invalid duration")?;
-        ensure!(duration >= 0, "negative GPU duration");
-        let end = start.checked_add(duration).context("trace end overflow")?;
-        let correlation = fields
-            .get("CorrId")
-            .or_else(|| fields.get("CorrID"))
-            .filter(|s| !s.is_empty());
-        let mut row = json!({"kind":"nsys.activity","decoder":"nsys-cuda-gpu-trace-v1","index":i,"native":fields,
-            "start_ns":start,"end_ns":end,"clock":"nsys.report","duration_ns":duration,
-            "name":fields["Name"],"device":fields["Device"],"context":fields["Ctx"],"stream":fields["Strm"],
-            "correlation":correlation,"scope":"GPU activity","value":duration,"unit":"ns","pass":null,
-            "graph":fields.get("Graph ID"),"node":fields.get("Graph Node ID")});
-        if let Some(raw) = fields
-            .get("Bytes")
-            .or_else(|| fields.get("Bytes (B)"))
-            .filter(|s| !s.is_empty())
-        {
-            let bytes = raw.parse::<u64>().context("invalid transfer byte count")?;
-            row["transfer_bytes"] = json!(bytes);
-            row["units"] = json!({"transfer_bytes":"bytes","duration_ns":"ns"});
+        let mut row = json!({"decoder":"nsys-cuda-trace-v2","index":i,"native":fields,"units":{"duration_ns":"ns"},
+            "clock":"nsys.report","correlation":optional(&fields,&["CorrId","CorrID"]),"unit":"ns","pass":null,
+            "pass_visibility":"individual pass boundaries unknown","additive":false});
+        for (key, names) in [("pid", ["PID", "Pid"]), ("worker", ["TID", "Tid"])] {
+            if let Some(id) = optional(&fields, &names) {
+                row[key] = json!(
+                    id.parse::<u64>()
+                        .context("invalid process or thread identity")?
+                );
+            }
         }
+        if kernel {
+            launch(&fields, &mut row)?;
+        } else {
+            let (start, end, duration) = interval(&fields, "Start (ns)", "Duration (ns)")?;
+            row["start_ns"] = json!(start);
+            row["end_ns"] = json!(end);
+            row["duration_ns"] = json!(duration);
+            row["name"] = json!(fields["Name"]);
+            if device {
+                activity(&fields, &mut row)?;
+            } else {
+                row["kind"] = json!("nsys.api");
+                row["scope"] = json!("host API");
+                row["api"] = row["name"].clone();
+                row["api_result"] = json!(fields["Result"]);
+            }
+        }
+        row["value"] = row["duration_ns"].clone();
         push(&mut rows, row, &mut remaining)?;
     }
     Ok(rows)

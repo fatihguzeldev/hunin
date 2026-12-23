@@ -1,6 +1,7 @@
 //! Calculations over an already authorized, immutable population.
 //! Publication, view identity and continuation authorization stay with the caller.
 use hunin_browser_formats as browser;
+mod gpu;
 mod history;
 pub use history::relevance;
 mod relations;
@@ -119,6 +120,9 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str) -> Result<Value> {
             "role",
             "quantity",
             "mapping",
+            "pass",
+            "execution",
+            "replay",
             "weighting",
             "scale",
         ] {
@@ -467,6 +471,8 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
                                 row["device"],
                                 row["stream"],
                                 row["pass"],
+                                row["execution"],
+                                row["replay"],
                                 row["worker"]
                             ])
                             .to_string(),
@@ -495,18 +501,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
                     .collect::<Result<_>>()?
             }
             "fields" => select::discover(&evidence)?,
-            "gpu" => {
-                let mut projected = vec![];
-                for raw in &evidence {
-                    if let Some(calculation) = hunin_native_formats::gpu::project(raw)? {
-                        projected.push(json!({"input":reference(raw),"device":raw["device"],"context":raw["context"],
-                            "stream":raw["stream"],"queue":raw["queue"],"operation":raw["operation"],"dispatch":raw["dispatch"],
-                            "kernel":raw["kernel"],"pipeline":raw["pipeline"],"result":calculation}));
-                    }
-                }
-                ensure!(!projected.is_empty(), "no supported GPU observations");
-                projected
-            }
+            "gpu" => gpu::analyze(&evidence, &mut result)?,
             "operations" => relations::operations(&evidence)?,
             "relations" => relations::relations(&evidence, spec)?,
 

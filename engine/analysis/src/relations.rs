@@ -64,7 +64,7 @@ pub(crate) fn operations(rows: &[&Value]) -> Result<Vec<Value>> {
     Ok(result)
 }
 
-fn duration(a: &Value, b: &Value) -> Result<Value> {
+pub(crate) fn duration(a: &Value, b: &Value) -> Result<Value> {
     if !time::same_domain(a, b) || a["reset"] == true || b["reset"] == true {
         return Ok(json!({"reason":"unrelated clocks or epochs"}));
     }
@@ -114,7 +114,8 @@ pub(crate) fn relations(rows: &[&Value], spec: &Value) -> Result<Vec<Value>> {
                 return Ok(());
             }
             let edge = json!({"link":link,"origin":reference(row),"target":row["target"],
-                "scope":{"recording":row["_recording"],"source":row["_source"],"generation":row["_generation"]}});
+                "scope":{"recording":row["_recording"],"source":row["_source"],"generation":row["_generation"],"pid":row["pid"],"device":row["device"],
+                  "context":row["context"],"pass":row["pass"],"execution":row["execution"]}});
             remaining = remaining
                 .checked_sub(serde_json::to_vec(&edge)?.len())
                 .context("too many relations, narrow the query")?;
@@ -140,6 +141,14 @@ pub(crate) fn relations(rows: &[&Value], spec: &Value) -> Result<Vec<Value>> {
             "queue",
             "submission",
             "device",
+            "stream",
+            "dispatch",
+            "correlation",
+            "graph",
+            "graph_launch",
+            "node",
+            "resource",
+            "registry_id",
             "output",
         ] {
             if let Some(value) = row
