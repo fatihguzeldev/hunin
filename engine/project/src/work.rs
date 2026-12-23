@@ -1,0 +1,93 @@
+use super::*;
+
+impl Change<'_> {
+    // The authority travels only in the private worker pipe. A copied project
+    // or public receipt has no secret with which to start a pending worker.
+    pub fn reserve(&self, owner: &str, secret: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO owners(id,authority) VALUES(?,?)",
+            params![owner, digest(secret.as_bytes())],
+        )?;
+        Ok(())
+    }
+    pub fn claim(&self, owner: &str, secret: &str) -> Result<()> {
+        ensure!(
+            self.db.execute(
+                "UPDATE owners SET started=1 WHERE id=? AND authority=? AND started=0",
+                params![owner, digest(secret.as_bytes())]
+            )? == 1,
+            "worker already claimed or unavailable"
+        );
+        Ok(())
+    }
+    pub fn release(&self, owner: &str) -> Result<()> {
+        self.db.execute("DELETE FROM owners WHERE id=?", [owner])?;
+        self.db.execute("DELETE FROM monitor WHERE id=?", [owner])?;
+        let mut stmt = self.db.prepare("SELECT body FROM controls WHERE owner=?")?;
+        for cmd in stmt.query_map([owner], |r| r.get::<_, Value>(0))? {
+            let mut cmd = cmd?;
+            cmd["status"] = json!("unconfirmed");
+            self.put(cmd)?;
+        }
+        self.db
+            .execute("DELETE FROM controls WHERE owner=?", [owner])?;
+        Ok(())
+    }
+    pub fn enqueue(&self, owner: &str, command: Value) -> Result<()> {
+        let count = self.db.execute(
+            "INSERT INTO controls(owner,body) SELECT id,? FROM owners WHERE id=?",
+            params![command, owner],
+        )?;
+        ensure!(count == 1, "no live control owner");
+        self.put(command)?;
+        Ok(())
+    }
+    pub fn settle(&self, owner: &str, mut command: Value, outcome: Value) -> Result<()> {
+        ensure!(
+            self.db.execute(
+                "DELETE FROM controls WHERE owner=? AND body=?",
+                params![owner, command]
+            )? == 1,
+            "stale control"
+        );
+        command["status"] = outcome["status"].clone();
+        command["outcome"] = outcome;
+        self.put(command)?;
+        Ok(())
+    }
+}
+impl View<'_> {
+    pub fn authorized(&self, owner: &str, secret: &str) -> Result<()> {
+        let valid: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM owners WHERE id=? AND authority=? AND started=1)",
+            params![owner, digest(secret.as_bytes())],
+            |r| r.get(0),
+        )?;
+        ensure!(valid, "stale owner");
+        Ok(())
+    }
+    pub fn control(&self, owner: &str) -> Result<Option<Value>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT body FROM controls WHERE owner=? ORDER BY seq LIMIT 1",
+                [owner],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+}
+impl Project {
+    pub fn monitor(&self, owner: &str) -> Result<Option<Value>> {
+        Ok(self
+            .db
+            .query_row("SELECT metrics FROM monitor WHERE id=?", [owner], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+    pub fn update_monitor(&self, owner: &str, secret: &str, metrics: &Value) -> Result<()> {
+        ensure!(self.db.execute("INSERT OR REPLACE INTO monitor SELECT id,? FROM owners WHERE id=? AND authority=? AND started=1",params![metrics,owner,digest(secret.as_bytes())])?==1,"stale owner");
+        Ok(())
+    }
+}

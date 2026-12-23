@@ -1,0 +1,320 @@
+//! The project is the only writer. A revision, its contents and any receipt
+//! become visible together. Opaque revision IDs survive divergent histories.
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path, time::Duration};
+use uuid::Uuid;
+
+mod evidence;
+pub use evidence::MAX_BYTES;
+mod work;
+pub fn id() -> String {
+    Uuid::new_v4().to_string()
+}
+pub fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+pub fn key(s: &str) -> Result<&str> {
+    ensure!(
+        !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control),
+        "invalid identity"
+    );
+    Ok(s)
+}
+
+pub struct Project {
+    db: Connection,
+    pub identity: String,
+}
+pub struct View<'a> {
+    db: &'a Connection,
+    pub project: &'a str,
+    pub revision: String,
+    seq: i64,
+}
+pub struct Change<'a>(View<'a>);
+impl<'a> std::ops::Deref for Change<'a> {
+    type Target = View<'a>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+fn begin<'a>(db: &'a Connection, project: &'a str) -> Result<Change<'a>> {
+    let revision = id();
+    db.execute("INSERT INTO revisions(token) VALUES(?)", [&revision])?;
+    Ok(Change(View {
+        seq: db.last_insert_rowid(),
+        db,
+        project,
+        revision,
+    }))
+}
+
+impl Project {
+    pub fn init(dir: &Path, quota: Option<i64>) -> Result<Self> {
+        ensure!(quota.is_none_or(|v| v >= 0), "negative quota");
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        if !dir.exists() {
+            builder.recursive(true).create(dir)?;
+        }
+        ensure!(
+            dir.symlink_metadata()?.is_dir(),
+            "project directory required"
+        );
+        let path = dir.canonicalize()?.join("project.sqlite");
+        let mut opts = fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.write(true)
+            .create_new(true)
+            .open(&path)
+            .context("project already exists or cannot create it")?;
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let identity = id();
+        let tx = db.transaction()?;
+        tx.execute_batch(include_str!("schema.sql"))?;
+        tx.execute("INSERT INTO identity VALUES(?,?)", params![identity, quota])?;
+        tx.execute("INSERT INTO revisions(token) VALUES(?)", [id()])?;
+        tx.commit()?;
+        Self::open(dir, true)
+    }
+
+    pub fn open(dir: &Path, write: bool) -> Result<Self> {
+        let path = dir.canonicalize()?.join("project.sqlite");
+        ensure!(
+            dir.symlink_metadata()?.is_dir() && path.symlink_metadata()?.is_file(),
+            "invalid project path"
+        );
+        let flags = if write {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        };
+        let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(version == 3, "unsupported project format {version}");
+        let identity = db.query_row("SELECT project FROM identity", [], |r| r.get(0))?;
+        if write {
+            db.execute_batch("PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;")?;
+        }
+        Ok(Self { db, identity })
+    }
+
+    pub fn read<T>(&self, token: Option<&str>, f: impl FnOnce(&View) -> Result<T>) -> Result<T> {
+        let tx = self.db.unchecked_transaction()?;
+        let (seq,revision)=tx.query_row("SELECT seq,token FROM revisions WHERE ?1 IS NULL OR token=?1 ORDER BY seq DESC LIMIT 1",[token],|r|Ok((r.get(0)?,r.get(1)?))).context("view unavailable")?;
+        f(&View {
+            db: &tx,
+            project: &self.identity,
+            seq,
+            revision,
+        })
+    }
+
+    pub fn change<T>(&mut self, f: impl FnOnce(&Change) -> Result<T>) -> Result<T> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let c = begin(&tx, &self.identity)?;
+        let answer = f(&c)?;
+        c.check_quota()?;
+        tx.commit()?;
+        Ok(answer)
+    }
+
+    /// Returns false on replay. Never grant dispatch to the holder of an old receipt.
+    pub fn submit(
+        &mut self,
+        op: &str,
+        args: &Value,
+        f: impl FnOnce(&Change) -> Result<Value>,
+    ) -> Result<(Value, bool)> {
+        let request = key(args["request"]
+            .as_str()
+            .context("missing request identity")?)?;
+        let fp = digest(&serde_json::to_vec(args)?);
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some((prior, hash, result)) = tx
+            .query_row(
+                "SELECT operation,fingerprint,receipt FROM receipts WHERE key=?",
+                [request],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Value>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+        {
+            ensure!(
+                prior == op && hash == fp,
+                "request conflict, submitted intent changed"
+            );
+            return Ok((result, false));
+        }
+        let c = begin(&tx, &self.identity)?;
+        let mut receipt = f(&c)?;
+        ensure!(receipt.is_object(), "invalid mutation receipt");
+        receipt["request"] = json!(request);
+        receipt["project"] = json!(c.project);
+        receipt["revision"] = json!(c.revision);
+        tx.execute(
+            "INSERT INTO receipts VALUES(?,?,?,?)",
+            params![request, op, fp, receipt],
+        )?;
+        c.check_quota()?;
+        tx.commit()?;
+        Ok((receipt, true))
+    }
+}
+
+impl View<'_> {
+    pub fn at(&self, token: &str) -> Result<View<'_>> {
+        let seq: i64 = self
+            .db
+            .query_row(
+                "SELECT seq FROM revisions WHERE token=? AND seq<=?",
+                params![token, self.seq],
+                |r| r.get(0),
+            )
+            .context("view unavailable")?;
+        Ok(View {
+            db: self.db,
+            project: self.project,
+            seq,
+            revision: token.into(),
+        })
+    }
+
+    pub fn space(&self) -> Result<Value> {
+        let (used,quota):(i64,Option<i64>)=self.db.query_row("SELECT (page_count-freelist_count)*page_size,quota FROM pragma_page_count,pragma_freelist_count,pragma_page_size,identity",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        Ok(
+            json!({"used_bytes":used,"quota_bytes":quota,"remaining_bytes":quota.map(|q|q.saturating_sub(used))}),
+        )
+    }
+
+    pub fn receipt(&self, key: &str) -> Result<Value> {
+        self.db
+            .query_row("SELECT receipt FROM receipts WHERE key=?", [key], |r| {
+                r.get(0)
+            })
+            .context("request unavailable")
+    }
+
+    pub fn get(&self, id: &str) -> Result<Value> {
+        let item: Value = self
+            .db
+            .query_row(
+                "SELECT body FROM history WHERE id=? AND rev<=? ORDER BY rev DESC LIMIT 1",
+                params![id, self.seq],
+                |r| r.get(0),
+            )
+            .context("item unavailable")?;
+        Ok(item)
+    }
+
+    pub fn list(&self) -> Result<Vec<Value>> {
+        let mut q=self.db.prepare("SELECT body FROM history WHERE (id,rev) IN (SELECT id,max(rev) FROM history WHERE rev<=? GROUP BY id) ORDER BY rev DESC,id")?;
+        Ok(q.query_map([self.seq], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn history(&self, id: &str) -> Result<Vec<Value>> {
+        let mut q = self
+            .db
+            .prepare("SELECT body FROM history WHERE id=? AND rev<=? ORDER BY rev DESC")?;
+        Ok(q.query_map(params![id, self.seq], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn impact(&self, id: &str) -> Result<Value> {
+        let item = self.get(id)?;
+        ensure!(
+            !matches!(
+                item["status"].as_str(),
+                Some("active" | "accepted" | "pending" | "running" | "uncertain")
+            ),
+            "active or unsettled work"
+        );
+        let mut stmt = self
+            .db
+            .prepare("SELECT DISTINCT id FROM links WHERE ref=? AND rev<=? ORDER BY id")?;
+        let affected: Vec<String> = stmt
+            .query_map(params![id, self.seq], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(
+            json!({"project":self.project,"id":id,"version":item["version"],"affected":affected,"originals":self.originals(id)?}),
+        )
+    }
+}
+
+impl Change<'_> {
+    fn check_quota(&self) -> Result<()> {
+        let space = self.space()?;
+        if let Some(limit) = space["quota_bytes"].as_i64() {
+            ensure!(
+                space["used_bytes"].as_i64().context("space unknown")? <= limit,
+                "project quota exceeded, publication rolled back"
+            );
+        }
+        Ok(())
+    }
+    pub fn put(&self, mut body: Value) -> Result<Value> {
+        let id = key(body["id"].as_str().context("missing id")?)?.to_owned();
+        body["project"] = json!(self.project);
+        body["version"] = json!(self.revision);
+        if let Some(links) = body["links"].as_array() {
+            for target in links {
+                let other = target.as_str().context("invalid linked identity")?;
+                ensure!(other != id, "self link");
+                self.get(other)?;
+                self.db.execute(
+                    "INSERT OR IGNORE INTO links VALUES(?,?,?)",
+                    params![id, other, self.seq],
+                )?;
+            }
+        }
+        self.db.execute(
+            "INSERT INTO history VALUES(?,?,?) ON CONFLICT(id,rev) DO UPDATE SET body=excluded.body",
+            params![id, self.seq, body],
+        )?;
+        Ok(body)
+    }
+
+    pub fn remove(&self, id: &str, approved: &Value) -> Result<Value> {
+        let impact = self.impact(id)?;
+        ensure!(&impact == approved, "removal scope changed, review again");
+        for sql in [
+            "DELETE FROM originals WHERE recording=?",
+            "DELETE FROM observations WHERE recording=?",
+            "DELETE FROM deliveries WHERE recording=?",
+            "DELETE FROM history WHERE id=?",
+            "DELETE FROM links WHERE id=?",
+        ] {
+            self.db.execute(sql, [id])?;
+        }
+        Ok(json!({"id":id,"status":"removed","affected":impact["affected"]}))
+    }
+
+    pub fn set_quota(&self, quota: Option<i64>) -> Result<Value> {
+        self.db.execute("UPDATE identity SET quota=?", [quota])?;
+        self.space()
+    }
+}

@@ -1,0 +1,123 @@
+use super::*;
+pub const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+impl View<'_> {
+    /// No partial aggregate. Clients may narrow the source before decoding.
+    pub fn rows(&self, recording: &str, source: Option<&str>) -> Result<Vec<Value>> {
+        let mut q=self.db.prepare("SELECT body FROM observations WHERE recording=?1 AND rev<=?2 AND (?3 IS NULL OR json_extract(body,'$._source')=?3) ORDER BY seq")?;
+        let mut result = Vec::new();
+        let mut bytes = 0;
+        let mut rows = q.query(params![recording, self.seq, source])?;
+        while let Some(row) = rows.next()? {
+            let raw = row.get_ref(0)?.as_str()?;
+            bytes += raw.len();
+            ensure!(
+                bytes <= MAX_BYTES * 2 && result.len() < 500_000,
+                "read limit exceeded, narrow the source"
+            );
+            result.push(serde_json::from_str(raw)?);
+        }
+        Ok(result)
+    }
+
+    pub fn originals(&self, recording: &str) -> Result<Vec<Value>> {
+        let mut q = self.db.prepare(
+            "SELECT metadata FROM originals WHERE recording=? AND rev<=? ORDER BY rev,id",
+        )?;
+        Ok(q.query_map(params![recording, self.seq], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn original(&self, recording: &str, id: &str) -> Result<(Value, Vec<u8>)> {
+        let (meta,bytes):(Value,Vec<u8>)=self.db.query_row("SELECT metadata,bytes FROM originals WHERE recording=? AND id=? AND rev<=? AND length(bytes)<=?",params![recording,id,self.seq,MAX_BYTES as i64],|r| Ok((r.get(0)?,r.get(1)?))).context("original unavailable")?;
+        ensure!(
+            meta["sha256"] == digest(&bytes) && meta["size"] == bytes.len(),
+            "original failed integrity check"
+        );
+        Ok((meta, bytes))
+    }
+}
+
+impl Change<'_> {
+    pub fn retain(
+        &self,
+        recording: &str,
+        source: &str,
+        format: &str,
+        bytes: &[u8],
+    ) -> Result<Value> {
+        ensure!(bytes.len() <= MAX_BYTES, "original exceeds retention limit");
+        let artifact = id();
+        let meta = json!({"id":artifact,"source":source,"format":format,"size":bytes.len(),"sha256":digest(bytes),"revision":self.revision});
+        self.db.execute(
+            "INSERT INTO originals VALUES(?,?,?,?,?)",
+            params![artifact, recording, self.seq, meta, bytes],
+        )?;
+        Ok(meta)
+    }
+
+    pub fn publish(
+        &self,
+        recording: &str,
+        source: &str,
+        generation: &str,
+        delivery: &str,
+        rows: &[Value],
+        artifact: Option<&str>,
+    ) -> Result<Value> {
+        key(source)?;
+        key(delivery)?;
+        key(generation)?;
+        let fp = digest(&serde_json::to_vec(&(generation, rows, artifact))?);
+        let prior=self.db.query_row("SELECT fingerprint,receipt FROM deliveries WHERE recording=? AND source=? AND key=?",params![recording,source,delivery],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Value>(1)?))).optional()?;
+        if let Some((hash, receipt)) = prior {
+            ensure!(hash == fp, "conflicting delivery");
+            return Ok(receipt);
+        }
+        let item = self.get(recording)?;
+        ensure!(
+            item["kind"] == "recording" && item["status"] == "active",
+            "recording closed"
+        );
+        ensure!(rows.len() <= 500_000, "delivery too large");
+        let mut stmt = self
+            .db
+            .prepare_cached("INSERT INTO observations(recording,rev,body) VALUES(?,?,?)")?;
+        let mut bytes = 0;
+        for (i, body) in rows.iter().enumerate() {
+            let mut row = body.clone();
+            let obj = row.as_object().context("expected observation object")?;
+            ensure!(
+                !obj.keys().any(|s| s.starts_with('_')),
+                "reserved observation metadata"
+            );
+            row["_row"] = json!(id());
+            row["_recording"] = json!(recording);
+            row["_revision"] = json!(self.revision);
+            row["_source"] = json!(source);
+            row["_generation"] = json!(generation);
+            row["_delivery"] = json!(delivery);
+            row["_index"] = json!(i);
+            if let Some(a) = artifact {
+                row["_artifact"] = json!(a);
+            }
+            if let Some(event) = row.get("event_id") {
+                ensure!(
+                    event.is_string() || event.is_u64(),
+                    "invalid event identity"
+                );
+                row["_origin"] = json!(digest(&serde_json::to_vec(&(source, generation, event))?));
+            }
+            let encoded = serde_json::to_string(&row)?;
+            bytes += encoded.len();
+            ensure!(bytes <= MAX_BYTES * 2, "delivery exceeds admission limit");
+            stmt.execute(params![recording, self.seq, encoded])?;
+        }
+        let receipt = json!({"recording":recording,"source":source,"delivery":delivery,"revision":self.revision,"rows":rows.len()});
+        self.db.execute(
+            "INSERT INTO deliveries VALUES(?,?,?,?,?)",
+            params![recording, source, delivery, fp, receipt],
+        )?;
+        Ok(receipt)
+    }
+}

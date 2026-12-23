@@ -1,0 +1,99 @@
+use anyhow::Result;
+use hunin_project::Project;
+use serde_json::json;
+use std::{fs, thread};
+
+#[test]
+fn two_clients_one_dispatch_and_no_replay_after_closure() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut project = Project::init(root.path(), None)?;
+    let submit = || -> Result<_> {
+        let mut db = Project::open(root.path(), true)?;
+        db.submit("launch", &json!({"request":"k","target":"a"}), |tx| {
+            tx.reserve("r", "private")?;
+            tx.put(json!({"id":"r","kind":"recording","status":"active"}))?;
+            Ok(json!({"id":"r"}))
+        })
+    };
+    let (a, b) = thread::scope(|scope| {
+        let a = scope.spawn(submit);
+        let b = scope.spawn(submit);
+        (a.join().unwrap().unwrap(), b.join().unwrap().unwrap())
+    });
+    assert_eq!(a.0, b.0);
+    assert_ne!(a.1, b.1);
+    assert!(
+        project
+            .submit(
+                "launch",
+                &json!({"request":"k","target":"b"}),
+                |_| unreachable!()
+            )
+            .is_err()
+    );
+    assert!(project.change(|tx| tx.claim("r", "other")).is_err());
+    project.change(|tx| tx.claim("r", "private"))?;
+    assert!(project.change(|tx| tx.claim("r", "private")).is_err());
+    project.change(|tx| tx.release("r"))?;
+    assert!(!submit()?.1);
+    Ok(())
+}
+
+#[test]
+fn delivery_integrity_and_interruption() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    assert!(Project::open(root.path(), false).is_err());
+    assert!(fs::read_dir(root.path())?.next().is_none());
+    let mut db = Project::init(root.path(), None)?;
+    db.change(|tx| tx.put(json!({"id":"r","status":"active","kind":"recording"})))?;
+    let row = json!({"value":18446744073709551615u64,"event_id":"e"});
+    let a = db.change(|tx| tx.publish("r", "s", "g", "1", std::slice::from_ref(&row), None))?;
+    assert!(
+        db.change(|tx| tx.publish("r", "s", "g", "2", &[row.clone(), json!(false)], None))
+            .is_err()
+    );
+    assert!(
+        db.change(|tx| tx.publish("r", "s", "g", "1", &[], None))
+            .is_err()
+    );
+    db.change(|tx| tx.put(json!({"id":"r","status":"complete","kind":"recording"})))?;
+    assert_eq!(
+        a,
+        db.change(|tx| tx.publish("r", "s", "g", "1", &[row], None))?
+    );
+    assert!(
+        db.change(|tx| tx.publish("r", "s", "g", "2", &[], None))
+            .is_err()
+    );
+    db.read(None, |v| {
+        let rows = v.rows("r", Some("s"))?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["value"].as_u64(), Some(u64::MAX));
+        Ok(())
+    })
+}
+
+#[test]
+fn divergent_views_and_removal_recheck() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut db = Project::init(root.path(), None)?;
+    let file = root.path().join("project.sqlite");
+    let backup = fs::read(&file)?;
+    let original = db.change(|c| c.put(json!({"id":"S","value":3})))?;
+    drop(db);
+    fs::write(file, backup)?;
+    let mut db = Project::open(root.path(), true)?;
+    db.change(|c| c.put(json!({"id":"S","value":30})))?;
+    assert!(
+        db.read(original["version"].as_str(), |v| v.get("S"))
+            .is_err()
+    );
+    let impact = db.read(None, |v| v.impact("S"))?;
+    db.change(|c| c.put(json!({"id":"selection","links":["S"]})))?;
+    assert!(db.change(|c| c.remove("S", &impact)).is_err());
+    let impact = db.read(None, |v| v.impact("S"))?;
+    db.change(|c| c.put(json!({"id":"independent"})))?;
+    db.change(|c| c.remove("S", &impact))?;
+    assert!(db.read(None, |v| v.get("S")).is_err());
+    Ok(())
+}
