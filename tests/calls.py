@@ -92,6 +92,145 @@ print(1777)
     def test_pypy(self):
         self.python_runtime("pypy3")
 
+    @unittest.skipUnless(shutil.which("pypy3"), "PyPy required")
+    def test_pypy_jit_notifications_match_native_loop_log(self):
+        script = self.root / "work.py"
+        script.write_text(
+            r"""import threading, sys, os
+def worker():
+    with open("worker", "w") as out:
+        print(threading.get_ident(), file=out)
+    namespace = {}
+    for shift in (1, 2):
+        body = "def measured(n):\n    s = 0\n    for i in range(n): s += i+" + str(shift) + "\n    return s"
+        exec(compile(body, "payload.py", "exec"), namespace)
+        assert namespace["measured"](100000) == 4999950000 + 100000 * shift
+    body = ("def huge():\n    n=0\n    for i in range(2000):\n"
+            + "        n += i\n" * 2500 + "    return n\n")
+    exec(compile(body, "huge.py", "exec"), namespace)
+    assert namespace["huge"]() == 4997500000
+    results.append(1777)
+results = []
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+print(results[0], flush=True)
+if len(sys.argv) > 1:
+    os._exit(0)
+import atexit, pypyjit
+seen = []
+@atexit.register
+def verify():
+    total = 0
+    for i in range(100000):
+        total += i
+    with open("after", "w") as out:
+        print(total, "loop" in seen, file=out)
+pypyjit.set_compile_hook(lambda info: seen.append(info.type), operations=False)
+sys.exit(0)
+"""
+        )
+        plan = dict(
+            mode="prepared",
+            argv=["pypy3", str(script)],
+            cwd=str(self.root),
+            sources=["pypy.jit"],
+            checks=dict(stdout="1777" + os.linesep),
+            env={"PYPYLOG": "jit-log-opt-loop:loops.log"},
+        )
+        for alternate in (
+            dict(argv=[sys.executable, str(script)]),
+            dict(sources=["python.wall", "pypy.jit"]),
+            dict(argv=["pypy3", "-c", "pass"]),
+        ):
+            self.assertFalse(
+                self.run_op("preview", plan=plan | alternate)["admissible"]
+            )
+        inventory = self.run_op("discover", runtime="pypy", observation="jit")
+        self.assertIn("pypy.jit", [s["id"] for s in inventory["sources"]])
+        for mode in ["normal", "abrupt"]:
+            if mode == "abrupt":
+                plan["argv"].append(mode)
+            preview = self.run_op("preview", plan=plan)
+            self.assertTrue(preview["admissible"], preview)
+            rid = self.run_op("record", plan=plan, preview=preview, request=mode)["id"]
+            item = self.wait(rid)
+            self.assertEqual(
+                item["status"],
+                "complete" if mode == "normal" else "partial",
+                str(item["summary"])[:1200],
+            )
+            self.assertTrue(item["summary"]["checks"][0]["passed"])
+            rows = self.run_op("query", id=rid, source="pypy.jit", limit=1000)["rows"]
+            self.assertTrue(
+                all(r["kind"] == "event" and "weight" not in r for r in rows)
+            )
+            self.assertEqual(
+                [r["sequence"] for r in rows], list(range(1, len(rows) + 1))
+            )
+            compiled = [
+                r
+                for r in rows
+                if r["name"] == "jit_compile"
+                and r.get("function") == "measured"
+                and r["trace_type"] == "loop"
+            ]
+            self.assertEqual(len({r["code_instance"] for r in compiled}), 2, compiled)
+            self.assertEqual(len({r["generation"] for r in compiled}), len(compiled))
+            if mode == "abrupt":
+                self.assertFalse(any(r["name"] == "jit_end" for r in rows))
+                self.assertIn(
+                    "missing PyPy JIT", item["summary"]["sources"][0]["reason"]
+                )
+                continue
+            end = rows[-1]
+            self.assertEqual(
+                (self.root / "after").read_text().strip(), "4999950000 True"
+            )
+            self.assertEqual(end["name"], "jit_end")
+            self.assertEqual(end["coverage"], "unknown")
+            self.assertEqual(end["events"], len(rows) - 1)
+            self.assertEqual(end["dropped"], 0)
+            self.assertEqual(
+                end["counts"]["jit_compile"],
+                sum(r["name"] == "jit_compile" for r in rows),
+            )
+            worker = (self.root / "worker").read_text().strip()
+            aborted = [
+                r
+                for r in rows
+                if r["name"] == "jit_abort" and r.get("function") == "huge"
+            ]
+            self.assertTrue(aborted)
+            for r in aborted:
+                self.assertEqual(r["ident"], worker)
+                self.assertTrue(r["reason"])
+                self.assertNotIn("generation", r)
+                self.assertNotIn("assembly_address", r)
+            log = (self.root / "loops.log").read_text()
+            for r in compiled:
+                self.assertEqual(r["ident"], worker)
+                self.assertIsNone(r["retired_ns"])
+                self.assertGreater(int(r["assembly_address"], 16), 0)
+                self.assertGreater(r["assembly_bytes"], 0)
+                self.assertLessEqual(end["start_source_ns"], r["source_ns"])
+                self.assertLessEqual(r["source_ns"], end["end_source_ns"])
+                self.assertIn(f"# Loop {r['loop_no']} (measured;payload.py:1-", log)
+                self.assertIn(f"~#{r['bytecode_position']} FOR_ITER", log)
+            stream = next(a for a in item["originals"] if a["format"] == "jsonl")
+            original = self.root / "jit.jsonl"
+            self.run_op(
+                "export",
+                id=rid,
+                artifact=stream["id"],
+                path=str(original),
+                request="raw-jit",
+            )
+            raw = [json.loads(line) for line in original.read_text().splitlines()]
+            self.assertEqual(len(raw), len(rows))
+            for event, projected in zip(raw, rows):
+                self.assertEqual(event, {k: projected[k] for k in event})
+
     @unittest.skipUnless(shutil.which("ruby"), "CRuby required")
     def test_ruby(self):
         rows = self.trace(

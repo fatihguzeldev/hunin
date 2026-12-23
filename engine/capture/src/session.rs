@@ -337,7 +337,12 @@ pub fn record_with_lifecycle(
     for source in sources.iter_mut().filter(|s| {
         matches!(
             s.id.as_str(),
-            "python.wall" | "python.memory" | "python.calls" | "linux.calls" | "linux.wall"
+            "python.wall"
+                | "python.memory"
+                | "python.calls"
+                | "pypy.jit"
+                | "linux.calls"
+                | "linux.wall"
         )
     }) {
         source.clock_origin = anchor;

@@ -98,6 +98,7 @@ combine `process` and `sdk` with one runtime profiler. `node.cpu` and `node.memo
 | `python.wall` | pass a script immediately after the cpython or pypy executable. the wrapper samples other python threads with `sys._current_frames`. the gil can delay the sampler. each stack is bounded to 512 frames. |
 | `python.memory` | cpython script with `tracemalloc` available and inactive. records gc callbacks, traced live and peak bytes and an exit snapshot with depth 16 and up to 4096 sites. includes helper allocations. |
 | `python.calls` | set `function` to a code name. `sys.setprofile` covers the main and new threading workers. the summary includes worker totals and a builtin probe. up to 8192 ordered events preserve caller sites, returns and reported native transitions. a runtime can implement a builtin without a native call event. |
+| `pypy.jit` | launch a pypy script with exclusive [jit hooks](https://doc.pypy.org/jit-hooks.html). collect up to 8192 notifications or 15 MiB during `runpy`, including helper activity. use a separate launch for wall samples or calls. |
 | `ruby.calls` | set `function` to a method name. TracePoint records calls, returns and transitions within the method, with exceptions, thread starts and ends and fiber switches. inspect `dropped` after the first 8192 events. |
 | `php.calls` | pass a function name and optionally the absolute `xdebug` extension path. requires the Xdebug function monitor. a probe on each side of the workload checks hook activity. allocator values use bytes and elapsed time uses ns. |
 | `node.cpu` | an inspector preload starts a v8 cpu profiler in the main isolate and each inheriting worker. the profiler exports at isolate exit. hunin checks the pid, worker id and profile digest. a missing worker export leaves a partial recording. the limit is 128 isolates and 64 MiB across their profiles and bindings. |
@@ -128,6 +129,12 @@ observe("custom", "response", {"payload": {"size": 1777}},
 use `fields` to discover `value.payload.size` and its units and meanings. query `relations` with `{"node":{"transfer":"r7"}}` to follow the contributed link. the bundles accept `fields` and `links` in their options or encoded json members. in go use `ObserveWith` and supply a distinct `SignalContext.Worker` per independent writer. go has no automatic goroutine identity. in c and c++ keep paired calls in the same thread and translation unit.
 
 query `operations` for boundaries scoped by recording, source generation, target, producer, context and task. use a unique operation id within each scope. a worker change that starts a new writer needs an explicit link. the source summary includes open operations, up to 32 rejected boundary examples, missing sequence numbers, the byte budget and truncation. a gap can include a rejected delivery. the recorder cannot count events a writer never flushed. [the signal controls](../tests/signals.py) exercise overlapping socket reads, an interrupted operation and a truncated stream.
+
+### pypy compilation
+
+filter `pypy.jit` by `name: "jit_compile"`. each compilation has a recording-local `generation` and the reporting thread's `worker`. a python location includes a `code_instance` that distinguishes code objects sharing a name and file. bridges may lack a location. inspect `jit_abort` and `jit_trace_too_long` separately for unsuccessful tracing.
+
+the timestamp marks delivery of a notification. an assembly address can be reused. `prior_generation_at_address` points to an earlier notification for the same start address. execution and retirement remain unknown. the hooks cannot report their own missed callbacks or detect replacement. `jit_end` reports the observed interval and local drops. abrupt exit leaves the interval incomplete.
 
 ### python aggregates
 

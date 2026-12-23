@@ -116,6 +116,12 @@ impl Provider {
                 "checks",
                 "producer clock and receipt time, units per declaration",
             ),
+            "pypy.jit" => (
+                "pypy",
+                "jit compilation code runtime",
+                "",
+                "monotonic callback times, no execution samples or code retirement events",
+            ),
             "python.wall" => (
                 "python pypy",
                 "wall stack sample worker",

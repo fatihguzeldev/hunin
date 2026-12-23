@@ -7,11 +7,12 @@ use std::{path::Path, process::Command};
 pub(super) fn providers() -> impl Iterator<Item = Provider> {
     [
         ("go.cpu",File("cpu.pprof","pprof"),"Go process CPU samples","Build cpu.go into the target and call ArmCPU before work. Exclusive runtime/pprof profiler, HUNIN_PPROF and file release gate.",true),
-        ("python.cprofile",File("aggregate.prof","cprofile"),"main thread call totals and caller aggregates","cProfile runpy wrapper. Python or PyPy script. Exit only, excludes workers. No occurrence timing.",false),
+        ("python.cprofile",File("aggregate.prof","cprofile"),"function totals and caller aggregates","cProfile runpy wrapper. Python or PyPy script. Exit only, worker coverage depends on interpreter. No worker identities or occurrence timing.",false),
         ("python.memory",Stream("python-memory.jsonl"),"interpreter live allocations and GC callback intervals","CPython runpy + tracemalloc depth 16, up to 4096 sites, gc.callbacks. Includes helper activity and omits untraced allocators.",true),
         ("node.memory",Stream("node-memory.jsonl"),"main V8 isolate live heap samples and GC entries","--require preload, inspector HeapProfiler at 32768 bytes, perf_hooks and heap statistics. Allocations surviving at beforeExit include helper activity.",true),
         ("node.tasks",Stream("tasks.jsonl"),"runtime async resource events and observed worker creation","--require async_hooks preload in main and inheriting workers. Up to 8192 reports per isolate. Hooks and synchronous writes affect scheduling. Worker creation does not identify messages.",false),
         ("deno.tasks",Stream("tasks.jsonl"),"main isolate async resource events exposed by Deno","deno run --preload with async_hooks. Requires --allow-write. Up to 8192 reports. Promise and worker visibility depend on runtime support. Synchronous writes affect scheduling.",false),
+        ("pypy.jit",Stream("pypy-jit.jsonl"),"PyPy JIT compilations, bridges and tracing abort notifications","Requires a PyPy script and exclusive pypyjit hooks. Replaces hooks in the launched interpreter. 8192 notifications or 15 MiB. Missing callbacks, execution and code retirement are unknown.",true),
         ("python.wall",Stream("wall.jsonl"),"wall stack snapshots by Python thread","runpy wrapper for CPython or PyPy script with a sampling thread. Can miss GIL-held intervals.",true),
         ("python.calls",Stream("calls.jsonl"),"named Python and native calls with timed caller edges on main and threading workers","runpy wrapper and sys.setprofile. 8192 timed events plus totals. Select function by code name in plan.function.",true),
         ("ruby.calls",Stream("ruby.jsonl"),"CRuby calls, returns, exceptions, thread lifetimes and fiber switches","TracePoint wrapper around load. Up to 8192 timed events plus totals. Select method with plan.function.",true),
@@ -39,6 +40,11 @@ pub(super) fn prepare(
         "python.cprofile" => Some(("profile_main.py", include_str!("profile_main.py"))),
         "python.memory" => Some(("python_memory.py", include_str!("python_memory.py"))),
         "node.memory" => Some(("node_memory.cjs", include_str!("node_memory.cjs"))),
+        "pypy.jit" => {
+            std::fs::write(dir.join("_hunin_jit.py"), include_str!("pypy_jit.py"))?;
+            cmd.env("HUNIN_PYPY_JIT", "1");
+            Some(("python.py", include_str!("python.py")))
+        }
         "python.wall" | "python.calls" => Some(("python.py", include_str!("python.py"))),
         "ruby.calls" => Some(("ruby.rb", include_str!("ruby.rb"))),
         "php.calls" => Some(("php.php", include_str!("php.php"))),

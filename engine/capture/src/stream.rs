@@ -278,6 +278,36 @@ impl Source {
                 );
             }
         }
+        if self.id == "pypy.jit" {
+            ensure!(
+                kind == "event"
+                    && !self.completed
+                    && sequence.is_some()
+                    && row["source_ns"].is_u64(),
+                "invalid PyPy JIT event"
+            );
+            match name.as_str() {
+                "jit_compile" | "jit_abort" | "jit_trace_too_long" => {
+                    let generation = (name == "jit_compile").then_some(&row["sequence"]);
+                    ensure!(
+                        row["worker"].as_u64().is_some_and(|w| w > 0)
+                            && row.get("generation") == generation,
+                        "invalid PyPy JIT notification identity"
+                    );
+                }
+                "jit_end" => {
+                    let total = ["jit_compile", "jit_abort", "jit_trace_too_long"]
+                        .iter()
+                        .try_fold(0_u64, |n, k| n.checked_add(row["counts"][k].as_u64()?));
+                    ensure!(
+                        row["events"] == self.accepted && total == Some(self.accepted),
+                        "PyPy JIT notification count mismatch"
+                    );
+                    self.completed = row["complete"] == true;
+                }
+                _ => anyhow::bail!("unknown PyPy JIT notification"),
+            }
+        }
         if let Some(gpu) = &mut self.gpu {
             gpu.event(&row)?;
             row["program_sha256"] = self.offer["gpu"]["program_sha256"].clone();
@@ -313,7 +343,12 @@ impl Source {
         }
         if matches!(
             self.id.as_str(),
-            "python.wall" | "python.memory" | "python.calls" | "linux.calls" | "linux.wall"
+            "python.wall"
+                | "python.memory"
+                | "python.calls"
+                | "pypy.jit"
+                | "linux.calls"
+                | "linux.wall"
         ) && let Some((zero, uncertainty)) = self.clock_origin
             && let Some(stamp) = row["source_ns"]
                 .as_u64()
@@ -479,6 +514,9 @@ impl Source {
         }
         if self.id == "safari.timeline" && !self.completed {
             self.reject("missing or incomplete document timing snapshot");
+        }
+        if self.id == "pypy.jit" && !self.completed {
+            self.reject("missing PyPy JIT interval summary");
         }
         if self.id == "linux.wall" && !self.completed {
             self.reject("missing or incomplete native sample summary");

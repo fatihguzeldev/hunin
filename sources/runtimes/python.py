@@ -1,4 +1,4 @@
-"""Profile named calls on the main and threading-created workers, or sample all visible stacks."""
+"""Run a Python script with call profiling, wall sampling or PyPy JIT notifications."""
 
 import itertools
 import json
@@ -8,6 +8,10 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+jit = None
+if os.environ.get("HUNIN_PYPY_JIT") == "1":
+    import _hunin_jit as jit
 
 script = Path(sys.argv[1]).resolve()
 sys.argv = sys.argv[1:]
@@ -105,7 +109,9 @@ def sample():
             )
 
 
-if name:
+if jit:
+    jit.arm(sink)
+elif name:
     if (
         sys.getprofile() is not None
         or getattr(threading, "getprofile", lambda: None)() is not None
@@ -123,10 +129,12 @@ while not (release.is_file() and release.read_bytes() == b"release"):
         raise RuntimeError("coordinator gone")
     time.sleep(0.001)
 
-if not name:
+if not name and not jit:
     sampler.start()
 begin = time.monotonic_ns()
-if name:
+if jit:
+    jit.begin = begin
+elif name:
     # Probe the actual interpreter, as builtins are not necessarily native.
     native_sum = False
 
@@ -146,10 +154,17 @@ completed = False
 try:
     runpy.run_path(str(script), run_name="__main__")
     completed = True
+except SystemExit:
+    # A script can finish via sys.exit(main()). Record the closed interval
+    # independently of the exit status checked by the coordinator.
+    completed = True
+    raise
 finally:
     active = False
     end = time.monotonic_ns()
-    if name:
+    if jit:
+        jit.finish(completed)
+    elif name:
         valid = (
             sys.getprofile() is count
             and getattr(threading, "getprofile", lambda: count)() is count

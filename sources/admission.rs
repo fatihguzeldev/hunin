@@ -18,6 +18,7 @@ fn executable_matches(id: &str, program: &str) -> bool {
     };
     match id.split('.').next().unwrap_or(id) {
         "python" => versioned("python") || (id != "python.memory" && versioned("pypy")),
+        "pypy" => versioned("pypy"),
         "ruby" => versioned("ruby"),
         "php" => versioned("php"),
         "node" | "safari" => versioned("node") || name == "nodejs",
@@ -85,7 +86,10 @@ impl Admission {
             return Some("missing plan.function");
         }
         if (matches!(id, "php.calls" | "ruby.calls" | "python.calls")
-            || matches!(id, "python.wall" | "python.memory" | "python.cprofile"))
+            || matches!(
+                id,
+                "python.wall" | "python.memory" | "python.cprofile" | "pypy.jit"
+            ))
             && args
                 .get(1)
                 .is_none_or(|a| a.starts_with('-') || !cwd.join(a).is_file())
@@ -155,4 +159,6 @@ fn tracemalloc_requires_cpython() {
     assert!(executable_matches("python.memory", "/bin/python3.14"));
     assert!(!executable_matches("python.memory", "/bin/pypy3.12"));
     assert!(executable_matches("python.wall", "/bin/pypy3.12"));
+    assert!(executable_matches("pypy.jit", "/bin/pypy3.12"));
+    assert!(!executable_matches("pypy.jit", "/bin/python3.12"));
 }
