@@ -194,7 +194,116 @@ print(1777)
 
         callers = {r["caller"]["name"] for r in rows if r["kind"] == "cprofile.caller"}
         self.assertEqual(callers, set(order[:calls]))
+        if order[0] == "left":
+            for query in ({"where": {"worker": 1}}, {"interval": [0, 1]}):
+                self.run_op(
+                    "query", id=rid, source="python.cprofile", query=query, reject=True
+                )
         return calls
+
+    def test_wall_paths_and_weights_match_original_worker_intervals(self):
+        script = self.root / "overlap.py"
+        script.write_text("""import json, sys, threading, time
+n = int(sys.argv[1])
+barrier = threading.Barrier(n)
+observed = []
+def blocked():
+    start = time.monotonic_ns()
+    time.sleep(.32)
+    observed.append((threading.get_native_id(), start, time.monotonic_ns()))
+def worker(index):
+    barrier.wait()
+    time.sleep(index * .09)
+    blocked()
+threads = [threading.Thread(target=worker, args=(i,)) for i in range(n)]
+for t in threads: t.start()
+for t in threads: t.join()
+with open("intervals", "w") as f: json.dump(observed, f)
+""")
+        for workers in (1, 2):
+            with self.subTest(workers=workers):
+                plan = dict(
+                    cwd=str(self.root),
+                    argv=[sys.executable, str(script), str(workers)],
+                    mode="prepared",
+                    sources=["python.wall"],
+                    interval_ms=15,
+                )
+                rid = self.run_op("record", request=f"n{workers}", plan=plan)["id"]
+                item = self.wait(rid)
+                self.assertEqual(item["status"], "complete", item["summary"]["sources"])
+                log = json.loads((self.root / "intervals").read_text())
+                expected = {tid for tid, _, _ in log}
+                self.assertEqual(len(expected), workers)
+                begin = max(start for _, start, _ in log)
+                end = min(stop for _, _, stop in log)
+                self.assertLess(begin, end)
+                original = self.root / f"{workers}.jsonl"
+                self.run_op(
+                    "export",
+                    id=rid,
+                    request=f"raw{workers}",
+                    artifact=item["originals"][0]["id"],
+                    path=str(original),
+                )
+                raw = [json.loads(line) for line in original.read_text().splitlines()]
+
+                def query(**selection):
+                    return self.run_op(
+                        "query",
+                        id=rid,
+                        source="python.wall",
+                        limit=1000,
+                        query=selection,
+                    )
+
+                retained = query()["rows"]
+                self.assertEqual(len(raw), len(retained))
+                for sample, row in zip(raw, retained):
+                    self.assertEqual(sample, {k: row[k] for k in sample})
+                    self.assertEqual(
+                        sample["source_ns"], row["clock_origin_ns"] + row["time_ns"]
+                    )
+                blocked = [
+                    r
+                    for r in retained
+                    if r.get("stack") and r["stack"][-1]["name"] == "blocked"
+                ]
+                self.assertEqual({r["native_tid"] for r in blocked}, expected)
+                self.assertEqual(len({r["worker"] for r in blocked}), workers)
+                for worker in {r["worker"] for r in blocked}:
+                    rows = [r for r in blocked if r["worker"] == worker]
+                    actual = query(leaf="blocked", where={"worker": worker})
+                    self.assertEqual(actual["rows"], rows)
+                    self.assertEqual(len({r["native_tid"] for r in rows}), 1)
+                origin = retained[0]["clock_origin_ns"]
+                overlap = query(leaf="blocked", interval=[begin - origin, end - origin])
+                self.assertEqual({r["native_tid"] for r in overlap["rows"]}, expected)
+                self.assertEqual(
+                    overlap["rows"],
+                    [
+                        r
+                        for r in blocked
+                        if begin <= r["source_ns"] - r["alignment_uncertainty_ns"]
+                        and r["source_ns"] + r["alignment_uncertainty_ns"] < end
+                    ],
+                )
+                path = [f["name"] for f in blocked[0]["stack"]]
+                self.assertEqual(query(path=path)["rows"], blocked)
+                count = query(leaf="blocked", op="count")["rows"][0]
+                self.assertEqual(count["value"], len(blocked))
+                for op in ("ranking", "paths"):
+                    answer = query(op=op, leaf="blocked")
+                    self.assertEqual(answer["result"]["measure"], "wall/count")
+                    self.assertEqual(answer["result"]["total"], len(blocked))
+                    leaf = [
+                        r for r in answer["rows"] if r["frame"]["name"] == "blocked"
+                    ]
+                    self.assertEqual(sum(r["self"] for r in leaf), len(blocked))
+                    self.assertEqual(
+                        {ref["_row"] for r in leaf for ref in r["refs"]},
+                        {r["_row"] for r in blocked},
+                    )
 
     def test_python_wall_tracks_lifetimes(self):
         script = self.root / "threads.py"
