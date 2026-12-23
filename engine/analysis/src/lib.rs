@@ -172,6 +172,9 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> Re
         "total" => {
             result["value"] = sum(&values)?;
             result["total"] = result["value"].clone();
+            if result["value"].is_f64() {
+                result["sum_method"] = json!(statistics::FLOAT_SUM);
+            }
         }
         "distribution" => {
             let incomplete = if !membership_known {
@@ -208,12 +211,19 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> Re
             );
             let weight_sum = sum(&weights)?;
             ensure!(numeric(&weight_sum)? > 0., "expected a positive weight sum");
-            let mut numerator = 0.;
-            for (value, w) in values.iter().zip(&weights) {
-                let w = numeric(w)?;
-                ensure!(w >= 0., "negative weight");
-                numerator += numeric(value)? * w;
-            }
+            let numerator =
+                statistics::compensated(values.iter().zip(&weights).map(|(value, w)| {
+                    let w = numeric(w)?;
+                    ensure!(w >= 0., "negative weight");
+                    let x = numeric(value)?;
+                    let product = x * w;
+                    ensure!(
+                        product != 0. || x == 0. || w == 0.,
+                        "weight product underflow"
+                    );
+                    Ok(product)
+                }))?;
+            result["sum_method"] = json!(statistics::FLOAT_SUM);
             result["weights"] = json!(weights);
             result["weight_unit"] = units.clone();
             result["weight_sum"] = weight_sum.clone();
@@ -259,6 +269,9 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> Re
             }
             let a = sum(&values)?;
             let b = sum(&denom)?;
+            if a.is_f64() || b.is_f64() {
+                result["sum_method"] = json!(statistics::FLOAT_SUM);
+            }
             result["numerator"] = a.clone();
             result["denominator"] = b.clone();
             if !b.is_null() && numeric(&b)? != 0. {

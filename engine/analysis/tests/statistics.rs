@@ -116,3 +116,53 @@ fn interval_eligibility_is_distinct_from_a_descriptive_distribution() {
     rows[6]["eligible"] = json!(false);
     assert_eq!(interval(&rows, &method)["bounds"], json!([1, 1]));
 }
+
+#[test]
+fn cancellation_does_not_discard_small_observations() {
+    for values in [[1e16, 1., -1e16], [1., -1e16, 1e16], [-1e16, 1e16, 1.]] {
+        let sample = values.map(Value::from);
+        let stats = distribution(&sample, &json!({})).unwrap();
+        assert_eq!(stats["sum"], 1.);
+        assert_eq!(stats["mean"], 1. / 3.);
+        let rows = values.map(|x| json!({"value":x,"weight":1,"units":{"weight":"observations"}}));
+        let mean = query(
+            &rows,
+            &json!({"op":"weighted_mean","weight_field":"weight"}),
+        )
+        .unwrap();
+        assert_eq!(mean["rows"][0]["value"], 1. / 3.);
+        let total = query(&rows, &json!({"op":"total"})).unwrap();
+        assert_eq!(total["rows"][0]["value"], 1.);
+    }
+}
+
+#[test]
+fn representable_sample_deviations_survive_extreme_scales() {
+    for magnitude in [1e-300, 1e300] {
+        let stats = distribution(&[json!(-magnitude), json!(magnitude)], &json!({})).unwrap();
+        assert_eq!(stats["mean"], 0.);
+        let actual = stats["sample_stddev"].as_f64().unwrap();
+        let expected = magnitude * std::f64::consts::SQRT_2;
+        assert!(
+            (actual / expected - 1.).abs() <= f64::EPSILON,
+            "{actual} vs {expected}"
+        );
+    }
+    let min = f64::from_bits(1);
+    let stats = distribution(&[json!(min), json!(min)], &json!({})).unwrap();
+    assert_eq!(stats["median"], min);
+    assert_eq!(stats["sample_stddev"], 0.);
+    let ticks = [9007199254740992u64, 9007199254740993, 9007199254740994].map(Value::from);
+    assert_eq!(
+        distribution(&ticks, &json!({})).unwrap()["sample_stddev"],
+        1.
+    );
+}
+
+#[test]
+fn fractional_mean_divides_the_integer_total_before_conversion() {
+    let sample = [9007199254740995u64, 0, 0].map(Value::from);
+    let result = distribution(&sample, &json!({})).unwrap();
+    assert_eq!(result["sum"], 9007199254740995u64);
+    assert_eq!(result["mean"], 3002399751580331.5);
+}

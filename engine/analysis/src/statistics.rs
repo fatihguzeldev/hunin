@@ -61,6 +61,29 @@ pub(crate) fn add(a: &Value, b: &Value) -> Result<Value> {
     }
 }
 
+pub(super) const FLOAT_SUM: &str =
+    "Neumaier compensated binary64 sum in input order, no rounding error bound";
+
+// Accumulate the low bits displaced by a larger operand. This also handles
+// the case where the next operand is larger than the running total.
+pub(super) fn compensated(terms: impl Iterator<Item = Result<f64>>) -> Result<f64> {
+    let (mut sum, mut correction) = (0.0f64, 0.);
+    for (i, term) in terms.enumerate() {
+        let x = term.map_err(|err| anyhow::anyhow!("{err} at index {i}"))?;
+        let next = sum + x;
+        ensure!(next.is_finite(), "nonfinite sum at index {i}");
+        correction += if sum.abs() >= x.abs() {
+            (sum - next) + x
+        } else {
+            (x - next) + sum
+        };
+        sum = next;
+    }
+    let total = sum + correction;
+    ensure!(total.is_finite(), "nonfinite corrected sum");
+    Ok(total)
+}
+
 pub(crate) fn sum(values: &[Value]) -> Result<Value> {
     if values.is_empty() {
         return Ok(Value::Null);
@@ -71,7 +94,43 @@ pub(crate) fn sum(values: &[Value]) -> Result<Value> {
     {
         return number(total);
     }
-    values.iter().try_fold(json!(0), |a, b| add(&a, b))
+    finite(compensated(values.iter().map(numeric))?)
+}
+
+fn sample_stddev(sorted: &[Value]) -> Result<Value> {
+    // Center integral ticks before conversion, so a one-tick variation near
+    // a large epoch survives. A floating midpoint keeps both extremes finite.
+    let first = &sorted[0];
+    let mut offsets = if sorted.iter().all(|v| integer(v).is_some()) {
+        let origin = integer(first).unwrap();
+        sorted
+            .iter()
+            .map(|v| (integer(v).unwrap() - origin) as f64)
+            .collect::<Vec<_>>()
+    } else {
+        let origin = numeric(first)?.midpoint(numeric(sorted.last().unwrap())?);
+        sorted
+            .iter()
+            .map(|v| Ok(numeric(v)? - origin))
+            .collect::<Result<Vec<_>>>()?
+    };
+    // Squaring unscaled values can underflow or overflow even when the
+    // final standard deviation is representable.
+    let scale = offsets[0].abs().max(offsets.last().unwrap().abs());
+    if scale == 0. {
+        return finite(0.);
+    }
+    for offset in &mut offsets {
+        *offset /= scale;
+    }
+    let mean = compensated(offsets.iter().copied().map(Ok))? / offsets.len() as f64;
+    let squares = compensated(offsets.iter().map(|x| Ok((x - mean).powi(2))))?;
+    let deviation = scale * (squares / (offsets.len() - 1) as f64).sqrt();
+    ensure!(
+        deviation > 0.,
+        "sample standard deviation below floating precision"
+    );
+    finite(deviation)
 }
 
 fn quotient(n: i128, count: usize) -> Result<Value> {
@@ -79,7 +138,9 @@ fn quotient(n: i128, count: usize) -> Result<Value> {
     if n % d == 0 {
         return number(n / d);
     }
-    let x = n as f64 / count as f64;
+    // Divide before converting. The total can exceed binary64's exact
+    // integer range even when the fractional result fits.
+    let x = (n / d) as f64 + (n % d) as f64 / count as f64;
     ensure!(
         x.abs() < (1u64 << 52) as f64,
         "fractional result would lose integer precision"
@@ -145,31 +206,30 @@ pub(super) fn describe(
     }
     summary["min"] = sorted[0].clone();
     summary["max"] = sorted[n - 1].clone();
+    if summary["sum"].is_f64() {
+        summary["sum_method"] = json!(FLOAT_SUM);
+    }
     let sum = &summary["sum"];
     summary["mean"] = if let Some(i) = integer(sum) {
         quotient(i, n)?
     } else {
         finite(numeric(sum)? / n as f64)?
     };
+    if summary["mean"].is_f64() {
+        summary["mean_method"] =
+            json!("sum divided by count, binary64 result, no rounding error bound");
+    }
     let a = &sorted[(n - 1) / 2];
     let b = &sorted[n / 2];
     summary["median"] = match (integer(a), integer(b)) {
         (Some(x), Some(y)) => quotient(x + y, 2)?,
-        _ => finite(numeric(a)? / 2. + numeric(b)? / 2.)?,
+        _ => finite(numeric(a)?.midpoint(numeric(b)?))?,
     };
     if n > 1 {
-        // Center before converting integral readings, including timestamps.
-        let origin = &sorted[0];
-        let distances = values
-            .iter()
-            .map(|v| match (integer(v), integer(origin)) {
-                (Some(v), Some(o)) => Ok((v - o) as f64),
-                _ => Ok(numeric(v)? - numeric(origin)?),
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mean = distances.iter().sum::<f64>() / n as f64;
-        let squares = distances.iter().map(|x| (x - mean).powi(2)).sum::<f64>();
-        summary["sample_stddev"] = finite((squares / (n - 1) as f64).sqrt())?;
+        summary["sample_stddev"] = sample_stddev(&sorted)?;
+        summary["sample_stddev_method"] = json!(
+            "centered and scaled two-pass binary64, compensated in sorted order, n-1 divisor, no rounding error bound"
+        );
     }
     if let Some(multiplier) = iqr {
         let q1 = &sorted[rank(n, 25.)? - 1];
