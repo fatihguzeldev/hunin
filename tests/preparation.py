@@ -102,6 +102,10 @@ if label=="bad": sys.exit(1)
         phase = method["cases"][0]["preparation"]
         phase["ready"] = self.plan("probe")
         self.run_op("experiment", method=method, request="no", reject=True)
+        phase["ready"].update(mode="prepared", sources=["sdk"], checks={"sdk": {}})
+        self.run_op("schedule", method=method, reject=True)
+        phase["ready"]["checks"]["sdk"]["status"] = "ready"
+        self.run_op("schedule", method=method)
         self.assertFalse(self.marker.exists())
 
 

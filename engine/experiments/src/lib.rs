@@ -51,6 +51,10 @@ fn validate_case(case: &Value, method: &Value) -> Result<()> {
     )?;
     let plan = &case["plan"];
     ensure!(plan.is_object(), "case plan required");
+    ensure!(
+        plan.get("pid").is_none() || case.get("external").is_some(),
+        "a persistent target requires a bounded external operation"
+    );
     if let Some(sources) = method.get("required_sources") {
         let default = json!(["process"]);
         let available = plan
@@ -265,10 +269,6 @@ pub fn schedule(method: &Value) -> Result<Value> {
                         ))),
                 "external operations need a borrowed target, mandatory process source and explicit boundaries"
             );
-            ensure!(
-                method["comparison"]["method"]["independent"] != true,
-                "persistent operations cannot assume independent process starts"
-            );
         } else {
             attempts += 1 + warmups;
         }
@@ -277,12 +277,6 @@ pub fn schedule(method: &Value) -> Result<Value> {
             device_executions += (1 + replay) * (1 + warmups);
         } else {
             ensure!(replay == 0, "external operations cannot request replay");
-            if let Some(comparison) = method.get("comparison") {
-                ensure!(
-                    comparison["method"]["field"] == "external.interval_ns",
-                    "external operations measure the acknowledged interval"
-                );
-            }
         }
         let pair = (cases.len() == 2
             && resolved

@@ -1,6 +1,7 @@
 """A persistent target belongs to the caller, including on stop or timeout."""
 
 import os
+import sys
 import time
 import unittest
 
@@ -8,6 +9,28 @@ from workspace import Client
 
 
 class External(Client):
+    def test_targets_and_comparison_fields_require_matching_boundaries(self):
+        launch = dict(argv=[sys.executable, "-c", "pass"], sources=[])
+        interval = dict(field="external.interval_ns")
+        cases = [dict(name=name, plan=launch) for name in ("a", "b")]
+        method = dict(cases=cases, comparison=dict(a="a", b="b", method=interval))
+        self.run_op("schedule", method=method, reject=True)
+        persistent = dict(pid=os.getpid())
+        self.run_op(
+            "schedule",
+            method=dict(cases=[dict(name="a", plan=dict(persistent, duration_ms=120))]),
+            reject=True,
+        )
+        boundary = dict(boundary="request", timeout_ms=500)
+        cases[0].update(plan=persistent, external=boundary)
+        self.run_op("schedule", method=method, reject=True)
+        cases[1].update(plan=persistent, external=boundary)
+        self.assertEqual(self.run_op("schedule", method=method)["max_launches"], 0)
+        interval["independent"] = True
+        self.run_op("schedule", method=method, reject=True)
+        method["comparison"]["method"] = dict(field="duration_ns")
+        self.run_op("schedule", method=method, reject=True)
+
     def launch(self, timeout=5000, repetitions=2):
         case = dict(
             name="live",

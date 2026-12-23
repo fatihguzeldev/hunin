@@ -164,6 +164,15 @@ pub(crate) fn bind(declaration: &Value, schedule: &Value) -> Result<Value> {
             .filter(|t| t["case"] == case)
         {
             arm.push(trial["position"].clone());
+            let external = trial.get("external").is_some();
+            ensure!(
+                external == (method["field"] == "external.interval_ns"),
+                "external.interval_ns requires an acknowledged external operation in both cases"
+            );
+            ensure!(
+                !external || method["independent"] != true,
+                "persistent operations cannot assume independent process starts"
+            );
             if measured {
                 ensure!(
                     trial["plan"]["sources"].as_array().is_some_and(|ss| ss

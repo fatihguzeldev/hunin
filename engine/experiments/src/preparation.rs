@@ -47,7 +47,10 @@ impl Preparation {
                         && plan.get("pid").is_none()
                         && plan.get("gpu").is_none()
                         && plan.get("rolling").is_none()
-                        && plan["checks"].as_object().is_some_and(|m| !m.is_empty()),
+                        && plan["checks"].as_object().is_some_and(|m| !m.is_empty())
+                        && plan["checks"].get("sdk").is_none_or(|checks| {
+                            checks.as_object().is_some_and(|m| !m.is_empty())
+                        }),
                     "each preparation command requires its own output checks and a fresh execution"
                 );
                 let attempts = if key == "ready" {
