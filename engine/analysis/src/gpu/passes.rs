@@ -15,6 +15,8 @@ fn dimensions(row: &Value) -> Value {
     }
     json!([
         row["program_sha256"],
+        row["decoder"],
+        row["scope"],
         row["workload_state"],
         row["device"],
         row["context"],
@@ -78,7 +80,10 @@ fn match_passes(
             "build, workload state, launch or device changed"
         );
         ensure!(
-            row["valid"] != false && row["lost"] != true && row["complete"] != false,
+            row["valid"] != false
+                && row["lost"] != true
+                && row["complete"] != false
+                && !matches!(row["coverage"].as_str(), Some("partial" | "unknown")),
             "incomplete pass measurements"
         );
         grouped.entry(pass).or_default().push(row);
@@ -124,16 +129,66 @@ fn match_passes(
                 "duplicate observation within pass"
             );
         }
-        passes.push(
-            json!({"pass":n,"execution":summary["execution"],"summary":reference(summary),
-            "inputs":rows.into_iter().map(reference).collect::<Vec<_>>()}),
-        );
+        let mut pass = json!({"pass":n,"execution":summary["execution"],"summary":reference(summary),
+            "inputs":rows.iter().copied().map(reference).collect::<Vec<_>>()});
+        if let Some(memory) = range_memory(&rows) {
+            pass["range_memory"] = memory;
+        }
+        passes.push(pass);
     }
     Ok(
         json!({"status":if count==1 {"single pass"} else {"assembled from multiple executions"},
         "passes":passes,"execution_count":count,"independent_trials_added":0,
         "scope":"producer-declared state and matching checks, cache equivalence unknown. no simultaneous sampling implied"}),
     )
+}
+
+// These inputs must come from a single CUPTI user range and execution.
+// CUDA stream events include a peer wait and cannot time the profiler range.
+fn range_memory(rows: &[&Value]) -> Option<Value> {
+    let first = rows.first()?;
+    if first["decoder"] != "cupti-12.9-v1"
+        || first["scope"] != "range"
+        || !identity(first, "range")
+        || rows.iter().any(|r| r["kind"] != "gpu.metric")
+    {
+        return None;
+    }
+    let measured = |name: &str, unit: &str| {
+        let row = rows
+            .iter()
+            .copied()
+            .find(|r| r["name"] == name && r["unit"] == unit)?;
+        // CUPTI returns binary64. Do not silently round oversized integer inputs.
+        let value = row["value"]
+            .as_f64()
+            .filter(|v| (0.0..9_007_199_254_740_992.).contains(v))?;
+        Some((value, row))
+    };
+    let (traffic, dram) = measured("dram__bytes.sum", "byte")?;
+    let mut memory = json!({"scope":"CUPTI user range","range":first["range"],
+        "dram_bytes":dram["value"],"dram_input":reference(dram)});
+    if let Some(requested) = first["requested_bytes"].as_u64().filter(|n| *n < (1 << 53)) {
+        memory["requested_bytes"] = json!(requested);
+        let ratio = requested as f64 / traffic;
+        if ratio.is_finite() {
+            memory["requested_per_dram_byte"] = json!(ratio);
+            memory["interpretation"] = json!(
+                "logical bytes requested divided by DRAM bytes. cache reuse can give a ratio above one"
+            );
+        }
+    }
+    if let Some((ns, duration)) = measured("gpu__time_duration.sum", "nanosecond")
+        && ns > 0.
+    {
+        let rate = traffic * 1e9 / ns;
+        if rate.is_finite() {
+            memory["elapsed_bandwidth"] = json!({"nanoseconds":duration["value"],
+                "duration_input":reference(duration),"bytes_per_second":rate,
+                "formula":"dram__bytes.sum * 1e9 / gpu__time_duration.sum","arithmetic":"binary64"});
+        }
+    }
+    Some(memory)
 }
 
 pub(super) fn reconcile(rows: &[&Value], result: &mut Value) -> Result<()> {

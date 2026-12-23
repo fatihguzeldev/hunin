@@ -10,6 +10,8 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < chips.numChips; ++i) std::cout << chips.ppChipNames[i] << '\n';
         } else if (argc == 2) {
             MetricGroup(argv[1]).list();
+        } else if (argc == 4 && std::string(argv[1]) == "--describe") {
+            MetricGroup(argv[2]).describe(argv[3]);
         } else if (argc == 5 && std::string(argv[1]) == "--read") {
             std::ifstream input(argv[4],std::ios::binary | std::ios::ate);
             std::streamoff size = input.tellg();

@@ -411,3 +411,60 @@ fn replay_membership_needs_build_inputs_shape_execution_and_checks() {
         assert_eq!(result["rows"].as_array().unwrap().len(), 4);
     }
 }
+
+#[test]
+fn cupti_memory_pairs_only_verified_counters_in_the_same_range_execution() {
+    let base = json!({"kind":"gpu.metric","scope":"range","target":"p","pid":42,"device":0,
+        "context":7,"range":"r","decoder":"cupti-12.9-v1","replay_key":"a",
+        "workload_state":{"input":"u32","state":"reset"},"requested_bytes":512,
+        "pass_count":1,"program_sha256":"one","pass":0,"pass_order":0,"execution":3,
+        "replay":false,"grid":[4,1,1],"block":[32,1,1],"checks":{"all_elements":true}});
+    let mut rows = Vec::new();
+    for (name, unit, value) in [
+        ("dram__bytes.sum", "byte", 256),
+        ("gpu__time_duration.sum", "nanosecond", 64),
+        ("dram__bytes.sum.per_cycle_active", "byte/dram_cycle", 8),
+    ] {
+        let mut metric = base.clone();
+        metric["name"] = json!(name);
+        metric["unit"] = json!(unit);
+        metric["value"] = json!(value);
+        rows.push(metric);
+    }
+    let mut end = base;
+    end["name"] = json!("gpu_pass_end");
+    end["kind"] = json!("event");
+    end["complete"] = json!(true);
+    rows.push(end);
+    let read = |rows: &[Value]| query(rows, &json!({"op":"gpu"})).unwrap();
+    let answer = read(&rows);
+    let range = &answer["pass_membership"][0]["passes"][0]["range_memory"];
+    assert_eq!(range["requested_per_dram_byte"], 2.);
+    assert_eq!(range["elapsed_bandwidth"]["bytes_per_second"], 4e9);
+    assert_eq!(
+        answer["rows"][2]["result"]["reported_bandwidth"]["denominator"],
+        "active DRAM cycles"
+    );
+    for (index, key, value) in [
+        (1, "unit", json!("second")),
+        (1, "range", json!("other")),
+        (0, "lost", json!(true)),
+        (0, "coverage", json!("partial")),
+        (1, "pass", json!(1)),
+        (1, "value", json!(0)),
+        (0, "value", json!(9_007_199_254_740_993_u64)),
+        (3, "dropped", json!(1)),
+    ] {
+        let mut bad = rows.clone();
+        bad[index][key] = value;
+        let result = read(&bad);
+        assert!(
+            result["pass_membership"][0]["passes"][0]["range_memory"]["elapsed_bandwidth"]
+                .is_null(),
+            "{key}"
+        );
+        assert_eq!(result["rows"].as_array().unwrap().len(), 4);
+    }
+    rows[0]["value"] = json!(-1);
+    assert!(read(&rows)["rows"][0]["result"]["traffic_bytes"].is_null());
+}

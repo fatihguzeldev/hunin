@@ -102,7 +102,7 @@ pub(crate) fn example(language: &str) -> Option<Value> {
             "catalog"
         ]);
         bundle["catalog_usage"] = json!(
-            "CUDA 12.9 with CUPTI include and library paths. catalog lists chips. catalog CHIP lists base names and suffixes. catalog CHIP a,b c reports pass counts for two groups. chip-only calculations do not establish device access."
+            "CUDA 12.9 with CUPTI include and library paths. catalog lists chips. catalog CHIP lists base names and suffixes. catalog --describe CHIP a,b lists definitions and units. catalog CHIP a,b c reports pass counts for two groups. chip-only calculations do not establish device access."
         );
         bundle["plan"]["preparation_ms"] = json!(30000);
         bundle["example_counters"] = json!({"passes":[["sm__warps_active.avg.pct_of_peak_sustained_active","dram__bytes.sum"]]});

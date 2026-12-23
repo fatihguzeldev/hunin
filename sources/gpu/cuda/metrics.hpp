@@ -102,9 +102,33 @@ public:
 
     void select(const std::string& selection) {
         names = split(selection, ',');
-        if (names.empty() || names.size() > 128) throw std::runtime_error("expected 1..128 metrics");
+        if (names.empty() || names.size() > 128 || selection.back() == ',')
+            throw std::runtime_error("expected 1..128 metrics");
         metrics.clear();
-        for (auto& metric : names) metrics.push_back(metric.c_str());
+        for (auto& metric : names) {
+            if (metric.empty()) throw std::runtime_error("empty metric");
+            metrics.push_back(metric.c_str());
+        }
+    }
+
+    std::string definition(const char* metric) const {
+        PARAM(properties, Profiler_Host_GetMetricProperties);
+        properties.pHostObject = host;
+        properties.pMetricName = metric;
+        CUPTI(cuptiProfilerHostGetMetricProperties(&properties));
+        std::ostringstream row;
+        row << "\"name\":" << quote(metric)
+            << ",\"definition\":" << quote(properties.pDescription)
+            << ",\"unit\":" << quote(properties.pDimUnit)
+            << ",\"hardware_unit\":" << quote(properties.pHwUnit)
+            << ",\"metric_type\":" << properties.metricType
+            << ",\"calculation\":\"opaque CUPTI evaluation\",\"additive\":false";
+        return row.str();
+    }
+
+    void describe(const std::string& selection) {
+        select(selection);
+        for (auto metric : metrics) std::cout << '{' << definition(metric) << "}\n";
     }
 
     size_t schedule(const std::string& selection) {
@@ -222,18 +246,9 @@ private:
         eval.pMetricValues = values.data();
         CUPTI(cuptiProfilerHostEvaluateToGpuValues(&eval));
         for (size_t i = 0; i < metrics.size(); ++i) {
-            PARAM(properties, Profiler_Host_GetMetricProperties);
-            properties.pHostObject = host;
-            properties.pMetricName = metrics[i];
-            CUPTI(cuptiProfilerHostGetMetricProperties(&properties));
             std::ostringstream row;
-            row << "\"kind\":\"gpu.metric\",\"name\":" << quote(metrics[i])
-                << ",\"scope\":\"range\",\"range\":" << quote(range)
-                << ",\"definition\":" << quote(properties.pDescription)
-                << ",\"unit\":" << quote(properties.pDimUnit)
-                << ",\"hardware_unit\":" << quote(properties.pHwUnit)
-                << ",\"metric_type\":" << properties.metricType
-                << ",\"calculation\":\"opaque CUPTI evaluation\",\"additive\":false";
+            row << "\"kind\":\"gpu.metric\"," << definition(metrics[i])
+                << ",\"scope\":\"range\",\"range\":" << quote(range);
             if (std::isfinite(values[i])) row << ",\"value\":" << std::setprecision(17) << values[i];
             else row << ",\"value\":null,\"valid\":false,\"complete\":false,\"reason\":\"non-finite metric\"";
             emit(row.str());

@@ -328,14 +328,20 @@ fn metric(row: &Value) -> Value {
     }
     let name = row["name"].as_str().unwrap_or_default();
     let unit = row["unit"].as_str().unwrap_or_default();
-    let valid = row["value"].is_number() && row["valid"] != false && row["lost"] != true;
+    let valid = row["value"]
+        .as_f64()
+        .is_some_and(|v| v >= 0. && v.is_finite())
+        && row["valid"] != false
+        && row["lost"] != true
+        && row["complete"] != false
+        && !matches!(row["coverage"].as_str(), Some("partial" | "unknown"));
     let category = match name {
         "sm__warps_active.avg.pct_of_peak_sustained_active" => {
             output["occupancy_definition"] = json!(
                 "average resident warps per SM relative to the sustained peak during active cycles"
             );
             output["limiting_resource"] = Value::Null;
-            if valid && matches!(unit, "%" | "percent") {
+            if valid && matches!(unit, "%" | "percent") && row["value"].as_f64().unwrap() <= 100. {
                 output["achieved_occupancy_percent"] = row["value"].clone();
             }
             "achieved occupancy"
@@ -349,8 +355,25 @@ fn metric(row: &Value) -> Value {
         _ if name.starts_with("launch__occupancy_limit_") => "launch limit",
         _ if name.starts_with("dram__bytes") => {
             output["boundary"] = json!("DRAM");
-            if name == "dram__bytes.sum" && valid && matches!(unit, "byte" | "bytes" | "B") {
-                output["traffic_bytes"] = row["value"].clone();
+            if valid {
+                let denominator = match (name, unit) {
+                    ("dram__bytes.sum", "byte" | "bytes" | "B") => {
+                        output["traffic_bytes"] = row["value"].clone();
+                        None
+                    }
+                    ("dram__bytes.sum.per_cycle_active", "byte/dram_cycle") => {
+                        Some("active DRAM cycles")
+                    }
+                    ("dram__bytes.sum.per_cycle_elapsed", "byte/dram_cycle") => {
+                        Some("elapsed DRAM cycles")
+                    }
+                    ("dram__bytes.sum.per_second", "byte/second") => Some("vendor elapsed seconds"),
+                    _ => None,
+                };
+                if let Some(denominator) = denominator {
+                    output["reported_bandwidth"] = json!({"value":row["value"],"unit":unit,
+                        "denominator":denominator,"calculation":"opaque vendor calculation"});
+                }
             }
             "memory traffic"
         }

@@ -290,6 +290,8 @@ on Metal, `mixed` follows two overlapping draws with compute in the same command
 
 on CUDA, use `catalog_build` from the bundle to build a host-only tool. run `./catalog` to see the supported chip names, then `./catalog GA100` to list base metrics and suffixes. `./catalog GA100 sm__warps_active.avg.pct_of_peak_sustained_active,dram__bytes.sum` reports the number of hardware passes for this group. replace the chip name and metrics for your device. the prepared application checks each group against the actual counter availability image before releasing the computation. split incompatible requests explicitly. each group must fit a single hardware pass. the probe uses CUPTI user ranges and user replay. its two graph launches, four graph nodes and two direct dispatches per pass constitute one measured range. CUDA events include a peer wait. theoretical warp limits apply to the launch configuration. achieved occupancy is a separate range metric.
 
+run `./catalog --describe GA100 dram__bytes.sum,gpu__time_duration.sum` for the counter definitions and units before any GPU work. `range_memory` in a verified pass divides the declared logical byte count by measured DRAM bytes when the denominator is positive. caching can raise this ratio above one. elapsed bandwidth needs the range duration in that same pass. `dram__bytes.sum.per_cycle_active` and `dram__bytes.sum.per_cycle_elapsed` report vendor bandwidth per active or elapsed DRAM cycle. each counter must be present in the selection.
+
 an example with two authorized passes is
 
 ```json
