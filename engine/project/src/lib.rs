@@ -326,6 +326,20 @@ impl View<'_> {
                 ),
             "active or unsettled work"
         );
+        if item["kind"] == "experiment" {
+            for child in item["positions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|p| p["recordings"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+            {
+                let pending:Option<bool>=self.db.query_row(
+                    "SELECT json_extract(body,'$.cleanup.status') IS 'pending' FROM history WHERE id=? AND rev<=? ORDER BY rev DESC LIMIT 1",
+                    params![child,self.seq], |r|r.get(0)).optional()?;
+                ensure!(pending != Some(true), "trial cleanup remains pending");
+            }
+        }
         // Historical links still pin earlier versions. UNION also terminates
         // when two investigations reference each other.
         let mut stmt = self.db.prepare(

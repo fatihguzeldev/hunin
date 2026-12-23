@@ -102,19 +102,26 @@ pub(super) fn close_trials(c: &Change, item: &Value) -> Result<()> {
 pub fn recover(dir: &Path, c: &Change, owner: &str) -> Result<Value> {
     let mut item = c.get(owner)?;
     let live = workspace::active(&item["status"]);
+    let trial_cleanup =
+        item["origin"] == "trial" && !live && item["cleanup"]["status"] == "pending";
     ensure!(
         matches!(item["kind"].as_str(), Some("experiment" | "recording"))
-            && item["origin"] == "local"
-            && (live || item["cleanup"]["status"] == "pending"),
+            && (trial_cleanup
+                || item["origin"] == "local" && (live || item["cleanup"]["status"] == "pending")),
         "not an unsettled local operation"
     );
     let claimed = !live || c.worker_claimed(owner)?;
     // A still-pending worker must claim in a write transaction before it
     // can act. Revocation below wins over a claim waiting behind this one.
     let _guard = if claimed {
-        let (guard, lock) = lock(dir, owner, false)?;
+        let coordinator = if trial_cleanup {
+            text(&item, "experiment")?
+        } else {
+            owner
+        };
+        let (guard, lock) = lock(dir, coordinator, false)?;
         ensure!(
-            item["worker"]["lock"] == lock,
+            c.get(coordinator)?["worker"]["lock"] == lock,
             "worker lock replaced, liveness unknown"
         );
         Some(guard)

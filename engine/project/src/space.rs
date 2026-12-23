@@ -72,6 +72,19 @@ impl View<'_> {
         report["temporary_filesystem_available_bytes"] = json!(available(&std::env::temp_dir()));
         report["outstanding_owners"] = json!(workers);
         report["pending_controls"] = json!(controls);
+        // Report the last durable observations only. Never follow paths from
+        // project history when opening a store on another machine.
+        let (pending,unknown,retained,bytes):(i64,i64,i64,i64)=self.db.query_row(
+            "WITH cleanup AS (
+             SELECT json_extract(body,'$.cleanup.status') AS state, json_extract(body,'$.cleanup.late_files') AS files
+             FROM history WHERE (id,rev) IN (SELECT id,max(rev) FROM history WHERE rev<=? GROUP BY id))
+             SELECT count(*) FILTER (WHERE state='pending'),count(*) FILTER (WHERE state='unconfirmed'),
+             count(*) FILTER (WHERE state='retained'),
+             coalesce((SELECT sum(json_extract(f.value,'$.size')) FROM cleanup c,json_each(c.files) f WHERE c.state='retained'),0)
+             FROM cleanup", [self.seq],
+            |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        report["cleanup"] = json!({"pending":pending,"unconfirmed":unknown,"retained":retained,
+            "last_reported_late_file_bytes":bytes,"scope":"last recorded state, staging paths not checked"});
         report["limits"] = json!(
             "current filesystem sample only. quota counts in-use project pages. journals, external outputs and temporary staging are outside it"
         );

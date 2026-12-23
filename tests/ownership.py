@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -65,6 +66,9 @@ Path(os.environ["HUNIN_PPROF"]).write_bytes(b"late output")
             (self.root / "finish").touch()
         item = self.until(rid, lambda i: i["cleanup"]["status"] != "pending")
         self.assertEqual(item["cleanup"]["status"], "retained")
+        space = self.run_op("space")["cleanup"]
+        self.assertEqual(space["retained"], 1)
+        self.assertEqual(space["last_reported_late_file_bytes"], len(b"late output"))
         self.assertEqual(first["summary"], item["summary"])
         self.assertEqual(item["originals"], [])
         held = self.run_op("get", id=rid, revision=first["version"])
@@ -135,11 +139,17 @@ Path(os.environ["HUNIN_PPROF"]).write_bytes(b"late output")
             backup.replace(lock)
         worker = item["worker"]["pid"]
         command = subprocess.check_output(
-            ["ps", "-p", str(worker), "-o", "command="], text=True
+            ["ps", "-ww", "-p", str(worker), "-o", "command="], text=True
         ).strip()
         self.assertTrue(command.endswith(" __worker"), command)
         self.assertTrue(Path(command.removesuffix(" __worker")).samefile(BIN))
-        os.kill(worker, signal.SIGSTOP)
+        # Suspend between transactions, never while the worker holds a writer lock.
+        db = sqlite3.connect(self.project / "project.sqlite")
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            os.kill(worker, signal.SIGSTOP)
+        finally:
+            db.close()
         try:
             control = self.run_op("control", request="stop", action="stop", id=rid)["id"]
         finally:
