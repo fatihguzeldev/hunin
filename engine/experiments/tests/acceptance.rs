@@ -167,3 +167,64 @@ fn order_statistic_interval_uses_largest_eligible_rank() {
     method["tolerance_unit"] = json!("%");
     assert!(compare(&a, &b, &method).is_err());
 }
+
+#[test]
+fn altered_and_missing_checks_prevent_an_endorsement() {
+    let a = (1..=9)
+        .map(|i| {
+            json!({"value":10,"unit":"ms","pair":i,"driver":"v1","build":"a","passed":true,
+        "checks":[{"name":"output","passed":true}]})
+        })
+        .collect::<Vec<_>>();
+    let mut b = (1..=9)
+        .map(|i| {
+            json!({"value":10+i,"unit":"ms","pair":i,"driver":"v1","build":"b","passed":true,
+        "checks":[{"name":"output","passed":true}]})
+        })
+        .collect::<Vec<_>>();
+    let method = json!({"pair_by":"pair","planned":true,"independent":true,"confidence":0.95,"tolerance":8,"direction":"lower",
+        "controls":["driver"],"vary":["build"],"required_checks":["output"]});
+    let report = compare(&a, &b, &method).unwrap();
+    assert_eq!(report["decision"], "within tolerance");
+    assert_eq!(report["conditions"]["planned_variation"], json!(["build"]));
+    b[2]["checks"][0]["withdrawn"] = json!(true);
+    let report = compare(&a, &b, &method).unwrap();
+    assert_eq!(report["decision"], "inconclusive");
+    assert_eq!(report["difference"], 5);
+    b[2]["checks"] = json!([]);
+    assert_eq!(compare(&a, &b, &method).unwrap()["checks_passed"], false);
+    b[2]["driver"] = Value::Null;
+    assert_eq!(
+        compare(&a, &b, &method).unwrap()["conditions"]["missing"],
+        json!(["driver"])
+    );
+    b[2]["unit"] = Value::Null;
+    assert_eq!(compare(&a, &b, &method).unwrap()["comparable"], false);
+}
+
+#[test]
+fn dependence_missing_positions_and_replays_do_not_increase_replication() {
+    let mut a = (1..=9)
+        .map(|i| json!({"pair":i,"block":0,"value":10}))
+        .collect::<Vec<_>>();
+    let b = (1..=9)
+        .map(|i| json!({"pair":i,"block":0,"value":10+i}))
+        .collect::<Vec<_>>();
+    let mut method =
+        json!({"pair_by":"pair","block_by":"block","independent":true,"confidence":0.95});
+    let report = compare(&a, &b, &method).unwrap();
+    assert_eq!(report["paired"]["blocks"][0]["differences"]["count"], 9);
+    assert!(report["paired"]["differences"]["interval"]["bounds"].is_null());
+    method.as_object_mut().unwrap().remove("block_by");
+    method["planned_counts"] = json!({"a":10,"b":9});
+    a[3]["replay"] = json!(true);
+    a[4]["status"] = json!("unstarted");
+    let report = compare(&a, &b, &method).unwrap();
+    assert_eq!(report["a"]["counts"]["unstarted"], 2);
+    assert_eq!(report["a"]["counts"]["included"], 7);
+    assert_eq!(report["paired"]["differences"]["count"], 7);
+    assert!(report["paired"]["differences"]["interval"]["bounds"].is_null());
+    a[1]["trial_id"] = json!("same");
+    a[2]["trial_id"] = json!("same");
+    assert!(compare(&a, &b, &method).is_err());
+}
