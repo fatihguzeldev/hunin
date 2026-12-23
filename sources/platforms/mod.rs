@@ -75,6 +75,45 @@ impl Sample {
     }
 }
 
+fn loaded_images(root: &Instance) -> Result<Value> {
+    #[cfg(target_os = "linux")]
+    {
+        let entries = images::executable_maps(root.pid)?;
+        Ok(
+            json!({"provider":"procfs executable mappings", "entries":entries,
+            "scope":"native /proc/PID/maps lines. A name is not proof of runtime or build identity"}),
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        vm::executable_regions(root.pid)
+    }
+    #[cfg(windows)]
+    {
+        listing(root)
+    }
+}
+
+pub(crate) fn selected_target(pid: u32, lifetime: Option<&Value>) -> Result<Value> {
+    let root = sample(pid)?.instance;
+    ensure!(
+        lifetime.is_none_or(|value| value == &root.lifetime),
+        "selected process lifetime changed"
+    );
+    let modules = loaded_images(&root).unwrap_or_else(|e| json!({"unavailable":e.to_string()}));
+    let after = sample(pid)?.instance;
+    root.verify(&after)?;
+    ensure!(
+        root.image_id == after.image_id && root.image == after.image,
+        "process image changed during discovery"
+    );
+    Ok(
+        json!({"processes":[root], "modules":modules, "module_coverage":"snapshot only. changes during enumeration may be missed",
+        "attach":{"mode":"attach","pid":pid,"lifetime":root.lifetime},
+        "target":root.id()}),
+    )
+}
+
 pub(crate) fn targets() -> Value {
     let mut visible = vec![];
     let mut inaccessible = 0;

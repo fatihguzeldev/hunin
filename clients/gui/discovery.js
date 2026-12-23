@@ -17,11 +17,39 @@ function filters(inventory, initial, apply, includeMode) {
     };
     field.append(choice);
     bar.append(field);
+    return choice;
   }
   add('runtime','runtime',inventory.runtimes);
   add('observation','observation',inventory.observations);
   if (includeMode) {
-    add('mode','start mode',['launch','prepared','attach']);
+    const mode = add('mode','start mode',['launch','prepared','attach']);
+    const process = element('select');
+    process.append(new Option('any process',''));
+    const targets = inventory.targets.processes ?? [];
+    for (const item of targets) {
+      process.append(new Option(item.pid + ' · ' + item.image, String(item.pid)));
+    }
+    process.value = request.pid == null ? '' : String(request.pid);
+    process.onchange = () => {
+      const selected = targets.find(item => String(item.pid) === process.value);
+      if (selected) {
+        request.pid = selected.pid;
+        request.lifetime = selected.lifetime;
+        request.mode = mode.value = 'attach';
+      } else {
+        delete request.pid;
+        delete request.lifetime;
+      }
+    };
+    mode.addEventListener('change',() => {
+      if (mode.value !== 'attach') {
+        process.value = '';
+        process.onchange();
+      }
+    });
+    const field = element('label','running process');
+    field.append(process);
+    bar.append(field);
     if (request.source) bar.append(element('span','source · ' + request.source));
     bar.append(button('apply filters',() => apply({...request})),button('clear filters',() => apply({})));
   }
@@ -76,12 +104,18 @@ export function discovery(summary,results,inventory,input,apply,plan) {
   summary.append(hostSummary(inventory),filters(inventory,input,apply,true),
     element('p',inventory.platform_checks + '. preview checks the source combination.'));
   const limits = element('details');
+  if (inventory.targets.attach) {
+    const modules = element('details');
+    modules.append(element('summary','executable mappings · ' + inventory.targets.target),
+      element('small',inventory.targets.module_coverage),element('pre',json(inventory.targets.modules,true)));
+    summary.append(modules);
+  }
   limits.append(element('summary','unavailable capabilities'),element('p',inventory.unimplemented.join(', ')));
   summary.append(limits);
   const show = () => results.replaceChildren(sources(inventory,plan && (source =>
     button('plan with ' + source.id,() => {
-      const mode = input.mode ?? (source.modes.includes('launch') ? 'launch' : source.modes[0]);
-      plan({mode,sources:[source.id],...(mode === 'attach' ? {} : {argv:[]})});
+      const mode = inventory.targets.attach?.mode ?? input.mode ?? (source.modes.includes('launch') ? 'launch' : source.modes[0]);
+      plan({mode,sources:[source.id],...(mode === 'attach' ? inventory.targets.attach : {argv:[]})});
     }))));
   show();
   return show;

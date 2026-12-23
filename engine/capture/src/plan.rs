@@ -17,7 +17,22 @@ pub fn candidates(args: &Value) -> Result<Value> {
     inventory["sdk_languages"] = json!(crate::bindings::LANGUAGES);
     inventory["host"] = json!({"os":env::consts::OS,"architecture":env::consts::ARCH,"logical_parallelism":std::thread::available_parallelism().ok().map(|n|n.get()),"ci":env::var_os("CI").is_some()});
     inventory["host"]["system"] = platforms::environment::details();
-    inventory["targets"] = platforms::targets();
+    let mut selection = args.clone();
+    inventory["targets"] = if let Some(value) = args.get("pid") {
+        ensure!(
+            args.get("mode").is_none_or(|m| m == "attach")
+                && args.get("node_heap_recording").is_none(),
+            "a running process requires attach discovery without historical heap lookup"
+        );
+        selection["mode"] = json!("attach");
+        platforms::selected_target(pid(value)?, args.get("lifetime"))?
+    } else {
+        ensure!(
+            args.get("lifetime").is_none(),
+            "process lifetime requires a pid"
+        );
+        platforms::targets()
+    };
     #[cfg(target_os = "macos")]
     {
         inventory["host"]["profile_sources"] = platforms::counters::apple::inventory();
@@ -32,7 +47,7 @@ pub fn candidates(args: &Value) -> Result<Value> {
     }
     inventory["effects"] =
         json!("passive OS process, system and counter definition inspection only");
-    sources::capabilities::select(&mut inventory, args)?;
+    sources::capabilities::select(&mut inventory, &selection)?;
     Ok(inventory)
 }
 pub(crate) fn file_binding(path: &Path) -> Result<Value> {
@@ -114,6 +129,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "env"
                     | "stdin"
                     | "pid"
+                    | "lifetime"
                     | "sources"
                     | "max_instrumentation"
                     | "interval_ms"
@@ -164,6 +180,10 @@ pub fn preview(plan: &Value) -> Result<Value> {
         }
     }
     let attach = plan.get("pid").is_some();
+    ensure!(
+        attach || plan.get("lifetime").is_none(),
+        "process lifetime requires a pid"
+    );
     let mode = if let Some(m) = plan.get("mode") {
         m.as_str().context("invalid mode")?
     } else if attach {
@@ -214,7 +234,12 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 "cannot set {key} on a running process"
             )
         }
-        binding["target"] = json!(platforms::sample(pid(&plan["pid"])?)?.instance);
+        let instance = platforms::sample(pid(&plan["pid"])?)?.instance;
+        ensure!(
+            plan.get("lifetime").is_none_or(|s| s == &instance.lifetime),
+            "selected process lifetime changed"
+        );
+        binding["target"] = json!(instance);
     } else {
         for a in plan["argv"].as_array().context("argv must be an array")? {
             args.push(

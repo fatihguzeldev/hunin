@@ -95,7 +95,7 @@ fn symbols(bytes: &[u8]) -> Result<Value> {
         json!({"machine":machine,"elf_type":u16_at(bytes,16)?,"symbols":entries,"truncated":truncated}),
     )
 }
-pub(super) fn executable_maps(pid: u32) -> Result<Vec<String>> {
+pub(crate) fn executable_maps(pid: u32) -> Result<Vec<String>> {
     let mut maps = String::new();
     fs::File::open(format!("/proc/{pid}/maps"))?
         .take(4 * 1024 * 1024 + 1)

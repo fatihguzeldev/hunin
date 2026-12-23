@@ -453,3 +453,24 @@ test('ETW counter controls require system-wide consent and an ordered distinct g
   assert.equal(plan.etw_io,undefined);
   assert.ok(!requests.some(r => r.operation === 'record'));
 });
+
+test('select a running process and pin its lifetime before attachment',async t => {
+  const {page,cli,draft,requests} = await workspace(t);
+  const before = cli('status').revision;
+  await page.getByRole('button',{name:'discover capabilities'}).click();
+  const bar = page.locator('#summary');
+  await bar.getByLabel('running process').selectOption(String(process.pid));
+  assert.equal(await bar.getByLabel('start mode').inputValue(),'attach');
+  await bar.getByText('apply filters').click();
+  await bar.getByText(/executable mappings/).waitFor();
+  const input = requests.filter(r => r.operation === 'discover').at(-1).input;
+  assert.equal(input.pid,process.pid);
+  assert.ok(input.lifetime);
+  await page.getByRole('button',{name:'plan with process',exact:true}).click();
+  assert.deepEqual((await draft()).plan,{pid:process.pid,lifetime:input.lifetime,mode:'attach',sources:['process']});
+  assert.ok(!await page.getByLabel('existing process id').isEditable());
+  await page.getByLabel('target mode').selectOption('launch');
+  assert.equal((await draft()).plan.lifetime,undefined);
+  assert.equal(cli('status').revision,before);
+  assert.ok(requests.every(r => ['status','catalog','discover'].includes(r.operation)));
+});

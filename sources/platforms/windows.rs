@@ -262,7 +262,7 @@ pub(super) fn native_units() -> Value {
 }
 
 mod images;
-pub(crate) use images::Images;
+pub(crate) use images::{Images, listing};
 
 mod etw;
 pub(crate) use etw::Etw;

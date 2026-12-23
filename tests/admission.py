@@ -15,6 +15,29 @@ from workspace import Client
 
 
 class Discovery(Client):
+    def test_select_process_with_lifetime_and_reject_a_stale_instance(self):
+        before = self.run_op("status")["revision"]
+        pid = os.getpid()
+        selection = self.run_op("discover", pid=pid)
+        target = selection["targets"]
+        self.assertEqual([p["pid"] for p in target["processes"]], [pid])
+        self.assertEqual(target["attach"]["lifetime"], target["processes"][0]["lifetime"])
+        self.assertTrue(target["modules"]["entries"], target["modules"])
+        self.assertTrue(all("attach" in s["modes"] for s in selection["sources"]))
+        self.assertIn("python.calls", [s["id"] for s in selection["alternatives"]])
+        plan = dict(target["attach"], sources=["process"], duration_ms=200, interval_ms=20)
+        approved = self.run_op("preview", plan=plan)
+        self.assertEqual(approved["binding"]["target"], target["processes"][0])
+        self.run_op("discover", pid=pid, lifetime="stale", reject=True)
+        self.run_op("discover", pid=pid, mode="prepared", reject=True)
+        self.run_op("discover", lifetime=plan["lifetime"], reject=True)
+        self.run_op("preview", plan=plan | dict(lifetime="stale"), reject=True)
+        self.assertEqual(self.run_op("status")["revision"], before)
+        rid = self.run_op("record", plan=plan, preview=approved, request="selected")["id"]
+        self.assertEqual(self.wait(rid)["summary"]["execution"]["target"], target["target"])
+        rows = self.run_op("query", id=rid, source="process")["rows"]
+        self.assertEqual({r["target"] for r in rows}, {target["target"]})
+
     def test_managed_settings_are_defaults_not_an_exhaustive_list(self):
         inventory = self.run_op("discover", mode="prepared")
         sources = {item["id"]: item for item in inventory["sources"]}

@@ -37,6 +37,10 @@ function planFields(fields,plan,update,discover,schema) {
       const pid = field(target,'existing process id',plan.pid,value => change('pid',whole(pid,value)));
       pid.required = true;
       pid.inputMode = 'numeric';
+      if (plan.lifetime != null) {
+        pid.readOnly = true;
+        target.append(element('small','selected lifetime · ' + plan.lifetime + ' · discover again to select another process'));
+      }
     } else {
       const argv = labelled(target,'executable and arguments · one per line',element('textarea'));
       argv.rows = 3;
@@ -60,7 +64,10 @@ function planFields(fields,plan,update,discover,schema) {
       change('argv',undefined);
       change('cwd',undefined);
       change('max_instrumentation',undefined);
-    } else change('pid',undefined);
+    } else {
+      change('pid',undefined);
+      change('lifetime',undefined);
+    }
     showTarget();
   };
   const cadence = field(fields,'sampling interval in ms',plan.interval_ms,value => {

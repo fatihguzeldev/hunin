@@ -41,9 +41,22 @@ impl Images {
 }
 
 pub(super) fn snapshot(root: &Instance) -> Result<BTreeMap<usize, Value>> {
+    modules(root, true)
+}
+
+pub(crate) fn listing(root: &Instance) -> Result<Value> {
+    let items = modules(root, false)?;
+    Ok(
+        json!({"provider":"Toolhelp module snapshot","entries":items.into_values().collect::<Vec<_>>(),
+        "scope":"visible module paths and ranges only. PE memory was not inspected"}),
+    )
+}
+
+fn modules(root: &Instance, inspect_pe: bool) -> Result<BTreeMap<usize, Value>> {
+    let access = if inspect_pe { PROCESS_VM_READ } else { 0 };
     let handle = unsafe {
         OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_VM_READ,
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | access,
             0,
             root.pid,
         )
@@ -83,33 +96,31 @@ pub(super) fn snapshot(root: &Instance) -> Result<BTreeMap<usize, Value>> {
             .position(|&w| w == 0)
             .unwrap_or(entry.szExePath.len());
         let path = String::from_utf16_lossy(&entry.szExePath[..len]);
-        let pe = hunin_native_formats::windows::loaded_pe(size, |offset, bytes| {
-            let address = base
-                .checked_add(offset as usize)
-                .context("module offset overflow")?;
-            let mut n = 0;
-            if unsafe {
-                ReadProcessMemory(
-                    process.0,
-                    address as *const _,
-                    bytes.as_mut_ptr().cast(),
-                    bytes.len(),
-                    &mut n,
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error().into());
-            }
-            ensure!(n == bytes.len(), "short PE memory read");
-            Ok(())
-        })
-        .unwrap_or_else(|e| json!({"unavailable":e.to_string()}));
-        ensure!(
-            images
-                .insert(base, json!({"base":base,"size":size,"path":path,"pe":pe}))
-                .is_none(),
-            "duplicate module base"
-        );
+        let mut item = json!({"base":base,"size":size,"path":path});
+        if inspect_pe {
+            item["pe"] = hunin_native_formats::windows::loaded_pe(size, |offset, bytes| {
+                let address = base
+                    .checked_add(offset as usize)
+                    .context("module offset overflow")?;
+                let mut n = 0;
+                if unsafe {
+                    ReadProcessMemory(
+                        process.0,
+                        address as *const _,
+                        bytes.as_mut_ptr().cast(),
+                        bytes.len(),
+                        &mut n,
+                    )
+                } == 0
+                {
+                    return Err(io::Error::last_os_error().into());
+                }
+                ensure!(n == bytes.len(), "short PE memory read");
+                Ok(())
+            })
+            .unwrap_or_else(|e| json!({"unavailable":e.to_string()}));
+        }
+        ensure!(images.insert(base, item).is_none(), "duplicate module base");
         available = unsafe { Module32NextW(modules.0, &mut entry) };
     }
     let error = unsafe { GetLastError() };

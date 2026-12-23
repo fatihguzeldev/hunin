@@ -255,3 +255,54 @@ fn region_budget_retains_a_prefix_without_claiming_a_complete_map() {
     );
     assert_eq!(row["reason"], "region limit exceeded");
 }
+
+/// Passive executable region inventory for an explicitly selected PID. This
+/// reads file names through libproc, never memory or a task port.
+pub(crate) fn executable_regions(pid: u32) -> Result<Value> {
+    let mut mappings = Vec::new();
+    let mut cursor = 0;
+    let mut missing = 0;
+    let mut finished = false;
+    for _ in 0..8192 {
+        let Some(entry) = region(pid, cursor)? else {
+            finished = true;
+            break;
+        };
+        cursor = entry
+            .address
+            .checked_add(entry.size)
+            .filter(|_| entry.address >= cursor && entry.size != 0)
+            .ok_or_else(|| anyhow::anyhow!("mapping changed during enumeration"))?;
+        if entry.protection & libc::VM_PROT_EXECUTE as u32 == 0 {
+            continue;
+        }
+        if mappings.len() == 512 {
+            break;
+        }
+        let mut bytes = [0_u8; libc::PATH_MAX as usize];
+        // libproc writes at most the supplied byte count and returns the path length.
+        let n = unsafe {
+            libc::proc_regionfilename(
+                pid as i32,
+                entry.address,
+                bytes.as_mut_ptr().cast(),
+                bytes.len() as u32,
+            )
+        };
+        let path = if n > 0 && (n as usize) < bytes.len() {
+            std::str::from_utf8(&bytes[..n as usize])
+                .ok()
+                .map(|s| s.trim_end_matches('\0'))
+        } else {
+            None
+        };
+        missing += usize::from(path.is_none());
+        mappings.push(
+            json!({"base":entry.address,"size":entry.size,"offset":entry.offset,"path":path}),
+        );
+    }
+    Ok(
+        json!({"provider":"libproc executable regions","entries":mappings,"truncated":!finished,
+        "unknown_paths":missing, "scope":"region paths only. shared cache members and anonymous JIT code may be unresolved"}),
+    )
+}
