@@ -156,6 +156,39 @@ print(checksum)
             self.assertEqual(self.run_op("status")["total"], 0)
         self.assertEqual(self.run_op("get", id=sel), preserved)
 
+    def test_count_reference_pages_keep_the_original_revision(self):
+        rec = self.run_op(
+            "contribute",
+            request="partial",
+            source="api",
+            rows=[{"event_id": i, "worker": i % 2} for i in range(40)],
+            close=False,
+        )
+        selected = dict(id=rec["id"], query=dict(op="count", where={"worker": 1}, max_bytes=512))
+        count = self.run_op("query", **selected)
+        group = count["rows"][0]
+        self.assertEqual(group["value"], 20)
+        self.assertGreater(group["omitted_count"], 0)
+        self.assertEqual(group["omitted_count"] + len(group["refs"]), 20)
+        self.run_op(
+            "contribute",
+            request="later",
+            id=rec["id"],
+            source="api",
+            rows=[{"event_id": 41, "worker": 1}],
+        )
+        self.assertEqual(self.run_op("query", **selected)["rows"][0]["value"], 21)
+        selected["query"].update(op="references", max_bytes=4096)
+        pinned = dict(**selected, revision=count["revision"], limit=3)
+        page = self.run_op("query", **pinned)
+        refs = list(page["rows"])
+        while page["cursor"]:
+            page = self.run_op("query", **pinned, cursor=page["cursor"])
+            refs.extend(page["rows"])
+        self.assertEqual(len({r["_row"] for r in refs}), 20)
+        self.assertEqual(refs[: len(group["refs"])], group["refs"])
+        self.assertEqual([r["event_id"] for r in refs], list(range(1, 40, 2)))
+
     def test_external_delivery_selection_and_backup(self):
         rows = [{"value": v, "unit": "ns", "event_id": i} for i, v in enumerate([2, 30, 4])]
         r = self.run_op("contribute", request="one", source="api", rows=rows[:2], close=False)

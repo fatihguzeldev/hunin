@@ -128,10 +128,6 @@ fn reduce<'a>(
     let key = spec["field"].as_str().unwrap_or("value");
     let mut result =
         json!({"refs":rows.iter().map(|r|reference(r)).collect::<Vec<_>>(),"count":rows.len()});
-    if op == "count" {
-        result["value"] = json!(rows.len());
-        return Ok(result);
-    }
     if op == "occupancy" {
         result
             .as_object_mut()
@@ -338,21 +334,59 @@ fn reduce<'a>(
     Ok(result)
 }
 
+// A count must still fit when spelling out every member would exceed the
+// response limit. Saved answers retain every reference or fail as a whole.
+fn count(rows: &[&Value], group: Option<Value>, inline: Option<usize>) -> Result<Value> {
+    let mut result = json!({"count":rows.len(),"value":rows.len(),"refs":[]});
+    if let Some(group) = group {
+        result["group"] = group;
+    }
+    let mut remaining = if let Some(limit) = inline {
+        result["omitted_count"] = json!(rows.len());
+        limit
+            .min(64 * 1024)
+            .saturating_sub(serde_json::to_vec(&result)?.len() + 1)
+    } else {
+        usize::MAX
+    };
+    let mut refs = vec![];
+    for row in rows {
+        let entry = reference(row);
+        if inline.is_some() {
+            let Some(left) = remaining.checked_sub(serde_json::to_vec(&entry)?.len() + 1) else {
+                break;
+            };
+            remaining = left;
+        }
+        refs.push(entry);
+    }
+    if inline.is_some() {
+        result["omitted_count"] = json!(rows.len() - refs.len());
+    }
+    result["refs"] = Value::Array(refs);
+    Ok(result)
+}
+
 fn grouped<'a>(
     rows: &[&'a Value],
     spec: &Value,
     op: &str,
     membership_known: bool,
     mut history: time::History<'a>,
+    inline: Option<usize>,
 ) -> Result<Vec<Value>> {
+    let mut summarize = |items: &[&'a Value], group: Option<Value>| -> Result<Value> {
+        if op == "count" {
+            return count(items, group, inline);
+        }
+        let mut result = reduce(items, spec, op, membership_known, &mut history)?;
+        if let Some(group) = group {
+            result["group"] = group;
+        }
+        Ok(result)
+    };
     let Some(group) = spec.get("group_by") else {
-        return Ok(vec![reduce(
-            rows,
-            spec,
-            op,
-            membership_known,
-            &mut history,
-        )?]);
+        return Ok(vec![summarize(rows, None)?]);
     };
     let keys = if let Some(key) = group.as_str() {
         vec![key]
@@ -398,14 +432,19 @@ fn grouped<'a>(
             .1
             .push(row);
     }
-    groups
-        .into_values()
-        .map(|(key, items)| {
-            let mut result = reduce(&items, spec, op, membership_known, &mut history)?;
-            result["group"] = key;
-            Ok(result)
-        })
-        .collect()
+    let mut output = vec![];
+    for (group, items) in groups.into_values() {
+        if op == "references" {
+            for row in items {
+                let mut entry = reference(row);
+                entry["group"] = group.clone();
+                output.push(entry);
+            }
+        } else {
+            output.push(summarize(&items, Some(group))?);
+        }
+    }
+    Ok(output)
 }
 
 fn size(spec: &Value, key: &str, default: usize) -> Result<usize> {
@@ -516,7 +555,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
         stacks::Definitions::default()
     };
     let selected = select::select(rows, spec, &stacks)?;
-    let raw = matches!(op, "rows" | "timeline" | "fields" | "series");
+    let raw = matches!(op, "rows" | "timeline" | "fields" | "series" | "references");
     let population = spec["population"]
         .as_str()
         .unwrap_or(if raw || op == "count" {
@@ -558,6 +597,8 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             time::History::default()
         }
     };
+    let inline = (!freeze).then_some(max_bytes);
+    let mut reference_total = None;
     let mut output = if !conflicts.is_empty() && !raw {
         result["reason"] = json!("unresolved event identity or conflicting reports");
         vec![]
@@ -568,10 +609,22 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             if op == "rows" { "count" } else { op },
             selected.unknown == 0,
             history(),
+            inline,
         )?
     } else {
         match op {
             "rows" | "series" => evidence.into_iter().cloned().collect(),
+            "references" if spec.get("sort").is_none() => {
+                // Membership is already in publication order. Project only this page.
+                reference_total = Some(evidence.len());
+                evidence
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|r| reference(r))
+                    .collect()
+            }
+            "references" => evidence.iter().map(|r| reference(r)).collect(),
             "timeline" => {
                 let mut timed = Vec::new();
                 for row in &evidence {
@@ -624,7 +677,14 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             "paths" | "ranking" | "callers" | "callees" => {
                 stacks::analyze(&evidence, &selected.rejected, spec, &mut result, &stacks)?
             }
-            _ => grouped(&evidence, spec, op, selected.unknown == 0, history())?,
+            _ => grouped(
+                &evidence,
+                spec,
+                op,
+                selected.unknown == 0,
+                history(),
+                inline,
+            )?,
         }
     };
     if let Some(key) = spec.get("sort") {
@@ -645,7 +705,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             }
         });
     }
-    let total = output.len();
+    let total = reference_total.unwrap_or(output.len());
     ensure!(offset <= total, "offset outside selection");
     let mut page = Vec::new();
     let mut remaining = if freeze {
@@ -655,7 +715,8 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
     } else {
         max_bytes
     };
-    for row in output.into_iter().skip(offset).take(limit) {
+    let skip = if reference_total.is_some() { 0 } else { offset };
+    for row in output.into_iter().skip(skip).take(limit) {
         let Some(left) = remaining.checked_sub(serde_json::to_vec(&row)?.len() + 1) else {
             ensure!(
                 !page.is_empty(),

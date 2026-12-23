@@ -180,3 +180,63 @@ fn a_group_cannot_erase_an_intermediate_wrap_or_conflicting_time_bound() {
     rows[1]["time_bounds"] = json!([11, 12]);
     assert!(query(&rows, &spec).is_err());
 }
+
+#[test]
+fn counts_survive_large_membership_and_references_page_the_same_selection() {
+    let rows = (0..4000)
+        .map(|n| json!({"_row":format!("row-{n:05}"),"worker":n%2}))
+        .collect::<Vec<_>>();
+    let spec = json!({"op":"count","where":{"worker":0},"max_bytes":190});
+    let result = row(&rows, spec.clone());
+    let included = result["refs"].as_array().unwrap().len();
+    assert!(included > 0 && included < 2000);
+    assert_eq!(result["omitted_count"], 2000 - included);
+    assert_eq!(result["value"], 2000);
+    assert!(hunin_analysis::freeze(&rows, &spec).is_err());
+    let mut saved = spec.clone();
+    saved.as_object_mut().unwrap().remove("max_bytes");
+    let saved = hunin_analysis::freeze(&rows, &saved).unwrap();
+    let inputs = &saved["inputs"];
+    assert_eq!(inputs.as_array().unwrap().len(), 2000);
+    assert_eq!(&saved["rows"][0]["refs"], inputs);
+    let mut read = json!({"op":"references","where":{"worker":0},"limit":77,"max_bytes":1024});
+    let mut collected = vec![];
+    loop {
+        let page = query(&rows, &read).unwrap();
+        assert_eq!(page["total_rows"], 2000);
+        collected.extend(page["rows"].as_array().unwrap().iter().cloned());
+        if page["next_offset"].is_null() {
+            break;
+        }
+        read["offset"] = page["next_offset"].clone();
+    }
+    assert_eq!(&Value::Array(collected), inputs);
+    let groups = query(
+        &rows,
+        &json!({"op":"count","group_by":"worker","max_bytes":190}),
+    )
+    .unwrap();
+    let first = &groups["rows"][0];
+    assert_eq!(first["group"]["worker"], 0);
+    assert_eq!(first["count"], 2000);
+    let refs = query(
+        &rows,
+        &json!({"op":"references","group_by":"worker","limit":3}),
+    )
+    .unwrap();
+    assert_eq!(
+        refs["rows"][2],
+        json!({"_row":"row-00004","group":{"worker":0}})
+    );
+}
+
+#[test]
+fn counting_more_than_sixteen_mib_of_references_needs_only_a_prefix() {
+    let rows = vec![json!({"_row":"r".repeat(1024)}); 16_384];
+    let result = row(&rows, json!({"op":"count"}));
+    assert_eq!(result["count"], rows.len());
+    let inline = result["refs"].as_array().unwrap().len();
+    assert!(inline > 0 && inline < rows.len());
+    assert_eq!(result["omitted_count"], rows.len() - inline);
+    assert!(serde_json::to_vec(&result).unwrap().len() < 65536);
+}
