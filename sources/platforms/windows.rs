@@ -7,9 +7,11 @@ use windows_sys::Win32::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
             TH32CS_SNAPPROCESS,
         },
+        JobObjects::IsProcessInJob,
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
         Threading::{
-            GetProcessIoCounters, GetProcessTimes, IO_COUNTERS, OpenProcess,
+            ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetProcessAffinityMask,
+            GetProcessIoCounters, GetProcessTimes, GetSystemTimes, IO_COUNTERS, OpenProcess,
             PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
             WaitForSingleObject,
         },
@@ -59,6 +61,42 @@ fn ensure_live(handle: HANDLE) -> Result<()> {
     );
     Ok(())
 }
+
+fn unavailable() -> Value {
+    json!({"unavailable":std::io::Error::last_os_error().to_string()})
+}
+
+fn job_membership(handle: HANDLE) -> Value {
+    let mut member = 0;
+    if unsafe { IsProcessInJob(handle, std::ptr::null_mut(), &mut member) } == 0 {
+        return unavailable();
+    }
+    // A null job handle tests membership in any job. It cannot identify a
+    // shared job or supply a quota for another process.
+    json!({"member":member != 0,"scope":"any job","identity":null,"cpu_quota":null})
+}
+
+fn processor_capacity(handle: HANDLE) -> Value {
+    let (mut process, mut system) = (0, 0);
+    let affinity = if unsafe { GetProcessAffinityMask(handle, &mut process, &mut system) } == 0 {
+        unavailable()
+    } else {
+        json!({"process_mask":process,"system_mask":system,"scope":"primary processor group",
+               "logical_processors":(process!=0).then(||process.count_ones())})
+    };
+    let [mut idle, mut kernel, mut user] = [FILETIME::default(); 3];
+    let times = if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+        unavailable()
+    } else {
+        json!({"provider":"GetSystemTimes","scope":"observer primary processor group",
+               "idle":integer(idle),"kernel_including_idle":integer(kernel),"user":integer(user),
+               "unit":"100 ns","quantity":"cumulative"})
+    };
+    let active = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    json!({"affinity":affinity, "system_times":times,
+           "active_processors_all_groups":(active>0).then_some(active)})
+}
+
 pub fn sample(pid: u32) -> Result<Sample> {
     let handle = open(pid)?;
     let (creation, user, kernel) = times(handle.0)?;
@@ -85,8 +123,10 @@ pub fn sample(pid: u32) -> Result<Sample> {
           "OtherOperationCount":io.OtherOperationCount,"ReadTransferCount":io.ReadTransferCount,
           "WriteTransferCount":io.WriteTransferCount,"OtherTransferCount":io.OtherTransferCount})
     } else {
-        json!({"unavailable":std::io::Error::last_os_error().to_string()})
+        unavailable()
     };
+    let job = job_membership(handle.0);
+    let processors = processor_capacity(handle.0);
     ensure_live(handle.0)?;
     Ok(Sample {
         instance: Instance {
@@ -99,7 +139,8 @@ pub fn sample(pid: u32) -> Result<Sample> {
         user_ns: user * 100,
         kernel_ns: kernel * 100,
         resident: memory.WorkingSetSize as u64,
-        native: json!({"provider":"PROCESS_MEMORY_COUNTERS_EX","io":counters,"PagefileUsage":memory.PagefileUsage,
+        native: json!({"provider":"PROCESS_MEMORY_COUNTERS_EX","job":job,"processors":processors,
+          "io":counters,"PagefileUsage":memory.PagefileUsage,
           "PeakPagefileUsage":memory.PeakPagefileUsage,"QuotaPagedPoolUsage":memory.QuotaPagedPoolUsage,
           "QuotaNonPagedPoolUsage":memory.QuotaNonPagedPoolUsage,"PrivateUsage":memory.PrivateUsage,"PageFaultCount":memory.PageFaultCount,"PeakWorkingSetSize":memory.PeakWorkingSetSize}),
     })
@@ -133,12 +174,18 @@ pub fn parents() -> Result<Vec<(u32, u32)>> {
 pub fn threads(pid: u32) -> Result<Vec<Value>> {
     use windows_sys::Win32::System::{
         Diagnostics::ToolHelp::{TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next},
+        SystemInformation::GROUP_AFFINITY,
         Threading::{
-            GetProcessIdOfThread, GetThreadTimes, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+            GetProcessIdOfThread, GetThreadGroupAffinity, GetThreadPriority, GetThreadTimes,
+            OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
         },
+        WindowsProgramming::{QueryThreadCycleTime, THREAD_PRIORITY_ERROR_RETURN},
     };
-    let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) });
-    ensure!(snapshot.0 != INVALID_HANDLE_VALUE, "thread snapshot failed");
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let snapshot = Handle(raw);
     let mut entry: THREADENTRY32 = unsafe { mem::zeroed() };
     entry.dwSize = mem::size_of_val(&entry) as u32;
     let mut available = unsafe { Thread32First(snapshot.0, &mut entry) };
@@ -149,7 +196,7 @@ pub fn threads(pid: u32) -> Result<Vec<Value>> {
             let tid = entry.th32ThreadID;
             let h = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, tid) };
             if h.is_null() {
-                rows.push(json!({"kind":"event","name":"thread_unavailable","tid":tid}));
+                rows.push(json!({"kind":"event","name":"thread_unavailable","tid":tid,"reason":unavailable()}));
             } else {
                 let thread = Handle(h);
                 let mut times: [FILETIME; 4] = unsafe { mem::zeroed() };
@@ -164,9 +211,24 @@ pub fn threads(pid: u32) -> Result<Vec<Value>> {
                         )
                     } != 0
                 {
-                    let [born, _, kernel, user] = times.map(integer);
+                    let [born, exited, kernel, user] = times.map(integer);
+                    let mut group = GROUP_AFFINITY::default();
+                    let affinity = if unsafe { GetThreadGroupAffinity(thread.0, &mut group) } != 0 {
+                        json!({"group":group.Group,"mask":group.Mask})
+                    } else {
+                        unavailable()
+                    };
+                    let mut count = 0;
+                    let cycles = if unsafe { QueryThreadCycleTime(thread.0, &mut count) } != 0 {
+                        json!(count)
+                    } else {
+                        unavailable()
+                    };
+                    let priority = unsafe { GetThreadPriority(thread.0) };
                     rows.push(json!({"kind":"metric","name":"thread_cpu_time","value":(user+kernel)*100,"unit":"ns","quantity":"cumulative","user_ns":user*100,"kernel_ns":kernel*100,
-                        "worker":format!("{tid}:{born}"),"tid":tid,"creation_filetime":born,"priority":entry.tpBasePri}));
+                        "worker":format!("{tid}:{born}"),"tid":tid,"creation_filetime":born,"exit_filetime":(exited!=0).then_some(exited),
+                        "affinity":affinity,"priority":entry.tpBasePri,"relative_priority":(priority!=THREAD_PRIORITY_ERROR_RETURN as i32).then_some(priority),
+                        "cycles":cycles,"units":{"cycles":"cycles","user_ns":"ns","kernel_ns":"ns"}}));
                 } else {
                     rows.push(json!({"kind":"event","name":"thread_unavailable","tid":tid}));
                 }
@@ -197,6 +259,8 @@ pub fn cycles(pid: u32) -> Result<u64> {
 
 pub(super) fn native_units() -> Value {
     json!({"native.PrivateUsage":"bytes","native.PageFaultCount":"count","native.PeakWorkingSetSize":"bytes",
+        "native.processors.system_times.idle":"100 ns","native.processors.system_times.kernel_including_idle":"100 ns","native.processors.system_times.user":"100 ns",
+        "native.PagefileUsage":"bytes","native.PeakPagefileUsage":"bytes","native.QuotaPagedPoolUsage":"bytes","native.QuotaNonPagedPoolUsage":"bytes",
         "native.io.ReadTransferCount":"bytes","native.io.WriteTransferCount":"bytes","native.io.OtherTransferCount":"bytes",
         "native.io.ReadOperationCount":"count","native.io.WriteOperationCount":"count","native.io.OtherOperationCount":"count"})
 }
