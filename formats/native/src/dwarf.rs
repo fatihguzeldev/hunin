@@ -120,16 +120,26 @@ pub fn apply(frame: &mut Value, fields: Value) {
     let Value::Object(fields) = fields else {
         return;
     };
-    for (key, value) in &fields {
-        if !value.is_null() {
-            if matches!(key.as_str(), "name" | "file" | "line" | "column")
-                && !frame[key].is_null()
-                && frame[key] != *value
-            {
-                frame["original"][key] = frame[key].clone();
+    // A file, line and column are one location. Never combine a
+    // partially known DWARF location with a producer's line or column.
+    if fields.get("file").is_some_and(Value::is_string) {
+        for key in ["file", "line", "column"] {
+            if !frame[key].is_null() {
+                frame["original"][key] = frame[key].take();
             }
-            frame[key] = value.clone();
         }
+    }
+    for (key, value) in &fields {
+        if value.is_null()
+            || (matches!(key.as_str(), "line" | "column")
+                && !fields.get("file").is_some_and(Value::is_string))
+        {
+            continue;
+        }
+        if key == "name" && !frame[key].is_null() && frame[key] != *value {
+            frame["original"][key] = frame[key].clone();
+        }
+        frame[key] = value.clone();
     }
 }
 
@@ -224,6 +234,9 @@ pub fn sample(bytes: &[u8], bindings: Option<&Value>) -> Result<Vec<Value>> {
         }
     }
     for report in &mut reports {
+        if report.get("reason").is_none() && rows[0]["debug_limit"] == true {
+            report["reason"] = json!("DWARF projection budget exceeded");
+        }
         if report.get("reason").is_none() {
             if let Some(n) = report["uuid"].as_str().and_then(|id| matches.get(id)) {
                 report["resolved_frames"] = json!(n);
@@ -252,6 +265,18 @@ mod tests {
         assert!(frame["name"].is_null());
         assert!(frame["line"].is_null());
         assert_eq!(frame["address"], 0x1020);
+        let mut overlap = input.to_vec();
+        overlap
+            .extend(b"  0x1010 - 0x1200 other <BBBBBBBB-BBBB-CCCC-DDDD-EEEEEEEEEEEE> /tmp/other\n");
+        assert!(sample(&overlap, None).is_err());
+        let mut original = json!({"file":"other.c","line":43,"column":4});
+        apply(&mut original, json!({"file":"probe.c","line":null}));
+        assert_eq!(original["file"], "probe.c");
+        assert!(original["line"].is_null() && original["column"].is_null());
+        assert_eq!(
+            original["original"],
+            json!({"file":"other.c","line":43,"column":4})
+        );
         assert!(Symbols::elf(b"\x7fELF").is_err());
         assert!(demangle("_Z9calculatei").contains("calculate(int)"));
     }

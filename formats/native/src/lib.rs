@@ -4,8 +4,8 @@ pub mod dwarf;
 pub mod gpu;
 pub mod instruments;
 pub mod metal;
-pub mod windows;
 mod nsight;
+pub mod windows;
 use anyhow::{Context, Result, ensure};
 pub use nsight::{ncu, nsys};
 use regex::Regex;
@@ -94,6 +94,14 @@ pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
         rows.push(json!({"kind":"macos.sample.image","load":lo,"end":hi,"uuid":uuid,"path":item[4].trim()}));
     }
     ensure!(!mappings.is_empty(), "no sample images");
+    let mut end = None;
+    for (&lo, (hi, _)) in &mappings {
+        ensure!(
+            end.is_none_or(|last| lo > last),
+            "overlapping sample images"
+        );
+        end = Some(*hi);
+    }
     let mut stack = Vec::<Node>::new();
     let mut worker = 0;
     let mut budget = 96usize * 1024 * 1024;
