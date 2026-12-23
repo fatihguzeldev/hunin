@@ -21,7 +21,11 @@ struct Rows {
 }
 impl Rows {
     fn push(&mut self, mut row: Value) -> Result<()> {
-        let mut units = serde_json::Map::new();
+        let mut units = row
+            .get("units")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
         for name in row.as_object().unwrap().keys() {
             for (suffix, unit) in [("_bytes", "bytes"), ("_ns", "ns")] {
                 if name.ends_with(suffix) {

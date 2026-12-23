@@ -75,7 +75,12 @@ pub(super) fn jfr_settings(plan: &Value) -> Result<(String, String)> {
                 .as_i64()
                 .filter(|n| *n > 0)
                 .context("expected positive JFR period_ns")?;
-            settings.push_str(&format!(",{name}#period={ns}ns"));
+            let setting = if name == "jdk.CPUTimeSample" {
+                "throttle"
+            } else {
+                "period"
+            };
+            settings.push_str(&format!(",{name}#{setting}={ns}ns"));
         } else if let Some(threshold) = value.get("threshold_ns") {
             let ns = threshold
                 .as_i64()
@@ -88,6 +93,7 @@ pub(super) fn jfr_settings(plan: &Value) -> Result<(String, String)> {
                 | "jdk.JavaMonitorEnter"
                 | "jdk.JavaMonitorWait"
                 | "jdk.ThreadPark"
+                | "jdk.VirtualThreadPinned"
                 | "jdk.ThreadSleep"
                 | "jdk.FileRead"
                 | "jdk.FileWrite"
@@ -102,6 +108,10 @@ pub(super) fn jfr_settings(plan: &Value) -> Result<(String, String)> {
             let enabled = trace.as_bool().context("expected boolean JFR stackTrace")?;
             settings.push_str(&format!(",{name}#stackTrace={enabled}"));
         }
+    }
+    if names.contains(&"jdk.CPUTimeSample") && !names.contains(&"jdk.CPUTimeSamplesLost") {
+        names.push("jdk.CPUTimeSamplesLost");
+        settings.push_str(",jdk.CPUTimeSamplesLost#enabled=true");
     }
     if !names.contains(&"jdk.DataLoss") {
         names.push("jdk.DataLoss");
@@ -327,6 +337,14 @@ mod tests {
         assert!(settings.contains("jdk.FileRead#threshold=75ns,jdk.FileRead#stackTrace=false"));
         assert!(!settings.contains("threshold=0ms"));
         assert!(settings.contains("custom.Clock#period=3000ns"));
+        plan["jfr_events"] = json!([{"name":"jdk.CPUTimeSample","period_ns":2000000}]);
+        let (events, settings) = jfr_settings(&plan).unwrap();
+        assert_eq!(
+            events,
+            "jdk.CPUTimeSample,jdk.CPUTimeSamplesLost,jdk.DataLoss"
+        );
+        assert!(settings.contains("jdk.CPUTimeSample#throttle=2000000ns"));
+        assert!(settings.contains("jdk.CPUTimeSamplesLost#enabled=true"));
         for invalid in [
             json!([{"name":"jdk.FileRead","stackTrace":"true,filename=other"}]),
             json!([{"name":"jdk.FileRead","threshold_ns":-1}]),

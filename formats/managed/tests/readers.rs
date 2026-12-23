@@ -61,6 +61,46 @@ fn jfr_overloads_preserve_method_identity_and_relative_frame_order() {
     );
 }
 
+#[test]
+fn jfr_virtual_threads_and_failed_cpu_samples_do_not_invent_a_carrier_or_stack() {
+    let worker = json!({"javaThreadId":7,"osThreadId":0,"virtual":true});
+    let carrier = json!({"javaThreadId":11,"osThreadId":404});
+    let bytes = serde_json::to_vec(&json!({"recording":{"events":[
+        {"type":"jdk.VirtualThreadStart","values":{"javaThreadId":7,"eventThread":carrier}},
+        {"type":"jdk.VirtualThreadPinned","values":{"eventThread":worker,"carrierThread":carrier,
+          "startTime":"2026-12-03T20:51:43Z","duration":"PT0.2S","blockingOperation":"park"}},
+        {"type":"jdk.CPUTimeSample","values":{"startTime":"2026-12-03T20:51:43Z",
+          "eventThread":worker,"failed":true,"biased":true,"samplingPeriod":"PT0.002S"}},
+        {"type":"jdk.CPUTimeSamplesLost","values":{"eventThread":worker,"startTime":"2026-12-03T20:51:43Z","lostSamples":9}},
+        {"type":"jdk.VirtualThreadSubmitFailed","values":{"eventThread":carrier,"javaThreadId":8}},
+        {"type":"jdk.VirtualThreadEnd","values":{"javaThreadId":7}},
+        {"type":"jdk.DataLoss","values":{"amount":100,"total":300}},
+    ]}}))
+    .unwrap();
+    let rows = jfr(&bytes).unwrap();
+    for row in [&rows[1], &rows[2], &rows[3], &rows[4], &rows[6]] {
+        assert_eq!(row["worker"], 7);
+        assert!(row["os_thread"].is_null());
+        assert_eq!(row["virtual"], true);
+    }
+    assert_eq!(rows[2]["links"][0]["from"]["worker"], 11);
+    assert_eq!(rows[2]["links"][0]["to"]["worker"], 7);
+    assert_eq!(rows[2]["pinned_ns"], 200_000_000);
+    assert_eq!(rows[3]["kind"], "jfr.sample");
+    assert_eq!(rows[3]["stack"], json!([]));
+    assert_eq!(rows[3]["sample_failed"], true);
+    assert_eq!(rows[3]["value"], 1);
+    assert_eq!(rows[3]["sampling_period_ns"], 2_000_000);
+    assert_eq!(rows[3]["safepoint_biased"], true);
+    assert_eq!(rows[4]["lost"], true);
+    assert_eq!(rows[4]["lost_samples"], 9);
+    assert_eq!(rows[4]["units"]["lost_samples"], "count");
+    assert_eq!(rows[4]["units"]["time_ns"], "ns");
+    assert_eq!(rows[5]["worker"], 11);
+    assert_eq!(rows[5]["submitted_thread"], 8);
+    assert_eq!(rows[7]["lost_bytes"], 100);
+}
+
 fn managed_events(items: &[(&str, Value)]) -> Value {
     let mut data = profile();
     data["frames"][0]["address"] = json!(0x1004);

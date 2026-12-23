@@ -81,8 +81,12 @@ fn nanos(value: &Value) -> Result<u64> {
     Ok(total)
 }
 
-fn threads(row: &mut Value, v: &Value, ty: &str, sample: bool) {
-    let thread = if sample {
+fn thread_id(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|&n| n != 0)
+}
+
+fn threads(row: &mut Value, v: &Value, ty: &str) {
+    let thread = if matches!(ty, "jdk.ExecutionSample" | "jdk.NativeMethodSample") {
         &v["sampledThread"]
     } else if matches!(
         ty,
@@ -92,9 +96,17 @@ fn threads(row: &mut Value, v: &Value, ty: &str, sample: bool) {
     } else {
         &v["eventThread"]
     };
-    if thread.is_object() {
-        row["worker"] = thread["javaThreadId"].clone();
-        row["os_thread"] = thread["osThreadId"].clone();
+    if matches!(ty, "jdk.VirtualThreadStart" | "jdk.VirtualThreadEnd") {
+        // eventThread reports the producer. The explicit ID identifies the
+        // virtual thread whose lifetime the event describes.
+        row["worker"] = json!(thread_id(&v["javaThreadId"]));
+        row["virtual"] = json!(true);
+        if !row["worker"].is_null() && row["worker"] == thread["javaThreadId"] {
+            row["thread_name"] = thread["javaName"].clone();
+        }
+    } else if thread.is_object() {
+        row["worker"] = json!(thread_id(&thread["javaThreadId"]));
+        row["os_thread"] = json!(thread_id(&thread["osThreadId"]));
         row["virtual"] = thread["virtual"].clone();
         row["thread_name"] = thread["javaName"].clone();
     }
@@ -102,9 +114,10 @@ fn threads(row: &mut Value, v: &Value, ty: &str, sample: bool) {
         "jdk.ThreadStart" => ("parentThread", "started thread"),
         "jdk.JavaMonitorEnter" => ("previousOwner", "previous monitor owner"),
         "jdk.JavaMonitorWait" => ("notifier", "notified waiter"),
+        "jdk.VirtualThreadPinned" => ("carrierThread", "carried pinned virtual thread"),
         _ => return,
     };
-    if let (Some(from), Some(to)) = (v[key]["javaThreadId"].as_u64(), row["worker"].as_u64()) {
+    if let (Some(from), Some(to)) = (thread_id(&v[key]["javaThreadId"]), row["worker"].as_u64()) {
         row["links"] = json!([{"from":{"worker":from},"to":{"worker":to},"type":relation,"authority":"observed"}]);
     }
 }
@@ -114,6 +127,26 @@ fn details(row: &mut Value, v: &Value, ty: &str) -> Result<()> {
         row["gc_id"] = id.clone();
     }
     match ty {
+        "jdk.DataLoss" => {
+            row["lost_bytes"] = v["amount"].clone();
+        }
+        "jdk.CPUTimeSamplesLost" => {
+            let n = v["lostSamples"]
+                .as_u64()
+                .context("invalid JFR CPU sample loss")?;
+            row["lost"] = json!(n > 0);
+            row["lost_samples"] = json!(n);
+            row["units"]["lost_samples"] = json!("count");
+        }
+        "jdk.VirtualThreadSubmitFailed" => {
+            row["submitted_thread"] = json!(thread_id(&v["javaThreadId"]));
+        }
+        "jdk.VirtualThreadPinned" => {
+            row["carrier_worker"] = json!(thread_id(&v["carrierThread"]["javaThreadId"]));
+            row["blocking_operation"] = v["blockingOperation"].clone();
+            row["pinned_reason"] = v["pinnedReason"].clone();
+            row["pinned_ns"] = row["duration_ns"].clone();
+        }
         "jdk.GarbageCollection" => {
             row["cause"] = v["cause"].clone();
             if let Some(duration) = v.get("sumOfPauses") {
@@ -177,7 +210,7 @@ pub fn jfr(bytes: &[u8]) -> Result<Vec<Value>> {
         .as_array()
         .context("expected JFR JSON recording.events")?;
     let mut out = Rows::default();
-    out.push(json!({"kind":"jfr.recording","decoder":"jfr-json-v2","events":events.len(),
+    out.push(json!({"kind":"jfr.recording","decoder":"jfr-json-v3","events":events.len(),
         "samples":"one observation per sample. runtime thread state does not establish scheduled CPU time",
         "code_versions":"compile IDs refer to compiler events. stack frames without a compile ID have unknown version",
         "identity_scope":"recording-local class, module, loader label, method and descriptor. exported loader labels may alias"}))?;
@@ -207,7 +240,10 @@ pub fn jfr(bytes: &[u8]) -> Result<Vec<Value>> {
                     .context("JFR end timestamp overflow")?
             );
         }
-        let sample = matches!(ty, "jdk.ExecutionSample" | "jdk.NativeMethodSample");
+        let sample = matches!(
+            ty,
+            "jdk.ExecutionSample" | "jdk.NativeMethodSample" | "jdk.CPUTimeSample"
+        );
         let trace = &v["stackTrace"];
         if sample || !trace.is_null() {
             let stack = if trace.is_null() {
@@ -224,7 +260,7 @@ pub fn jfr(bytes: &[u8]) -> Result<Vec<Value>> {
             row[if sample { "stack" } else { "event_stack" }] = Value::Array(stack);
             row["truncated"] = trace["truncated"].clone();
         }
-        threads(&mut row, v, ty, sample);
+        threads(&mut row, v, ty);
         if sample {
             ensure!(row["time_ns"].is_i64(), "JFR sample missing timestamp");
             row["kind"] = json!("jfr.sample");
@@ -232,6 +268,17 @@ pub fn jfr(bytes: &[u8]) -> Result<Vec<Value>> {
             row["name"] = json!(ty);
             row["value"] = json!(1);
             row["unit"] = json!("count");
+            if ty == "jdk.CPUTimeSample" {
+                let failed = v["failed"]
+                    .as_bool()
+                    .context("missing JFR CPU stack outcome")?;
+                row["sample_failed"] = json!(failed);
+                row["safepoint_biased"] = v["biased"].clone();
+                row["sampling_period_ns"] = json!(nanos(&v["samplingPeriod"])?);
+                if failed {
+                    row["stack"] = json!([]);
+                }
+            }
         } else {
             details(&mut row, v, ty)?;
         }

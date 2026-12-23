@@ -278,7 +278,7 @@ if __name__ == "__main__":
             self.assertNotIn("worker", rows[0])
         self.assertEqual((self.root / "starts").read_text(), "11")
 
-    def record(self, source, argv, tag, **options):
+    def record(self, source, argv, tag, statuses=("complete",), **options):
         plan = dict(
             mode="prepared",
             cwd=str(self.root),
@@ -291,7 +291,7 @@ if __name__ == "__main__":
         self.assertTrue(preview["admissible"], preview["sources"])
         rid = self.run_op("record", request=tag, preview=preview, plan=plan)["id"]
         report = self.wait(rid)
-        self.assertEqual(report["status"], "complete", str(report["summary"])[:3000])
+        self.assertIn(report["status"], statuses, str(report["summary"])[:3000])
         self.rid, self.source = rid, source
         return report
 
@@ -362,6 +362,22 @@ if __name__ == "__main__":
             rows = self.query(type=ty)
             self.assertTrue(rows, ty)
             self.assertEqual([r["native"] for r in rows], [e for e in native if e["type"] == ty])
+        for row in self.query(type="jdk.ExecutionSample"):
+            event = row["native"]["values"]
+            self.assertEqual(row["worker"], event["sampledThread"]["javaThreadId"])
+            self.assertEqual(row["state"], event["state"])
+            self.assertEqual(row["unit"], "count")
+            self.assertNotIn("cpu_ns", row)
+            stack = event.get("stackTrace")
+            if stack:
+                self.assertEqual(row["truncated"], stack["truncated"])
+                self.assertEqual(len(row["stack"]), len(stack["frames"]))
+                for frame, raw_frame in zip(row["stack"], reversed(stack["frames"])):
+                    method = raw_frame["method"]
+                    self.assertEqual(frame["descriptor"], method["descriptor"])
+                    package = method["type"].get("package") or {}
+                    self.assertEqual(frame["module"], (package.get("module") or {}).get("name"))
+                    self.assertNotIn("compile_id", frame)
         jobs = self.query(type="jdk.Compilation", **{"method.name": "Probe.work"})
         self.assertEqual({row["method"]["descriptor"] for row in jobs}, {"(I)I", "(J)J"})
         self.assertTrue(all(r["compile_id"] and r["code_bytes"] for r in jobs))
@@ -370,6 +386,91 @@ if __name__ == "__main__":
         self.assertTrue(self.query(type="jdk.ThreadStart", thread_name="allocator")[0]["links"])
         for ty in ["jdk.FileWrite", "jdk.FileRead"]:
             self.assertTrue(self.query(type=ty, path="known.bin", application_bytes=1777))
+
+    def test_virtual_threads(self):
+        tools = Path(os.environ["JAVA_HOME"]) / "bin"
+        version = subprocess.check_output([tools / "javac", "-version"], text=True)
+        if int(version.split()[1].split(".")[0].split("-")[0]) < 21:
+            self.skipTest("JDK 21 virtual threads required")
+        jfr = tools / ("jfr.exe" if os.name == "nt" else "jfr")
+        (self.root / "Virtual.java").write_text("""
+class Virtual {
+    static volatile long sink = 1;
+    static void work() {
+        long start = System.nanoTime();
+        while (System.nanoTime() - start < 380000000L) sink = sink * 5 + 1;
+    }
+    public static void main(String[] args) throws Exception {
+        Thread task = Thread.ofVirtual().name("known-job").start(() -> {
+            try { Thread.sleep(40); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+            work();
+        });
+        task.join();
+        work();
+        java.nio.file.Files.writeString(java.nio.file.Path.of("id"), Long.toString(task.threadId()));
+        System.out.println(1777);
+    }
+}
+""")
+        subprocess.run([tools / "javac", "Virtual.java"], cwd=self.root, timeout=30, check=True)
+        events = ["jdk.VirtualThreadStart", "jdk.VirtualThreadEnd", "jdk.ThreadSleep"]
+        cpu = sys.platform == "linux" and "jdk.CPUTimeSample" in subprocess.check_output(
+            [jfr, "metadata", "--events", "jdk.CPUTimeSample"], text=True
+        )
+        selected = list(events)
+        if cpu:
+            events.extend(["jdk.CPUTimeSample", "jdk.CPUTimeSamplesLost"])
+            selected.append(dict(name="jdk.CPUTimeSample", period_ns=5_000_000))
+        report = self.record(
+            "hotspot.jfr",
+            [str(tools / "java"), "Virtual"],
+            "virtual",
+            statuses=("complete", "partial"),
+            inputs=["Virtual.class"],
+            jfr_tool=str(jfr),
+            jfr_events=selected,
+        )
+        worker = int((self.root / "id").read_text())
+        raw = self.export(report, "jfr")
+        native = json.loads(
+            subprocess.check_output(
+                [
+                    jfr,
+                    "print",
+                    "--json",
+                    "--events",
+                    ",".join(events + ["jdk.DataLoss"]),
+                    "--stack-depth",
+                    "4096",
+                    raw,
+                ],
+                timeout=30,
+            )
+        )["recording"]["events"]
+        rows = [r for r in self.query() if "native" in r]
+        self.assertEqual([r["native"] for r in rows], native)
+        losses = [r for r in rows if r["lost"]]
+        self.assertEqual(report["status"], "partial" if losses else "complete")
+        for row in losses:
+            if row["type"] == "jdk.CPUTimeSamplesLost":
+                self.assertEqual(row["lost_samples"], row["native"]["values"]["lostSamples"])
+        own = [r for r in rows if r.get("worker") == worker]
+        for ty in events[:3]:
+            [event] = [r for r in own if r["type"] == ty]
+            self.assertTrue(event["virtual"])
+            self.assertIsNone(event.get("os_thread"))
+        if cpu:
+            samples = [r for r in own if r["type"] == "jdk.CPUTimeSample"]
+            self.assertTrue(
+                any(any(f and f["name"] == "Virtual.work" for f in r["stack"]) for r in samples)
+            )
+            for row in samples:
+                self.assertEqual(row["kind"], "jfr.sample")
+                self.assertEqual(row["unit"], "count")
+                self.assertEqual(row["sampling_period_ns"], 5_000_000)
+                self.assertEqual(row["sample_failed"], row["native"]["values"]["failed"])
+                self.assertEqual(row["safepoint_biased"], row["native"]["values"]["biased"])
 
     def test_eventpipe(self):
         tool = Path(os.environ["HUNIN_TRACE_EXPORT"]).resolve()
