@@ -276,6 +276,13 @@ test('read-only access limits discovery and keeps SDK guidance passive',async t 
   const file = page.locator('#results details').filter({hasText:'copy probe.go'});
   await file.locator('summary').click();
   assert.equal(await file.locator('pre').textContent(),cli('sdk',{language:'go'}).files['probe.go']);
+  const guide = cli('sdk',{language:'go'});
+  await page.locator('#summary').getByText(guide.bundle_sha256).waitFor();
+  await page.getByRole('button',{name:'prepare query for go.cpu'}).click();
+  const read = guide.verification.find(r => r.arguments.source === 'go.cpu');
+  assert.deepEqual(JSON.parse(await page.inputValue('#arguments')),read.arguments);
+  await page.keyboard.press('Escape');
+  await page.locator('#editor').waitFor({state:'hidden'});
   await page.locator('nav button[data-id="' + id + '"]').click();
   await page.waitForSelector('#results table');
   assert.equal(await page.locator('#save').isVisible(),false);

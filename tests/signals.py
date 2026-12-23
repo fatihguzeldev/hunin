@@ -7,6 +7,29 @@ from workspace import Client
 
 
 class Signals(Client):
+    def test_guidance_identifies_build_inputs_and_queries_actual_outputs(self):
+        guide = self.run_op("sdk", language="python")
+        for path, body in guide["files"].items():
+            (self.root / path).write_text(body, encoding="utf-8")
+        plan = dict(guide["plan"], cwd=str(self.root))
+        plan["argv"][0] = sys.executable
+        key = self.run_op("record", plan=plan, request="guided")["id"]
+        self.assertEqual(self.wait(key)["status"], "complete")
+        for read in guide["verification"]:
+            args = dict(read["arguments"], id=key)
+            rows = self.run_op(read["operation"], **args)["rows"]
+            self.assertTrue(rows)
+            if args["source"] == "sdk":
+                self.assertEqual([row["value"] for row in rows], [1777])
+        for language, required in [
+            ("csharp", ["out/Probe.runtimeconfig.json", "out/Probe.deps.json"]),
+            ("browser-typescript", ["probe.ts", "hunin.d.ts"]),
+            ("macos-unwind", ["unwind.c", "unwind.o", "probe.rs"]),
+        ]:
+            example = self.run_op("sdk", language=language)
+            self.assertTrue(set(required) <= set(example["plan"]["inputs"]))
+            self.assertEqual(len(example["bundle_sha256"]), 64)
+
     def capture(self, body, *, partial=False):
         files = self.run_op("sdk", language="python")["files"]
         (self.root / "hunin.py").write_text(files["hunin.py"])

@@ -38,13 +38,50 @@ macro_rules! files {
     }
 }
 pub fn sdk(language: &str) -> Result<Value> {
+    let mut guide = example(language)?;
+    guide["bundle_sha256"] = json!(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&guide["files"])?)
+    ));
+    let plan = &guide["plan"];
+    let mut reads = vec![];
+    for source in plan["sources"].as_array().unwrap() {
+        let (query, check) = match source.as_str().unwrap() {
+            "sdk" => (
+                json!({"where":{"name":"checksum"}}),
+                "check the reported value against 1777 and inspect the SDK verdict",
+            ),
+            "process" => (
+                json!({}),
+                "compare the target lifetime with the execution and check sampling gaps",
+            ),
+            "metal.compute" | "cuda.events" => (
+                json!({"where":{"name":"gpu_pass_end"}}),
+                "check completion for every requested pass on the selected device",
+            ),
+            "go.cpu" => (
+                json!({"op":"fields"}),
+                "inspect sample types before choosing a CPU weight for measuredLoop",
+            ),
+            _ => (
+                json!({}),
+                "check the source status, coverage and expected observations in the example instructions",
+            ),
+        };
+        reads.push(json!({"operation":"query","arguments":{"id":"<recording-id>","source":source,"query":query,"limit":20},"check":check}));
+    }
+    guide["verification"] = json!(reads);
+    Ok(guide)
+}
+
+fn example(language: &str) -> Result<Value> {
     if language == "macos-unwind" {
         return Ok(json!({
             "language":language,"version":1,
             "files":{"unwind.c":include_str!("../sources/platforms/macos/unwind.c").replace("#include \"../arm.h\"", include_str!("../sources/platforms/arm.h")),"probe.rs":include_str!("../sources/platforms/probe.rs")},
             "prepare":["cc","-O2","-c","unwind.c","-o","unwind.o"],
             "build":["rustc","--edition=2024","-O","-g","-Cforce-frame-pointers=no","-Cforce-unwind-tables=yes","-Clink-arg=unwind.o","probe.rs","-o","probe"],
-            "plan":{"mode":"prepared","argv":["./probe"],"interval_ms":10,"sources":["process","macos.unwind"],"inputs":["probe.dSYM/Contents/Resources/DWARF/probe"],"checks":{"stdout":"1777\n","exit_code":0}},
+            "plan":{"mode":"prepared","argv":["./probe"],"interval_ms":10,"sources":["process","macos.unwind"],"inputs":["unwind.c","unwind.o","probe.rs","probe.dSYM/Contents/Resources/DWARF/probe"],"checks":{"stdout":"1777\n","exit_code":0}},
             "instructions":"Run prepare and build in an empty directory on native macOS arm64 or x86-64. For C and C++ link unwind.o directly and run dsymutil. List matching dSYM files and additional dylibs in inputs. The linked helper periodically suspends its own program threads for bounded stack copies. Expect measured_parent and measured_leaf in wall samples. No CPU or invocation counts."
         }));
     }
@@ -131,12 +168,17 @@ pub fn sdk(language: &str) -> Result<Value> {
             )
         };
         let mut checks = json!({"exit_code":0,"sdk":{"checksum":1777}});
+        let inputs = if typescript {
+            json!(["probe.ts", "hunin.d.ts"])
+        } else {
+            json!([])
+        };
         if safari {
             checks["stdout"] = json!("1777\n");
         }
         return Ok(
             json!({"language":language,"version":1,"files":bundle,"build":build,
-            "plan":{"mode":"prepared","argv":argv,"browser_page":"probe.html","browser_script":"probe.js","preparation_ms":30000,"sources":["process","sdk",source],"checks":checks},
+            "plan":{"mode":"prepared","argv":argv,"inputs":inputs,"browser_page":"probe.html","browser_script":"probe.js","preparation_ms":30000,"sources":["process","sdk",source],"checks":checks},
             "instructions":if safari {"Run build if present in a new directory. Select Node 22 or later. Requires macOS Safari automation permission already enabled. Opens and closes only a fresh visible WebDriver session. Process metrics distinguish Node and the shared Safari application, excluding WebContent. Set browser_instrument to an explicitly trusted standalone Acorn 8 CommonJS path for function body entry events in classic scripts. This runs the supplied parser in Node and adds synchronous calls to block-bodied functions, limited to 1024 per script context. Compare body.innerText on stdout and SDK checksum against 1777."} else {"Use a new directory. Run build if present. Set argv[0] to the selected browser executable. The recording serves the page, generated script and embedded hunin.js only on a temporary loopback origin. Synchronous delivery can delay the page. Firefox writes a PNG, Chromium returns the DOM. Check the document checksum against 1777."}}),
         );
     }
@@ -263,9 +305,11 @@ pub fn sdk(language: &str) -> Result<Value> {
     if language == "java" {
         inputs.extend(["Hunin.class", "Probe.class"])
     }
-    let sha256 = format!("{:x}", Sha256::digest(serde_json::to_vec(&files)?));
+    if matches!(language, "csharp" | "dotnet") {
+        inputs.extend(["out/Probe.deps.json", "out/Probe.runtimeconfig.json"]);
+    }
     Ok(json!({
-        "language":language,"version":1,"files":files,"bundle_sha256":sha256,"build":build,
+        "language":language,"version":1,"files":files,"build":build,
         "instructions":"Copy files into an empty directory. Execute the build argument array there if present. Preview the plan in that directory, authorize one recording and read its sdk rows. Expect checksum 1777 and matching stdout. Every line appends immediately to HUNIN_SDK. Limits are 16 MiB per stream. Use your own JSON serializer for encoded member lists.",
         "signals":["event","mark","start","end","increment","total","gauge","value","custom","check"],
         "plan":{"mode":"prepared","argv":argv,"inputs":inputs,"sources":sources,"checks":{"exit_code":0,"stdout":if cfg!(windows)&& matches!(language,"c"|"cpp"|"c++"|"python"|"pypy"|"java"|"csharp"){"1777\r\n"}else{"1777\n"},"sdk":{"checksum":1777}}}

@@ -933,10 +933,23 @@ async function execute(name,input,signal) {
     summary.append(element('h3',response.language + ' · version ' + response.version),
       element('p',response.instructions),
       element('p','reading this bundle creates no files. prepare the example in a new directory before previewing the plan.'));
+    summary.append(element('h3','bundle SHA-256'),element('pre',response.bundle_sha256));
+    if (response.prepare) summary.append(element('h3','preparation arguments'),element('pre',json(response.prepare,true)));
     if (response.build) summary.append(element('h3','build arguments'),element('pre',json(response.build,true)));
+    if (response.catalog_build) summary.append(element('h3','optional counter catalog'),
+      element('p',response.catalog_usage), element('pre',json(response.catalog_build,true)));
     if (response.plan) {
       summary.append(element('h3','recording plan'),element('pre',json(response.plan,true)));
-      actions.append(button('prepare preview',() => edit('preview',{plan:response.plan})));
+      if (allowed('preview')) actions.append(button('prepare preview',() => edit('preview',{plan:response.plan})));
+    }
+    if (response.verification?.length) {
+      summary.append(element('h3','verify the recording'),
+        element('p','replace <recording-id> with the ID returned by record. check each source separately.'));
+      for (const read of response.verification) {
+        summary.append(element('p',read.check),element('pre',json(read.arguments,true)));
+        if (allowed('query')) summary.append(button('prepare query for ' + read.arguments.source,
+          () => edit('query',read.arguments)));
+      }
     }
     for (const [name,source] of Object.entries(response.files ?? {})) {
       const entry = element('details');
