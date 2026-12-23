@@ -21,6 +21,8 @@ if (!process.env.HUNIN_NODE_OWNER || process.env.HUNIN_NODE_OWNER === String(pro
     session.post('Profiler.stop', (error, result) => {
       try {
         if (!error) publish(result.profile, threadId, 'node', process.pid, process.version, loaded);
+      } catch {
+        // The collector rejects a registered worker without both files.
       } finally {
         session.disconnect();
       }

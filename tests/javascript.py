@@ -237,6 +237,51 @@ console.log(1777);
             )
         )
 
+    def test_worker_profile_loss_preserves_callback_outcome(self):
+        script = """import {Worker,isMainThread,threadId,workerData} from 'node:worker_threads';
+import {mkdirSync} from 'node:fs';
+import {join} from 'node:path';
+import process from 'node:process';
+import {profileWorker} from './worker-profile.mjs';
+import {observe} from './hunin.mjs';
+if (isMainThread) {
+ for (const fails of [false,true]) {
+   const worker=new Worker(new URL(import.meta.url),{type:'module',workerData:fails});
+   await new Promise((resolve,reject)=>worker.once('exit',resolve).once('error',reject));
+ }
+ observe('value','checksum',1777,'count');
+ console.log(1777);
+} else {
+ let outcome;
+ try {
+   outcome=await profileWorker(()=>{
+     const dir=process.env.HUNIN_JS_PROFILE;
+     if(dir) mkdirSync(join(dir,threadId+'.cpuprofile'));
+     if(workerData) throw Error('application error');
+     return 1777;
+   });
+ } catch(error) {outcome=error.message;}
+ if(outcome !== (workerData ? 'application error' : 1777)) throw Error('worker outcome replaced');
+ globalThis.close?.();
+}
+"""
+        path = "callback.mjs"
+        (self.root / path).write_text(script)
+        for runtime in ["deno", "bun"]:
+            with self.subTest(runtime=runtime):
+                handle, item = self.capture(
+                    runtime,
+                    runtime,
+                    path,
+                    [path, "worker-profile.mjs", "hunin.mjs"],
+                    tasks=True,
+                    partial=True,
+                )
+                source = item["summary"]["sources"][0]
+                self.assertEqual(source["id"], runtime + ".cpu")
+                self.assertIn("profile unavailable", source["reason"])
+                self.assertTrue(self.rows(handle, runtime + ".cpu", limit=1))
+
     def test_bun_requires_selected_bytes_and_observed_module_identity(self):
         module = self.root / "work.mts"
         module.write_text("""interface Work {

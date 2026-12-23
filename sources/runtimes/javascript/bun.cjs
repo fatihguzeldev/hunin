@@ -96,5 +96,9 @@ process.once('exit', () => {
     scripts,
     module_status,
   };
-  writeFileSync(join(__dirname, 'bun-bindings.json'), JSON.stringify(info), { flag: 'wx' });
+  try {
+    writeFileSync(join(__dirname, 'bun-bindings.json'), JSON.stringify(info), { flag: 'wx' });
+  } catch {
+    // The collector reports missing bindings separately from the app exit.
+  }
 });

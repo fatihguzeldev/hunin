@@ -61,10 +61,15 @@ export async function profileWorker(callback) {
   try {
     return await callback();
   } finally {
-    const [profile, info] = await stop();
-    const data = JSON.stringify(profile);
-    const sha256 = createHash('sha256').update(data).digest('hex');
-    writeFileSync(join(dir, threadId+'.cpuprofile'), data, {flag:'wx'});
-    writeFileSync(join(dir, threadId+'.json'), JSON.stringify({...identity,...info,sha256}), {flag:'wx'});
+    try {
+      const [profile, info] = await stop();
+      const data = JSON.stringify(profile);
+      const sha256 = createHash('sha256').update(data).digest('hex');
+      writeFileSync(join(dir, threadId+'.cpuprofile'), data, {flag:'wx'});
+      writeFileSync(join(dir, threadId+'.json'), JSON.stringify({...identity,...info,sha256}), {flag:'wx'});
+    } catch {
+      // The worker registration makes missing files observable. Preserve
+      // the callback's own result or exception even if profiling fails.
+    }
   }
 }

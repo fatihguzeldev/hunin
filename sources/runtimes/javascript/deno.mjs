@@ -22,6 +22,9 @@ globalThis.addEventListener('beforeunload', async (event) => {
   try {
     const { profile } = await post('Profiler.stop');
     publish(profile, 0, 'deno', Deno.pid, Deno.version.deno, loaded);
+  } catch {
+    // Missing shutdown data fails the registered profile at collection.
+    // An unhandled rejection here would change the application's exit code.
   } finally {
     session.disconnect();
   }
