@@ -41,19 +41,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "suite",
-        choices=["default", "list", "gui", "calls", "instruments", "gpu", *CONTROLS],
+        choices=["default", "list", "gui", "calls", "javascript", "instruments", "gpu", *CONTROLS],
     )
     args = parser.parse_args()
     if args.suite == "list":
         print("default     workspace, doctests and cross-process contracts")
         print("gui         browser controls with HUNIN_CHROMIUM and playwright-core")
         print("calls       ordered interpreter and monitor controls")
+        print("javascript  Node, Deno and Bun tasks, worker profiles, JS and TS locations")
         print("instruments live Xcode attachment, system activity and Metal traces")
         print("gpu         real Metal or opt-in NVIDIA pass analysis")
         for name, case in CONTROLS.items():
             print(f"{name:11} {case}")
         return
-    if args.suite in {"calls", "instruments", "gpu"}:
+    if args.suite in {"calls", "javascript", "instruments", "gpu"}:
         if args.suite == "instruments" and sys.platform != "darwin":
             parser.error("Instruments requires macOS")
         if (

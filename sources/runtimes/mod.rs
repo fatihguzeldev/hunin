@@ -9,6 +9,8 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
         ("go.cpu",File("cpu.pprof","pprof"),"Go process CPU samples","Build cpu.go into the target and call ArmCPU before work. Exclusive runtime/pprof profiler, HUNIN_PPROF and file release gate.",true),
         ("python.memory",Stream("python-memory.jsonl"),"interpreter live allocations and GC callback intervals","CPython runpy + tracemalloc depth 16, up to 4096 sites, gc.callbacks. Includes helper activity and omits untraced allocators.",true),
         ("node.memory",Stream("node-memory.jsonl"),"main V8 isolate live heap samples and GC entries","--require preload, inspector HeapProfiler at 32768 bytes, perf_hooks and heap statistics. Allocations surviving at beforeExit include helper activity.",true),
+        ("node.tasks",Stream("tasks.jsonl"),"runtime async resource events and observed worker creation","--require async_hooks preload in main and inheriting workers. Up to 8192 reports per isolate. Hooks and synchronous writes affect scheduling. Worker creation does not identify messages.",false),
+        ("deno.tasks",Stream("tasks.jsonl"),"main isolate async resource events exposed by Deno","deno run --preload with async_hooks. Requires --allow-write. Up to 8192 reports. Promise and worker visibility depend on runtime support. Synchronous writes affect scheduling.",false),
         ("python.wall",Stream("wall.jsonl"),"wall stack snapshots by Python thread","runpy wrapper for CPython or PyPy script with a sampling thread. Can miss GIL-held intervals.",true),
         ("python.calls",Stream("calls.jsonl"),"named Python and native calls with timed caller edges on main and threading workers","runpy wrapper and sys.setprofile. 8192 timed events plus totals. Select function by code name in plan.function.",true),
         ("ruby.calls",Stream("ruby.jsonl"),"CRuby calls, returns, exceptions, thread lifetimes and fiber switches","TracePoint wrapper around load. Up to 8192 timed events plus totals. Select method with plan.function.",true),
@@ -38,6 +40,10 @@ pub(super) fn prepare(
         "python.wall" | "python.calls" => Some(("python.py", include_str!("python.py"))),
         "ruby.calls" => Some(("ruby.rb", include_str!("ruby.rb"))),
         "php.calls" => Some(("php.php", include_str!("php.php"))),
+        "node.tasks" | "deno.tasks" => {
+            javascript::tasks(id, dir, args)?;
+            None
+        }
         "node.cpu" | "deno.cpu" => {
             javascript::prepare(
                 id,

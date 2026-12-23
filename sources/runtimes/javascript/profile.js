@@ -12,7 +12,8 @@ function scripts(session) {
     const script = {scriptId, url, executionContextId, startLine, startColumn, sha256:hash,
       input_sha256:file.sha256};
     records.push(script);
-    if (hash !== file.sha256) {
+    const stripped = file.inline && file.inline.sha256 === hash;
+    if (hash !== file.sha256 && !stripped) {
       script.reason = 'engine script differs from declared bytes';
       return;
     }
@@ -24,6 +25,11 @@ function scripts(session) {
     session.post('Debugger.getScriptSource', {scriptId}, (error, response) => {
       if (error || !response?.scriptSource || hash !== digest(response.scriptSource)) return;
       script.source = response.scriptSource;
+      if (stripped) {
+        script.map = file.inline.map;
+        script.map_sha256 = file.inline.map_sha256;
+        return;
+      }
       if (!sourceMapURL) {
         if (/\.[cm]?js$/i.test(file.path)) script.javascript_file = file.path;
         return;

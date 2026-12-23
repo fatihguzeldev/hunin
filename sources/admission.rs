@@ -107,6 +107,9 @@ impl Admission {
                 "use deno run with explicitly authorized --allow-write --allow-sys=inspector",
             );
         }
+        if id == "deno.tasks" && (args.get(1) != Some(&"run") || !args.contains(&"--allow-write")) {
+            return Some("use deno run with explicitly authorized --allow-write");
+        }
         let conflicts: &[&str] = match id {
             "node.cpu" | "bun.cpu" => &["--cpu-prof"],
             "hotspot.jfr" => &["-XX:StartFlightRecording"],
@@ -130,7 +133,13 @@ impl Admission {
         if !matches!(provider.output, Output::Process)
             && !matches!(
                 id,
-                "sdk" | "linux.perf" | "macos.sample" | "macos.instruments" | "windows.etw"
+                "sdk"
+                    | "node.tasks"
+                    | "deno.tasks"
+                    | "linux.perf"
+                    | "macos.sample"
+                    | "macos.instruments"
+                    | "windows.etw"
             )
         {
             if let Some(prior) = self.profile

@@ -1,0 +1,184 @@
+"""Exercise real runtime isolates and task links in isolated local projects."""
+
+import shutil
+import subprocess
+import unittest
+
+from workspace import Client
+
+PROGRAM = """import {Worker, isMainThread, workerData} from 'node:worker_threads';
+import {handoff, runTask, observe} from './hunin.mjs';
+
+function measured() {
+  const deadline=performance.now()+90;
+  while (performance.now()<deadline) {}
+}
+if (isMainThread) {
+ await runTask('origin', async () => {
+  await new Promise(resolve => setTimeout(resolve, 20));
+  observe('event', 'after_await');
+  const token = handoff();
+  const worker = new Worker(new URL(import.meta.url), {type:'module', workerData:{token}});
+  measured();
+  await new Promise((resolve,reject)=>worker.once('exit',resolve).once('error',reject));
+  console.log(1777);
+ });
+} else {
+ runTask('linked', () => {observe('start','local',null,'','same');measured();observe('end','local',null,'','same')}, workerData.token);
+ runTask('unlinked', () => observe('event','no_transfer'));
+ globalThis.close?.();
+}
+"""
+
+
+class JavaScript(Client):
+    def setUp(self):
+        super().setUp()
+        sdk = self.run_op("sdk", language="node")
+        (self.root / "hunin.mjs").write_text(sdk["files"]["hunin.mjs"])
+
+    def capture(self, runtime, name, path, inputs, *, tasks=False, partial=False):
+        args = [runtime]
+        if runtime == "deno":
+            args.extend(["run", "--allow-write", "--allow-sys=inspector"])
+            if tasks:
+                args.extend(["--allow-env=HUNIN_SDK", "--allow-read=."])
+        elif runtime == "node" and path.endswith("mts"):
+            args.append("--experimental-strip-types")
+        args.append(path)
+        sources = [runtime + ".cpu"]
+        if tasks:
+            sources.append("sdk")
+            if runtime != "bun":
+                sources.append(runtime + ".tasks")
+        plan = dict(
+            argv=args,
+            cwd=str(self.root),
+            sources=sources,
+            mode="prepared",
+            inputs=inputs,
+            checks={"exit_code": 0, "stdout": "1777\n"},
+        )
+        direct = subprocess.check_output(args, cwd=self.root, text=True, timeout=15)
+        self.assertEqual(direct, "1777\n")
+        handle = self.run_op("record", request=name, plan=plan)["id"]
+        item = self.run_op("wait", id=handle, timeout_ms=20000, expected_exit=0)
+        self.assertEqual(item["status"], "partial" if partial else "complete", item["summary"])
+        self.assertTrue(all(c["passed"] for c in item["summary"]["checks"]))
+        return handle, item
+
+    def rows(self, handle, source, limit=100, **query):
+        return self.run_op("query", id=handle, source=source, query=query, limit=limit)["rows"]
+
+    def test_worker_messages_and_unlinked_callbacks(self):
+        for runtime in ["node", "deno", "bun"]:
+            for language in ["mjs", "mts"]:
+                with self.subTest(runtime=runtime, language=language):
+                    name = runtime + "-" + language
+                    path = "worker." + language
+                    script = (
+                        PROGRAM
+                        if language == "mjs"
+                        else PROGRAM.replace("measured() {", "measured():void {")
+                    )
+                    (self.root / path).write_text(script)
+                    handle, item = self.capture(
+                        runtime, name, path, [path, "hunin.mjs"], tasks=True
+                    )
+                    events = self.rows(handle, "sdk")
+                    tasks = {e["label"]: e for e in events if e["name"] == "task_entry"}
+                    sent = next(e for e in events if e["name"] == "handoff_sent")
+                    after = next(e for e in events if e["name"] == "after_await")
+                    self.assertEqual(after["task"], tasks["origin"]["task"])
+                    self.assertNotEqual(sent["worker"], tasks["linked"]["worker"])
+                    self.assertEqual(tasks["unlinked"]["links"], [])
+                    self.assertEqual(tasks["linked"]["links"][0]["from"], sent["links"][0]["to"])
+                    edges = self.rows(
+                        handle, "sdk", op="relations", node={"transfer": sent["transfer"]}
+                    )
+                    self.assertEqual({e["link"]["type"] for e in edges}, {"send", "receive"})
+                    if runtime != "bun":
+                        timers = self.rows(
+                            handle, runtime + ".tasks", where={"resource_type": "Timeout"}
+                        )
+                        self.assertTrue(any(e["name"] == "async_init" for e in timers))
+                        self.assertTrue(
+                            self.rows(handle, runtime + ".tasks", where={"name": "async_before"})
+                        )
+                    for worker in ["0", "1"] if runtime == "node" else ["0"]:
+                        sample = self.rows(
+                            handle,
+                            runtime + ".cpu",
+                            limit=1,
+                            anywhere="measured",
+                            where={"worker": worker},
+                        )[0]
+                        self.assertEqual(sample["pid"], item["summary"]["execution"]["pid"])
+                        self.assertEqual(
+                            sample["engine"], "javascriptcore" if runtime == "bun" else "v8"
+                        )
+                        self.assertIn("delta_us", sample)
+                        if runtime != "bun" and language == "mjs":
+                            location = next(
+                                frame for frame in sample["stack"] if frame["name"] == "measured"
+                            )
+                            self.assertEqual(location["original"]["lineNumber"], 3)
+
+    def test_terminated_worker_leaves_main_isolate_readable(self):
+        path = "lost.mjs"
+        (self.root / path).write_text("""
+import {Worker} from 'node:worker_threads';
+const child = new Worker("setInterval(()=>{},1000)", {eval:true});
+await new Promise(resolve=>child.once('online',resolve));
+await child.terminate();
+console.log(1777);
+""")
+        handle, item = self.capture("node", "lost", path, [path], partial=True)
+        self.assertIn("worker 1", item["summary"]["sources"][0]["reason"])
+        self.assertTrue(
+            self.rows(
+                handle, "node.cpu", where={"kind": "cpuprofile.sample", "worker": "0"}, limit=1
+            )
+        )
+
+    @unittest.skipUnless(shutil.which("tsc"), "requires tsc")
+    def test_separate_and_inline_compiler_maps(self):
+        source = self.root / "mapped.mts"
+        source.write_text("""export function mapped():void {
+ const end=performance.now()+120;
+ while(performance.now()<end) {}
+}
+mapped();
+console.log(1777);
+""")
+        for inline in [True, False]:
+            subprocess.run(
+                [
+                    "tsc",
+                    "--module",
+                    "esnext",
+                    "--target",
+                    "es2022",
+                    "--inlineSources",
+                    "--inlineSourceMap" if inline else "--sourceMap",
+                    source.name,
+                ],
+                cwd=self.root,
+                check=True,
+                timeout=30,
+            )
+            for runtime in ["node", "deno"]:
+                with self.subTest(runtime=runtime, inline=inline):
+                    inputs = ["mapped.mjs"]
+                    if not inline:
+                        inputs.append("mapped.mjs.map")
+                    handle, _ = self.capture(runtime, runtime + str(inline), "mapped.mjs", inputs)
+                    sample = self.rows(handle, runtime + ".cpu", limit=1, anywhere="mapped")[0]
+                    frame = next(f for f in sample["stack"] if f["name"] == "mapped")
+                    self.assertEqual(frame["original"]["file"], source.name)
+                    self.assertEqual(frame["original"]["lineNumber"], 0)
+                    self.assertTrue(frame["mapping"])
+
+
+if __name__ == "__main__":
+    unittest.main()

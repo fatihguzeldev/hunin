@@ -7,6 +7,43 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, path::Path};
 
+// Deno can remove only the trailing inline map before V8 sees a JS module.
+// Require an exact hash of that prefix, including its final newline.
+fn stripped_map(data: &[u8]) -> Option<Value> {
+    let code = std::str::from_utf8(data).ok()?;
+    let index = code.rfind("\n//# sourceMappingURL=data:application/json;")? + 1;
+    let uri = code[index..].strip_prefix("//# sourceMappingURL=data:application/json;")?;
+    let base64 = uri
+        .strip_prefix("charset=utf-8;")
+        .unwrap_or(uri)
+        .strip_prefix("base64,")?;
+    let bytes = STANDARD.decode(base64.trim_end()).ok()?;
+    Some(
+        json!({"sha256":format!("{:x}",Sha256::digest(&data[..index])),
+        "map":std::str::from_utf8(&bytes).ok()?, "map_sha256":format!("{:x}",Sha256::digest(&bytes))}),
+    )
+}
+
+pub(super) fn tasks(id: &str, dir: &Path, args: &mut Vec<String>) -> Result<()> {
+    let (name, header) = if id == "node.tasks" {
+        ("tasks.cjs", include_str!("tasks.cjs"))
+    } else {
+        ("tasks.mjs", include_str!("tasks.mjs"))
+    };
+    let path = dir.join(name);
+    fs::write(&path, format!("{header}\n{}", include_str!("tasks.js")))?;
+    preload(id, &path, args);
+    Ok(())
+}
+
+fn preload(id: &str, path: &Path, args: &mut Vec<String>) {
+    if id.starts_with("node.") {
+        args.insert(0, format!("--require={}", path.display()));
+    } else {
+        args.splice(1..1, ["--preload".into(), path.display().to_string()]);
+    }
+}
+
 pub(super) fn prepare(
     id: &str,
     dir: &Path,
@@ -16,6 +53,7 @@ pub(super) fn prepare(
 ) -> Result<()> {
     let mut inputs = vec![];
     let mut remaining = 4u64 << 20;
+    let mut inline_budget = 4u64 << 20;
     for file in binding["inputs"]
         .as_array()
         .context("missing inputs")?
@@ -33,6 +71,20 @@ pub(super) fn prepare(
                 );
                 remaining -= map.len() as u64;
                 item["map"] = json!(std::str::from_utf8(&map)?);
+            }
+            Some("cjs" | "mjs" | "js")
+                if id == "deno.cpu"
+                    && file["bytes"].as_u64().is_some_and(|n| n <= inline_budget) =>
+            {
+                let (bytes, truncated) = original(path, inline_budget)?;
+                ensure!(
+                    !truncated && file["sha256"] == format!("{:x}", Sha256::digest(&bytes)),
+                    "changed JavaScript input"
+                );
+                inline_budget -= bytes.len() as u64;
+                if let Some(inline) = stripped_map(&bytes) {
+                    item["inline"] = inline;
+                }
             }
             Some("cjs" | "mjs" | "js" | "cts" | "mts" | "ts") => {}
             _ => continue,
@@ -55,11 +107,7 @@ pub(super) fn prepare(
             script
         ),
     )?;
-    if id == "node.cpu" {
-        args.insert(0, format!("--require={}", path.display()));
-    } else {
-        args.splice(1..1, ["--preload".into(), path.display().to_string()]);
-    }
+    preload(id, &path, args);
     Ok(())
 }
 
