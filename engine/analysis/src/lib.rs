@@ -92,7 +92,15 @@ fn validate_unit<'a>(
 ) -> Result<Option<&'a Value>> {
     let mut seen = requested;
     let mut unlabelled = false;
-    for row in rows.iter().filter(|r| field(r, key).is_some()) {
+    let mut meaning = None;
+    for row in rows.iter().filter(|r| select::declared(r, key)) {
+        if let Some(declared) = row["fields"][key]["meaning"].as_str() {
+            ensure!(
+                meaning.is_none_or(|s| s == declared),
+                "meaning conflict for {key}, narrow the source instance"
+            );
+            meaning = Some(declared);
+        }
         if let Some(unit) = unit(row, key) {
             ensure!(
                 seen.is_none_or(|v| v == unit),
@@ -166,7 +174,7 @@ fn reduce<'a>(
         .cloned()
         .collect::<Vec<_>>();
     result["missing"] = json!(rows.len() - values.len());
-    if !rows.is_empty() && rows.iter().all(|r| field(r, key).is_none()) {
+    if !rows.is_empty() && rows.iter().all(|r| !select::declared(r, key)) {
         bail!("unsupported field {key}")
     }
     if !matches!(op, "ratio" | "share" | "rate")
@@ -459,19 +467,21 @@ fn grouped<'a>(
             .collect::<Result<Vec<_>>>()?
     };
     ensure!(!keys.is_empty(), "empty group_by");
-    let mut by_source = BTreeMap::<Option<&str>, Vec<&Value>>::new();
-    if keys.contains(&"_source") {
-        // A source label can recur across recordings with incompatible units.
+    let mut by_source = BTreeMap::<String, Vec<&Value>>::new();
+    // Validate units inside exactly the source dimensions the caller split.
+    let split = ["_recording", "_source", "_generation"]
+        .into_iter()
+        .filter(|key| keys.contains(key))
+        .collect::<Vec<_>>();
+    if !split.is_empty() {
         for &row in rows {
-            by_source
-                .entry(row["_source"].as_str())
-                .or_default()
-                .push(row);
+            let id = serde_json::to_string(&split.iter().map(|&k| &row[k]).collect::<Vec<_>>())?;
+            by_source.entry(id).or_default().push(row);
         }
     }
     for &key in &keys {
         ensure!(
-            rows.is_empty() || rows.iter().any(|r| field(r, key).is_some()),
+            rows.is_empty() || rows.iter().any(|r| select::declared(r, key)),
             "unsupported grouping field {key}"
         );
         if by_source.is_empty() {

@@ -41,7 +41,7 @@ to divide changes in two cumulative fields, declare each counter separately. for
 
 each change includes its readings, interval and any additional references used to check continuity. unknown wrap counts, resets or a zero divisor prevent a numeric ratio. use `share` with `subset:true` only with evidence that the numerator is a subset and both fields have the same unit.
 
-use **recording inputs** to open multiple recordings at one revision. the **fields** view shows reported types and units by source. inspect a field to group its values or find rows where it is present, missing or explicitly null. select an observation reference to open its row, then use **back** to return to the calculation.
+use **recording inputs** to open multiple recordings at one revision. the **fields** view shows declarations, reported types, units and missing counts separately for each recording, source and visible generation. field actions keep that scope and any earlier filters. use `{"eq":{"pid":5,"start":7}}` to match an entire object, or `{"eq":[1,2]}` for one array. a bare list denotes alternatives. inspect a field to group its values or find rows where it is present, missing or explicitly null. select an observation reference to open its row, then use **back** to return to the calculation.
 
 the displayed evidence stays at the indicated revision. use **inspect latest** for a fresh read or **follow publications** for an active recording. monitoring the project updates its sidebar independently. save a selection after applying the intended filters. **copy citation** copies arguments for `get` in the CLI or MCP. paste the citation into the search box and choose **open** to use it in another browser session.
 

@@ -81,6 +81,7 @@ type FieldKey = (String, String, String);
 struct Column {
     kinds: BTreeSet<&'static str>,
     meanings: BTreeSet<String>,
+    declarations: BTreeSet<String>,
     count: usize,
     nulls: usize,
 }
@@ -88,6 +89,7 @@ struct Column {
 pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
     fn visit(
         row: &Value,
+        instance: &str,
         object: &Value,
         path: &str,
         columns: &mut BTreeMap<FieldKey, Column>,
@@ -108,7 +110,7 @@ pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
                     "ambiguous dotted field {name}, inspect the raw observation"
                 );
                 let key = (
-                    row["_source"].to_string(),
+                    instance.to_owned(),
                     name.clone(),
                     unit(row, &name).unwrap_or(&Value::Null).to_string(),
                 );
@@ -116,7 +118,7 @@ pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
                 column.count += 1;
                 column.nulls += usize::from(v.is_null());
                 column.kinds.insert(data_type(v));
-                visit(row, v, &name, columns)?;
+                visit(row, instance, v, &name, columns)?;
             }
         }
         Ok(())
@@ -124,14 +126,14 @@ pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
     let mut columns = BTreeMap::new();
     let mut totals = BTreeMap::<String, usize>::new();
     for row in rows {
-        visit(row, row, "", &mut columns)?;
-        let source = row["_source"].to_string();
+        let source = json!([row["_recording"], row["_source"], row["_generation"]]).to_string();
+        visit(row, &source, row, "", &mut columns)?;
         *totals.entry(source.clone()).or_default() += 1;
         for key in ["units", "fields"] {
             if let Some(declared) = row[key].as_object() {
                 for (name, declaration) in declared {
                     let meaning = declaration.get("meaning").and_then(Value::as_str);
-                    if meaning.is_some() || field(row, name).is_none() {
+                    if key == "fields" || field(row, name).is_none() {
                         ensure!(
                             columns.len() < 100_000 && name.len() < 4096,
                             "field discovery limit reached"
@@ -143,6 +145,9 @@ pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
                                 unit(row, name).unwrap_or(&Value::Null).to_string(),
                             ))
                             .or_default();
+                        if key == "fields" {
+                            column.declarations.insert(declaration.to_string());
+                        }
                         if let Some(meaning) = meaning {
                             column.meanings.insert(meaning.to_owned());
                         }
@@ -160,8 +165,10 @@ pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
         .map(|((source, path, unit), c)| {
             let n=totals[&source];
             let absent=n.checked_sub(present[&(source.clone(),path.clone())]).context("ambiguous field")?;
+            let [recording,source,generation]:[Value;3]=serde_json::from_str(&source)?;
+            let declarations=c.declarations.iter().map(|s| serde_json::from_str::<Value>(s)).collect::<serde_json::Result<Vec<_>>>()?;
             Ok(
-                json!({"source":serde_json::from_str::<Value>(&source)?,"path":path,"types":c.kinds,"source_rows":n,"absent":absent,
+                json!({"recording":recording,"source":source,"generation":generation,"declarations":declarations,"path":path,"types":c.kinds,"source_rows":n,"absent":absent,
             "unit":serde_json::from_str::<Value>(&unit)?,"meanings":c.meanings,"present":c.count,"null":c.nulls}),
             )
         })
@@ -190,6 +197,9 @@ fn criterion(row: &Value, path: &str, expected: &Value) -> Result<Option<bool>> 
                     found.is_some_and(|v| v.is_null())
                         == right.as_bool().context("null requires a boolean")?,
                 ),
+                "eq" if right.is_object() || right.is_array() => {
+                    found.filter(|v| !v.is_null()).map(|v| v == right)
+                }
                 "eq" => criterion(row, path, right)?,
                 "unit" => {
                     if found.is_some() {
@@ -257,6 +267,9 @@ fn predicate(row: &Value, test: &Value) -> Result<Option<bool>> {
                 .as_array()
                 .context("compound predicate requires an array")?
             {
+                if sub == Some(k == "or") {
+                    break;
+                }
                 let p = predicate(row, part)?;
                 sub = if k == "and" {
                     both(sub, p)
@@ -273,6 +286,12 @@ fn predicate(row: &Value, test: &Value) -> Result<Option<bool>> {
     Ok(result)
 }
 
+pub(crate) fn declared(row: &Value, key: &str) -> bool {
+    field(row, key).is_some()
+        || field(&row["units"], key).is_some()
+        || row["fields"].get(key).is_some()
+}
+
 fn validate_where(rows: &[Value], condition: &Value) -> Result<()> {
     for (key, value) in condition.as_object().context("expected predicate object")? {
         if matches!(key.as_str(), "or" | "and") {
@@ -282,10 +301,8 @@ fn validate_where(rows: &[Value], condition: &Value) -> Result<()> {
         } else {
             criterion(&Value::Null, key, value)?;
             ensure!(
-                rows.iter().any(|r| field(r, key).is_some()
-                    || r["units"].get(key).is_some()
-                    || r["fields"].get(key).is_some()
-                    || key == "clock_id" && time::has_timestamp(r)),
+                rows.iter()
+                    .any(|r| declared(r, key) || key == "clock_id" && time::has_timestamp(r)),
                 "unsupported field {key}"
             );
         }

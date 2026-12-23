@@ -351,3 +351,31 @@ test('handoff of a paged file selection between GUI, MCP and CLI', async t => {
   const whole = await agent.read('save_inspection',{...draft,request:'whole',retention:'original'});
   assert.equal(cli('get',{id:whole.recording}).originals[0].sha256,proof.sha256);
 });
+
+test('field actions keep separate recordings of the same source and generation',async t => {
+  const {cli,start,cleanup} = project();
+  const deliver = (title,unit,n) => cli('contribute',{request:title,title,source:'timer',generation:'worker',
+    rows:[{duration:n,fields:{duration:{unit,meaning:title}}}]});
+  const a = deliver('elapsed','ns',2);
+  const b = deliver('ticks','cycles',8);
+  const {page,close} = await gui(start);
+  t.after(async () => {await close();cleanup();});
+  const settle = async op => page.waitForFunction(op =>
+    JSON.parse(document.querySelector('#raw').textContent).result?.op === op,op);
+  await page.locator('nav button[data-id="' + a.id + '"]').click();
+  await settle('rows');
+  await page.selectOption('#view','fields');
+  await page.click('#members');
+  await page.getByLabel(/ticks/).check();
+  await page.click('#submit');
+  await settle('fields');
+  const duration = page.locator('#results tr').filter({has:page.getByText('duration',{exact:true})});
+  assert.equal(await duration.count(),2);
+  await duration.filter({hasText:'cycles'}).getByRole('button').click();
+  await page.getByRole('button',{name:'group by duration'}).click();
+  await settle('count');
+  const count = JSON.parse(await page.textContent('#raw'));
+  assert.deepEqual(count.subjects.map(item => item.id),[b.id]);
+  assert.deepEqual(count.result.selection.where,{and:[{_generation:'worker'}]});
+  assert.deepEqual(count.rows.map(item => item.group.duration),[8]);
+});

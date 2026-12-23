@@ -311,3 +311,71 @@ fn grouped_hardware_changes_report_only_scheduled_work() {
     rows[1]["group_ids"]["instructions"] = json!(5);
     assert!(query(&rows, &ratio).is_err());
 }
+
+#[test]
+fn definitions_and_missing_fields_are_local_to_a_source_instance() {
+    let rows = [
+        json!({"_recording":"one","_source":"sdk","_generation":"a","t":0,"fields":{"t":{"unit":"ns","meaning":"wait"},"size":{"unit":"bytes","type":"integer"}}}),
+        json!({"_recording":"one","_source":"sdk","_generation":"b","t":0,"fields":{"t":{"unit":"ns","meaning":"run"}}}),
+        json!({"_recording":"two","_source":"sdk","_generation":"a","t":0,"fields":{"t":{"unit":"cycles","meaning":"run"}}}),
+    ];
+    let fields = query(&rows, &json!({"op":"fields"})).unwrap();
+    let fields = fields["rows"].as_array().unwrap();
+    let ts = fields
+        .iter()
+        .filter(|g| g["path"] == "t")
+        .collect::<Vec<_>>();
+    assert_eq!(ts.len(), 3);
+    assert!(
+        ts.iter()
+            .all(|g| g["source_rows"] == 1 && g["present"] == 1 && g["absent"] == 0)
+    );
+    let size = fields.iter().find(|g| g["path"] == "size").unwrap();
+    assert_eq!(size["recording"], "one");
+    assert_eq!(size["generation"], "a");
+    assert_eq!(size["absent"], 1);
+    assert_eq!(size["declarations"][0]["type"], "integer");
+    assert_eq!(
+        row(&rows[..1], json!({"op":"count","group_by":"size"}))["group"],
+        json!({})
+    );
+    let missing = row(&rows[..1], json!({"op":"total","field":"size"}));
+    assert_eq!(missing["missing"], 1);
+    assert_eq!(missing["unit"], "bytes");
+    assert!(missing["value"].is_null());
+    assert!(
+        query(&rows[..2], &json!({"op":"total","field":"t"}))
+            .unwrap_err()
+            .to_string()
+            .contains("meaning")
+    );
+    for group in [
+        json!(["_source", "t"]),
+        json!(["_source", "_generation", "t"]),
+        json!(["_source", "_recording", "t"]),
+    ] {
+        assert!(query(&rows, &json!({"op":"count","group_by":group})).is_err());
+    }
+    let all = json!({"op":"count","group_by":["_recording","_source","_generation","t"]});
+    assert_eq!(query(&rows, &all).unwrap()["total_rows"], 3);
+    let one = json!({"where":{"and":[{"_recording":"one","_generation":"a"},{"t":{"unit":"ns","eq":0}}]}});
+    assert_eq!(query(&rows, &one).unwrap()["included"], 1);
+}
+
+#[test]
+fn exact_identity_matches_an_object_or_array_as_one_value() {
+    let rows = [
+        json!({"target":{"id":3,"birth":4},"context":[1,2]}),
+        json!({"target":{"id":3,"birth":5},"context":[2,1]}),
+        json!({"target":{"id":3},"context":1}),
+    ];
+    for filter in [
+        json!({"target":{"eq":{"birth":4,"id":3}}}),
+        json!({"context":{"eq":[1,2]}}),
+    ] {
+        let result = query(&rows, &json!({"where":filter})).unwrap();
+        assert_eq!(result["rows"], json!([rows[0]]));
+    }
+    let alternatives = query(&rows, &json!({"where":{"context":[1,2]}})).unwrap();
+    assert_eq!(alternatives["rows"], json!([rows[2]]));
+}

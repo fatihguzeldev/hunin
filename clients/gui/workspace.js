@@ -296,9 +296,14 @@ function evidence(item) {
   if (selection?.query.op === 'fields' && typeof item.path === 'string') {
     const inspect = (op,condition) => {
       const spec = {...selection.query,op};
+      const clauses = [];
+      if (item.generation != null) clauses.push({_generation:item.generation});
+      if (spec.where) clauses.push(spec.where);
       if (condition === undefined) spec.group_by = item.path;
-      else spec.where = {...spec.where,[item.path]:condition};
-      query({...selection,source:item.source ?? undefined,cursor:undefined,query:spec});
+      else clauses.push({[item.path]:condition});
+      if (clauses.length) spec.where = {and:clauses};
+      query({...selection,id:item.recording ?? selection.id,also:undefined,
+        source:item.source ?? undefined,cursor:undefined,query:spec});
     };
     bar.append(button('group by ' + item.path,() => inspect('count')),
       button('present',() => inspect('rows',{present:true})),
@@ -348,7 +353,7 @@ function table(rows,onSelect = evidence) {
     return;
   }
   const keys = Array.from(new Set(rows.flatMap(r => Object.keys(r))));
-  const priority = ['title','status','required','available','coverage','scope','frame','self','inclusive','name','value','unit','kind','time_ns','_source','id'];
+  const priority = ['title','status','required','available','coverage','scope','frame','self','inclusive','name','value','unit','kind','time_ns','_source','id','path','source','recording','generation'];
   const order = k => priority.includes(k) ? priority.indexOf(k) : priority.length;
   const columns = keys.sort((a,b) => order(a)-order(b)).slice(0,9);
   const wrap = element('div',null,'scroll');
