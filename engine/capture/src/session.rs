@@ -638,16 +638,25 @@ pub fn record_with_batches(
             let tick = ns(start);
             if let Some(source) = sources.iter_mut().find(|s| s.id == "process" && s.enabled) {
                 source.sampling_tick(tick, tick, period.as_nanos() as u64);
-                if plan["descendants"] == true
-                    && let Some(family) = &mut family
-                {
-                    family.follow(&mut instances, source, start);
-                }
-                let mut lost = vec![];
-                for (&id, instance) in &mut instances {
-                    if expired() {
+                // Check the root before extending the group or reporting a
+                // peer. PID order must not decide which process is observed.
+                let poll_expired = || expired() || (!released && preparation.elapsed() >= deadline);
+                let mut pending = vec![pid];
+                while let Some(id) = pending.pop() {
+                    if poll_expired() {
+                        if let Some(family) = &mut family {
+                            let unread = if id == pid {
+                                instances.len()
+                            } else {
+                                pending.len() + 1
+                            };
+                            family.interrupted(source, unread);
+                        }
                         break;
                     }
+                    let Some(instance) = instances.get_mut(&id) else {
+                        break;
+                    };
                     let before = ns(start);
                     match platforms::sample(id).and_then(|s| {
                         instance.verify(&s.instance)?;
@@ -708,13 +717,27 @@ pub fn record_with_batches(
                                     emit,
                                 );
                             }
-                            lost.push(id);
+                            instances.remove(&id);
                             source.reject(format!("lost process {id}: {e}"));
+                            continue;
                         }
                     }
-                }
-                for id in lost {
-                    instances.remove(&id);
+                    if id == pid {
+                        if plan["descendants"] == true
+                            && let Some(family) = &mut family
+                            && !family.follow(&mut instances, source, start, poll_expired)
+                        {
+                            family.interrupted(source, instances.len() - 1);
+                            break;
+                        }
+                        pending.extend(
+                            instances
+                                .keys()
+                                .rev()
+                                .copied()
+                                .filter(|&other| other != pid),
+                        );
+                    }
                 }
             } else if attach && let Some(inst) = instances.get(&pid) {
                 let checked = ns(start);

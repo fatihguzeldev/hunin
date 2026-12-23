@@ -187,8 +187,9 @@ pub fn sample(pid: u32) -> Result<Sample> {
         native: json!({"provider":"procfs","ticks_per_second":hz,"user_ticks":b.user,"system_ticks":b.kernel,"page_size":page,"minor_faults":b.minor_faults,"major_faults":b.major_faults,"threads":b.threads,"vsize":vsize,"address_space_tid":address_space_tid,"leader_state":b.state,"status":status,"io":io,"io_fields":io_fields,"leader_scheduler":scheduler}),
     })
 }
-pub fn parents() -> Result<Vec<(u32, u32)>> {
+pub fn parents(expired: impl Fn() -> bool) -> Result<Vec<(u32, u32)>> {
     Ok(fs::read_dir("/proc")?
+        .take_while(|_| !expired())
         .filter_map(|entry| {
             let pid = entry.ok()?.file_name().to_str()?.parse().ok()?;
             Some((pid, stat(pid).ok()?.parent))

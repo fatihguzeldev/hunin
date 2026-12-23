@@ -78,7 +78,7 @@ impl Sample {
 pub(crate) fn targets() -> Value {
     let mut visible = vec![];
     let mut inaccessible = 0;
-    let ids = match parents() {
+    let ids = match parents(|| false) {
         Ok(ids) => ids,
         Err(e) => return json!({"error":e.to_string()}),
     };

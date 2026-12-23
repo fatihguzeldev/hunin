@@ -98,7 +98,7 @@ pub fn sample(pid: u32) -> Result<Sample> {
         return Err(std::io::Error::last_os_error().into());
     }
     let image = String::from_utf16_lossy(&path[..len as usize]);
-    let parent = parents()?
+    let parent = parents(|| false)?
         .into_iter()
         .find_map(|(p, ppid)| (pid == p).then_some(ppid))
         .unwrap_or(0);
@@ -138,7 +138,7 @@ pub fn sample(pid: u32) -> Result<Sample> {
           "QuotaNonPagedPoolUsage":memory.QuotaNonPagedPoolUsage,"PrivateUsage":memory.PrivateUsage,"PageFaultCount":memory.PageFaultCount,"PeakWorkingSetSize":memory.PeakWorkingSetSize}),
     })
 }
-pub fn parents() -> Result<Vec<(u32, u32)>> {
+pub fn parents(expired: impl Fn() -> bool) -> Result<Vec<(u32, u32)>> {
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error().into());
@@ -149,6 +149,9 @@ pub fn parents() -> Result<Vec<(u32, u32)>> {
     let mut result = Vec::new();
     let mut available = unsafe { Process32FirstW(snapshot.0, &mut entry) };
     while available != 0 {
+        if expired() {
+            return Ok(result);
+        }
         if entry.th32ProcessID > 0 {
             result.push((entry.th32ProcessID, entry.th32ParentProcessID));
         }

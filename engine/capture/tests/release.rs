@@ -149,3 +149,46 @@ fn stalled_writer_cannot_start_a_late_snapshot() -> anyhow::Result<()> {
     assert_eq!(summary["sources"][1]["status"], "failed");
     Ok(())
 }
+
+#[test]
+fn stalled_group_writer_keeps_the_root_and_marks_the_unread_peer() -> anyhow::Result<()> {
+    let mut sleeper = std::process::Command::new("/bin/sleep").arg("5").spawn()?;
+    let me = std::process::id();
+    let (root, peer) = (me.max(sleeper.id()), me.min(sleeper.id()));
+    let plan = json!({"pid":root, "peers":[peer], "sources":["process"],
+        "duration_ms":100,"interval_ms":10});
+    let mut rows = vec![];
+    let result = preview(&plan).and_then(|review| {
+        hunin_capture::record(
+            &plan,
+            &review,
+            &mut |_, row| {
+                if rows.is_empty() {
+                    thread::sleep(Duration::from_millis(160));
+                }
+                rows.push(row);
+                Ok(())
+            },
+            &mut || Ok(None),
+        )
+    });
+    let alive = sleeper.try_wait()?.is_none();
+    if alive {
+        sleeper.kill()?;
+    }
+    sleeper.wait()?;
+    assert!(alive);
+    let summary = result?;
+    assert_eq!(summary["execution"]["stop_reason"], "duration");
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|r| r["pid"] == root && r["process_role"] == "root")
+    );
+    let membership = &summary["execution"]["process_membership"];
+    assert_eq!(membership["incomplete_polls"], 1);
+    assert_eq!(membership["unread_members"], 1);
+    assert_eq!(membership["lost_members"], 0);
+    assert_eq!(summary["sources"][0]["status"], "partial");
+    Ok(())
+}

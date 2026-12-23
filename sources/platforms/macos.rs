@@ -161,7 +161,7 @@ pub fn sample(pid: u32) -> Result<Sample> {
             "pageins":usage.ri_pageins,"cycles_raw":usage.ri_cycles,"instructions_raw":usage.ri_instructions,"counter_coverage":"unknown"}),
     })
 }
-pub fn parents() -> Result<Vec<(u32, u32)>> {
+pub fn parents(expired: impl Fn() -> bool) -> Result<Vec<(u32, u32)>> {
     let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     ensure!(n > 0 && n < 1_000_000, "cannot enumerate processes");
     let mut ids = vec![0i32; n as usize + 512];
@@ -172,6 +172,7 @@ pub fn parents() -> Result<Vec<(u32, u32)>> {
     );
     Ok(ids[..count as usize]
         .iter()
+        .take_while(|_| !expired())
         .filter_map(|&id| {
             let pid = u32::try_from(id).ok().filter(|&id| id != 0)?;
             Some((pid, bsd(pid).ok()?.pbi_ppid))
