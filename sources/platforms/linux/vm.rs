@@ -75,7 +75,7 @@ fn pressure(text: &str) -> Result<Value> {
             } else {
                 let n = value.parse::<f64>()?;
                 ensure!(
-                    n.is_finite() && matches!(name, "avg10" | "avg60" | "avg300"),
+                    (0.0..=100.0).contains(&n) && matches!(name, "avg10" | "avg60" | "avg300"),
                     "unknown PSI average"
                 );
                 json!(n)
@@ -225,4 +225,5 @@ fn memory_definitions_retain_units_and_reject_corrupt_fields() {
     let psi = pressure("some avg10=1.5 avg60=1 avg300=0 total=802").unwrap();
     assert_eq!(psi["some"]["total"], 802);
     assert!(pressure("full total=1").is_err());
+    assert!(pressure("some avg10=-1 total=1").is_err());
 }
