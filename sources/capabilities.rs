@@ -65,7 +65,7 @@ impl Provider {
             "python.memory" => {
                 return json!({
                     "metrics":{"traced_live":"bytes","gc_duration":"ns","traced_peak":"bytes"},
-                    "updates":"traced_live at entry and exit, gc_duration at collection, traced_peak only at exit. no periodic guarantee"
+                    "updates":"traced_live at entry, all three after each collection. no periodic guarantee. use an ordinary recording for exit readings and the final allocation snapshot"
                 });
             }
             "hardware" => {

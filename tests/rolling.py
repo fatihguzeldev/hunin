@@ -52,7 +52,10 @@ class Rolling(Client):
         script = self.root / "gc_probe.py"
         script.write_text(
             "import gc, time, pathlib\n"
+            "items = bytearray(2 * 1024 * 1024)\n"
+            "del items\n"
             "gc.collect()\n"
+            "pathlib.Path('collected').touch()\n"
             "deadline = time.monotonic() + 10\n"
             "while not pathlib.Path('release').exists() and time.monotonic() < deadline:\n"
             "    time.sleep(0.01)\n"
@@ -67,9 +70,19 @@ class Rolling(Client):
         preview = self.run_op("preview", plan=plan)
         self.owner = self.run_op("record", request="observe", plan=plan)["id"]
         self.addCleanup(self.release)
-        live = self.follow(lambda item: item["sources"][source]["available_rows"] >= 2)
+        live = self.follow(
+            lambda item: (
+                (self.root / "collected").exists()
+                and any(
+                    row["name"] == "traced_peak" and row["value"] >= 2 << 20
+                    for row in item["metrics"].values()
+                )
+            )
+        )
         rows = {m["name"]: m for m in live["metrics"].values() if m["source"] == source}
-        self.assertEqual(set(rows), {"gc_duration", "traced_live"})
+        self.assertEqual(set(rows), {"gc_duration", "traced_live", "traced_peak"})
+        self.assertGreater(rows["traced_peak"]["value"] - rows["traced_live"]["value"], 1 << 20)
+        self.assertEqual(rows["traced_peak"]["freshness"], "unknown")
         self.assertEqual(rows["traced_live"]["unit"], "bytes")
         self.assertEqual(rows["gc_duration"]["unit"], "ns")
         self.assertEqual(rows["gc_duration"]["freshness"], "unknown")

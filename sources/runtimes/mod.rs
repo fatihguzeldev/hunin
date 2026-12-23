@@ -9,7 +9,7 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
     [
         ("go.cpu",File("cpu.pprof","pprof"),"Go process CPU samples","Build cpu.go into the target and call ArmCPU before work. Exclusive runtime/pprof profiler, HUNIN_PPROF and file release gate.",true),
         ("python.cprofile",File("aggregate.prof","cprofile"),"function totals and caller aggregates","cProfile runpy wrapper. Python or PyPy script. Exit only, worker coverage depends on interpreter. No worker identities or occurrence timing. Verifies the profiler before release.",true),
-        ("python.memory",Stream("python-memory.jsonl"),"interpreter live allocations and GC callback intervals","CPython runpy + tracemalloc depth 16, up to 4096 sites, gc.callbacks. Includes helper activity and omits untraced allocators.",true),
+        ("python.memory",Stream("python-memory.jsonl"),"interpreter live allocations and GC callback intervals","CPython runpy + tracemalloc depth 16, up to 4096 sites, gc.callbacks. Rolling sessions also read live and peak bytes after each collection. Includes helper activity and omits untraced allocators.",true),
         ("node.memory",Stream("node-memory.jsonl"),"main V8 isolate live heap samples and GC entries","--require preload, inspector HeapProfiler at 32768 bytes, perf_hooks and heap statistics. Allocations surviving at the exit callback include helper activity.",true),
         ("node.tasks",Stream("tasks.jsonl"),"runtime async resource events and observed worker creation","--require async_hooks preload in main and inheriting workers. Up to 8192 reports per isolate. Hooks and synchronous writes affect scheduling. Worker creation does not identify messages.",false),
         ("deno.tasks",Stream("tasks.jsonl"),"main isolate async resource events exposed by Deno","deno run --preload with async_hooks. Requires --allow-write. Up to 8192 reports. Promise and worker visibility depend on runtime support. Synchronous writes affect scheduling.",false),
@@ -107,6 +107,16 @@ pub(super) fn prepare(
     };
     if let Some((name, code)) = helper {
         std::fs::write(dir.join(name), code)?;
+        if id == "python.memory" {
+            cmd.env(
+                "HUNIN_MEMORY_AT_GC",
+                if plan.get("rolling").is_some() {
+                    "1"
+                } else {
+                    "0"
+                },
+            );
+        }
         if id == "node.memory" {
             if let Some(fields) = plan.get("node_heap_fields") {
                 cmd.env("HUNIN_NODE_HEAP_FIELDS", fields.to_string());
