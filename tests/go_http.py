@@ -32,7 +32,8 @@ class HTTP(Client):
         self.assertEqual(item["status"], "complete", item["summary"])
         self.assertTrue(all(c["passed"] for c in item["summary"]["checks"]))
         log = (self.root / "peer.jsonl").read_text().splitlines()
-        first, sent, last = map(json.loads, log)
+        first, sent, last, extra = map(json.loads, log)
+        self.assertEqual((extra["path"], extra["result"]), ("/again", "sent"))
         self.assertEqual(
             [first["result"], sent["result"], last["result"]], ["started", "sent", "cancelled"]
         )
@@ -45,7 +46,9 @@ class HTTP(Client):
         def values(name):
             return [r["value"] for r in rows if r["name"] == "http." + name]
 
-        initial, reused = values("assigned")
+        initial, reused, again = values("assigned")
+        self.assertEqual(again["local"], extra["peer"])
+        self.assertEqual(again["connection"], reused["connection"])
         self.assertFalse(initial["reused"])
         self.assertTrue(reused["reused"])
         self.assertEqual(initial["connection"], reused["connection"])
@@ -53,18 +56,22 @@ class HTTP(Client):
         self.assertEqual(initial["local"], reused["local"])
         self.assertEqual([v["result"] for v in values("tls_done")], ["ok"])
         self.assertEqual([v["result"] for v in values("connect_done")], ["ok"])
-        self.assertEqual(len(values("wrote_request")), 2)
-        self.assertEqual(len(values("first_response_byte")), 1)
-        self.assertEqual(sum(v["bytes"] for v in values("read")), sent["written"])
+        self.assertEqual(len(values("wrote_request")), 3)
+        self.assertEqual(len(values("first_response_byte")), 2)
+        self.assertEqual(
+            sum(v["bytes"] for v in values("read")), sent["written"] + extra["written"]
+        )
         self.assertEqual(values("read")[-1]["result"], "eof")
-        fast, slow = (r for r in rows if r["kind"] == "end")
+        fast, slow, followup = (r for r in rows if r["kind"] == "end")
         self.assertEqual((fast["task"], fast["value"]["status"]), ("fast", 200))
         self.assertEqual((slow["task"], slow["value"]["result"]), ("slow", "cancelled"))
-        self.assertNotEqual(fast["operation"], slow["operation"])
+        ops = {r["task"]: r["operation"] for r in [fast, slow, followup]}
+        self.assertEqual(set(ops), {"fast", "slow", "again"})
+        self.assertEqual(len(set(ops.values())), 3)
         for r in rows:
-            self.assertEqual(r["operation"], (slow if r["task"] == "slow" else fast)["operation"])
+            self.assertEqual(r["operation"], ops[r["task"]])
         intervals = self.run_op("query", id=rid, source="sdk", query={"op": "operations"})["rows"]
-        self.assertEqual([i["status"] for i in intervals], ["paired", "paired"])
+        self.assertEqual([i["status"] for i in intervals], ["paired"] * 3)
 
 
 if __name__ == "__main__":

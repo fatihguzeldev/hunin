@@ -138,11 +138,11 @@ query `operations` for boundaries scoped by recording, source generation, target
 
 ### go http requests
 
-build the optional `http.go` from `sdk` language `go` with `hunin.go` and use `&HTTPTrace{Base: transport, ReadSizes: true}` as the client's transport. use the standard go transport with context cancellation. set `Task` to a function returning a caller-assigned task id to group related requests. inspect `Err()` for delivery failures. this adds synchronous writes. recording includes network addresses and ports. the adapter omits headers, urls, body contents and error text.
+build the optional `http.go` from `sdk` language `go` with `hunin.go` and use `&HTTPTrace{Base: transport, ReadSizes: true}` as the client's transport. use the standard go transport with context cancellation. when replacing `http.DefaultTransport`, pass the previous transport as `Base`. set `Task` to a function returning a caller-assigned task id to group related requests. inspect `Err()` for delivery failures. this adds synchronous writes. recording includes network addresses and ports. the adapter omits headers, urls, body contents and error text.
 
 each `http.round_trip` operation ends when the transport returns headers or fails. inspect `http.*` callbacks by operation. DNS, connect and TLS events may overlap or outlive that interval. `value.callback_ns` is the observed callback offset from the go SDK origin. repeated writes or connection assignments stay separate. `http.assigned` links requests to the same observed TCP or TLS connection object within the transport, including overlapping HTTP/2 streams. the adapter holds up to 256 such objects for its lifetime. later unknown connections have no id. an assignment does not establish server execution.
 
-`ReadSizes` wraps ordinary response bodies and can hide optional methods such as `WriteTo`. `http.read` reports the bytes returned to the caller, possibly after decompression. a close without EOF leaves completion unknown. request payloads, wire bytes and retransmissions are unresolved. run `python3 scripts/test.py go` for the concurrent cancellation check against an independent loopback peer log.
+`ReadSizes` wraps ordinary response bodies and can hide optional methods such as `WriteTo`. `http.read` reports bytes returned by the response body reader, possibly after decompression. this includes bytes the go client drains internally when following a redirect. a close without EOF leaves completion unknown. request payloads, wire bytes and retransmissions are unresolved. run `python3 scripts/test.py go` for the concurrent cancellation check against an independent loopback peer log.
 
 ### pypy compilation
 

@@ -11,7 +11,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
+	"sync/atomic"
 	"time"
 )
 
@@ -49,6 +51,12 @@ func main() {
 	s.EnableHTTP2 = true
 	s.StartTLS()
 	defer s.Close()
+	recursive := &HTTPTrace{}
+	recursive.Base = recursive
+	if _, err := recursive.RoundTrip(&http.Request{}); err == nil {
+		panic("accepted recursive transport")
+	}
+	recursive.CloseIdleConnections()
 	tracer := &HTTPTrace{Base: s.Client().Transport, ReadSizes: true, Task: func(r *http.Request) string {
 		return r.URL.Path[1:]
 	}}
@@ -75,7 +83,9 @@ func main() {
 		}
 	}
 	wait(ready)
-	req, err := http.NewRequestWithContext(limit, "GET", s.URL+"/fast", nil)
+	var assigned atomic.Int32
+	hooks := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { assigned.Add(1) }}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(limit, hooks), "GET", s.URL+"/fast", nil)
 	if err != nil {
 		panic(err)
 	}
@@ -96,6 +106,25 @@ func main() {
 		panic("request not cancelled")
 	}
 	wait(stopped)
+	// Reuse the returned context as well as the connection. Only the caller's
+	// hooks should be inherited by the next request.
+	next := response.Request.Clone(response.Request.Context())
+	next.URL.Path = "/again"
+	again, err := client.Do(next)
+	if err != nil {
+		panic(err)
+	}
+	more, err := io.ReadAll(again.Body)
+	if err != nil || !bytes.Equal(more, payload) {
+		panic("second payload mismatch")
+	}
+	if err := again.Body.Close(); err != nil {
+		panic(err)
+	}
+	if assigned.Load() != 2 {
+		panic("missing caller trace")
+	}
+
 	if err := tracer.Err(); err != nil {
 		panic(err)
 	}

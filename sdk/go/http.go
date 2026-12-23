@@ -34,10 +34,14 @@ type HTTPTrace struct {
 var httpSerial atomic.Uint64
 
 func (t *HTTPTrace) base() http.RoundTripper {
-	if t.Base == nil {
-		return http.DefaultTransport
+	base := t.Base
+	if base == nil {
+		base = http.DefaultTransport
 	}
-	return t.Base
+	if base == t {
+		return nil
+	}
+	return base
 }
 
 func (t *HTTPTrace) CloseIdleConnections() {
@@ -93,8 +97,15 @@ func httpResult(err error) string {
 }
 
 func (t *HTTPTrace) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := t.base()
+	if base == nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, errors.New("HTTPTrace needs a separate base transport")
+	}
 	if os.Getenv("HUNIN_SDK") == "" {
-		return t.base().RoundTrip(req)
+		return base.RoundTrip(req)
 	}
 	op := fmt.Sprintf("http-%d-%d", os.Getpid(), httpSerial.Add(1))
 	task := ""
@@ -153,9 +164,15 @@ func (t *HTTPTrace) RoundTrip(req *http.Request) (*http.Response, error) {
 		GotFirstResponseByte: func() { mark("http.first_response_byte", nil) },
 	}
 	emit("start", "http.round_trip", map[string]any{})
-	resp, err := t.base().RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	traced := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	resp, err := base.RoundTrip(traced)
 	v := map[string]any{"result": httpResult(err)}
 	if resp != nil {
+		// A caller may derive another request from the returned context.
+		// Its callbacks must not be charged to this operation.
+		if resp.Request == traced {
+			resp.Request = req
+		}
 		v["status"], v["protocol"] = resp.StatusCode, resp.Proto
 		v["uncompressed"] = resp.Uncompressed
 		if t.ReadSizes && resp.Body != nil && resp.Body != http.NoBody && resp.StatusCode != 101 {
