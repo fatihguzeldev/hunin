@@ -1,4 +1,4 @@
-"""Profile the prepared main thread without swallowing the target's SystemExit."""
+"""Collect the interpreter's cProfile aggregates and preserve the target's SystemExit."""
 
 import cProfile
 import os

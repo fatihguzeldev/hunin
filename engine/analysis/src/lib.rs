@@ -121,6 +121,16 @@ pub fn completed_work(row: &Value) -> Option<&Value> {
     }
 }
 
+fn check_sum(rows: &[&Value], key: &str) -> Result<()> {
+    if rows.len() > 1 {
+        ensure!(
+            !rows.iter().any(|r| r["fields"][key]["additive"] == false),
+            "non-additive field {key}, inspect individually or use a distribution"
+        );
+    }
+    Ok(())
+}
+
 fn reduce<'a>(
     rows: &[&'a Value],
     spec: &Value,
@@ -214,6 +224,7 @@ fn reduce<'a>(
     }
     let paired = matches!(op, "ratio" | "share") && spec.get("counter").is_some();
     if matches!(op, "total" | "ratio" | "share") && !paired {
+        check_sum(rows, key)?;
         ensure!(
             !rows.iter().any(|r| r["additive"] == false
                 || matches!(r["quantity"].as_str(), Some("cumulative" | "gauge"))
@@ -253,6 +264,7 @@ fn reduce<'a>(
             let weight = spec["weight_field"]
                 .as_str()
                 .context("choose a weight field")?;
+            check_sum(rows, weight)?;
             let units = validate_unit(rows, weight, None)?.context("missing weight unit")?;
             let weights = rows
                 .iter()
@@ -286,6 +298,9 @@ fn reduce<'a>(
             let divisor = spec["denominator"]
                 .as_str()
                 .context("denominator field required")?;
+            if !paired {
+                check_sum(rows, divisor)?;
+            }
             let denom_unit = validate_unit(rows, divisor, None)?;
             result["numerator_unit"] = json!(unit);
             result["denominator_unit"] = json!(denom_unit);

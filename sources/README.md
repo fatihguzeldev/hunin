@@ -94,6 +94,7 @@ combine `process` and `sdk` with one runtime profiler. `node.cpu` and `node.memo
 | --- | --- |
 | `sdk` | use a bundle from [sdk](../sdk) or emit one json object per line to `HUNIN_SDK`. include the launch pid, kind and name. numeric values need a unit. pair `start` and `end` with an operation id. sequence numbers, when present, start at one within a producer. use unique producer identities for independent writers. checks compare the latest accepted named value. |
 | `go.cpu` | use `go`, call `ArmCPU` before measured work and call its returned finish function. requires exclusive `runtime/pprof` access. the cpu profile arrives at exit, independently of sdk events. |
+| `python.cprofile` | pass a script immediately after the cpython or pypy executable. collect cProfile totals on exit. worker coverage depends on the interpreter. use `python.calls` separately for timed calls and worker identities. |
 | `python.wall` | pass a script immediately after the cpython or pypy executable. the wrapper samples other python threads with `sys._current_frames`. the gil can delay the sampler. each stack is bounded to 512 frames. |
 | `python.memory` | cpython script with `tracemalloc` available and inactive. records gc callbacks, traced live and peak bytes and an exit snapshot with depth 16 and up to 4096 sites. includes helper allocations. |
 | `python.calls` | set `function` to a code name. `sys.setprofile` covers the main and new threading workers. the summary includes worker totals and a builtin probe. up to 8192 ordered events preserve caller sites, returns and reported native transitions. a runtime can implement a builtin without a native call event. |
@@ -127,6 +128,12 @@ observe("custom", "response", {"payload": {"size": 1777}},
 use `fields` to discover `value.payload.size` and its units and meanings. query `relations` with `{"node":{"transfer":"r7"}}` to follow the contributed link. the bundles accept `fields` and `links` in their options or encoded json members. in go use `ObserveWith` and supply a distinct `SignalContext.Worker` per independent writer. go has no automatic goroutine identity. in c and c++ keep paired calls in the same thread and translation unit.
 
 query `operations` for boundaries scoped by recording, source generation, target, producer, context and task. use a unique operation id within each scope. a worker change that starts a new writer needs an explicit link. the source summary includes open operations, up to 32 rejected boundary examples, missing sequence numbers, the byte budget and truncation. a gap can include a rejected delivery. the recorder cannot count events a writer never flushed. [the signal controls](../tests/signals.py) exercise overlapping socket reads, an interrupted operation and a truncated stream.
+
+### python aggregates
+
+use `inspect` or `import` with `format: "cprofile"` for a python 3 `cProfile.dump_stats` file. the reader handles the binary numeric and string types used by current cpython and pypy. it rejects unsupported encodings, code objects and cyclic references. it does not execute python. the original survives a rejected import projection.
+
+select `kind: "cprofile.function"` for totals or `kind: "cprofile.caller"` for incoming edges. `value` counts calls including recursion. `primitive_calls` excludes recursion within the function or the specific caller edge. `self_seconds` excludes callees. `inclusive_seconds` can overlap across rows. inspect it separately for each row. the profile supplies no occurrence order, individual samples or worker identities. the same command can include worker calls on one interpreter and exclude them on another.
 
 ### managed runtime controls
 

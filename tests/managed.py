@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import pstats
 import subprocess
+import sys
 import unittest
 
 from workspace import Client
@@ -133,6 +134,17 @@ class Retained(Client):
                 self.assertEqual(row["links"][0]["to"], row["function"])
         for query in ({"where": {"worker": 1}}, {"interval": [0, 1]}, {"op": "total"}):
             self.run_op("query", reject=True, id=rid, query=query)
+        where = {"kind": "cprofile.caller", "name": "nested"}
+        counts = self.run_op("query", id=rid, query=dict(where=where, op="total"))
+        self.assertEqual(counts["rows"][0]["total"], 6)
+        for field in ("inclusive_seconds", "primitive_calls"):
+            for options in (
+                dict(op="total", field=field),
+                dict(op="ratio", denominator=field),
+                dict(op="weighted_mean", weight_field=field),
+            ):
+                error = self.run_op("query", reject=True, id=rid, query=dict(where=where, **options))
+                self.assertIn("non-additive", error)
 
     def test_cprofile_rejects_generic_objects_invalid_references_and_truncated_input(self):
         name = ("test.py", 41, "λ")
@@ -215,6 +227,57 @@ class Retained(Client):
 
 
 class Managed(Client):
+    def test_cprofile(self):
+        workload = self.root / "tasks.py"
+        workload.write_text(
+            """import sys, threading
+def work(n):
+    return work(n - 1) if n else 1777
+def helper():
+    work(9)
+if __name__ == "__main__":
+    with open("starts", "a") as log:
+        log.write("1")
+    t = threading.Thread(target=helper)
+    t.start()
+    t.join()
+    print(work(2))
+    sys.exit(int(sys.argv[1]))
+"""
+        )
+        for exit_code in (0, 7):
+            plan = dict(
+                mode="prepared", cwd=str(self.root), argv=[sys.executable, "tasks.py", str(exit_code)],
+                inputs=["tasks.py"], sources=["python.cprofile"],
+                checks=dict(exit_code=exit_code, stdout="1777" + os.linesep),
+            )
+            review = self.run_op("preview", plan=plan)
+            self.assertTrue(review["admissible"], review["sources"])
+            incompatible = dict(plan, sources=["python.cprofile", "python.calls"], function="work")
+            self.assertFalse(self.run_op("preview", plan=incompatible)["admissible"])
+            rid = self.run_op("record", request=f"start-{exit_code}", plan=plan, preview=review)["id"]
+            report = self.wait(rid)
+            self.assertEqual(report["summary"]["execution"]["exit_code"], exit_code)
+            self.assertTrue(all(check["passed"] for check in report["summary"]["checks"]))
+            rows = self.run_op(
+                "query", id=rid, source="python.cprofile",
+                query={"where": {"kind": "cprofile.function", "name": "work"}},
+            )["rows"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual([a["format"] for a in report["originals"]], ["cprofile"])
+            path = self.root / f"stats-{exit_code}"
+            self.run_op(
+                "export", id=rid, artifact=report["originals"][0]["id"],
+                request=f"export-{exit_code}", path=str(path),
+            )
+            stats = pstats.Stats(str(path)).stats
+            primitive, calls, *_ = next(v for k, v in stats.items() if k[2] == "work")
+            # The interpreter may count calls from the worker as well.
+            self.assertIn((calls, primitive), ((3, 1), (13, 2)))
+            self.assertEqual((rows[0]["value"], rows[0]["primitive_calls"]), (calls, primitive))
+            self.assertNotIn("worker", rows[0])
+        self.assertEqual((self.root / "starts").read_text(), "11")
+
     def record(self, source, argv, tag, **options):
         plan = dict(
             mode="prepared",

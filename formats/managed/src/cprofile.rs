@@ -196,8 +196,13 @@ impl<'a> Stats<'a> {
             "scope":"function aggregate","value":calls,"unit":"calls","primitive_calls":primitive,
             "self_seconds":direct,"inclusive_seconds":inclusive,
             "units":{"primitive_calls":"calls","self_seconds":"s","inclusive_seconds":"s"},
+            "fields":{"inclusive_seconds":{"unit":"s","additive":false,"meaning":"includes callees and may overlap other entries"}},
             "resolution":"aggregate without worker, order or timestamps"});
+        if direct < 0.0 || inclusive < 0.0 {
+            row["timing_warning"] = json!("negative time reported by the profiler");
+        }
         if let Some(caller) = caller {
+            row["fields"]["primitive_calls"] = json!({"unit":"calls","additive":false,"meaning":"nonrecursive with respect to this caller edge"});
             row["kind"] = json!("cprofile.caller");
             row["scope"] = json!("caller aggregate");
             row["caller"] = caller.location();
