@@ -12,6 +12,12 @@ use std::{
 const STREAM_LIMIT: u64 = 16 << 20;
 
 pub(crate) type Emit<'a> = dyn FnMut(&str, Value) -> Result<()> + 'a;
+/// An error means no member of the delivery was committed.
+pub type EmitBatch<'a> = dyn FnMut(&str, &[Value]) -> Result<()> + 'a;
+struct Pending<'a, 'b> {
+    deliver: &'a mut EmitBatch<'b>,
+    rows: Vec<Value>,
+}
 pub(crate) struct Source {
     pub id: String,
     pub clock_origin: Option<(u64, u64)>,
@@ -200,12 +206,31 @@ impl Source {
         self.last = Some(at);
         Ok(())
     }
+    fn flush(&mut self, pending: &mut Pending, at: u64) {
+        let count = pending.rows.len() as u64;
+        if count == 0 {
+            return;
+        }
+        match (pending.deliver)(&self.id, &pending.rows) {
+            Ok(()) => {
+                self.accepted += count;
+                self.first.get_or_insert(at);
+                self.last = Some(at);
+            }
+            Err(e) => {
+                self.failed += count - 1;
+                self.reject(e);
+            }
+        }
+        pending.rows.clear();
+    }
     fn event(
         &mut self,
         line: &[u8],
         pid: u32,
         target: &str,
         now: u64,
+        pending: Option<&mut Pending>,
         emit: &mut Emit,
     ) -> Result<()> {
         let mut row: Value = serde_json::from_slice(line)?;
@@ -225,6 +250,7 @@ impl Source {
         ensure!(row.is_object() && row["pid"] == pid, "unbound producer PID");
         ensure!(
             row.get("artifact").is_none()
+                && !row.as_object().unwrap().keys().any(|k| k.starts_with('_'))
                 && row.get("source_generation").is_none()
                 && row.get("target").is_none()
                 && row.get("time_ns").is_none(),
@@ -271,6 +297,10 @@ impl Source {
             .cloned()
             .or_else(|| sequence.map(Value::from))
         {
+            ensure!(
+                local.is_u64() || local.as_str().is_some_and(|s| !s.is_empty()),
+                "invalid event identity"
+            );
             // Keep the local ID as reported. Encoding (producer, ID) as
             // text here aliases an anonymous writer's literal string ID.
             row["event_id"] = local;
@@ -465,6 +495,21 @@ impl Source {
             row["clock_origin_ns"] = json!(zero);
             row["alignment_uncertainty_ns"] = json!(uncertainty);
         }
+        // Only independent events can wait for a batch commit. Publish them
+        // before an operation boundary or a result that depends on delivery.
+        if let Some(pending) = pending {
+            if row["kind"] == "event" {
+                if let Some(generation) = self.offer.get("generation") {
+                    row["source_generation"] = generation.clone();
+                }
+                pending.rows.push(row);
+                if pending.rows.len() >= 128 {
+                    self.flush(pending, now);
+                }
+                return Ok(());
+            }
+            self.flush(pending, now);
+        }
         let before = self.accepted;
         self.publish(row, now, emit);
         if self.accepted != before {
@@ -488,7 +533,15 @@ impl Source {
         }
         Ok(())
     }
-    pub fn drain(&mut self, pid: u32, target: &str, now: u64, finalizing: bool, emit: &mut Emit) {
+    pub fn drain(
+        &mut self,
+        pid: u32,
+        target: &str,
+        now: u64,
+        finalizing: bool,
+        batch: &mut Option<&mut EmitBatch>,
+        emit: &mut Emit,
+    ) {
         let Some(file) = self.file.as_ref() else {
             return;
         };
@@ -554,14 +607,30 @@ impl Source {
         if let Some(bytes) = &mut self.original_stream {
             bytes.extend_from_slice(&buf[pending..]);
         }
+        let mut events = batch
+            .as_deref_mut()
+            .filter(|_| {
+                matches!(
+                    self.id.as_str(),
+                    "node.tasks" | "deno.tasks" | "python.calls" | "ruby.calls"
+                )
+            })
+            .map(|deliver| Pending {
+                deliver,
+                rows: Vec::new(),
+            });
         let mut start = 0;
         for (i, &byte) in buf.iter().enumerate().skip(pending) {
             if byte == b'\n' {
-                if let Err(e) = self.event(&buf[start..i], pid, target, now, emit) {
+                if let Err(e) = self.event(&buf[start..i], pid, target, now, events.as_mut(), emit)
+                {
                     self.reject(e)
                 }
                 start = i + 1;
             }
+        }
+        if let Some(events) = events.as_mut() {
+            self.flush(events, now);
         }
         if finalizing && buf.len() != start {
             self.reject("incomplete last record")
@@ -763,8 +832,12 @@ mod tests {
         for (kind, n) in [("start", 1), ("end", 2)] {
             for producer in ["a", "b"] {
                 let event=json!({"pid":9,"producer":producer,"kind":kind,"operation":"same","name":"op","sequence":n}).to_string();
-                sdk.event(event.as_bytes(), 9, "p", 10, &mut emit).unwrap();
-                assert!(sdk.event(event.as_bytes(), 9, "p", 10, &mut emit).is_err());
+                sdk.event(event.as_bytes(), 9, "p", 10, None, &mut emit)
+                    .unwrap();
+                assert!(
+                    sdk.event(event.as_bytes(), 9, "p", 10, None, &mut emit)
+                        .is_err()
+                );
             }
         }
         assert_eq!(delivered.len(), 4);
@@ -775,9 +848,14 @@ mod tests {
             &json!({"checks":{"sdk":{"checksum":1777}}}),
         );
         let event = json!({"pid":9,"name":"checksum","kind":"value","value":1777,"unit":"count"});
-        sdk.event(event.to_string().as_bytes(), 9, "p", 10, &mut |_, _| {
-            anyhow::bail!("storage full")
-        })
+        sdk.event(
+            event.to_string().as_bytes(),
+            9,
+            "p",
+            10,
+            None,
+            &mut |_, _| anyhow::bail!("storage full"),
+        )
         .unwrap();
         assert_eq!(sdk.outputs.verdict("checksum", true)["accepted_values"], 0);
         assert_eq!(sdk.failed, 1);
@@ -809,13 +887,22 @@ mod tests {
             "scope":"v8_main_isolate","inventory":{"provider":"node:v8.getHeapStatistics",
             "node":"v22","v8":"12","executable":"node","selected":["used_heap_size"],
             "fields":[{"name":"used_heap_size","unit":"bytes","quantity":"gauge"}]}});
-        heap.event(row.to_string().as_bytes(), 9, "p", 10, &mut |_, _| Ok(()))
-            .unwrap();
+        heap.event(row.to_string().as_bytes(), 9, "p", 10, None, &mut |_, _| {
+            Ok(())
+        })
+        .unwrap();
         row["inventory"]["v8"] = json!("replacement");
         row["producer"] = json!("worker");
         assert!(
-            heap.event(row.to_string().as_bytes(), 9, "p", 11, &mut |_, _| panic!())
-                .is_err()
+            heap.event(
+                row.to_string().as_bytes(),
+                9,
+                "p",
+                11,
+                None,
+                &mut |_, _| panic!()
+            )
+            .is_err()
         );
         assert_eq!(heap.offer["node_heap_inventory"]["v8"], "12");
     }
@@ -831,14 +918,14 @@ mod tests {
                 b"{\"pid\":9,\"kind\":\"event\",\"name\":\"cupti_version\",\"pass\":0}\n",
             )
             .unwrap();
-            gpu.drain(9, "p", 1, false, &mut |_, _| panic!());
+            gpu.drain(9, "p", 1, false, &mut None, &mut |_, _| panic!());
             if armed {
                 gpu.ready(2);
-                gpu.drain(9, "p", 3, false, &mut |_, _| Ok(()));
+                gpu.drain(9, "p", 3, false, &mut None, &mut |_, _| Ok(()));
                 assert_eq!(gpu.accepted, 1);
             } else {
                 gpu.decline("another CUPTI subscriber is active");
-                gpu.drain(9, "p", 3, true, &mut |_, _| panic!());
+                gpu.drain(9, "p", 3, true, &mut None, &mut |_, _| panic!());
                 let result = gpu.finish(dir.path(), 9, true, 4, &mut |_, _| panic!());
                 assert_eq!(result["status"], "unavailable");
                 assert_eq!(result["reason"], "another CUPTI subscriber is active");
@@ -855,7 +942,7 @@ mod tests {
             let mut gpu = Source::start(&offer, dir.path()).unwrap();
             let bytes = b"{\"pid\":9,\"kind\":\"value\",\"name\":\"cuda_interval\",\"unit\":\"ms\",\"value\":1,\"pass\":0}\n{\"pid\":9,\"kind\":\"event\",\"name\":\"gpu_pass_end\",\"pass\":0,\"complete\":true,\"checks\":{\"all_elements\":true}}\n";
             std::fs::write(dir.path().join("cuda.jsonl"), bytes).unwrap();
-            gpu.drain(9, "p", 10, true, &mut |_, _| Ok(()));
+            gpu.drain(9, "p", 10, true, &mut None, &mut |_, _| Ok(()));
             std::fs::write(dir.path().join("cuda.jsonl"), b"replacement").unwrap();
             let mut original = None;
             let summary = gpu.finish(dir.path(), 1, true, 11, &mut |_, row| {
@@ -873,10 +960,96 @@ mod tests {
         let mut sdk = source(dir.path());
         let file = sdk.file.as_ref().unwrap().try_clone().unwrap();
         file.set_len(STREAM_LIMIT + 4096).unwrap();
-        sdk.drain(9, "p", 10, false, &mut |_, _| panic!());
+        sdk.drain(9, "p", 10, false, &mut None, &mut |_, _| panic!());
         assert_eq!(file.metadata().unwrap().len(), STREAM_LIMIT);
         assert!(sdk.overflow);
         assert_eq!(sdk.failed, 1);
+    }
+
+    #[test]
+    fn bad_task_metadata_cannot_reject_its_neighbors() {
+        let dir = tempfile::tempdir().unwrap();
+        let offer = json!({"available":true,"id":"deno.tasks","required":true});
+        let mut source = Source::start(&offer, dir.path()).unwrap();
+        let mut input = String::new();
+        for extra in [
+            json!({"event_id":1}),
+            json!({"_delivery":"fake"}),
+            json!({"event_id":null}),
+            json!({"event_id":2}),
+        ] {
+            let mut row = json!({"pid":9,"kind":"event","name":"work"});
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            input.push_str(&row.to_string());
+            input.push('\n');
+        }
+        std::fs::write(dir.path().join("tasks.jsonl"), input).unwrap();
+        source.drain(
+            9,
+            "instance",
+            50,
+            true,
+            &mut Some(&mut |_, rows| {
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0]["event_id"], 1);
+                assert_eq!(rows[1]["event_id"], 2);
+                Ok(())
+            }),
+            &mut |_, _| panic!(),
+        );
+        assert_eq!(source.accepted, 2);
+        assert_eq!(source.failed, 2);
+    }
+
+    #[test]
+    fn task_batches_stop_at_boundaries_and_reject_failed_members_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let offer =
+            json!({"available":true,"id":"node.tasks","required":true,"generation":"worker"});
+        let mut source = Source::start(&offer, dir.path()).unwrap();
+        let data = (1..=132)
+            .map(|sequence| {
+                let kind = match sequence {
+                    1 => "start",
+                    132 => "end",
+                    _ => "event",
+                };
+                json!({"pid":9,"kind":kind,"operation":"interval","name":"tasks",
+                "sequence":sequence,"producer":"worker-1"})
+                .to_string()
+                    + "\n"
+            })
+            .collect::<String>();
+        std::fs::write(dir.path().join("tasks.jsonl"), data).unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        source.drain(
+            9,
+            "instance",
+            50,
+            true,
+            &mut Some(&mut |id, rows| {
+                assert_eq!(id, "node.tasks");
+                assert!(rows.iter().all(|row| row["source_generation"] == "worker"));
+                seen.borrow_mut()
+                    .push((rows[0]["sequence"].as_u64().unwrap(), rows.len()));
+                ensure!(rows.len() != 128, "destination full");
+                Ok(())
+            }),
+            &mut |_, row| {
+                seen.borrow_mut()
+                    .push((row["sequence"].as_u64().unwrap(), 1));
+                Ok(())
+            },
+        );
+        assert_eq!(*seen.borrow(), [(1, 1), (2, 128), (130, 2), (132, 1)]);
+        let result = source.finish(dir.path(), 9, true, 55, &mut |_, _| Ok(()));
+        assert_eq!(result["status"], "partial");
+        assert_eq!(result["reason"], "destination full");
+        assert_eq!(result["observations"], 4);
+        assert_eq!(result["rejected"], 128);
+        assert_eq!(result["open_operations"], json!([]));
     }
 
     #[test]
@@ -894,7 +1067,7 @@ mod tests {
         );
         std::fs::write(dir.path().join("ruby.jsonl"), data).unwrap();
         let mut rows = vec![];
-        source.drain(9, "instance", 50, true, &mut |_, row| {
+        source.drain(9, "instance", 50, true, &mut None, &mut |_, row| {
             rows.push(row);
             Ok(())
         });

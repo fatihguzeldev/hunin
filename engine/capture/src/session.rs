@@ -5,7 +5,7 @@ use crate::{
     platforms::{self, Instance},
     preview,
     sources::provider,
-    stream::{Emit, Source, original},
+    stream::{Emit, EmitBatch, Source, original},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -240,6 +240,18 @@ pub fn record_with_deadline(
     control: &mut dyn FnMut() -> Result<Option<String>>,
     lifecycle: &mut dyn FnMut(Lifecycle) -> Result<()>,
 ) -> Result<Value> {
+    record_with_batches(plan, reviewed, outer, None, emit, control, lifecycle)
+}
+
+pub fn record_with_batches(
+    plan: &Value,
+    reviewed: &Value,
+    outer: Option<Instant>,
+    mut batch: Option<&mut EmitBatch>,
+    emit: &mut Emit,
+    control: &mut dyn FnMut() -> Result<Option<String>>,
+    lifecycle: &mut dyn FnMut(Lifecycle) -> Result<()>,
+) -> Result<Value> {
     let preparation = Instant::now();
     let actual = preview(plan)?;
     ensure!(
@@ -295,6 +307,7 @@ pub fn record_with_deadline(
         }
     }
     if plan.get("rolling").is_some() {
+        batch = None;
         for source in &mut sources {
             source.original_stream = None;
         }
@@ -886,7 +899,7 @@ pub fn record_with_deadline(
             released_ns = Some(ns(start));
         }
         for source in &mut sources {
-            source.drain(pid, &target, ns(start), false, emit)
+            source.drain(pid, &target, ns(start), false, &mut batch, emit)
         }
         thread::sleep(
             next.saturating_sub(start.elapsed())
@@ -912,7 +925,7 @@ pub fn record_with_deadline(
     let trace_cleanup = instruments.and_then(|tool| tool.close(&mut sources, start, emit));
     drop(receiver);
     for source in &mut sources {
-        source.drain(pid, &target, ns(start), true, emit);
+        source.drain(pid, &target, ns(start), true, &mut batch, emit);
     }
     let exited = end.is_some();
     if let (Some(index), Some(instrument)) = (native, observer.as_mut())

@@ -315,10 +315,12 @@ struct Worker<'a> {
 }
 
 impl Worker<'_> {
-    fn publish(&self, recording: &str, source: &str, row: Value) -> Result<()> {
+    fn publish(&self, recording: &str, source: &str, rows: &[Value]) -> Result<()> {
+        let row = rows.first().context("empty capture delivery")?;
         let decoded = self.db.borrow_mut().change(|c| {
             c.authorized(self.owner, self.secret)?;
             if let Some(original) = row.get("artifact") {
+                ensure!(rows.len() == 1, "original mixed with observations");
                 let bytes = STANDARD.decode(text(original, "base64")?)?;
                 if original["raw_only"] == true {
                     c.retain(recording, source, text(original, "format")?, &bytes)?;
@@ -335,14 +337,7 @@ impl Worker<'_> {
                 return Ok(Some(info));
             }
             let generation = row["source_generation"].as_str().unwrap_or(recording);
-            c.publish(
-                recording,
-                source,
-                generation,
-                &id(),
-                std::slice::from_ref(&row),
-                None,
-            )?;
+            c.publish(recording, source, generation, &id(), rows, None)?;
             Ok(None)
         })?;
         if let Some(info) = decoded {
@@ -435,10 +430,11 @@ impl Worker<'_> {
                 .borrow()
                 .update_monitor(self.owner, self.secret, &b.monitor())?;
         }
-        hunin_capture::record_with_deadline(
+        hunin_capture::record_with_batches(
             plan,
             review,
             deadline,
+            Some(&mut |source, rows| self.publish(recording, source, rows)),
             &mut |source, row| {
                 if source == "@control" {
                     self.db.borrow_mut().finalize(|c| {
@@ -464,7 +460,7 @@ impl Worker<'_> {
                         .borrow()
                         .update_monitor(self.owner, self.secret, &b.monitor())
                 } else {
-                    self.publish(recording, source, row)?;
+                    self.publish(recording, source, std::slice::from_ref(&row))?;
                     if let Some(spec) = external
                         && source == "process"
                         && !announced.get()
