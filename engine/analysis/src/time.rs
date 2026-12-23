@@ -491,7 +491,11 @@ pub(crate) fn change<'a>(
             out["reason"] = json!("uncertain counter duration");
             return Ok(out);
         }
-        out["rate"] = finite(numeric(&delta)? * scale / numeric(&number(t1 - t0)?)?)?;
+        let numerator = numeric(&delta)?;
+        let rate = numerator * scale / numeric(&number(t1 - t0)?)?;
+        ensure!(rate != 0. || numerator == 0., "rate underflow");
+        out["rate"] = finite(rate)?;
+        out["division_method"] = json!("binary64 scaled quotient, no rounding error bound");
         out["rate_unit"] = json!("per second");
         if let Some(unit) = super::unit(first, key).and_then(Value::as_str) {
             out["input_unit"] = json!(unit);

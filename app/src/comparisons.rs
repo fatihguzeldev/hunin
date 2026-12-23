@@ -117,10 +117,17 @@ impl Evidence {
                     "attempted unit reused"
                 );
                 let mut observations = BTreeSet::new();
-                let references = member["refs"]
-                    .as_array()
-                    .filter(|_| member.get("_row").is_none());
-                for row in std::iter::once(member).chain(references.into_iter().flatten()) {
+                let references = [
+                    &member["refs"],
+                    &member["continuity_refs"],
+                    &member["numerator_change"]["continuity_refs"],
+                    &member["denominator_change"]["continuity_refs"],
+                ]
+                .into_iter()
+                .filter(|_| member.get("_row").is_none())
+                .filter_map(Value::as_array)
+                .flatten();
+                for row in std::iter::once(member).chain(references) {
                     if let Some(id) = row.get("_origin").or_else(|| row.get("_row")) {
                         observations.insert(id.to_string());
                     }
@@ -182,12 +189,27 @@ fn from_selection(item: &Value, input: &Value, key: &str) -> Result<Value> {
         "field",
         "measure",
         "denominator",
+        "counter",
+        "denominator_counter",
+        "ticks_per_second",
+        "extended",
+        "modulus",
+        "continuous",
         "weight_field",
         "group_by",
         "percentiles",
     ] {
         if let Some(definition) = result["selection"].get(option) {
-            projection["query"][option] = definition.clone();
+            let mut definition = definition.clone();
+            // Wrap counts and proven bounds apply to the individual interval.
+            // Compare the counter definitions and keep each reading in the trace.
+            if matches!(option, "counter" | "denominator_counter")
+                && let Some(object) = definition.as_object_mut()
+            {
+                object.remove("wraps");
+                object.remove("max_increment");
+            }
+            projection["query"][option] = definition;
         }
     }
     member["_projection"] = projection;

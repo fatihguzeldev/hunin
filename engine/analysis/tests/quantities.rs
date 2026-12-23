@@ -240,3 +240,41 @@ fn counting_more_than_sixteen_mib_of_references_needs_only_a_prefix() {
     assert_eq!(result["omitted_count"], rows.len() - inline);
     assert!(serde_json::to_vec(&result).unwrap().len() < 65536);
 }
+
+#[test]
+fn counter_ratios_keep_independent_wrap_evidence_for_both_changes() {
+    let mut rows = [
+        json!({"_row":"a","time_ns":0,"work":100,"total":180,"units":{"work":"items","total":"items"}}),
+        json!({"_row":"r","time_ns":10,"work":105,"total":190,"units":{"work":"items","total":"items"}}),
+        json!({"_row":"b","time_ns":20,"work":110,"total":200,"units":{"work":"items","total":"items"}}),
+    ];
+    let mut spec = json!({"op":"ratio","field":"work","denominator":"total","where":{"_row":["a","b"]},
+        "counter":{"modulus":256,"continuous":true},"denominator_counter":{"continuous":true,"extended":true}});
+    let missing = row(&rows, spec.clone());
+    assert!(missing["value"].is_null());
+    assert_eq!(missing["numerator_change"]["reason"], "unknown wrap count");
+    assert_eq!(missing["denominator"], 20);
+    spec["counter"]["wraps"] = json!(1);
+    let wrapped = row(&rows, spec.clone());
+    assert_eq!(wrapped["numerator"], 266);
+    assert_eq!(wrapped["value"], 13.3);
+    spec["op"] = json!("share");
+    spec["subset"] = json!(true);
+    assert!(query(&rows, &spec).is_err());
+    spec["counter"]["wraps"] = json!(0);
+    assert_eq!(row(&rows, spec.clone())["value"], 0.5);
+    rows[1]["total"] = json!(2);
+    let dropped = row(&rows, spec.clone());
+    assert_eq!(dropped["numerator"], 10);
+    assert_eq!(
+        dropped["denominator_change"]["reason"],
+        "extended counter decreased"
+    );
+    assert!(dropped["value"].is_null());
+    rows[1]["reset"] = json!("unknown");
+    let reset = row(&rows, spec.clone());
+    assert!(reset["value"].is_null());
+    assert!(reset["numerator"].is_null());
+    spec.as_object_mut().unwrap().remove("denominator_counter");
+    assert!(query(&rows, &spec).is_err());
+}

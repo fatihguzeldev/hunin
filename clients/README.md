@@ -25,6 +25,14 @@ open a recording from the left pane. select a view and inspect it. for a flame g
 
 a `count` query returns the full count with up to 64 kib of inline references per group, subject to the page budget. `omitted_count` gives the number left out. to read all references, repeat the same selection with `op` set to `references` and pass the count's `revision`. use each returned `cursor` until it is null. saved counts include every reference and fail if the selection exceeds its storage budget.
 
+to divide changes in two cumulative fields, declare each counter separately. for example, when the producer guarantees continuity, counts no wraps in an 8-bit `cycles` field and supplies an extended `bytes` field, use the following query.
+
+```json
+{"op":"ratio","field":"cycles","denominator":"bytes","counter":{"continuous":true,"modulus":256,"wraps":0},"denominator_counter":{"continuous":true,"extended":true}}
+```
+
+each change includes its readings, interval and any additional references used to check continuity. unknown wrap counts, resets or a zero divisor prevent a numeric ratio. use `share` with `subset:true` only with evidence that the numerator is a subset and both fields have the same unit.
+
 use **recording inputs** to open multiple recordings at one revision. the **fields** view shows reported types and units by source. inspect a field to group its values or find rows where it is present, missing or explicitly null. select an observation reference to open its row, then use **back** to return to the calculation.
 
 the displayed evidence stays at the indicated revision. use **inspect latest** for a fresh read or **follow publications** for an active recording. monitoring the project updates its sidebar independently. save a selection after applying the intended filters. **copy citation** copies arguments for `get` in the CLI or MCP. paste the citation into the search box and choose **open** to use it in another browser session.

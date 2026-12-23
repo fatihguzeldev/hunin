@@ -181,6 +181,73 @@ sys.stdout.buffer.write(b"1777\\n" if checksum == 1777 and variant != "wrong" el
             right = self.run_op("compare_saved", a=a, b=c, method=method)
             self.assertEqual(right["difference"], -20)
 
+    def test_counter_projection_compares_definitions_and_retains_observed_wraps(self):
+        def saved(name, wraps, modulus=256):
+            readings = [
+                dict(time_ns=0, value=100, all=20, unit="cycles", units={"all": "bytes"}),
+                dict(time_ns=5, value=110, all=22, unit="cycles", units={"all": "bytes"}),
+            ]
+            record = self.run_op("contribute", request=name, source="metrics", rows=readings)
+            selection = self.run_op(
+                "save",
+                request=f"save-{name}",
+                id=record["id"],
+                title=name,
+                revision=record["revision"],
+                query=dict(
+                    op="ratio",
+                    denominator="all",
+                    counter=dict(continuous=True, modulus=modulus, wraps=wraps),
+                    denominator_counter=dict(continuous=True, extended=True),
+                ),
+            )
+            return [{"selection": selection["id"]}]
+
+        a = saved("A", 0)
+        b = saved("B", 1)
+        same = self.run_op("compare_saved", a=a, b=b, method={})
+        self.assertEqual(same["unit"], "cycles/bytes")
+        self.assertEqual(same["difference"], 128)
+        c = saved("C", 1, 512)
+        mismatch = self.run_op("compare_saved", a=a, b=c, method={})
+        self.assertIn("_projection", mismatch["incompatible"])
+        self.assertIsNone(mismatch["difference"])
+
+    def test_counter_ratio_keeps_intermediate_inputs_when_comparing_saved_answers(self):
+        readings = [
+            dict(time_ns=t, value=100 + t, all=20 + 2 * t, unit="cycles", units={"all": "bytes"})
+            for t in range(4)
+        ]
+        record = self.run_op("contribute", request="readings", source="metrics", rows=readings)
+
+        def saved(name, times):
+            counter = dict(continuous=True, extended=True)
+            selection = self.run_op(
+                "save",
+                request=name,
+                id=record["id"],
+                title=name,
+                revision=record["revision"],
+                query=dict(
+                    op="ratio",
+                    denominator="all",
+                    counter=counter,
+                    denominator_counter=counter,
+                    where={"time_ns": times},
+                ),
+            )
+            row = self.run_op("get", id=selection["id"])["result"]["rows"][0]
+            return [{"selection": selection["id"]}], row
+
+        a, outer = saved("outer", [0, 3])
+        b, inner = saved("inner", [1, 2])
+        self.assertEqual(outer["value"], 0.5)
+        self.assertEqual(len(outer["refs"]), 2)
+        for leg in ["numerator_change", "denominator_change"]:
+            self.assertEqual(outer[leg]["continuity_refs"], inner["refs"])
+        error = self.run_op("compare_saved", a=a, b=b, method={}, reject=True)
+        self.assertIn("observation reused", error)
+
     def test_saved_rates_compare_the_denominator_definition_not_its_total(self):
         def selection(name, count, elapsed, denominator):
             row = {

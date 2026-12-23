@@ -211,7 +211,8 @@ fn reduce<'a>(
         result["observed"] = json!(values);
         return Ok(result);
     }
-    if matches!(op, "total" | "ratio" | "share") {
+    let paired = matches!(op, "ratio" | "share") && spec.get("counter").is_some();
+    if matches!(op, "total" | "ratio" | "share") && !paired {
         ensure!(
             !rows.iter().any(|r| r["additive"] == false
                 || matches!(r["quantity"].as_str(), Some("cumulative" | "gauge"))
@@ -296,39 +297,72 @@ fn reduce<'a>(
             };
             if op == "share" {
                 ensure!(
-                    spec["subset"] == true && unit == denom_unit,
+                    spec["subset"] == true && unit.is_some() && unit == denom_unit,
                     "share requires compatible subset evidence"
                 )
             }
-            let denom = rows
-                .iter()
-                .map(|r| field(r, divisor).context("missing denominator").cloned())
-                .collect::<Result<Vec<_>>>()?;
-            ensure!(values.len() == denom.len(), "mismatched ratio population");
-            ensure!(
-                denom.iter().all(Value::is_number),
-                "non-numeric denominator"
-            );
-            if op == "share" {
+            let subset =
+                |x: &Value, y: &Value| !order(x, &json!(0)).is_lt() && !order(x, y).is_gt();
+            let (a, b) = if paired {
                 ensure!(
-                    values
+                    !rows
                         .iter()
-                        .zip(&denom)
-                        .all(|(x, y)| !order(x, &json!(0)).is_lt() && !order(x, y).is_gt()),
-                    "impossible subset"
+                        .any(|r| r["kind"] == "gauge" || r["quantity"] == "gauge"),
+                    "cannot treat a gauge as a counter"
                 );
-            }
-            let a = sum(&values)?;
-            let b = sum(&denom)?;
-            if a.is_f64() || b.is_f64() {
-                result["sum_method"] = json!(statistics::FLOAT_SUM);
-            }
+                let mut difference = |field: &str, definition: &Value| {
+                    time::change(
+                        rows,
+                        &json!({"op":"change","counter":definition}),
+                        field,
+                        history,
+                    )
+                };
+                // Each counter has its own modulus, overflow evidence and
+                // continuity. Neither can inherit the other's wrap count.
+                result["numerator_change"] = difference(key, &spec["counter"])?;
+                result["denominator_change"] = difference(divisor, &spec["denominator_counter"])?;
+                let a = result["numerator_change"]["change"].clone();
+                let b = result["denominator_change"]["change"].clone();
+                if op == "share" && a.is_number() && b.is_number() {
+                    ensure!(subset(&a, &b), "impossible subset");
+                }
+                (a, b)
+            } else {
+                let denom = rows
+                    .iter()
+                    .map(|r| field(r, divisor).context("missing denominator").cloned())
+                    .collect::<Result<Vec<_>>>()?;
+                ensure!(values.len() == denom.len(), "mismatched ratio population");
+                ensure!(
+                    denom.iter().all(Value::is_number),
+                    "non-numeric denominator"
+                );
+                if op == "share" {
+                    ensure!(
+                        values.iter().zip(&denom).all(|(x, y)| subset(x, y)),
+                        "impossible subset"
+                    );
+                }
+                let a = sum(&values)?;
+                let b = sum(&denom)?;
+                if a.is_f64() || b.is_f64() {
+                    result["sum_method"] = json!(statistics::FLOAT_SUM);
+                }
+                (a, b)
+            };
             result["numerator"] = a.clone();
             result["denominator"] = b.clone();
-            if !b.is_null() && numeric(&b)? != 0. {
-                result["value"] = finite(numeric(&a)? / numeric(&b)?)?
+            if paired && (a.is_null() || b.is_null()) {
+                result["reason"] = json!("counter change unavailable");
+            } else if !b.is_null() && numeric(&b)? != 0. {
+                let n = numeric(&a)?;
+                let quotient = n / numeric(&b)?;
+                ensure!(quotient != 0. || n == 0., "ratio underflow");
+                result["value"] = finite(quotient)?;
+                result["division_method"] = json!("binary64 quotient, no rounding error bound");
             } else {
-                result["reason"] = json!("zero or missing denominator")
+                result["reason"] = json!("zero or missing denominator");
             }
         }
         _ => bail!("unsupported operation {op}"),
@@ -519,6 +553,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
                     | "continuous"
                     | "ticks_per_second"
                     | "denominator"
+                    | "denominator_counter"
                     | "subset"
                     | "max_work"
                     | "max_bytes"
@@ -549,6 +584,25 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
         .map(|v| v.as_str().context("invalid operation"))
         .transpose()?
         .unwrap_or("rows");
+    let ratio = matches!(op, "ratio" | "share");
+    ensure!(
+        spec.get("denominator_counter").is_some() == (ratio && spec.get("counter").is_some()),
+        "counter ratios require both counter and denominator_counter"
+    );
+    if ratio {
+        ensure!(
+            [
+                "continuous",
+                "extended",
+                "modulus",
+                "wraps",
+                "max_increment"
+            ]
+            .iter()
+            .all(|key| spec.get(*key).is_none()),
+            "use separate counter and denominator_counter definitions"
+        );
+    }
     let stacks = if matches!(op, "paths" | "ranking" | "callers" | "callees")
         || ["leaf", "anywhere", "path"]
             .iter()
@@ -576,7 +630,12 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
     } else {
         (selected.rows.clone(), vec![])
     };
-    let mut result = json!({"op":op,"selection":spec,"population":population,"version":1,
+    let version = if matches!(op, "change" | "rate" | "ratio" | "share") {
+        2
+    } else {
+        1
+    };
+    let mut result = json!({"op":op,"selection":spec,"population":population,"version":version,
         "reported":selected.rows.len(),"included":evidence.len(),"excluded":selected.rejected.len(),
         "indeterminate":selected.unknown,"conflicts":conflicts,
         "limits":{"limit":limit,"offset":offset,"max_work":max_work,"max_bytes":max_bytes,"timeout_ms":timeout_ms}});
@@ -593,7 +652,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
         result["inputs"] = Value::Array(inputs);
     }
     let history = || {
-        if matches!(op, "change" | "rate")
+        if (matches!(op, "change" | "rate") || ratio && spec.get("counter").is_some())
             && (selected.rows.len() != rows.len() || spec.get("group_by").is_some())
         {
             time::History::new(rows, max_work)
