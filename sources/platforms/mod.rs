@@ -147,3 +147,6 @@ mod tests {
 }
 
 pub(crate) mod environment;
+
+#[cfg(unix)]
+pub(crate) mod loopback;

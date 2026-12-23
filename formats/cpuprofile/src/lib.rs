@@ -21,6 +21,35 @@ pub fn decode_bound(input: &[u8], binding: Option<&Value>) -> Result<Vec<Value>>
     }
     let mut rows = project(&profile, &mut (128usize * 1024 * 1024))?;
     if let Some(info) = binding {
+        if info["runtime"] == "chromium" {
+            ensure!(
+                info["context"].is_string() && info["loader"].is_string(),
+                "missing Chromium execution lifetime"
+            );
+            for row in &mut rows {
+                for key in [
+                    "runtime",
+                    "engine",
+                    "scope",
+                    "target",
+                    "page",
+                    "frame",
+                    "loader",
+                    "browser_context",
+                    "context",
+                ] {
+                    row[key] = info[key].clone();
+                }
+                if let Some(stack) = row["stack"].as_array_mut() {
+                    for frame in stack {
+                        frame["id"] = json!([info["context"], frame["script_hash"], frame["id"]]);
+                    }
+                }
+            }
+            rows[0]["selection"] =
+                json!("only main-world script leaves, deltas between retained samples");
+            return Ok(rows);
+        }
         let thread = info["worker"].as_u64().context("missing isolate")?;
         let context = format!("worker-{thread}");
         if info["engine"] == "javascriptcore" {

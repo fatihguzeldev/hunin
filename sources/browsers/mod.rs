@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub(crate) mod attach;
 pub(crate) mod page;
 use super::{Output::File, PREPARED, Provider};
 use crate::plan::file_binding;
@@ -7,6 +9,15 @@ use std::collections::BTreeSet;
 use std::{path::Path, process::Command};
 pub(super) fn providers() -> impl Iterator<Item = Provider> {
     [
+        #[cfg(unix)]
+        Provider {
+            id: "chromium.page",
+            output: super::Output::Observer("cpuprofile"),
+            scope: "V8 samples of the selected Chromium document's default execution context. Excludes other worlds, child frames, workers and unassigned samples. Browser process costs remain shared.",
+            setup: "Provide the PID, browser_context port, target and loader from an authorized DevTools client and duration_ms from 100 through 30000. Requires an existing IPv4 loopback listener. Enables Page, Runtime, Debugger and Profiler on this page only. May perturb execution, interact with other debugging clients and expose script URLs. Stops on main document replacement. No tab discovery, evaluation, navigation, launch or termination.",
+            modes: &["attach"],
+            hold: false,
+        },
         #[cfg(target_os="macos")]
         Provider {
             id:"safari.timeline", output:super::Output::Stream("safari.jsonl"),
@@ -105,6 +116,35 @@ pub(crate) fn bind(
     offers: &[Value],
     binding: &mut Value,
 ) -> Result<()> {
+    if seen.contains("chromium.page") || plan.get("browser_context").is_some() {
+        ensure!(
+            cfg!(unix)
+                && mode == "attach"
+                && seen.contains("chromium.page")
+                && plan["duration_ms"]
+                    .as_u64()
+                    .is_some_and(|ms| (100..=30000).contains(&ms)),
+            "browser_context requires chromium.page, attach mode and duration_ms between 100 and 30000"
+        );
+        let context = &plan["browser_context"];
+        ensure!(
+            context.as_object().is_some_and(|v| v.len() == 3)
+                && context["port"]
+                    .as_u64()
+                    .is_some_and(|p| (1..=65535).contains(&p))
+                && ["target", "loader"]
+                    .iter()
+                    .all(|key| context[key].as_str().is_some_and(|s| s.len() == 32
+                        && s.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)))),
+            "browser_context needs a port, target and loader (32 uppercase hexadecimal characters each)"
+        );
+        binding["browser_context"] = json!({
+            "selection":context, "address":"127.0.0.1", "browser":binding["target"],
+            "effect":"At collection, verify same-user socket ownership and connect directly to the specified DevTools page. Enable Page, Runtime, Debugger and Profiler. Retain script names, URLs and CPU sample times for the main world only. Debugging can pause or slow work. Other contexts may appear transiently in the protocol. Discard the profile on lost document identity. No launch, evaluation, navigation or browser termination.",
+            "coverage":"from profiler start until stop only, 16 MiB protocol budget, 2 seconds for finalization"
+        });
+    }
     ensure!(
         [
             "browser_script",

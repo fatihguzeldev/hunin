@@ -34,3 +34,6 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(target_os="macos")'.dependencies]
 roxmltree = "0.21"
+
+[target.'cfg(unix)'.dependencies]
+tungstenite = "0.28"

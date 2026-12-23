@@ -15,7 +15,6 @@ pub(crate) enum Output {
     Process,
     #[cfg(target_os = "linux")]
     Perf,
-    #[cfg(any(windows, target_os = "macos"))]
     Observer(&'static str),
     Stream(&'static str),
     File(&'static str, &'static str),
@@ -34,13 +33,13 @@ impl Provider {
             Output::File(_, fmt) if self.id == "macos.sample" => ("observer_close", fmt),
             Output::File(_, fmt) => ("exit", fmt),
             Output::Stream(_) => ("during_work", "jsonl"),
-            #[cfg(any(windows, target_os = "macos"))]
             Output::Observer(fmt) => ("observer_close", fmt),
             #[cfg(target_os = "linux")]
             Output::Perf => ("during_work", "perf_event_open"),
             Output::Process => ("periodic", "platform"),
         };
         let permissions = match self.id {
+            "chromium.page" => "explicit same-user loopback DevTools access to the selected page and loader, including permission to enable the debugger and V8 CPU profiler",
             "linux.perf" => "per-thread perf_event_open access checked on the target",
             "windows.etw" => "privileged kernel session; access and contention checked when arming",
             _ => "same-user target access and private output directory",
@@ -178,6 +177,6 @@ pub(crate) fn provider(id: &str) -> Option<Provider> {
 }
 pub(crate) fn inventory() -> Value {
     json!({"sources":registered().map(|p|p.candidate()).collect::<Vec<_>>(),"gpu":gpu::inventory(),
-        "unimplemented":["full provider enumeration","scheduler wakeup causality","general DWARF unwind","full device counters","managed task attribution","browser context attachment","shared library symbolization"],
+        "unimplemented":["full provider enumeration","scheduler wakeup causality","general DWARF unwind","full device counters","managed task attribution","general browser context attachment","shared library symbolization"],
         "platform_checks":"actual per-target access is checked at binding"})
 }

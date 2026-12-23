@@ -55,12 +55,20 @@ impl Admission {
     ) -> Option<&'static str> {
         let id = provider.id;
         if !provider.modes.contains(&mode) {
+            if id == "chromium.page" {
+                return Some("requires an attached browser process and explicit browser_context");
+            }
             return Some("source requires prepared mode");
         }
         if plan.get("rolling").is_some() && !provider.rolling() {
             return Some("source has no supported rolling clock or only exports at exit");
         }
-        if !executable_matches(id, binding["program"]["path"].as_str().unwrap_or_default()) {
+        let image = if id == "chromium.page" {
+            &binding["target"]["image"]
+        } else {
+            &binding["program"]["path"]
+        };
+        if !executable_matches(id, image.as_str().unwrap_or_default()) {
             return Some("resolved executable name does not match selected runtime");
         }
         if let Some(reason) = provider.host_blocker() {
