@@ -498,7 +498,13 @@ impl Source {
         // Only independent events can wait for a batch commit. Publish them
         // before an operation boundary or a result that depends on delivery.
         if let Some(pending) = pending {
-            if row["kind"] == "event" {
+            let independent = match self.id.as_str() {
+                "python.memory" => {
+                    matches!(row["kind"].as_str(), Some("sample" | "value" | "gauge"))
+                }
+                _ => row["kind"] == "event",
+            };
+            if independent {
                 if let Some(generation) = self.offer.get("generation") {
                     row["source_generation"] = generation.clone();
                 }
@@ -612,7 +618,7 @@ impl Source {
             .filter(|_| {
                 matches!(
                     self.id.as_str(),
-                    "node.tasks" | "deno.tasks" | "python.calls" | "ruby.calls"
+                    "node.tasks" | "deno.tasks" | "python.calls" | "ruby.calls" | "python.memory"
                 )
             })
             .map(|deliver| Pending {
@@ -964,6 +970,47 @@ mod tests {
         assert_eq!(file.metadata().unwrap().len(), STREAM_LIMIT);
         assert!(sdk.overflow);
         assert_eq!(sdk.failed, 1);
+    }
+
+    #[test]
+    fn memory_snapshot_is_published_before_the_completion_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let offer = json!({"available":true,"id":"python.memory","required":true});
+        let mut source = Source::start(&offer, dir.path()).unwrap();
+        let mut lines = String::new();
+        for (kind, name) in [
+            ("gauge", "traced_live"),
+            ("value", "gc_duration"),
+            ("sample", "live_allocations"),
+            ("event", "memory_end"),
+        ] {
+            lines.push_str(
+                &json!({"kind":kind,"name":name,"pid":9,"value":7,"unit":"bytes","complete":true})
+                    .to_string(),
+            );
+            lines.push('\n');
+        }
+        std::fs::write(dir.path().join("python-memory.jsonl"), lines).unwrap();
+        let saved = std::cell::Cell::new(false);
+        source.drain(
+            9,
+            "instance",
+            44,
+            false,
+            &mut Some(&mut |_, rows| {
+                assert_eq!(rows.len(), 3);
+                assert_eq!(rows[2]["name"], "live_allocations");
+                saved.set(true);
+                Ok(())
+            }),
+            &mut |_, row| {
+                assert!(saved.get());
+                assert_eq!(row["name"], "memory_end");
+                Ok(())
+            },
+        );
+        assert_eq!(source.accepted, 4);
+        assert!(source.completed);
     }
 
     #[test]
