@@ -56,6 +56,7 @@ pub fn artifact(
         source,
         format,
         &mut metadata,
+        bindings.and_then(|b| b["required_event"].as_str()),
         hunin_analysis::decode_bound(format, bytes, bindings),
     )?;
     Ok(metadata)
@@ -67,6 +68,7 @@ fn interpret(
     source: &str,
     format: &str,
     metadata: &mut Value,
+    required_event: Option<&str>,
     decoded: Result<Vec<Value>>,
 ) -> Result<()> {
     let interpretation = decoded.and_then(|rows| {
@@ -79,6 +81,18 @@ fn interpret(
         }
         let receipt = c.interpret(recording, source, text(metadata, "id")?, &rows)?;
         metadata["delivery"] = receipt;
+        // Only the capture plan can require a closing event. Retain the
+        // decoded prefix even if the requested boundary is unverified.
+        if let Some(event) = required_event {
+            let observed = rows
+                .iter()
+                .any(|r| r["type"] == event && r["time_ns"].is_i64());
+            metadata["required_event"] = json!({"type":event,"observed":observed});
+            ensure!(
+                observed,
+                "missing {event} event, shutdown coverage unverified"
+            );
+        }
         ensure!(
             !rows.iter().any(|r| r["lost"] == true),
             "profile reports sample loss"

@@ -174,7 +174,17 @@ class Retained(Client):
             )
             for worker in (2, 3)
         ]
-        rid = self.portable("jfr-json", dict(recording=dict(events=events)))
+        # The live converter requires a shutdown event. The file alone
+        # cannot add that condition to passive imports or opt out of it.
+        bindings = dict(required_event="jdk.Shutdown")
+        data = dict(recording=dict(events=events), bindings=bindings)
+        path = self.root / "passive.json"
+        path.write_text(json.dumps(data))
+        self.run_op(
+            "import", path=str(path), format="jfr-json", request="fake",
+            bindings=bindings, reject=True,
+        )
+        rid = self.portable("jfr-json", data)
         rows = self.run_op("query", id=rid, query=dict(where=dict(kind="jfr.sample")))["rows"]
         self.assertEqual([row["worker"] for row in rows], [2, 3])
         self.assertEqual([row["os_thread"] for row in rows], [102, 103])
@@ -440,7 +450,7 @@ class Virtual {
                     "print",
                     "--json",
                     "--events",
-                    ",".join(events + ["jdk.DataLoss"]),
+                    ",".join(events + ["jdk.DataLoss", "jdk.Shutdown"]),
                     "--stack-depth",
                     "4096",
                     raw,
@@ -450,6 +460,7 @@ class Virtual {
         )["recording"]["events"]
         rows = [r for r in self.query() if "native" in r]
         self.assertEqual([r["native"] for r in rows], native)
+        self.assertTrue(any(r["type"] == "jdk.Shutdown" for r in rows))
         losses = [r for r in rows if r["lost"]]
         self.assertEqual(report["status"], "partial" if losses else "complete")
         for row in losses:

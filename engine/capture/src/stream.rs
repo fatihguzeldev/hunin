@@ -563,9 +563,15 @@ impl Source {
                         let row = json!({"artifact":{"format":format,"base64":STANDARD.encode(&bytes),"raw_only":raw_only}});
                         self.publish(row, now, emit);
                         if let Some(spec) = conversion {
-                            match crate::sources::convert(&spec,&bytes){
-                                Ok(data)=>self.publish(json!({"artifact":{"format":spec["format"],"base64":STANDARD.encode(data)}}),now,emit),
-                                Err(e)=>self.reject(e)
+                            match crate::sources::convert(&spec, &bytes) {
+                                Ok(data) => {
+                                    let mut artifact = json!({"format":spec["format"],"base64":STANDARD.encode(data)});
+                                    if let Some(bindings) = spec.get("bindings") {
+                                        artifact["bindings"] = bindings.clone();
+                                    }
+                                    self.publish(json!({"artifact":artifact}), now, emit);
+                                }
+                                Err(e) => self.reject(e),
                             }
                         }
                     }

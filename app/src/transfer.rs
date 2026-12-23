@@ -257,6 +257,7 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
             "interpretation",
             "reason",
             "tables",
+            "required_event",
             "delivery",
             "projected_rows",
             "removed_at",

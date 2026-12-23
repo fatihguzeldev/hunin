@@ -13,7 +13,7 @@ use std::{
 
 // Startup settings and export filters must agree. JFR still records the other
 // profile-template events in the native file. Only selected events are printed.
-const JFR_DEFAULT: &str = "jdk.ExecutionSample,jdk.NativeMethodSample,jdk.ObjectAllocationSample,jdk.ThreadAllocationStatistics,jdk.GarbageCollection,jdk.GCHeapSummary,jdk.GCPhasePause,jdk.GCPhaseConcurrent,jdk.Compilation,jdk.Deoptimization,jdk.ThreadStart,jdk.ThreadEnd,jdk.JavaMonitorEnter,jdk.JavaMonitorWait,jdk.ThreadPark,jdk.ThreadSleep,jdk.FileRead,jdk.FileWrite,jdk.SocketRead,jdk.SocketWrite,jdk.DataLoss";
+const JFR_DEFAULT: &str = "jdk.ExecutionSample,jdk.NativeMethodSample,jdk.ObjectAllocationSample,jdk.ThreadAllocationStatistics,jdk.GarbageCollection,jdk.GCHeapSummary,jdk.GCPhasePause,jdk.GCPhaseConcurrent,jdk.Compilation,jdk.Deoptimization,jdk.ThreadStart,jdk.ThreadEnd,jdk.JavaMonitorEnter,jdk.JavaMonitorWait,jdk.ThreadPark,jdk.ThreadSleep,jdk.FileRead,jdk.FileWrite,jdk.SocketRead,jdk.SocketWrite,jdk.DataLoss,jdk.Shutdown";
 pub(in crate::sources) fn jfr_defaults() -> Value {
     json!(JFR_DEFAULT.split(',').collect::<Vec<_>>())
 }
@@ -113,8 +113,10 @@ pub(super) fn jfr_settings(plan: &Value) -> Result<(String, String)> {
         names.push("jdk.CPUTimeSamplesLost");
         settings.push_str(",jdk.CPUTimeSamplesLost#enabled=true");
     }
-    if !names.contains(&"jdk.DataLoss") {
-        names.push("jdk.DataLoss");
+    for marker in ["jdk.DataLoss", "jdk.Shutdown"] {
+        if !names.contains(&marker) {
+            names.push(marker);
+        }
     }
     Ok((names.join(","), settings))
 }
@@ -239,9 +241,13 @@ pub(crate) fn conversion(id: &str, plan: &Value, cwd: &Path) -> Result<Option<Va
             }
         }
     }
-    Ok(Some(
-        json!({"tool":tool,"symbols":symbols,"sidecars":sidecars,"startup_settings":settings,"args":args,"input":filename,"format":format,"timeout_ms":15000,"effect":"one post-exit conversion in an isolated working directory"}),
-    ))
+    let mut conversion = json!({"tool":tool,"symbols":symbols,"sidecars":sidecars,"startup_settings":settings,"args":args,"input":filename,"format":format,"timeout_ms":15000,"effect":"one post-exit conversion in an isolated working directory"});
+    if format == "jfr-json" {
+        // A target may close its startup recording before entering the workload.
+        // That still produces a valid JFR file and a successful jfr print.
+        conversion["bindings"] = json!({"required_event":"jdk.Shutdown"});
+    }
+    Ok(Some(conversion))
 }
 pub(crate) fn convert(spec: &Value, input: &[u8]) -> Result<Vec<u8>> {
     let path = Path::new(spec["tool"]["path"].as_str().context("missing converter")?);
@@ -330,7 +336,10 @@ mod tests {
         assert!(jfr_settings(&plan).is_err());
         plan["jfr_tool"] = json!("jfr");
         let (events, settings) = jfr_settings(&plan).unwrap();
-        assert_eq!(events, "jdk.FileRead,jdk.ExecutionSample,jdk.DataLoss");
+        assert_eq!(
+            events,
+            "jdk.FileRead,jdk.ExecutionSample,jdk.DataLoss,jdk.Shutdown"
+        );
         assert!(settings.contains("jdk.FileRead#threshold=0ms"));
         plan["jfr_events"] = json!([{"name":"jdk.FileRead","threshold_ns":75,"stackTrace":false},{"name":"custom.Clock","period_ns":3000}]);
         let (_, settings) = jfr_settings(&plan).unwrap();
@@ -341,7 +350,7 @@ mod tests {
         let (events, settings) = jfr_settings(&plan).unwrap();
         assert_eq!(
             events,
-            "jdk.CPUTimeSample,jdk.CPUTimeSamplesLost,jdk.DataLoss"
+            "jdk.CPUTimeSample,jdk.CPUTimeSamplesLost,jdk.DataLoss,jdk.Shutdown"
         );
         assert!(settings.contains("jdk.CPUTimeSample#throttle=2000000ns"));
         assert!(settings.contains("jdk.CPUTimeSamplesLost#enabled=true"));

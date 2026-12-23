@@ -216,6 +216,7 @@ impl Change<'_> {
             "interpretation",
             "reason",
             "tables",
+            "required_event",
             "historical",
             "projected_rows",
         ] {
