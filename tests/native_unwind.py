@@ -685,7 +685,29 @@ __attribute__((noinline)) void measured(void) {
             self.assertEqual(execution["stdout"], "1777\n")
             self.assertTrue(all(c["passed"] for c in result["checks"]))
             process, sdk, code = result["sources"]
-            self.assertEqual([process["status"], sdk["status"]], ["complete"] * 2)
+            self.assertEqual(sdk["status"], "complete", sdk)
+            # Preparing the full Rust DWARF image may take several periods
+            # before release. Retain the delay and require a measured gap.
+            if process["status"] == "partial":
+                self.assertEqual(process["reason"], "sampling gap", process)
+                self.assertEqual(process["coverage"], "partial")
+                self.assertEqual(process["rejected"], 0)
+                self.assertEqual(process["omitted_gaps"], 0)
+                self.assertGreater(process["missed_intervals"], 0)
+                period = plan["interval_ms"] * 1_000_000
+                self.assertEqual(process["sampling_period_ns"], period)
+                missed = 0
+                for gap in process["gaps"]:
+                    self.assertTrue(
+                        0 <= gap["after_ns"] < gap["before_ns"] <= execution["duration_ns"]
+                    )
+                    self.assertEqual(
+                        gap["missed"], (gap["before_ns"] - gap["after_ns"]) // period - 1
+                    )
+                    missed += gap["missed"]
+                self.assertEqual(process["missed_intervals"], missed)
+            else:
+                self.assertEqual(process["status"], "complete", process)
             self.assertGreater(process["observations"], 2)
             events = self.run_op("query", id=rid, source="sdk")["rows"]
             self.assertEqual(
@@ -710,10 +732,16 @@ __attribute__((noinline)) void measured(void) {
                 self.assertTrue(
                     any(name.rsplit("::", 1)[-1] == "measured" for name in names), names
                 )
-            rows = self.run_op("query", id=rid, source="process")["rows"]
-            self.assertTrue(
-                {"cpu_time", "resident_memory"}
-                <= {r["name"] for r in rows if r["target"] == execution["target"]}
+            rows = self.run_op("query", id=rid, source="process", limit=1000)["rows"]
+            self.assertEqual(len(rows), process["observations"])
+            observed = {}
+            for row in rows:
+                self.assertEqual(row["target"], execution["target"])
+                before, after = row["time_bounds"]
+                if execution["released_ns"] <= before <= after <= execution["duration_ns"]:
+                    observed.setdefault(after, set()).add(row["name"])
+            self.assertGreaterEqual(
+                sum({"cpu_time", "resident_memory"} <= names for names in observed.values()), 2
             )
 
     def test_c(self):
