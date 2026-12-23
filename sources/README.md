@@ -136,6 +136,14 @@ use `fields` to discover `value.payload.size` and its units and meanings. query 
 
 query `operations` for boundaries scoped by recording, source generation, target, producer, context and task. use a unique operation id within each scope. a worker change that starts a new writer needs an explicit link. the source summary includes open operations, up to 32 rejected boundary examples, missing sequence numbers, the byte budget and truncation. a gap can include a rejected delivery. the recorder cannot count events a writer never flushed. [the signal controls](../tests/signals.py) exercise overlapping socket reads, an interrupted operation and a truncated stream.
 
+### go http requests
+
+build the optional `http.go` from `sdk` language `go` with `hunin.go` and use `&HTTPTrace{Base: transport, ReadSizes: true}` as the client's transport. use the standard go transport with context cancellation. set `Task` to a function returning a caller-assigned task id to group related requests. inspect `Err()` for delivery failures. this adds synchronous writes. recording includes network addresses and ports. the adapter omits headers, urls, body contents and error text.
+
+each `http.round_trip` operation ends when the transport returns headers or fails. inspect `http.*` callbacks by operation. DNS, connect and TLS events may overlap or outlive that interval. `value.callback_ns` is the observed callback offset from the go SDK origin. repeated writes or connection assignments stay separate. `http.assigned` links requests to the same observed TCP or TLS connection object within the transport, including overlapping HTTP/2 streams. the adapter holds up to 256 such objects for its lifetime. later unknown connections have no id. an assignment does not establish server execution.
+
+`ReadSizes` wraps ordinary response bodies and can hide optional methods such as `WriteTo`. `http.read` reports the bytes returned to the caller, possibly after decompression. a close without EOF leaves completion unknown. request payloads, wire bytes and retransmissions are unresolved. run `python3 scripts/test.py go` for the concurrent cancellation check against an independent loopback peer log.
+
 ### pypy compilation
 
 filter `pypy.jit` by `name: "jit_compile"`. each compilation has a recording-local `generation` and the reporting thread's `worker`. a python location includes a `code_instance` that distinguishes code objects sharing a name and file. bridges may lack a location. inspect `jit_abort` and `jit_trace_too_long` separately for unsuccessful tracing.

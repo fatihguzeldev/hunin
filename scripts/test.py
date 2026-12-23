@@ -114,6 +114,7 @@ def main():
         run(*args_list, case, "--", "--ignored", "--exact")
         if args.suite == "go":
             run(sys.executable, "tests/workspace.py", "Profiles", "-v")
+            run(sys.executable, "tests/go_http.py", "-v")
         if args.suite == "managed":
             run(sys.executable, "tests/managed.py", "Managed", "-v")
 

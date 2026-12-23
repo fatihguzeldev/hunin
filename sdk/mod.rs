@@ -135,7 +135,7 @@ pub fn sdk(language: &str) -> Result<Value> {
     let command = format!("./{executable}");
     let (files, build, argv) = match language {
         "go" => (
-            files!("go", "hunin.go", "cpu.go", "probe.go"),
+            files!("go", "hunin.go", "cpu.go", "probe.go", "http.go"),
             json!([
                 "go", "build", "-o", executable, "hunin.go", "cpu.go", "probe.go"
             ]),
