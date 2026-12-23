@@ -435,9 +435,10 @@ impl Worker<'_> {
                 .borrow()
                 .update_monitor(self.owner, self.secret, &b.monitor())?;
         }
-        hunin_capture::record_with_lifecycle(
+        hunin_capture::record_with_deadline(
             plan,
             review,
+            deadline,
             &mut |source, row| {
                 if source == "@control" {
                     self.db.borrow_mut().finalize(|c| {
@@ -506,12 +507,14 @@ impl Worker<'_> {
                 self.db.borrow_mut().change(|c| {
                     c.authorized(self.owner, self.secret)?;
                     let mut item = c.get(recording)?;
+                    if matches!(event, Lifecycle::Dispatch(_) | Lifecycle::Releasing)
+                        && c.control(self.owner)?.is_some()
+                    {
+                        bail!(hunin_capture::ControlQueued);
+                    }
                     match event {
                         Lifecycle::Dispatch(work) => item["work"] = work,
                         Lifecycle::Releasing => {
-                            if c.control(self.owner)?.is_some() {
-                                bail!(hunin_capture::ControlQueued);
-                            }
                             item["work"]["release_authorized_at"] = json!(c.revision);
                         }
                         Lifecycle::Observing(target) => item["work"]

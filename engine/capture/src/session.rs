@@ -233,6 +233,17 @@ pub fn record_with_lifecycle(
     control: &mut dyn FnMut() -> Result<Option<String>>,
     lifecycle: &mut dyn FnMut(Lifecycle) -> Result<()>,
 ) -> Result<Value> {
+    record_with_deadline(plan, reviewed, None, emit, control, lifecycle)
+}
+
+pub fn record_with_deadline(
+    plan: &Value,
+    reviewed: &Value,
+    outer: Option<Instant>,
+    emit: &mut Emit,
+    control: &mut dyn FnMut() -> Result<Option<String>>,
+    lifecycle: &mut dyn FnMut(Lifecycle) -> Result<()>,
+) -> Result<Value> {
     let preparation = Instant::now();
     let actual = preview(plan)?;
     ensure!(
@@ -249,6 +260,9 @@ pub fn record_with_lifecycle(
         "target, plan or input changed before dispatch"
     );
     let deadline = Duration::from_millis(actual["preparation_ms"].as_u64().unwrap());
+    let deadline = outer.map_or(deadline, |until| {
+        deadline.min(until.saturating_duration_since(preparation))
+    });
     let period = Duration::from_millis(actual["interval_ms"].as_u64().unwrap());
     let duration = Duration::from_millis(actual["duration_ms"].as_u64().unwrap());
     let mut scratch = tempfile::Builder::new();
@@ -325,21 +339,24 @@ pub fn record_with_lifecycle(
         }
         (command, unwind)
     };
+    let unstarted = |status: &str, reason: &str| {
+        json!({
+            "status":status,"checks":[],"sources":[],"elapsed_ns":ns(preparation),
+            "execution":{"mode":actual["mode"],"started":false,"released":false,
+                "exited":false,"stop_reason":reason,"duration_ns":0}
+        })
+    };
+    let timeout = || unstarted("failed", "preparation timeout");
     let mut pending_stop = || -> Result<Option<Value>> {
         while let Some(cmd) = control()? {
             if matches!(cmd.as_str(), "stop" | "terminate") {
-                return Ok(Some(json!({
-                    "status":"stopped", "checks":[], "sources":[], "elapsed_ns":0,
-                    "execution":{"mode":actual["mode"], "started":false, "released":false,
-                                 "exited":false, "stop_reason":cmd, "duration_ns":0}
-                })));
+                return Ok(Some(unstarted("stopped", &cmd)));
             }
             ensure!(cmd.starts_with('{'), "unknown control");
             crate::changes::refuse_before_release(&cmd, emit)?;
-            ensure!(
-                preparation.elapsed() < deadline,
-                "preparation deadline draining controls"
-            );
+            if preparation.elapsed() >= deadline {
+                return Ok(Some(timeout()));
+            }
         }
         Ok(None)
     };
@@ -352,11 +369,23 @@ pub fn record_with_lifecycle(
         "exit_outputs":expected,"state":"dispatching"});
     #[cfg(target_os = "macos")]
     let (work, trace_staging) = platforms::instruments::Staging::prepare(&mut sources, work)?;
-    lifecycle(Lifecycle::Dispatch(work))?;
-    ensure!(
-        preparation.elapsed() < deadline,
-        "dispatch journal exceeded preparation deadline"
-    );
+    loop {
+        if preparation.elapsed() >= deadline {
+            return Ok(timeout());
+        }
+        match lifecycle(Lifecycle::Dispatch(work.clone())) {
+            Ok(()) => break,
+            Err(e) if e.is::<crate::ControlQueued>() => {
+                if let Some(stopped) = pending_stop()? {
+                    return Ok(stopped);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if preparation.elapsed() >= deadline {
+        return Ok(timeout());
+    }
     #[cfg(windows)]
     let mut etw = platforms::Etw::arm(&mut sources, dir, &actual["sources"], &reviewed["sources"])?;
     #[cfg(windows)]
@@ -365,10 +394,9 @@ pub fn record_with_lifecycle(
     {
         return Ok(stopped);
     }
-    ensure!(
-        preparation.elapsed() < deadline,
-        "preparation deadline before launch"
-    );
+    if preparation.elapsed() >= deadline {
+        return Ok(timeout());
+    }
     let start = Instant::now();
     // The host timestamp was read between these two session-clock reads.
     // All compatible sources share the same bracket, including combined runs.
@@ -396,9 +424,11 @@ pub fn record_with_lifecycle(
             platforms::clock_ns(libc::CLOCK_MONOTONIC).map(|stamp| (stamp, ns(start)));
     }
     let mut child = if let Some(mut command) = command {
+        let remaining = deadline.saturating_sub(preparation.elapsed()).as_millis();
+        if remaining == 0 {
+            return Ok(timeout());
+        }
         if gated {
-            let remaining = deadline.saturating_sub(preparation.elapsed()).as_millis();
-            ensure!(remaining > 0, "preparation deadline before launch");
             command.env("HUNIN_PREPARATION_MS", remaining.to_string());
         }
         Some(command.spawn()?)
@@ -835,7 +865,9 @@ pub fn record_with_lifecycle(
                 helper.ready(ready_ns);
             }
             let release = File::create_new(dir.join("go")).and_then(|mut f| {
-                if preparation.elapsed() >= deadline {
+                if preparation.elapsed() >= deadline
+                    || (!duration.is_zero() && start.elapsed() >= duration)
+                {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
                         "preparation expired",
