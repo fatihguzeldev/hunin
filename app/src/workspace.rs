@@ -134,6 +134,7 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
     let id = args["id"].as_str().unwrap_or_default();
     match op {
         "compare_saved" => comparisons::read(v, args, scope),
+        "space" if scope.is_none() => v.capacity(),
         "status" => {
             let mut out = json!({"recordings":[],"knowledge":[],"comparisons":[],"selections":[],"investigations":[],"experiments":[],"controls":[],"exports":[],"space":if scope.is_none(){v.space()?}else{Value::Null}});
             let search = args["search"].as_str().unwrap_or_default().to_lowercase();

@@ -10,7 +10,9 @@ use uuid::Uuid;
 mod authority;
 use authority::Authority;
 mod evidence;
+mod space;
 pub use evidence::MAX_BYTES;
+pub use space::require_space;
 mod work;
 pub fn id() -> String {
     Uuid::new_v4().to_string()
@@ -207,6 +209,10 @@ impl Project {
             c.check_quota()?;
         }
         if matches!(op, "record" | "experiment" | "export") {
+            if let Some(dir) = tx.path().and_then(|p| Path::new(p).parent()) {
+                // Every new dispatch needs a durable receipt, even for an empty run.
+                require_space(dir, 1)?;
+            }
             authority.fence(request, &c.revision)?;
         }
         tx.commit()?;

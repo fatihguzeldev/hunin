@@ -91,6 +91,7 @@ class Workspace(Client):
                 "export", id=record, request="denied", path=str(self.root / "denied"), reject=True
             )
             self.assertFalse((self.root / "denied").exists())
+            self.run_op("space", reject=True)
             restricted = self.run_op("query", id=record)
             self.assertNotIn("do not disclose", json.dumps(restricted))
             self.assertEqual(restricted["rows"][0]["queue.delay"], 0)
@@ -242,6 +243,13 @@ class Workspace(Client):
             "import", request="file", path=str(original), format="json", sha256=check["sha256"]
         )
         original.unlink()
+        capacity = self.run_op("space")
+        self.assertEqual(capacity["original_payload_bytes"], len(raw))
+        self.assertEqual(capacity["outstanding_owners"], 0)
+        self.assertGreater(capacity["filesystem_available_bytes"], 0)
+        self.assertEqual(
+            capacity["used_bytes"] + capacity["reusable_bytes"], capacity["project_file_bytes"]
+        )
         output = self.root / "export"
         export = dict(id=r["id"], artifact=r["original"]["id"], path=str(output), request="out")
         receipt = self.run_op("export", **export)

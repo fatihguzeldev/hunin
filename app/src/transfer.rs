@@ -34,6 +34,7 @@ pub fn export(db: &mut Project, input: &Value) -> Result<Value> {
             bytes=serde_json::to_vec(&json!({"format":"hunin.recording/3","revision":v.revision,"recording":record,"rows":rows,"originals":originals}))?;
             ensure!(bytes.len()<=MAX_BYTES,"portable file exceeds 64 MiB, export individual originals");
         }
+        hunin_project::require_space(parent, bytes.len() as u64)?;
         c.put(json!({"id":handle,"kind":"export","status":"uncertain","subject":subject,"sha256":digest(&bytes),"size":bytes.len()}))?;
         Ok(json!({"id":handle,"status":"accepted","sha256":digest(&bytes),"size":bytes.len()}))
     })?;

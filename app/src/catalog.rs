@@ -15,6 +15,7 @@ macro_rules! operations {
 }
 operations! {
 "init","write","create a new project at the selected directory without replacing an existing store","","quota_bytes";
+"space","read","show current filesystem capacity, quota, retained bytes and pending owners","","";
 "status","read","browse the current or a frozen project and its space limits","","revision search offset limit";
 "discover","read","list host capabilities and running processes without starting a probe","","";
 "sdk","read","show the selected instrumentation source and preparation instructions","language","";
