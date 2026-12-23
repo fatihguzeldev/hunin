@@ -50,6 +50,8 @@ use a private directory on a local filesystem. `project.sqlite` holds evidence, 
 
 export uses json for small recordings and a streaming format for large ones. `restore` recognizes either encoding. json bundles have a 64 MiB limit. streamed recordings can contain up to 1,000,000 observations and 10,000 originals within 2 GiB. each original is limited to 64 MiB and can also be exported separately. pass the export's `sha256` to `restore` to check the whole file against that receipt. the recipient can inspect both delivery into the new project and historical source outcomes.
 
+new json exports include a checksum of the recording and its observations. earlier json bundles remain readable. checksums detect damage. verify the sender separately. when restoring overlapping windows, hunin uses the reporting project's identity and source generation to match events across imports. `portable:v3:` is reserved for imported generations. a local event and its imported copy can overlap. hunin withholds combined event totals in that case. select one copy or request `population: "rows"` to count reports.
+
 treat the project, mcp connection, gui link, profiles and exported files as sensitive. full access allows local execution. set `HUNIN_PERMISSIONS` to a comma-separated subset of `read,write,execute,control,export,remove`. removal also requires read access. read permission includes host discovery and local file inspection. for delegated project reads, set `HUNIN_SCOPE_FILE` to a trusted file outside the project. a grant can allow a whole item or selected fields from one source.
 
 ```json

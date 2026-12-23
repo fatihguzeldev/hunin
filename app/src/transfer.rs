@@ -46,9 +46,10 @@ pub fn export(db: &mut Project, input: &Value) -> Result<Value> {
                     originals.push(json!({"metadata":meta,"base64":STANDARD.encode(data)}));
                 }
                 let rows = view.rows(subject, None)?;
+                let projection = stream::projection(&record, &rows)?;
                 bytes = serde_json::to_vec(&json!({
                     "format":"hunin.recording/3", "revision":view.revision, "recording":record,
-                    "rows":rows, "originals":originals
+                    "rows":rows, "originals":originals,"projection_sha256":projection
                 }))?;
                 ensure!(bytes.len() <= MAX_BYTES, "portable JSON size mismatch");
                 (digest(&bytes), bytes.len() as u64, "hunin.recording/3")
@@ -207,6 +208,7 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
         "invalid or open recording"
     );
     let historic_id = text(&prior, "id")?.to_owned();
+    hunin_project::key(text(&prior, "project")?)?;
     let mut identities = std::collections::BTreeSet::new();
     let subject = id();
     let mut item=c.put(json!({"kind":"recording","id":subject,"status":"active","origin":"portable","historical":prior,"imported_revision":package.revision}))?;
@@ -298,7 +300,6 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
             row.get("_artifact").is_none_or(Value::is_string),
             "invalid artifact identity"
         );
-        let generation = digest(&serde_json::to_vec(&(&subject, text(row, "_generation")?))?);
         let artifact = match row["_artifact"].as_str() {
             Some(key) => Some(
                 artifacts
@@ -325,7 +326,7 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
         {
             provenance["previous"] = prior;
         }
-        c.publish_portable(&subject, &source, &generation, row, artifact, &provenance)?;
+        c.publish_portable(&subject, &source, &prior, row, artifact, provenance)?;
     }
     item["sha256"] = json!(package.finish(args)?);
     for artifact in artifacts.into_values() {

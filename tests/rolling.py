@@ -137,6 +137,19 @@ class Rolling(Client):
             self.assertEqual(answer["result"]["included"], count)
             self.assertEqual(answer["rows"][0]["sum"], count)
 
+        copied = []
+        for rid in (a, b):
+            path = str(self.root / rid)
+            self.run_op("export", id=rid, request="pack-" + rid, path=path)
+            copied.append(self.run_op("restore", request="read-" + rid, path=path)["id"])
+        moved = dict(combined, id=copied[0], also=copied[1:])
+        restored = self.run_op("query", **moved, query=rank)
+        self.assertEqual(restored["result"]["total"], len(selected))
+        self.assertEqual(restored["result"]["reported"], reported)
+        local = {row["_origin"] for row in self.samples(a)}
+        imported = {row["_origin"] for row in self.samples(copied[0])}
+        self.assertTrue(local.isdisjoint(imported))
+
     def test_delayed_sample_changes_coverage_only(self):
         self.start()
         # The sampler timestamps a round before _current_frames. Block that

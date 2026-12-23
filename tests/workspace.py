@@ -324,7 +324,10 @@ print(checksum)
         with closing(sqlite3.connect(store)) as db, closing(sqlite3.connect(backup)) as prior:
             db.backup(prior)
         submission = dict(id=rid, source="counter", delivery="same")
-        self.run_op("contribute", **submission, request="three", rows=[dict(name="S", value=3)])
+        event = dict(name="S", event_id="s", producer=7, value=3)
+        self.run_op("contribute", **submission, request="three", rows=[event])
+        left = str(self.root / "left.json")
+        self.run_op("export", id=rid, request="left", path=left)
         paged = self.run_op("query", id=rid, limit=1)
         revision = paged["revision"]
         selection = self.run_op(
@@ -356,11 +359,30 @@ print(checksum)
         self.project = original
         with closing(sqlite3.connect(store)) as db, closing(sqlite3.connect(backup)) as prior:
             prior.backup(db)
-        self.run_op("contribute", **submission, request="thirty", rows=[dict(name="S", value=30)])
+        self.run_op(
+            "contribute",
+            **submission,
+            request="thirty",
+            rows=[dict(event, value=30), dict(event, producer="7", value=11)],
+        )
         self.assertEqual(self.run_op("query", id=rid)["rows"][1]["value"], 30)
         self.run_op("query", id=rid, cursor=paged["cursor"], reject=True)
         self.run_op("query", id=rid, revision=revision, reject=True)
         self.run_op("get", id=selection["id"], reject=True)
+        right = str(self.root / "right.json")
+        self.run_op("export", id=rid, request="right", path=right)
+        a = self.run_op("restore", request="a", path=left)["id"]
+        b = self.run_op("restore", request="b", path=right)["id"]
+        for first, second in [(a, b), (b, a)]:
+            evidence = dict(id=first, also=[second])
+            total = self.run_op("query", **evidence, query=dict(op="total", where=dict(name="S")))
+            self.assertEqual(total["rows"], [])
+            [conflict] = total["result"]["conflicts"]
+            self.assertEqual({r["value"] for r in conflict["rows"]}, {3, 30})
+            unaffected = self.run_op(
+                "query", **evidence, query=dict(op="total", where=dict(producer="7"))
+            )
+            self.assertEqual(unaffected["rows"][0]["value"], 11)
 
     def test_external_delivery_selection_and_backup(self):
         rows = [{"value": v, "unit": "ns", "event_id": i} for i, v in enumerate([2, 30, 4])]
@@ -583,6 +605,78 @@ print(checksum)
         self.assertNotEqual(
             rows[0]["_portable_origin"]["_row"], rows[1]["_portable_origin"]["_row"]
         )
+        self.run_op(
+            "contribute",
+            request="claim",
+            source="api",
+            generation=rows[0]["_generation"],
+            rows=[event],
+            reject=True,
+        )
+        before = self.run_op("status")["revision"]
+        original = json.loads(bundle.read_text())
+        original["rows"][0]["value"] = 1337
+        bundle.write_text(json.dumps(original))
+        self.assertIn(
+            "projection digest",
+            self.run_op("restore", request="damaged", path=str(bundle), reject=True),
+        )
+        original.pop("projection_sha256")
+        original["rows"][0]["value"] = 3
+        original["rows"][0]["event_id"] = "forged"
+        bundle.write_text(json.dumps(original))
+        self.assertIn(
+            "event identity",
+            self.run_op("restore", request="identity", path=str(bundle), reject=True),
+        )
+        self.assertEqual(self.run_op("status")["revision"], before)
+        original["rows"][0]["event_id"] = "a"
+        bundle.write_text(json.dumps(original))
+        legacy = self.run_op("restore", request="legacy", path=str(bundle))["id"]
+        again = self.run_op("query", id=restored["id"], also=[legacy], query=dict(op="total"))
+        self.assertEqual(again["rows"][0]["value"], 3)
+        mixed = self.run_op("query", id=r["id"], also=[legacy], query=dict(op="total"))
+        self.assertEqual(mixed["rows"], [])
+        self.assertIn("imported", mixed["result"]["conflicts"][0]["reason"])
+        transferred = str(self.root / "again.json")
+        self.run_op("export", request="again", id=legacy, path=transferred)
+        self.project = self.root / "elsewhere"
+        self.run_op("init")
+        direct = self.run_op("restore", request="direct", path=str(bundle))["id"]
+        indirect = self.run_op("restore", request="indirect", path=transferred)["id"]
+        combined = self.run_op("query", id=direct, also=[indirect], query=dict(op="total"))
+        self.assertEqual(combined["rows"][0]["value"], 3)
+
+    def test_restore_preserves_anonymous_delivery_boundaries(self):
+        def bundle(label):
+            record = self.run_op(
+                "contribute",
+                request="events",
+                source="api",
+                generation="shared-label",
+                rows=[dict(session="shared", value=3), dict(session="shared", value=7)],
+            )
+            path = str(self.root / (label + ".json"))
+            self.run_op("export", request=label, id=record["id"], path=path)
+            return path
+
+        left = bundle("left")
+        self.project = self.root / "another"
+        self.run_op("init")
+        right = bundle("right")
+        self.project = self.root / "elsewhere"
+        self.run_op("init")
+        copies = [
+            self.run_op("restore", request=f"copy{i}", path=p)["id"]
+            for i, p in enumerate((left, right))
+        ]
+        for rid in copies:
+            result = self.run_op("query", id=rid, query=dict(op="total"))
+            self.assertEqual(result["rows"][0]["value"], 10)
+        generations = [
+            self.run_op("query", id=rid, limit=1)["rows"][0]["_generation"] for rid in copies
+        ]
+        self.assertNotEqual(*generations)
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "requires a POSIX FIFO")
     def test_import_and_restore_do_not_block_on_named_pipes(self):

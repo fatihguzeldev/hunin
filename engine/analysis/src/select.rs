@@ -502,6 +502,12 @@ fn windows(row: &Value) -> impl Iterator<Item = Window<'_>> {
         })
 }
 
+fn reported_delivery(row: &Value) -> &Value {
+    row["_portable_origin"]
+        .get("reported_delivery")
+        .unwrap_or(&row["_delivery"])
+}
+
 /// Select event identities first. A predicate on a conflicting value may
 /// select just one report, but cannot settle the value of the event.
 pub(crate) fn events<'a>(
@@ -541,7 +547,7 @@ pub(crate) fn events<'a>(
             for scope in windows(row) {
                 if let Some(&other) = anonymous.get(&scope)
                     && (other["_recording"] != row["_recording"]
-                        || scope.session && other["_delivery"] != row["_delivery"])
+                        || scope.session && reported_delivery(other) != reported_delivery(row))
                 {
                     anonymous.remove(&scope);
                     overlap.get_or_insert(other);
@@ -557,6 +563,17 @@ pub(crate) fn events<'a>(
         }
     }
     if !known.is_empty() {
+        for row in &unique {
+            if let Some(alias) = row["_portable_origin"].get("possible_local_origin")
+                && let Some(local) = known.get(&alias.to_string())
+            {
+                let report = json!({"reason":"possible overlap with imported event","row":reference(row),"other":reference(local)});
+                budget = budget
+                    .checked_sub(serde_json::to_vec(&report)?.len())
+                    .context("conflict detail exceeds limit")?;
+                conflicts.push(report);
+            }
+        }
         for row in all {
             let Some(previous) = origin(row).and_then(|id| known.get(&id).copied()) else {
                 continue;

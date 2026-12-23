@@ -1,5 +1,6 @@
 use super::*;
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
+const IMPORTED: &str = "portable:v3:";
 
 /// Producer-local event IDs are typed. Keep the original encoding for
 /// unpartitioned streams so delivery retries can still match earlier rows.
@@ -25,6 +26,77 @@ pub fn event_origin(source: &str, generation: &str, row: &Value) -> Result<Optio
         serde_json::to_vec(&(source, generation, event))?
     };
     Ok(Some(digest(&bytes)))
+}
+
+// A second transfer may have passed through another project. Validate
+// every hop before recovering the original producer's namespace. Metadata
+// describes reported history only and never grants a match to a live row.
+fn restored_writer<'a>(
+    source: &str,
+    mut record: &'a Value,
+    row: &Value,
+    mut report: &'a Value,
+) -> Result<(String, &'a str, &'a Value)> {
+    let mut carried = None;
+    loop {
+        let project = record["project"]
+            .as_str()
+            .context("missing historical project")?;
+        ensure!(
+            Uuid::parse_str(project)?.to_string() == project
+                && report["_recording"] == record["id"]
+                && report["_source"] == source
+                && report["_delivery"].is_string(),
+            "invalid historical source"
+        );
+        let prior = key(report["_generation"]
+            .as_str()
+            .context("missing source generation")?)?;
+        if let Some(expected) = event_origin(source, prior, row)? {
+            // Early v3 writers scoped local IDs to source + generation alone.
+            ensure!(
+                report["_origin"] == expected
+                    || report["_origin"]
+                        == digest(&serde_json::to_vec(&(source, prior, &row["event_id"]))?),
+                "inconsistent historical event identity"
+            );
+        } else {
+            ensure!(
+                report.get("_origin").is_none(),
+                "unexpected historical event identity"
+            );
+        }
+        if record["origin"] != "portable" {
+            let generation = format!(
+                "{IMPORTED}{}",
+                digest(&serde_json::to_vec(&(project, prior))?)
+            );
+            ensure!(
+                report.get("previous").is_none() && carried.is_none_or(|g| g == generation),
+                "invalid imported generation"
+            );
+            return Ok((generation, project, report));
+        }
+        report = &report["previous"];
+        ensure!(report.is_object(), "missing preceding delivery");
+        if prior.starts_with(IMPORTED) {
+            ensure!(
+                *carried.get_or_insert(prior) == prior,
+                "inconsistent imported generation"
+            );
+        } else {
+            // Older restores derived an isolated generation per local copy.
+            ensure!(
+                prior
+                    == digest(&serde_json::to_vec(&(
+                        &record["id"],
+                        &report["_generation"]
+                    ))?),
+                "invalid legacy generation"
+            );
+        }
+        record = &record["historical"];
+    }
 }
 
 struct Provenance<'a> {
@@ -308,20 +380,29 @@ impl Change<'_> {
         &self,
         recording: &str,
         source: &str,
-        generation: &str,
+        history: &Value,
         row: &Value,
         artifact: Option<&str>,
-        origin: &Value,
+        mut origin: Value,
     ) -> Result<Value> {
+        let (generation, project, first) = restored_writer(source, history, row, &origin)?;
+        // Each restored row gets a local receipt. Preserve the historical
+        // batch for overlap checks, even through a second export.
+        let delivery = first["_delivery"].clone();
+        let local = (project == self.project).then(|| first["_origin"].clone());
+        origin["reported_delivery"] = delivery;
+        if let Some(key) = local.filter(Value::is_string) {
+            origin["possible_local_origin"] = key;
+        }
         self.publish_batch(
             recording,
             source,
-            generation,
+            &generation,
             &id(),
             std::slice::from_ref(row),
             Provenance {
                 artifact,
-                imported: Some(origin),
+                imported: Some(&origin),
             },
         )
     }
@@ -345,6 +426,10 @@ impl Change<'_> {
             ensure!(hash == fp, "conflicting delivery");
             return Ok(receipt);
         }
+        ensure!(
+            imported.is_some() || !generation.starts_with(IMPORTED),
+            "generation reserved for imported evidence"
+        );
         let item = self.get(recording)?;
         ensure!(
             item["kind"] == "recording" && item["status"] == "active",

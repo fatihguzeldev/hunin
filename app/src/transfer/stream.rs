@@ -15,6 +15,14 @@ const MAX_FILE: u64 = 2 << 30;
 const MAX_ROWS: u64 = 1_000_000;
 const MAX_ORIGINALS: u64 = 10_000;
 
+// Small JSON bundles can be reformatted by a transport. Check the decoded
+// content. The caller's independent file digest still pins the exact bytes.
+pub(super) fn projection(record: &Value, rows: &[Value]) -> Result<String> {
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, &(record, rows))?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 pub(super) fn large(v: &View, subject: &str, record: &Value, originals: &[Value]) -> Result<bool> {
     ensure!(
         originals.len() as u64 <= MAX_ORIGINALS,
@@ -178,6 +186,12 @@ impl Package {
             originals.len() as u64 <= MAX_ORIGINALS && rows.len() as u64 <= MAX_ROWS,
             "invalid portable counts"
         );
+        if let Some(expected) = package.get("projection_sha256") {
+            ensure!(
+                expected == &projection(&package["recording"], &rows)?,
+                "invalid portable projection digest"
+            );
+        }
         Ok(Self {
             record: package["recording"].take(),
             revision,
