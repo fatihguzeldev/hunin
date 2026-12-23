@@ -533,10 +533,9 @@ pub fn record_with_lifecycle(
             if let Some(perf) = perf.as_mut() {
                 perf.poll(&mut sources, tick, emit, false);
             }
-            if let Some(previous) = previous_tick.replace(tick) {
-                for source in sources.iter_mut().filter(|s| s.enabled && s.periodic()) {
-                    source.gap(previous, tick, period.as_nanos() as u64);
-                }
+            let previous = previous_tick.replace(tick);
+            for source in sources.iter_mut().filter(|s| s.enabled && s.periodic()) {
+                source.sampling_tick(previous, tick, period.as_nanos() as u64);
             }
             if let Some(root) = instances.get(&pid) {
                 for source in sources

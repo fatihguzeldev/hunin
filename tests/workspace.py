@@ -61,6 +61,7 @@ class Workspace(Client):
             self.assertTrue(rows, report["summary"])
             for row in rows:
                 self.assertEqual(row["time_bounds"], [row["read_start_ns"], row["time_ns"]])
+                self.assertEqual(row["sampling_period_ns"], 40_000_000)
 
         def readings(**query):
             return self.run_op(

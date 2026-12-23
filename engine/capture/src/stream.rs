@@ -121,7 +121,9 @@ impl Source {
         self.failed += 1;
         self.reason.get_or_insert_with(|| error.to_string());
     }
-    pub fn gap(&mut self, previous: u64, current: u64, period: u64) {
+    pub fn sampling_tick(&mut self, previous: Option<u64>, current: u64, period: u64) {
+        self.offer["sampling_period_ns"] = json!(period);
+        let Some(previous) = previous else { return };
         let previous = previous.max(self.offer["joined_ns"].as_u64().unwrap_or_default());
         let missed = current.saturating_sub(previous) / period;
         if missed >= 2 {
@@ -152,6 +154,9 @@ impl Source {
             row["source_generation"] = generation.clone();
         }
         if self.periodic() {
+            if let Some(period) = self.offer.get("sampling_period_ns") {
+                row["sampling_period_ns"] = period.clone();
+            }
             row["sampling_missed_intervals"] = json!(self.missed);
             if let Some(gap) = self.gaps.last() {
                 row["sampling_last_gap"] = gap.clone();
@@ -596,12 +601,13 @@ mod tests {
         let mut periodic = source(dir.path());
         periodic.offer["delivery"] = json!("periodic");
         for n in 0..300 {
-            periodic.gap(2 * n, 2 * n + 2, 1);
+            periodic.sampling_tick(Some(2 * n), 2 * n + 2, 1);
         }
         assert_eq!(periodic.gaps.len(), 256);
         assert_eq!(periodic.omitted_gaps, 44);
         periodic.publish(json!({}), 601, &mut |_, row| {
             assert_eq!(row["sampling_last_gap"]["before_ns"], 600);
+            assert_eq!(row["sampling_period_ns"], 1);
             assert_eq!(row["sampling_missed_intervals"], 300);
             Ok(())
         });
