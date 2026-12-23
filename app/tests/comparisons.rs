@@ -164,3 +164,75 @@ fn attempted_failed_checks_and_unstarted_positions_remain_distinct() -> Result<(
     assert!(run(path, "compare_saved", args).is_err());
     Ok(())
 }
+
+#[test]
+fn only_the_predeclared_method_and_exact_positions_can_use_the_interval() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path();
+    let mut db = Project::init(path, None)?;
+    let method = json!({"field":"duration_ns","unit":"ns","controls":["mode"],"vary":["argv"],
+        "required_checks":["stdout"],"confidence":0.95,"pair_by":"pair","independent":true,
+        "direction":"lower","tolerance":6,"tolerance_unit":"ns"});
+    let case = |name: &str| json!({"name":name,"plan":{"mode":"launch","argv":["run",name],"checks":{"stdout":"verified"}}});
+    let schedule =
+        hunin_experiments::schedule(&json!({"cases":[case("a"),case("b")],"repetitions":6,
+        "comparison":{"a":"a","b":"b","method":method}}))?;
+    db.change(|c|{
+        let mut links=vec![];
+        let mut history=vec![];
+        for i in 0..12 {
+            let recording=format!("sample-{i}");
+            c.put(json!({"id":recording,"kind":"recording","status":"complete"}))?;
+            let actual=json!({"recording":recording,"status":"completed","duration_ns":if i%2==0 {10}else{11+i/2},
+                "checks":[{"name":"stdout","expected":"verified","actual":"verified","passed":true}],
+                "measurement":"complete","preparation":"passed"});
+            history.push(hunin_experiments::outcome(&schedule,i,&actual)?);
+            links.push(recording);
+        }
+        c.put(json!({"id":"paired","kind":"experiment","preview":schedule,"history":history,"status":"complete","links":links}))?;
+        Ok(())
+    })?;
+    let args = json!({"a":[{"experiment":"paired","case":"a"}],"b":[{"experiment":"paired","case":"b"}],"method":method});
+    let report = run(path, "compare_saved", args.clone())?;
+    assert_eq!(
+        report["declaration"]["positions"]["b"],
+        json!([1, 3, 5, 7, 9, 11])
+    );
+    assert_eq!(
+        report["paired"]["differences"]["interval"]["bounds"],
+        json!([1, 6])
+    );
+    assert_eq!(report["decision"], "within tolerance");
+    assert_eq!(report["retrospective"], false);
+    let mut save = args.clone();
+    save["request"] = json!("paired-result");
+    save["revision"] = report["revision"].clone();
+    let saved = run(path, "save_comparison", save)?;
+    let get = json!({"id":saved["id"]});
+    assert_eq!(
+        run(path, "get", get.clone())?["result"]["decision"],
+        "within tolerance"
+    );
+    let mut changed = args.clone();
+    changed["method"]["tolerance"] = json!(9);
+    let other = run(path, "compare_saved", changed)?;
+    assert_eq!(other["retrospective"], true);
+    assert_eq!(other["decision"], "inconclusive");
+    let mut subset = args.clone();
+    subset["b"][0]["position"] = json!(1);
+    assert_eq!(run(path, "compare_saved", subset)?["retrospective"], true);
+    db.change(|c| {
+        let mut item = c.get("paired")?;
+        item["history"][3]["actual"]["checks"][0]["passed"] = json!(false);
+        c.put(item)?;
+        Ok(())
+    })?;
+    let after = run(path, "compare_saved", args)?;
+    assert_eq!(after["decision"], "inconclusive");
+    assert_eq!(after["checks_passed"], false);
+    assert_eq!(
+        run(path, "get", get)?["result"]["decision"],
+        "within tolerance"
+    );
+    Ok(())
+}

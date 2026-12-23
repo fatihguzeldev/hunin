@@ -134,7 +134,7 @@ impl Arm<'_> {
     }
 }
 
-fn key_list<'a>(method: &'a Value, key: &str) -> Result<&'a [Value]> {
+pub(crate) fn key_list<'a>(method: &'a Value, key: &str) -> Result<&'a [Value]> {
     let Some(v) = method.get(key) else {
         return Ok(&[]);
     };

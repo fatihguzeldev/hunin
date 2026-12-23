@@ -228,3 +228,46 @@ fn dependence_missing_positions_and_replays_do_not_increase_replication() {
     a[2]["trial_id"] = json!("same");
     assert!(compare(&a, &b, &method).is_err());
 }
+
+#[test]
+fn declaration_is_bound_to_both_arms_and_their_actual_check_scope() {
+    let mut plan = two_cases();
+    plan["comparison"] = json!({"a":"A","b":"B","method":{"field":"duration_ns","pair_by":"pair",
+     "controls":["mode"],"required_checks":["exit"],"independent":true,"confidence":0.95,
+     "direction":"lower","tolerance":10}});
+    let scheduled = schedule(&plan).unwrap();
+    assert_eq!(
+        scheduled["comparison"]["positions"],
+        json!({"a":[0],"b":[1]})
+    );
+    assert_eq!(scheduled["comparison"]["version"], 1);
+    for (setting, value) in [
+        ("pair_by", json!("launch")),
+        ("confidence", json!(1.2)),
+        ("independent", json!(false)),
+        ("controls", json!([])),
+        ("vary", json!(["mode"])),
+        ("planned", json!(true)),
+        ("field", json!("position")),
+        ("unit", json!("cycles")),
+        ("tolerance_unit", json!("%")),
+        ("summary", json!("mean")),
+        ("tolerance", json!(-1)),
+        ("required_checks", json!(["stdout"])),
+    ] {
+        let mut bad = plan.clone();
+        bad["comparison"]["method"][setting] = value;
+        assert!(schedule(&bad).is_err(), "{setting}");
+    }
+    for (setting, value) in [
+        ("checks", json!([{"case":"A","field":"exit","equals":0}])),
+        ("stop_when", json!({"field":"duration_ns","equals":10})),
+        ("order", json!(["A", "A"])),
+    ] {
+        let mut bad = plan.clone();
+        bad[setting] = value;
+        assert!(schedule(&bad).is_err(), "{setting}");
+    }
+    plan["comparison"]["b"] = json!("A");
+    assert!(schedule(&plan).is_err());
+}

@@ -1,6 +1,7 @@
 //! Pure expansion and admission. The app persists each position before
 //! dispatch, runs the approved capture and records its independent outcomes.
 mod compare;
+mod declaration;
 use anyhow::{Context, Result, bail, ensure};
 pub use compare::compare;
 use hunin_analysis::field;
@@ -66,6 +67,7 @@ pub fn schedule(method: &Value) -> Result<Value> {
         method,
         &[
             "cases",
+            "comparison",
             "order",
             "repetitions",
             "budget",
@@ -250,11 +252,13 @@ pub fn schedule(method: &Value) -> Result<Value> {
         device_executions <= count(method, "max_device_executions", 10_000)?,
         "device execution budget exceeded"
     );
-    Ok(
-        json!({"version":1,"order":order,"seed":method["seed"],"random_method":"ChaCha8-v1",
+    let mut plan = json!({"version":1,"order":order,"seed":method["seed"],"random_method":"ChaCha8-v1",
         "budget":budget,"max_launches":attempts,"device_executions":device_executions,"preparations":attempts-n,
-        "checks":checks,"continue_on":method["continue_on"],"trials":trials,"stop_when":method["stop_when"]}),
-    )
+        "checks":checks,"continue_on":method["continue_on"],"trials":trials,"stop_when":method["stop_when"]});
+    if let Some(comparison) = method.get("comparison") {
+        plan["comparison"] = declaration::bind(comparison, &plan)?;
+    }
+    Ok(plan)
 }
 
 pub fn outcome(schedule: &Value, position: usize, actual: &Value) -> Result<Value> {

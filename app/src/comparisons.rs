@@ -210,10 +210,32 @@ fn from_selection(item: &Value, input: &Value, key: &str) -> Result<Value> {
 fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result<Value> {
     let attempt = &item["history"][position];
     let actual = &attempt["actual"];
+    let plan = &trial["plan"];
+    let preview = &trial["preview"];
     let mut row = json!({"_member":[item["id"],position],"trial_id":[item["id"],position],
         "_projection":{"op":"trial","field":key,"version":item["preview"]["version"]},
         "case":trial["case"],"position":position,"pair":trial["pair"],"block":trial["block"],
-        "controls":{"mode":trial["plan"]["mode"],"warmups":trial["warmups"],"sources":trial["plan"]["sources"]}});
+        "controls":{"mode":plan["mode"],"warmups":trial["warmups"],
+         "sources":plan.get("sources").cloned().unwrap_or_else(||json!(["process"]))}});
+    for name in ["program", "cwd", "inputs", "target", "peers"] {
+        if let Some(binding) = preview["binding"].get(name) {
+            row["controls"][name] = binding.clone();
+        }
+    }
+    for name in ["interval_ms", "duration_ms", "preparation_ms"] {
+        if let Some(limit) = preview.get(name) {
+            row["controls"][name] = limit.clone();
+        }
+    }
+    if let Some(argv) = plan.get("argv") {
+        row["controls"]["argv"] = argv.clone();
+    }
+    for name in ["env", "stdin"] {
+        if plan.get(name).is_some() {
+            // Redacted values cannot establish equal inputs.
+            row["controls"][name] = json!("unknown");
+        }
+    }
     ensure!(
         row.get(key).is_none() && !key.starts_with('_'),
         "select a measured trial field"
@@ -240,6 +262,17 @@ fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result
         verdict["name"] = check["check"]["field"].clone();
         checks.push(verdict);
     }
+    row["controls"]["reference"] = Value::Array(
+        checks
+            .iter()
+            .map(|check| {
+                json!([
+                    check["name"],
+                    check.get("expected").unwrap_or(&check["check"]["equals"])
+                ])
+            })
+            .collect(),
+    );
     row["_recording"] = json!(recording);
     row["status"] = actual["status"].clone();
     row["preparation"] = actual["preparation"].clone();
@@ -248,7 +281,8 @@ fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result
     if !actual["runtime"].is_null() {
         row["controls"]["runtime"] = actual["runtime"].clone();
     }
-    row["passed"] = json!(!checks.is_empty() && attempt["passed"] == true);
+    row["passed"] =
+        json!(!checks.is_empty() && attempt["passed"] == true && actual["preparation"] == "passed");
     row["checks"] = json!(checks);
     if key == "duration_ns" {
         row["unit"] = json!("ns");
@@ -267,6 +301,37 @@ fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result
     Ok(row)
 }
 
+fn declaration<'a>(
+    evidence: &'a Evidence,
+    a: &[Value],
+    b: &[Value],
+    method: &Value,
+) -> Option<&'a Value> {
+    if evidence.items.len() != 1 {
+        return None;
+    }
+    let item = evidence.items.values().next()?;
+    if item["kind"] != "experiment" {
+        return None;
+    }
+    let bound = item["preview"].get("comparison")?;
+    if bound["version"] != 1 || &bound["method"] != method {
+        return None;
+    }
+    for (side, arm) in [("a", a), ("b", b)] {
+        let positions = bound["positions"][side].as_array()?;
+        if arm.len() != positions.len()
+            || !arm
+                .iter()
+                .zip(positions)
+                .all(|(r, i)| r["case"] == bound[side] && r["position"] == *i)
+        {
+            return None;
+        }
+    }
+    Some(bound)
+}
+
 pub fn read(v: &View, args: &Value, scope: Option<&Scope>) -> Result<Value> {
     let mut method = args["method"].clone();
     ensure!(method.is_object(), "comparison method required");
@@ -283,13 +348,22 @@ pub fn read(v: &View, args: &Value, scope: Option<&Scope>) -> Result<Value> {
     let mut evidence = Evidence::default();
     let a = evidence.arm(v, scope, args, "a", key)?;
     let b = evidence.arm(v, scope, args, "b", key)?;
-    // A method chosen after data collection is not a predeclared stopping
-    // or sampling rule, even when the execution order was predeclared.
-    method["planned"] = json!(false);
-    method["independent"] = json!(false);
+    let declared = declaration(&evidence, &a, &b, &method);
+    method["planned"] = json!(declared.is_some());
+    if let Some(bound) = declared {
+        method["adaptive"] = bound["adaptive"].clone();
+        method["planned_counts"] = json!({"a":a.len(),"b":b.len()});
+    } else {
+        method["independent"] = json!(false);
+    }
     let mut report = hunin_experiments::compare(&a, &b, &method)?;
     report["requested_method"] = args["method"].clone();
-    report["basis"] = json!("retrospective membership and method");
+    if let Some(bound) = declared {
+        report["basis"] = json!("predeclared method and ordered positions");
+        report["declaration"] = bound.clone();
+    } else {
+        report["basis"] = json!("retrospective membership or method");
+    }
     report["view"] = json!(v.revision);
     report["links"] = json!(evidence.links);
     report["inputs"] = Value::Array(evidence.inputs);
