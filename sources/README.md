@@ -234,6 +234,12 @@ filter `pypy.jit` by `name: "jit_compile"`. each compilation has a recording-loc
 
 the timestamp marks delivery of a notification. an assembly address can be reused. `prior_generation_at_address` points to an earlier notification for the same start address. execution and retirement remain unknown. the hooks cannot report their own missed callbacks or detect replacement. `jit_end` reports the observed interval and local drops. abrupt exit leaves the interval incomplete.
 
+### Python and native calls
+
+pair `python.calls` with `linux.unwind` or `macos.sample` in a prepared run. these stack readers wait for the interpreter helper before sampling. the Linux reader checks access while the script is still held. macOS needs the process to stay alive long enough to verify its lifetime after the sample finishes. inspect the source outcomes and any `target_unverified` marker.
+
+`python3 scripts/test.py native-unwind` uses CPython with ctypes to call an optimized shared library. it checks the process and thread against both Python and native witnesses. the Python hook can report a builtin call such as `math.sqrt` and miss the ctypes transition itself. the separate stack source locates work in the library. Linux preserves sample time bounds. a macOS aggregate has no occurrence timestamp, and several addresses in one aggregate cannot establish a single inline location.
+
 ### python aggregates
 
 use `inspect` or `import` with `format: "cprofile"` for a python 3 `cProfile.dump_stats` file. the reader handles the binary numeric and string types used by current cpython and pypy. it rejects unsupported encodings, code objects and cyclic references. it does not execute python. the original survives a rejected import projection.

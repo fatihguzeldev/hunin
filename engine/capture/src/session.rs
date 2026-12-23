@@ -527,20 +527,29 @@ pub fn record_with_batches(
         (preparation + deadline).min(start + duration),
         emit,
     );
-    let mut observer = None;
     let native = sources
         .iter()
         .position(|source| source.enabled && source.id == "macos.sample");
-    if let Some(index) = native {
-        match instances
-            .get(&pid)
+    let start_sample = |sources: &mut [Source], root: Option<&Instance>| {
+        let index = native?;
+        match root
             .context("missing root binding")
             .and_then(|instance| platforms::observer::Observer::start(instance, dir))
         {
-            Ok(instrument) => observer = Some(instrument),
-            Err(error) => sources[index].reject(error),
+            Ok(instrument) => Some(instrument),
+            Err(error) => {
+                sources[index].reject(error);
+                None
+            }
         }
-    }
+    };
+    let mut native_waiting =
+        gated && (native.is_some() || sources.iter().any(|s| s.enabled && s.id == "linux.unwind"));
+    let mut observer = if native_waiting {
+        None
+    } else {
+        start_sample(&mut sources, instances.get(&pid))
+    };
     #[cfg(target_os = "macos")]
     let mut instruments = platforms::instruments::Instruments::arm(
         &mut sources,
@@ -658,7 +667,9 @@ pub fn record_with_batches(
                     .iter_mut()
                     .filter(|s| s.enabled && s.periodic() && s.id != "process")
                 {
-                    if !released && source.id == "macos.unwind" {
+                    if !released && source.id == "macos.unwind"
+                        || native_waiting && source.id == "linux.unwind"
+                    {
                         continue;
                     }
                     let before = ns(start);
@@ -805,6 +816,16 @@ pub fn record_with_batches(
             // an incomplete notification as pending, never as readiness.
             if bytes.starts_with(b"!") && !bytes.ends_with(b"\n") {
                 thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            // Interpreters can exec a launcher or change mappings during
+            // startup. Arm at the helper fence and complete the first Linux
+            // read with the workload still held. Recheck controls, deadlines
+            // and required source failures before issuing the release token.
+            if native_waiting {
+                native_waiting = false;
+                observer = start_sample(&mut sources, instances.get(&pid));
+                next = Duration::ZERO;
                 continue;
             }
             // The loader has mapped startup shared objects at this gate.

@@ -15,18 +15,24 @@ from workspace import Client
 
 MAC = sys.platform == "darwin"
 FIXTURE = Path(__file__).with_name("fixtures") / "unwind.c"
+OPTIMIZED = ["-O3", "-g", "-fomit-frame-pointer", "-fasynchronous-unwind-tables"]
 
 
 class Unwind(Client):
     def run_tool(self, *args):
         return subprocess.check_output(args, cwd=self.root, text=True)
 
-    def build(self, language, helper=True):
-        flags = ["-O3", "-g", "-fomit-frame-pointer", "-fasynchronous-unwind-tables"]
+    def build_library(self):
         lib = self.root / ("libhot.dylib" if MAC else "libhot.so")
-        self.run_tool("cc", *flags, "-fPIC", "-c", FIXTURE, "-o", "hot.o")
+        self.run_tool("cc", *OPTIMIZED, "-fPIC", "-c", FIXTURE, "-o", "hot.o")
         shared = ["-dynamiclib", "-Wl,-install_name,@rpath/libhot.dylib"] if MAC else ["-shared"]
         self.run_tool("cc", *shared, "-pthread", "hot.o", "-o", lib)
+        if MAC:
+            self.run_tool("dsymutil", lib)
+        return lib
+
+    def build(self, language, helper=True):
+        lib = self.build_library()
         if MAC and helper:
             sdk = self.run_op("sdk", language="macos-unwind")
             (self.root / "unwind.c").write_text(sdk["files"]["unwind.c"])
@@ -77,7 +83,7 @@ int main(void) {
 """
             )
             compiler = "cc" if language == "c" else "c++"
-            self.run_tool(compiler, *flags, "-c", main, "-o", "main.o")
+            self.run_tool(compiler, *OPTIMIZED, "-c", main, "-o", "main.o")
             self.run_tool(
                 compiler,
                 "main.o",
@@ -88,10 +94,8 @@ int main(void) {
                 "-o",
                 exe,
             )
-        if MAC:
-            self.run_tool("dsymutil", lib)
-            if language != "rust":
-                self.run_tool("dsymutil", exe)
+        if MAC and language != "rust":
+            self.run_tool("dsymutil", exe)
         return exe, lib
 
     def debug(self, path):
@@ -99,13 +103,12 @@ int main(void) {
 
     def test_reload_keeps_builds_separate_when_an_address_is_reused(self):
         fixture = FIXTURE.with_name("reload.c")
-        flags = ["-O3", "-g", "-fomit-frame-pointer", "-fasynchronous-unwind-tables"]
         inputs, builds = [], {}
         for stem, name, value in [("first", "alpha_spin", 1000), ("other", "bravo_spin", 777)]:
             lib = self.root / (stem + ".so")
             self.run_tool(
                 "cc",
-                *flags,
+                *OPTIMIZED,
                 "-fPIC",
                 f"-DHOT={name}",
                 f"-DRESULT={value}",
@@ -125,7 +128,7 @@ int main(void) {
             (self.root / "unwind.c").write_text(sdk["files"]["unwind.c"])
             self.run_tool(*sdk["prepare"])
         exe = self.root / "work"
-        self.run_tool("cc", *flags, "-c", fixture, "-o", "main.o")
+        self.run_tool("cc", *OPTIMIZED, "-c", fixture, "-o", "main.o")
         self.run_tool("cc", "main.o", "unwind.o" if MAC else "-ldl", "-o", exe)
         if MAC:
             self.run_tool("dsymutil", exe)
@@ -188,6 +191,110 @@ int main(void) {
             },
             builds,
         )
+        # Resolve with the second build alone. Matching addresses in the
+        # first library must retain their original resolution.
+        other = self.root / "other.so"
+        debug = self.debug(other) if MAC else self.root / "other.debug"
+        if not MAC:
+            self.run_tool("objcopy", "--only-keep-debug", other, debug)
+        symbol = self.run_op(
+            "import",
+            request="symbols",
+            path=str(debug),
+            format="macho-debug" if MAC else "elf-debug",
+        )
+        ref = dict(recording=symbol["id"], artifact=symbol["original"]["id"])
+        ranked = self.run_op("query", **question, query=dict(op="ranking", symbols=ref))["rows"]
+        projected = {r["frame"].get("name"): r["frame"] for r in ranked}
+        self.assertNotIn("prior_frame", projected["alpha_spin"])
+        self.assertEqual(
+            projected["bravo_spin"]["prior_frame"]["image_sha256"], builds["bravo_spin"]
+        )
+
+    @unittest.skipUnless(sys.implementation.name == "cpython", "CPython native call tracing")
+    def test_python_calls_and_loaded_native_code(self):
+        lib = self.build_library()
+        script = self.root / "probe.py"
+        script.write_text("""import ctypes, math, os, sys, threading, time
+hot = ctypes.CDLL(sys.argv[1]).hot_library
+def measured():
+    return hot() + int(math.sqrt(1))
+with open("starts", "a") as file:
+    print(os.getpid(), threading.get_native_id(), file=file)
+print(measured())
+if sys.platform == 'darwin':
+    # Leave the process available for the post-sample lifetime check.
+    time.sleep(1.5)
+""")
+        source = "macos.sample" if MAC else "linux.unwind"
+        plan = dict(
+            mode="prepared",
+            argv=[sys.executable, str(script), str(lib)],
+            cwd=str(self.root),
+            inputs=[str(script), str(self.debug(lib) if MAC else lib)],
+            sources=["python.calls", source],
+            interval_ms=30,
+            function="measured",
+            checks=dict(exit_code=0, stdout="1777\n"),
+        )
+        offer = self.run_op("preview", plan=plan)
+        self.assertTrue(offer["admissible"], offer["sources"])
+        starts = self.root / "starts"
+        self.assertFalse(starts.exists())
+        self.assertEqual(self.run_tool(*plan["argv"]), "1777\n")
+        starts.unlink()
+        rid = self.run_op("record", request="python-native", plan=plan, preview=offer)["id"]
+        item = self.wait(rid)
+        self.assertTrue(
+            all(c["passed"] for c in item["summary"]["checks"]), item["summary"]["sources"]
+        )
+        pid, tid = map(int, starts.read_text().split())
+        self.assertEqual(int((self.root / "main.tid").read_text()), tid)
+        events = self.run_op("query", id=rid, source="python.calls")["rows"]
+        calls = [r for r in events if r.get("function") in ("measured", "sqrt")]
+        self.assertEqual([r["name"] for r in calls], ["call", "c_call", "c_return", "return"])
+        self.assertTrue(all(r["pid"] == pid and r["native_tid"] == tid for r in calls))
+        self.assertEqual(calls[0]["domain"], "python_frame")
+        self.assertEqual(calls[1]["domain"], "native_call")
+        self.assertEqual(calls[1]["native_module"], "math")
+        self.assertEqual(calls[1]["caller"]["code_instance"], calls[0]["frame_code_instance"])
+        rows = self.run_op("query", id=rid, source=source, limit=1000)["rows"]
+        hot = [
+            (r, f)
+            for r in rows
+            for f in r.get("stack", [])
+            if f.get("name") == "arithmetic"
+            or MAC
+            and f.get("name") == "hot_library"
+            and len(f["addresses"]) > 1
+        ]
+        if not hot:
+            self.fail(str((item["summary"]["sources"], self.run_op("get", id=rid)["originals"])))
+        reviewed = self.debug(lib) if MAC else lib
+        key = "debug_sha256" if MAC else "image_sha256"
+        digest = hashlib.sha256(reviewed.read_bytes()).hexdigest()
+        uuid = self.run_tool("dwarfdump", "--uuid", lib) if MAC else None
+        for row, frame in hot:
+            self.assertEqual(row["pid"], pid)
+            self.assertEqual(row["worker" if MAC else "tid"], tid)
+            self.assertEqual(row.get("target"), calls[0]["target"], rows[0])
+            if MAC:
+                self.assertNotIn("time_ns", row)
+                self.assertIn(frame["build"], uuid)
+                if len(frame["addresses"]) > 1:
+                    # Several PCs in one aggregate have no unique inline site.
+                    self.assertNotIn("debug_sha256", frame)
+                    continue
+            self.assertIn("hot_library", [v["name"] for v in frame["inline_chain"]])
+            self.assertEqual(frame[key], digest)
+        if not MAC:
+            # The Python frame starts before ctypes enters the library.
+            # The builtin math call is strictly after the library returns.
+            begin = calls[0]["time_ns"] + calls[0]["alignment_uncertainty_ns"]
+            end = calls[1]["time_ns"] - calls[1]["alignment_uncertainty_ns"]
+            self.assertTrue(
+                any(begin < r["time_bounds"][0] <= r["time_bounds"][1] < end for r, _ in hot)
+            )
 
     def test_retained_debug_file_reinterprets_only_the_new_selection(self):
         exe, lib = self.build("c")
