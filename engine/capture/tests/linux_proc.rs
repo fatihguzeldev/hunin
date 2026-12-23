@@ -117,19 +117,33 @@ fn writer_then_blocked_pipe_reader_keeps_io_totals_and_wait_evidence_separate() 
 
 #[test]
 fn late_observers_rejoin_with_fresh_image_membership_and_generation() {
-    use std::time::Instant;
-    let plan = json!({"pid":std::process::id(),"interval_ms":30,"duration_ms":1300});
+    use std::{cell::Cell, process::Command};
+    // Use a small independent image. Symbolizing this test executable can
+    // itself take seconds in an unoptimized build.
+    let mut child = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+    let plan = json!({"pid":child.id(),"interval_ms":30,"duration_ms":5000});
     let mut events = Vec::new();
-    let mut step = 0;
-    let start = Instant::now();
+    let step = Cell::new(0usize);
+    let ready = Cell::new(false);
     let result = record(
         &plan,
         &preview(&plan).unwrap(),
         &mut |id, row| {
+            // Require an actual published observation before the next
+            // transition. A removal only publishes a control receipt.
+            if id == "process" && step.get() == 0
+                || id == "@control" && row["action"] == "remove_source"
+                || row["source_generation"] == format!("ctl-{}", step.get())
+            {
+                ready.set(true);
+            }
             events.push((id.to_owned(), row));
             Ok(())
         },
         &mut || {
+            if !ready.replace(false) {
+                return Ok(None);
+            }
             let changes = [
                 ("add_source", "linux.images"),
                 ("remove_source", "linux.images"),
@@ -137,17 +151,20 @@ fn late_observers_rejoin_with_fresh_image_membership_and_generation() {
                 ("add_source", "linux.io"),
                 ("add_source", "linux.host"),
             ];
-            if step >= changes.len() || start.elapsed().as_millis() < 100 + step as u128 * 180 {
-                return Ok(None);
-            }
-            let (action, source) = changes[step];
-            step += 1;
+            let Some((action, source)) = changes.get(step.get()) else {
+                return Ok(Some("stop".into()));
+            };
+            step.set(step.get() + 1);
             Ok(Some(
-                json!({"id":format!("ctl-{step}"),"source":source,"action":action}).to_string(),
+                json!({"id":format!("ctl-{}",step.get()),"source":source,"action":action})
+                    .to_string(),
             ))
         },
-    )
-    .unwrap();
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let result = result.unwrap();
+    assert_eq!(result["execution"]["stop_reason"], "stop", "{result}");
     let controls: Vec<_> = events.iter().filter(|(id, _)| id == "@control").collect();
     assert_eq!(controls.len(), 5, "{result}");
     assert!(
