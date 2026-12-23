@@ -31,6 +31,7 @@ OUTPUTS = {
 }
 selected = list(OUTPUTS)
 results = []
+examples = []
 
 
 def clock_offset():
@@ -117,6 +118,65 @@ def peer():
 
 
 class Controls(Client):
+    def test_typescript_sdk_examples(self):
+        for runtime, language in [
+            ("node", "typescript"),
+            ("chromium", "browser-typescript"),
+            ("firefox", "firefox-typescript"),
+        ]:
+            if runtime not in selected:
+                continue
+            with self.subTest(language=language):
+                folder = self.root / language
+                folder.mkdir()
+                guide = self.run_op("sdk", language=language)
+                for name, body in guide["files"].items():
+                    (folder / name).write_bytes(body.encode())
+                plan = dict(guide["plan"], cwd=str(folder))
+                if runtime == "node":
+                    self.assertIn("checksum: number", guide["files"]["probe.mts"])
+                    build = ["tsc", "--strict", "--module", "NodeNext", "--noEmit", "probe.mts"]
+                    inputs = {"probe.mts", "hunin.d.mts", "hunin.mjs"}
+                else:
+                    self.assertIn("--headless", plan["argv"])
+                    plan["argv"][0] = str(
+                        Path(os.environ["HUNIN_" + runtime.upper()]).resolve(strict=True)
+                    )
+                    build = guide["build"]
+                    inputs = {"probe.ts", "hunin.d.ts"}
+                    self.assertTrue(inputs <= set(build))
+                subprocess.run(build, cwd=folder, timeout=30, check=True)
+                self.assertTrue(inputs <= set(plan["inputs"]))
+                preview = self.preview(plan)
+                bound = {Path(b["path"]).name: b["sha256"] for b in preview["binding"]["inputs"]}
+                for name in inputs:
+                    self.assertEqual(
+                        bound[name], hashlib.sha256((folder / name).read_bytes()).hexdigest()
+                    )
+                self.start(plan, preview)
+                item = self.run_op("wait", id=self.handle, timeout_ms=25000)
+                self.assertEqual(item["status"], "complete", item.get("summary", {}).get("sources"))
+                self.assertTrue(all(check["passed"] for check in item["summary"]["checks"]))
+                reads = {}
+                for read in guide["verification"]:
+                    args = dict(read["arguments"], id=self.handle)
+                    rows = self.run_op(read["operation"], **args)["rows"]
+                    self.assertTrue(rows)
+                    reads[args["source"]] = len(rows)
+                    if args["source"] == "sdk":
+                        self.assertEqual([row["value"] for row in rows], [1777])
+                    if args["source"] in BROWSERS.values():
+                        self.assertTrue(
+                            any(
+                                frame.get("name") == "checksumLoop"
+                                for row in rows
+                                if row["kind"].endswith(".sample")
+                                for frame in row["stack"]
+                            )
+                        )
+                self.assertEqual(set(plan["sources"]), set(reads))
+                examples.append(dict(language=language, bundle=guide["bundle_sha256"], rows=reads))
+
     def preview(self, plan):
         review = self.run_op("preview", plan=plan)
         self.assertTrue(review["admissible"], review["sources"])
@@ -649,6 +709,7 @@ if __name__ == "__main__":
         started=datetime.now(timezone.utc).isoformat(),
         host=platform.platform(),
         cases=results,
+        examples=examples,
     )
     result = unittest.TextTestRunner(verbosity=2 if args.v else 1).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(Controls)

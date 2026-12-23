@@ -23,12 +23,21 @@ class Signals(Client):
                 self.assertEqual([row["value"] for row in rows], [1777])
         for language, required in [
             ("csharp", ["out/Probe.runtimeconfig.json", "out/Probe.deps.json"]),
+            ("typescript", ["probe.mts", "hunin.d.mts", "hunin.mjs"]),
             ("browser-typescript", ["probe.ts", "hunin.d.ts"]),
+            ("linux-wall", ["wall.c", "wall.o", "probe.rs"]),
             ("macos-unwind", ["unwind.c", "unwind.o", "probe.rs"]),
         ]:
             example = self.run_op("sdk", language=language)
             self.assertTrue(set(required) <= set(example["plan"]["inputs"]))
             self.assertEqual(len(example["bundle_sha256"]), 64)
+        for language, alias in [("python", "cpython"), ("csharp", "dotnet")]:
+            self.assertEqual(
+                self.run_op("sdk", language=language)["plan"],
+                self.run_op("sdk", language=alias)["plan"],
+            )
+        cuda = self.run_op("sdk", language="cuda")
+        self.assertTrue(all(read["arguments"]["limit"] >= 32 for read in cuda["verification"]))
 
     def capture(self, body, *, partial=False):
         files = self.run_op("sdk", language="python")["files"]

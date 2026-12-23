@@ -10,6 +10,7 @@ pub const LANGUAGES: &[&str] = &[
     "python",
     "pypy",
     "node",
+    "typescript",
     "deno",
     "bun",
     "ruby",
@@ -63,12 +64,16 @@ pub fn sdk(language: &str) -> Result<Value> {
                 json!({"op":"fields"}),
                 "inspect sample types before choosing a CPU weight for measuredLoop",
             ),
+            "chromium.trace" | "firefox.profile" => (
+                json!({"anywhere":"checksumLoop"}),
+                "look for checksumLoop in the sampled stack and check the source for loss",
+            ),
             _ => (
                 json!({}),
                 "check the source status, coverage and expected observations in the example instructions",
             ),
         };
-        reads.push(json!({"operation":"query","arguments":{"id":"<recording-id>","source":source,"query":query,"limit":20},"check":check}));
+        reads.push(json!({"operation":"query","arguments":{"id":"<recording-id>","source":source,"query":query,"limit":32},"check":check}));
     }
     guide["verification"] = json!(reads);
     Ok(guide)
@@ -91,7 +96,7 @@ fn example(language: &str) -> Result<Value> {
             "files":{"wall.c":include_str!("../sources/platforms/linux/wall.c").replace("#include \"../arm.h\"", include_str!("../sources/platforms/arm.h")),"probe.rs":include_str!("../sources/platforms/probe.rs")},
             "prepare":["cc","-O2","-fPIC","-c","wall.c","-o","wall.o"],
             "build":["rustc","--edition=2024","-g","-C","force-frame-pointers=yes","-C","link-arg=wall.o","-C","link-arg=-lc","probe.rs","-o","probe"],
-            "plan":{"mode":"prepared","argv":["./probe"],"interval_ms":10,"sources":["process","linux.wall"],"inputs":["wall.c","probe.rs"],"checks":{"stdout":"1777\n","exit_code":0}},
+            "plan":{"mode":"prepared","argv":["./probe"],"interval_ms":10,"sources":["process","linux.wall"],"inputs":["wall.c","wall.o","probe.rs"],"checks":{"stdout":"1777\n","exit_code":0}},
             "instructions":"Linux glibc on aarch64 and x86_64. Run prepare and then build in an empty directory. For C and C++ compile with -fno-omit-frame-pointer and link wall.o -lrt. Reserve SIGRTMIN+7 throughout, including in libraries. Expect measured_parent and measured_leaf in initial-thread wall/count samples. No attribution for other threads."
         }));
     }
@@ -224,8 +229,13 @@ fn example(language: &str) -> Result<Value> {
                 ]),
                 "bun" => json!(["bun", "probe.mjs"]),
                 "typescript" => {
-                    files["probe.mts"] =
-                        files.as_object_mut().unwrap().remove("probe.mjs").unwrap();
+                    let js = files.as_object_mut().unwrap().remove("probe.mjs").unwrap();
+                    files["probe.mts"] = json!(
+                        js.as_str()
+                            .unwrap()
+                            .replace("let checksum", "let checksum: number")
+                    );
+                    files["hunin.d.mts"] = json!(include_str!("javascript/hunin.d.mts"));
                     json!(["node", "--experimental-strip-types", "probe.mts"])
                 }
                 _ => json!(["node", "probe.mjs"]),
@@ -312,6 +322,6 @@ fn example(language: &str) -> Result<Value> {
         "language":language,"version":1,"files":files,"build":build,
         "instructions":"Copy files into an empty directory. Execute the build argument array there if present. Preview the plan in that directory, authorize one recording and read its sdk rows. Expect checksum 1777 and matching stdout. Every line appends immediately to HUNIN_SDK. Limits are 16 MiB per stream. Use your own JSON serializer for encoded member lists.",
         "signals":["event","mark","start","end","increment","total","gauge","value","custom","check"],
-        "plan":{"mode":"prepared","argv":argv,"inputs":inputs,"sources":sources,"checks":{"exit_code":0,"stdout":if cfg!(windows)&& matches!(language,"c"|"cpp"|"c++"|"python"|"pypy"|"java"|"csharp"){"1777\r\n"}else{"1777\n"},"sdk":{"checksum":1777}}}
+        "plan":{"mode":"prepared","argv":argv,"inputs":inputs,"sources":sources,"checks":{"exit_code":0,"stdout":if cfg!(windows)&& matches!(language,"c"|"cpp"|"c++"|"python"|"cpython"|"pypy"|"java"|"csharp"|"dotnet"){"1777\r\n"}else{"1777\n"},"sdk":{"checksum":1777}}}
     }))
 }
