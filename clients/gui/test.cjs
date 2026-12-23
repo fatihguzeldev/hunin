@@ -390,3 +390,34 @@ test('timeline keeps read windows, sampling gaps and exact track identity throug
   const item = cli('get',{id:await saved.getAttribute('data-id')});
   assert.deepEqual(item.result.rows,answer.rows);
 });
+
+test('relationships follow one endpoint and temporal overlap stays separate',async t => {
+  const {cli,start,cleanup} = project();
+  const receipt = cli('contribute',{title:'same labels',request:'a',source:'timer',rows:[
+    {name:'span',time_ns:10,end_ns:20,clock:'host',producer:'a',links:[{type:'send',from:0,to:'peer'}]},
+    {name:'job',time_ns:19,clock:'host',producer:'b',links:[{type:'receive',from:'peer',to:1}]},
+    {name:'other',time_ns:15,clock:'device'}
+  ]});
+  const {page,close} = await gui(start);
+  t.after(async () => {await close();cleanup();});
+  const raw = async () => JSON.parse(await page.textContent('#raw'));
+  await page.locator('nav button[data-id="' + receipt.id + '"]').click();
+  await page.locator('#results tr').filter({hasText:'span'}).getByRole('button').click();
+  await page.getByRole('button',{name:'check temporal overlap'}).click();
+  await page.getByText(/1 definite .*1 unrelated clocks/).waitFor();
+  assert.equal((await raw()).rows[0].basis,'temporal overlap');
+  await page.getByRole('button',{name:'open reference span'}).click();
+  await page.locator('#results tr').filter({hasText:'span'}).waitFor();
+  await page.click('#previous');
+  await page.getByText(/1 definite .*1 unrelated clocks/).waitFor();
+  await page.selectOption('#view','relations');
+  await page.click('#apply');
+  await page.locator('#results tr').filter({hasText:'send'}).getByRole('button').click();
+  await page.getByRole('button',{name:'follow to in scope'}).click();
+  await page.getByText(/reported · 1 scopes/).waitFor();
+  assert.equal((await raw()).rows.length,1);
+  await page.locator('#results tr').filter({hasText:'send'}).getByRole('button').click();
+  await page.getByRole('button',{name:'find to across scopes'}).click();
+  await page.getByText(/multiple candidate scopes/).first().waitFor();
+  assert.equal((await raw()).rows.length,2);
+});

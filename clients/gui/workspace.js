@@ -330,9 +330,17 @@ function evidence(item) {
     if (row && id) bar.append(button('observation ' + short(row), () =>
       query({id,revision:selection?.revision,query:{op:'rows',where:{_row:row}}})));
   }
-  if (selection && item.link?.from && item.link?.to) {
-    for (const side of ['from','to']) bar.append(button('follow ' + side,() =>
-      query({...selection,cursor:undefined,query:{op:'relations',node:item.link[side]}})));
+  if (selection?.query.op === 'relations' && item.link?.from != null && item.link?.to != null) {
+    for (const side of ['from','to']) {
+      const follow = relation_scope => query({...selection,cursor:undefined,
+        query:{op:'relations',node:item.link[side],relation_scope}});
+      bar.append(button('follow ' + side + ' in scope',() => follow(item.scope)),
+        button('find ' + side + ' across scopes',() => follow(undefined)));
+    }
+  }
+  if (selection && item._row && (item.end_ns != null || item.end != null)) {
+    bar.append(button('check temporal overlap',() => query({...selection,cursor:undefined,
+      query:{op:'overlap',anchor:item._row}})));
   }
   if (allowed('query') && item.kind === 'instruments.event' && item._artifact && item.stack_ref && !item.stack) {
     bar.append(button('stack definition', () => query({
@@ -500,6 +508,18 @@ function renderQuery(input,response) {
   for (const key of ['reason','population','untimed','measure','unit','total','included','excluded','indeterminate','filtered_weight','unresolved','lost','truncated_weight','exact','coverage','value']) {
     if (key in result) summary.append(element('strong',key + ' ' + json(result[key])));
   }
+  if (result.relations) {
+    const {status,scopes,conflicting_reports} = result.relations;
+    summary.append(element('p',status + ' · ' + scopes + ' scopes · ' + conflicting_reports + ' conflicting reports',
+      status === 'reported' ? '' : 'warning'),element('small',result.relations.authority));
+  }
+  if (result.overlap) {
+    const {definite,possible,unknown,unrelated,disjoint,basis,anchor} = result.overlap;
+    summary.append(element('p',definite + ' definite · ' + possible + ' possible · ' + unknown +
+      ' unknown · ' + unrelated + ' unrelated clocks · ' + disjoint + ' disjoint'),
+      element('small',basis),button('open reference span',() => query({id:anchor._recording,
+        revision:response.revision,query:{op:'rows',where:{_row:anchor._row}}})));
+  }
   if (response.cursor || input.cursor || result.next_offset != null) {
     summary.append(element('p','partial page · the chart and table show only the rows here','warning'));
   }
@@ -557,6 +577,8 @@ function selectedQuery() {
   const query = parse($('criteria').value);
   query.op = $('view').value;
   if (query.op !== 'exact_count') delete query.completion;
+  if (query.op !== 'relations') for (const key of ['from','to','node','relation_scope']) delete query[key];
+  if (query.op !== 'overlap') delete query.anchor;
   const measure = $('measure').value.trim();
   if (measure) query.measure = measure;
   else delete query.measure;
@@ -766,7 +788,7 @@ $('follow').onchange = () => {
 $('source').onchange = $('view').onchange = $('measure').oninput = () => {
   freeze();
   hide('delivery-help',$('view').value !== 'exact_count');
-  if ($('view').value === 'exact_count') $('expression').open = true;
+  if (['overlap','exact_count'].includes($('view').value)) $('expression').open = true;
   $('save').disabled = true;
 };
 $('criteria').oninput = () => {
