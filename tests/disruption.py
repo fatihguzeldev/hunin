@@ -140,6 +140,19 @@ def verify(runtime, profile, customize, *, function=None, settings=None):
                     passive = cli(root, "import", path=path, format="jfr-json", request="passive")
                     require(passive["status"] == "complete", passive)
                     require("required_event" not in passive["original"], passive)
+                    # Restoring the entire recording carries the original
+                    # condition and outcome solely as historical evidence.
+                    bundle = str(root / "pack.json")
+                    cli(root, "export", id=rid, path=bundle, request="pack")
+                    restored = cli(root, "restore", path=bundle, request="copy")
+                    require(restored["historical_status"] == "partial", restored)
+                    copy = cli(root, "get", id=restored["id"])
+                    original = next(a for a in copy["originals"] if a["format"] == "jfr-json")
+                    require("required_event" not in original, original)
+                    require(
+                        original["historical"]["required_event"] == converted["required_event"],
+                        original,
+                    )
             for source in ("process", "sdk"):
                 require(contributions[source]["status"] == "complete", contributions[source])
                 rows = cli(root, "query", id=rid, source=source, limit=1000)["rows"]

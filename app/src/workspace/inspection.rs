@@ -228,7 +228,15 @@ pub fn save_inspection(c: &Change, args: &Value) -> Result<Value> {
         );
     } else {
         let mut original = c.retain(&recording, "import", format, &bytes)?;
-        interpret(c, &recording, "import", format, &mut original, None, Ok(rows))?;
+        interpret(
+            c,
+            &recording,
+            "import",
+            format,
+            &mut original,
+            None,
+            Ok(rows),
+        )?;
         ensure!(
             original["delivery"].is_object(),
             "cannot publish inspected observations: {}",
