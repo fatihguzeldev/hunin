@@ -115,6 +115,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "etw_io"
                     | "etw_scope"
                     | "instruments"
+                    | "instruments_tables"
                     | "metal_set"
                     | "browser_context"
                     | "browser_page"
@@ -366,7 +367,25 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 .is_some_and(|a| !a.is_empty()),
             "Instruments retains raw command lines"
         );
-        let settings = json!({"mode":mode,"template": if mode == "counters" {"CPU Counters"} else {"Time Profiler"},"limit_ms":60000,"shared_activity":mode!="time","original":"trace bundle and exported XML"});
+        let mut tables = Vec::new();
+        if let Some(extra) = plan.get("instruments_tables") {
+            for value in extra
+                .as_array()
+                .filter(|items| (1..=8).contains(&items.len()))
+                .context("expected 1 to 8 Instruments table names")?
+            {
+                let name = value.as_str().context("expected Instruments table name")?;
+                ensure!(
+                    (1..=256).contains(&name.len())
+                        && !name.chars().any(char::is_control)
+                        && !name.trim().is_empty()
+                        && !tables.contains(&name),
+                    "invalid or duplicate Instruments table"
+                );
+                tables.push(name);
+            }
+        }
+        let settings = json!({"mode":mode,"tables":tables,"template": if mode == "counters" {"CPU Counters"} else {"Time Profiler"},"limit_ms":60000,"shared_activity":mode!="time" || !tables.is_empty(),"original":"trace bundle and exported XML"});
         for source in offers.iter_mut().filter(|s| s["id"] == "macos.instruments") {
             source["instruments"] = settings.clone();
             #[cfg(target_os = "macos")]
@@ -377,7 +396,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
         settings
     } else {
         ensure!(
-            plan.get("instruments").is_none(),
+            plan.get("instruments").is_none() && plan.get("instruments_tables").is_none(),
             "instruments requires macos.instruments"
         );
         Value::Null

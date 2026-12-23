@@ -423,7 +423,7 @@ pub fn contents(bytes: &[u8]) -> Result<Vec<Value>> {
             .enumerate()
         {
             let mut row = json!({"kind":"instruments.provider","run_index":i+1,"table_index":index+1,
-                               "name":table.attribute("schema").context("unnamed trace table")?});
+                               "name":table.attribute("schema")});
             for field in table.attributes() {
                 row["native"][field.name()] = json!(field.value());
             }
@@ -437,10 +437,12 @@ pub fn contents(bytes: &[u8]) -> Result<Vec<Value>> {
 fn native_tables_keep_different_settings_for_duplicate_schemas() {
     let rows = contents(
         br#"<trace-toc><run number="3"><data>
-    <table schema="pmc" counting-mode="a"/><table schema="pmc" counting-mode="b"/>
+    <table schema="pmc" counting-mode="a"/><table schema="pmc" counting-mode="b"/><table source="unknown"/>
     </data></run></trace-toc>"#,
     )
     .unwrap();
     assert_eq!(rows[1]["table_index"], 1);
     assert_eq!(rows[2]["native"]["counting-mode"], "b");
+    assert!(rows[3]["name"].is_null());
+    assert_eq!(rows[3]["native"]["source"], "unknown");
 }

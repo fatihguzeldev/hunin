@@ -247,6 +247,7 @@ pub(crate) struct Instruments {
     staging: Staging,
     instance: Instance,
     mode: String,
+    tables: Vec<String>,
     binding: Value,
     ready: bool,
     failed: Option<Instant>,
@@ -283,6 +284,7 @@ impl Instruments {
             .as_str()
             .context("missing Instruments mode")?
             .to_owned();
+        let tables = serde_json::from_value(actual["effects"]["instruments"]["tables"].clone())?;
         let binding = &actual["binding"]["xctrace"];
         let name = format!(
             "org.hunin.trace.{}.{}",
@@ -333,6 +335,7 @@ impl Instruments {
             staging,
             instance,
             mode,
+            tables,
             binding: binding.clone(),
             ready: false,
             failed: None,
@@ -420,21 +423,18 @@ impl Instruments {
         }
         Ok(())
     }
-    fn save(
-        &self,
-        source: &mut Source,
-        start: Instant,
-        emit: &mut Emit,
-        deadline: Instant,
-    ) -> Result<()> {
-        // A pid in a TOC cannot establish the lifetime that was attached.
-        // Keep the original but do not project it onto an unverified target.
-        if !self.ready {
-            return Ok(());
-        }
-        let toc = self.export(None, "toc.xml", deadline)?;
-        source.publish(json!({"artifact":{"format":"instruments-toc","base64":STANDARD.encode(&toc),"raw_only":true}}),start.elapsed().as_nanos() as u64,emit);
-        let doc = roxmltree::Document::parse(std::str::from_utf8(&toc)?)?;
+    fn trace_tables(&self, toc: &[u8]) -> Result<Vec<String>> {
+        let doc = roxmltree::Document::parse_with_options(
+            std::str::from_utf8(toc)?,
+            roxmltree::ParsingOptions {
+                nodes_limit: 200_000,
+                ..Default::default()
+            },
+        )?;
+        ensure!(
+            doc.root_element().has_tag_name("trace-toc"),
+            "unexpected Instruments root"
+        );
         let runs = doc
             .root_element()
             .children()
@@ -457,11 +457,29 @@ impl Instruments {
             .children()
             .find(|c| c.has_tag_name("data"))
             .context("missing Instruments data")?;
-        let tables = data
+        Ok(data
             .children()
             .filter(|n| n.has_tag_name("table"))
-            .map(|n| n.attribute("schema").unwrap_or(""))
-            .collect::<Vec<_>>();
+            .map(|n| n.attribute("schema").unwrap_or("").to_owned())
+            .collect::<Vec<_>>())
+    }
+    fn save(
+        &self,
+        source: &mut Source,
+        start: Instant,
+        emit: &mut Emit,
+        deadline: Instant,
+    ) -> Result<()> {
+        // A pid in a TOC cannot establish the lifetime that was attached.
+        // Keep the original but do not project it onto an unverified target.
+        if !self.ready {
+            return Ok(());
+        }
+        let toc = self.export(None, "toc.xml", deadline)?;
+        let verified = self.trace_tables(&toc);
+        source.publish(json!({"artifact":{"format":"instruments-toc","base64":STANDARD.encode(&toc),"raw_only":verified.is_err()}}),start.elapsed().as_nanos() as u64,emit);
+        let names = verified?;
+        let tables = names.iter().map(String::as_str).collect::<Vec<_>>();
         let bindings = json!({"tables":tables,"target":self.instance.id()});
         let mut publish = |expr: &str, file: &str, format: &str| {
             let data = match self.export(Some(expr), file, deadline) {
@@ -473,13 +491,27 @@ impl Instruments {
             };
             source.publish(json!({"artifact":{"format":format,"base64":STANDARD.encode(data),"bindings":bindings}}),start.elapsed().as_nanos() as u64,emit);
         };
+        let mut selected = std::collections::BTreeSet::new();
         if self.mode == "metal" {
-            publish(
-                "//table[@schema='gpu-counter-info' or @schema='gpu-counter-value' or @schema='metal-application-command-buffer-submissions' or @schema='metal-application-encoders-list' or @schema='metal-gpu-counter-intervals' or @schema='metal-gpu-counter-profile' or @schema='metal-resource-allocations' or @schema='metal-command-buffer-completed' or @schema='metal-application-intervals' or @schema='metal-object-label' or @schema='metal-command-buffer-to-accelerator-id' or @schema='metal-residency-set-interval']",
-                "metal.xml",
-                "metal-xml",
-            );
+            let schemas = [
+                "gpu-counter-info",
+                "gpu-counter-value",
+                "metal-application-command-buffer-submissions",
+                "metal-application-encoders-list",
+                "metal-gpu-counter-intervals",
+                "metal-gpu-counter-profile",
+                "metal-resource-allocations",
+                "metal-command-buffer-completed",
+                "metal-application-intervals",
+                "metal-object-label",
+                "metal-command-buffer-to-accelerator-id",
+                "metal-residency-set-interval",
+            ];
+            selected.extend(schemas);
+            let predicate = schemas.map(|name| format!("@schema='{name}'")).join(" or ");
+            publish(&format!("//table[{predicate}]"), "metal.xml", "metal-xml");
         } else {
+            selected.insert("time-profile");
             publish(
                 "//table[@schema='time-profile']",
                 "time.xml",
@@ -501,6 +533,7 @@ impl Instruments {
                     "CountingModeSamples",
                 ] {
                     if tables.contains(&table) {
+                        selected.insert(table);
                         publish(
                             &format!("//table[@schema='{table}']"),
                             &format!("{table}.xml"),
@@ -530,6 +563,7 @@ impl Instruments {
                     .contains(schema)
                         || schema.starts_with("network-connection-")
                     {
+                        selected.insert(*schema);
                         count += 1;
                         ensure!(count <= 20, "too many system instrument tables");
                         publish(
@@ -542,6 +576,34 @@ impl Instruments {
                 ensure!(count > 0, "expected scheduler or I/O tables unavailable");
             }
         }
+        // Repeated schemas may have different settings. Address every selected
+        // table by position. No user text is interpolated into XPath.
+        let mut missing = Vec::new();
+        let mut exported = 0;
+        for name in &self.tables {
+            if !tables.contains(&name.as_str()) {
+                missing.push(name.as_str());
+            } else if !selected.contains(name.as_str()) {
+                for (i, _) in tables
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, schema)| **schema == name.as_str())
+                {
+                    exported += 1;
+                    ensure!(exported <= 8, "too many matching Instruments tables");
+                    publish(
+                        &format!("//trace-toc/run/data/table[{}]", i + 1),
+                        &format!("extra-{i}.xml"),
+                        "instruments-xml",
+                    );
+                }
+            }
+        }
+        ensure!(
+            missing.is_empty(),
+            "missing requested Instruments tables: {}",
+            missing.join(", ")
+        );
         Ok(())
     }
     pub fn close(

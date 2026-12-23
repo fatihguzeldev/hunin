@@ -128,6 +128,13 @@ signal.pause()
 
 @unittest.skipUnless(sys.platform == "darwin", "Xcode instruments required")
 class Instruments(Client):
+    def test_table_request_requires_an_owner_and_bounded_names(self):
+        plan = dict(argv=[sys.executable, "-V"], sources=["macos.instruments"])
+        for value in ([], ["a", "a"], [""], ["x\n"], [3], ["a" * 257], list("abcdefghi")):
+            self.run_op("preview", reject=True, plan=dict(plan, instruments_tables=value))
+        plan.update(sources=["process"], instruments_tables=["time-profile"])
+        self.run_op("preview", reject=True, plan=plan)
+
     def capture(self, mode, /, **kw):
         plan = dict(
             instruments=mode,
@@ -141,6 +148,9 @@ class Instruments(Client):
         preview = self.run_op("preview", plan=plan)
         self.assertTrue(preview["admissible"], preview["sources"])
         self.assertEqual(preview["effects"]["instruments"]["mode"], mode)
+        if "instruments_tables" in plan:
+            self.assertEqual(preview["effects"]["instruments"]["tables"], plan["instruments_tables"])
+            self.assertTrue(preview["effects"]["instruments"]["shared_activity"])
         rid = self.run_op("record", plan=plan, preview=preview, request="start")["id"]
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
@@ -199,6 +209,17 @@ class Instruments(Client):
             return next(
                 a["id"] for a in report["originals"] if name in a.get("tables", [])
             )
+
+        for schema in plan.get("instruments_tables", []):
+            inventory = self.run_op(
+                "query", id=rid, artifact=artifacts["instruments-toc"]["id"],
+                query={"where": {"kind": "instruments.provider", "name": schema}},
+            )["rows"]
+            self.assertTrue(inventory[0]["table_index"])
+            self.assertEqual(inventory[0]["native"]["schema"], schema)
+            self.assertTrue(table_id(schema))
+        if "instruments_tables" in plan:
+            self.assertEqual(sum("time-profile" in a.get("tables", []) for a in report["originals"]), 1)
 
         rows = self.run_op(
             "query",
@@ -356,6 +377,7 @@ print(1777)
             argv=[sys.executable, str(workload)],
             sources=["python.wall", "macos.instruments"],
             checks=dict(stdout="1777\n"),
+            **({"instruments_tables": ["time-profile", "process-info"]} if mode == "time" else {}),
             **{"mode": "prepared"},
         )
         self.assertTrue(

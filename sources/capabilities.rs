@@ -101,7 +101,7 @@ impl Provider {
             "macos.instruments" => (
                 "*",
                 "cpu stack sample hardware counter scheduling thread io network file gpu memory fault",
-                "instruments preparation_ms",
+                "instruments instruments_tables preparation_ms",
                 "Instruments run clock in ns, nominal sampling weights, separate event durations",
             ),
             "windows.etw" => (
