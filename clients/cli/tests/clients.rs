@@ -1,0 +1,173 @@
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+fn command(project: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hunin"));
+    cmd.arg("--project").arg(project);
+    cmd
+}
+
+fn cli(project: &Path, operation: &str, input: Value) -> Value {
+    let mut child = command(project)
+        .args(["--json", operation, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(child.stdin.take().unwrap(), "{input}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{operation} {:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if let Some(request) = input["request"].as_str() {
+        assert!(String::from_utf8_lossy(&output.stderr).contains(request));
+    }
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn invalid_cli_input_does_not_create_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = command(dir.path())
+        .args(["--json", "init", "[]"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn cli_history_survives_fresh_stdio_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    cli(project, "init", json!({}));
+    let receipt = cli(
+        project,
+        "contribute",
+        json!({
+            "request":"contribution","source":"external","rows":[
+                {"value":u64::MAX,"note":"data only <script>bad()</script>"},
+                {"value":0,"note":"x".repeat(65536)}
+            ]
+        }),
+    );
+    let args = json!({"id":receipt["id"],"query":{"op":"rows"},"limit":1});
+    let first = cli(project, "query", args.clone());
+    assert_eq!(first["rows"][0]["value"], u64::MAX);
+    let mut child = command(project)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut sender = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut rpc = |id, method: &str, params: Value| {
+        writeln!(
+            sender,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+        let reply: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(reply["id"], id);
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    };
+    let init = rpc(
+        1,
+        "initialize",
+        json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}),
+    );
+    assert_eq!(init["protocolVersion"], "2025-06-18");
+    let catalog = rpc(2, "tools/list", json!({}));
+    let tools = catalog["tools"].as_array().unwrap();
+    assert!(
+        tools
+            .iter()
+            .any(|t| t["name"] == "record" && t["annotations"]["readOnlyHint"] == false)
+    );
+    let call = |name: &str, arguments: Value| json!({"name":name,"arguments":arguments});
+    let result = rpc(3, "tools/call", call("query", args.clone()));
+    assert_eq!(result["structuredContent"], first);
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("18446744073709551615")
+    );
+    let bad = rpc(4, "tools/call", call("save", args.clone()));
+    assert_eq!(bad["isError"], true);
+    let mut args = args;
+    args["cursor"] = first["cursor"].clone();
+    let truncated = rpc(5, "tools/call", call("query", args.clone()));
+    let mut next = truncated["structuredContent"]["next"]["arguments"].clone();
+    next["arguments"] = args;
+    next["limit"] = json!(16);
+    let fragment = rpc(6, "tools/call", call("read_response", next.clone()));
+    assert_eq!(fragment["structuredContent"]["next_offset"], 16);
+    next["operation"] = json!("init");
+    let forbidden = rpc(7, "tools/call", call("read_response", next));
+    assert_eq!(forbidden["isError"], true);
+    drop(sender);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(
+        cli(project, "status", json!({}))["revision"],
+        first["revision"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_a_wait_does_not_stop_attached_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    cli(project, "init", json!({}));
+    let mut target = Command::new("sleep").arg("8").spawn().unwrap();
+    let recording = cli(
+        project,
+        "record",
+        json!({
+            "plan":{"mode":"attach","pid":target.id(),"sources":["process"],"duration_ms":4000},
+            "request":"observe"
+        }),
+    );
+    let id = &recording["id"];
+    let mut session = command(project)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = session.stdin.take().unwrap();
+    let mut lines = BufReader::new(session.stdout.take().unwrap()).lines();
+    for request in [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wait","arguments":{"id":id,"timeout_ms":3000}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"control","arguments":{"id":id,"request":"stop","action":"stop"}}}),
+    ] {
+        writeln!(stdin, "{request}").unwrap();
+    }
+    drop(stdin);
+    let first: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    let next: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(first["id"], 1);
+    assert_eq!(next["id"], 3);
+    assert_eq!(next["result"]["isError"], false, "{next}");
+    assert!(session.wait().unwrap().success());
+    assert!(lines.next().is_none());
+    assert!(target.try_wait().unwrap().is_none());
+    let ended = cli(project, "wait", json!({"id":id,"timeout_ms":2000}));
+    assert_eq!(ended["status"], "stopped", "{ended}");
+    assert!(target.try_wait().unwrap().is_none());
+    target.kill().unwrap();
+    target.wait().unwrap();
+}

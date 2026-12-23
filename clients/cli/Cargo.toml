@@ -1,0 +1,16 @@
+[package]
+name = "hunin"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+hunin-app = { path = "../../app" }
+serde_json.workspace = true
+sha2.workspace = true
+tiny_http = "0.12"
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

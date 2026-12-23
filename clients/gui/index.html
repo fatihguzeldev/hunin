@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>hunin · local workspace</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/workspace.js"></script>
+</head>
+<body>
+  <header>
+    <h1>hunin</h1>
+    <span id="project">connecting…</span>
+    <span id="latest"></span>
+    <button id="refresh">refresh</button>
+    <label><input type="checkbox" id="monitor" checked> monitor</label>
+    <button id="operations">all operations</button>
+  </header>
+  <p id="notice" role="status" hidden></p>
+  <div id="layout">
+    <aside>
+      <div class="tools">
+        <button data-op="preview">plan a recording</button>
+        <button data-op="import">import</button>
+        <button data-op="investigate">new investigation</button>
+        <button data-op="schedule">schedule</button>
+      </div>
+      <form id="find" class="tools">
+        <input id="search" placeholder="question, target, exact id…" aria-label="search or open by id">
+        <button>find</button>
+        <button type="button" id="open">open</button>
+      </form>
+      <nav id="history" aria-label="project history"></nav>
+    </aside>
+    <main>
+      <div id="subject">
+        <h2 id="title">project overview</h2>
+        <div class="tools" id="actions"></div>
+        <div id="live"></div>
+      </div>
+      <section id="inspect" hidden>
+        <div class="tools">
+          <label>view
+            <select id="view">
+              <option value="rows">observations</option>
+              <option value="fields">fields</option>
+              <option value="timeline">timeline</option>
+              <option value="paths">flame graph</option>
+              <option value="ranking">ranking</option>
+              <option value="callers">callers</option>
+              <option value="callees">callees</option>
+              <option value="count">count</option>
+              <option value="total">total</option>
+              <option value="share">share</option>
+              <option value="ratio">ratio</option>
+              <option value="series">series</option>
+              <option value="distribution">distribution</option>
+              <option value="value">value</option>
+              <option value="change">change</option>
+              <option value="rate">rate</option>
+              <option value="occupancy">occupancy</option>
+            </select>
+          </label>
+          <label>measure <input id="measure" placeholder="name or name/unit"></label>
+          <button id="apply" class="primary">inspect</button>
+          <button id="previous" disabled>back</button>
+        </div>
+        <details id="expression">
+          <summary>edit exact query</summary>
+          <textarea id="criteria" rows="6" aria-label="selection criteria" spellcheck="false">{}</textarea>
+          <p>use where for nested fields, group_by for groups, interval for precise bounds or anywhere to select a frame.</p>
+        </details>
+        <div class="tools">
+          <span id="revision"></span>
+          <button id="update">inspect latest</button>
+          <label id="following"><input type="checkbox" id="follow"> follow publications</label>
+          <button id="save">save selection</button>
+          <button id="more" hidden>next page</button>
+        </div>
+      </section>
+      <div id="summary"></div>
+      <div id="chart"></div>
+      <div id="results"></div>
+      <details id="proof">
+        <summary>exact response</summary>
+        <pre id="raw"></pre>
+      </details>
+    </main>
+    <section id="detail" aria-label="evidence details">
+      <h2>evidence</h2>
+      <div id="links"></div>
+      <pre id="evidence">open a recording, investigation or selection to inspect its evidence.</pre>
+    </section>
+  </div>
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="command">
+      <div class="tools">
+        <h2 id="editor-title">operation</h2>
+        <select id="operation" aria-label="operation"></select>
+        <button type="button" id="close">close</button>
+      </div>
+      <p id="explanation"></p>
+      <details><summary>arguments and effects</summary><pre id="schema"></pre></details>
+      <div id="fields"></div>
+      <details id="structured">
+        <summary>exact JSON input</summary>
+        <textarea id="arguments" aria-label="JSON input" rows="12" spellcheck="false"></textarea>
+      </details>
+      <p id="key"></p>
+      <p id="destination"></p>
+      <div class="tools">
+        <button class="primary" id="submit">submit</button>
+        <button id="new-key" type="button">new request id</button>
+      </div>
+      <p role="alert" id="issue"></p>
+    </form>
+  </dialog>
+</body>
+</html>
