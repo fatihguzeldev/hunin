@@ -263,23 +263,35 @@ pub fn record(
     } else {
         Some(launch_command(plan, &actual, dir, &sources, page.as_ref())?)
     };
-    while let Some(cmd) = control()? {
-        if matches!(cmd.as_str(), "stop" | "terminate") {
-            return Ok(json!({
-                "status":"stopped", "checks":[], "sources":[], "elapsed_ns":0,
-                "execution":{"mode":actual["mode"], "started":false, "released":false,
-                             "exited":false, "stop_reason":cmd, "duration_ns":0}
-            }));
+    let mut pending_stop = || -> Result<Option<Value>> {
+        while let Some(cmd) = control()? {
+            if matches!(cmd.as_str(), "stop" | "terminate") {
+                return Ok(Some(json!({
+                    "status":"stopped", "checks":[], "sources":[], "elapsed_ns":0,
+                    "execution":{"mode":actual["mode"], "started":false, "released":false,
+                                 "exited":false, "stop_reason":cmd, "duration_ns":0}
+                })));
+            }
+            ensure!(cmd.starts_with('{'), "unknown control");
+            crate::changes::refuse_before_release(&cmd, emit)?;
+            ensure!(
+                preparation.elapsed() < deadline,
+                "preparation deadline draining controls"
+            );
         }
-        ensure!(cmd.starts_with('{'), "unknown control");
-        crate::changes::refuse_before_release(&cmd, emit)?;
-        ensure!(
-            preparation.elapsed() < deadline,
-            "preparation deadline draining controls"
-        );
+        Ok(None)
+    };
+    if let Some(stopped) = pending_stop()? {
+        return Ok(stopped);
     }
     #[cfg(windows)]
     let mut etw = platforms::Etw::arm(&mut sources, dir)?;
+    #[cfg(windows)]
+    if etw.is_some()
+        && let Some(stopped) = pending_stop()?
+    {
+        return Ok(stopped);
+    }
     ensure!(
         preparation.elapsed() < deadline,
         "preparation deadline before launch"
@@ -325,7 +337,12 @@ pub fn record(
         .unwrap_or_else(|| format!("unresolved:{pid}"));
     #[cfg(windows)]
     if let Some(etw) = etw.as_mut() {
-        etw.bind(instances.get(&pid), anchor, &actual["binding"]["inputs"]);
+        etw.bind(
+            instances.get(&pid),
+            anchor,
+            &actual["binding"]["inputs"],
+            plan["inputs"].as_array().map_or(0, Vec::len),
+        );
     }
     #[cfg(target_os = "linux")]
     if let Some(source) = sources

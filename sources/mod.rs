@@ -11,6 +11,8 @@ use std::{path::Path, process::Command};
 
 pub(crate) enum Output {
     Process,
+    #[cfg(any(windows, target_os = "macos"))]
+    Observer(&'static str),
     Stream(&'static str),
     File(&'static str, &'static str),
 }
@@ -27,9 +29,15 @@ impl Provider {
         let (delivery, format) = match self.output {
             Output::File(_, fmt) => ("exit", fmt),
             Output::Stream(_) => ("during_work", "jsonl"),
+            #[cfg(any(windows, target_os = "macos"))]
+            Output::Observer(fmt) => ("observer_close", fmt),
             Output::Process => ("periodic", "platform"),
         };
-        json!({"id":self.id,"version":1,"delivery":delivery,"format":format,"scope":self.scope,"setup":self.setup,"modes":self.modes,"hold_before_work":self.hold,"overhead":"unmeasured","permissions":"same-user target access and private output directory","access":"rechecked at use"})
+        let permissions = match self.id {
+            "windows.etw" => "privileged kernel session; access and contention checked when arming",
+            _ => "same-user target access and private output directory",
+        };
+        json!({"id":self.id,"version":1,"delivery":delivery,"format":format,"scope":self.scope,"setup":self.setup,"modes":self.modes,"hold_before_work":self.hold,"overhead":"unmeasured","permissions":permissions,"access":"rechecked at use"})
     }
     pub fn prepare(
         &self,
@@ -115,7 +123,7 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         },
         #[cfg(windows)]
         Provider{
-            id:"windows.etw",output:Output::File("windows.etl","windows-etl"),modes:MODES,hold:false,
+            id:"windows.etw",output:Observer("windows-etl"),modes:MODES,hold:false,
             scope:"system-wide ETW process, thread, image, scheduler, sampled CPU and stack events",
             setup:"Requires explicit etw_scope=system for all processes, paths and command lines. Privileged kernel session, 32 MiB ETL. Reads root PE debug records and explicitly bound .pdb inputs up to 32 MiB total for build-matched symbols. May contend with other profilers. Stops on detach."
         },
