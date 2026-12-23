@@ -190,6 +190,12 @@ impl Provider {
                 "eventpipe_providers eventpipe_tool inputs",
                 "EventPipe events and sample ticks",
             ),
+            "chromium.page" => (
+                "chromium",
+                "browser frame timeline cpu sample code",
+                "browser_context duration_ms",
+                "DevTools V8 samples and frame identity in a selected page",
+            ),
             "chromium.trace" => (
                 "chromium",
                 "browser timeline worker frame cpu stack network",
