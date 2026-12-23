@@ -332,3 +332,61 @@ test('timeline keeps producer ticks separate from scaled Unix time and reopens t
   assert.equal(await page.locator('.mark').count(),1);
   await page.getByLabel('observation at 19',{exact:true}).waitFor();
 });
+
+test('timeline keeps read windows, sampling gaps and exact track identity through zoom and save', async t => {
+  const {cli,start,cleanup} = project();
+  const shape = {kind:'sample',name:'load',worker:[1,'a'],sampling_period_ns:10};
+  const receipt = cli('contribute',{request:'timing',source:'external',title:'coverage control',rows:[
+    {...shape,time_ns:12,time_bounds:[10,12]},
+    {...shape,time_ns:52,time_bounds:[50,52],sampling_last_gap:{after_ns:12,before_ns:50,missed:2}},
+    {...shape,time_ns:52,worker:[1,'b']},
+    {...shape,time_ns:52,task:null},
+    {kind:'span',name:'unfinished',start_ns:42,end_ns:null},
+    {kind:'pulse',time_bounds:[100,103]},
+    {kind:'custom',note:'untimed'}
+  ]});
+  const {page,close} = await gui(start);
+  t.after(async () => { await close(); cleanup(); });
+  await page.locator('nav button').filter({hasText:'coverage control'}).click();
+  await page.locator('#revision').filter({hasText:'frozen'}).waitFor();
+  await page.click('#expression summary');
+  await page.fill('#criteria',JSON.stringify({op:'timeline',where:{kind:['sample','span','pulse','custom']}}));
+  await page.selectOption('#view','timeline');
+  await page.click('#apply');
+  const gap = page.getByRole('button',{name:'sampling gap after 12 and before 50 ns · missed 2'});
+  await gap.waitFor();
+  assert.equal(await page.locator('.mark').count(),6);
+  assert.equal(await page.locator('.mark.uncertain').count(),3);
+  assert.equal(await page.locator('.mark.incomplete').count(),1);
+  assert.match(await page.textContent('#summary'),/untimed 1/);
+  assert.match(await page.textContent('#chart'),/requested every 10 ns/);
+  await page.getByLabel('observation bounded by 100 and 103').press('Enter');
+  assert.match(await page.textContent('#evidence'),/"at": null/);
+  await gap.press('Enter');
+  assert.match(await page.textContent('#evidence'),/"missed": 2/);
+  const track = page.locator('.track').filter({has:gap});
+  const tools = track.locator('xpath=following-sibling::div[contains(@class,"tools")][1]');
+  for (const name of ['zoom in','pan left','zoom out','reset']) {
+    await tools.getByRole('button',{name,exact:true}).press('Enter');
+    assert.ok(await gap.isVisible());
+  }
+  await track.getByLabel('observation at 52').press('Enter');
+  assert.equal(await tools.getByLabel('interval start').inputValue(),'50');
+  assert.equal(await tools.getByLabel('interval end').inputValue(),'53');
+  await tools.getByText('inspect interval').press('Enter');
+  await gap.waitFor({state:'detached'});
+  assert.equal(await page.locator('.mark').count(),1);
+  const query = JSON.parse(await page.inputValue('#criteria'));
+  assert.deepEqual(query.where.kind,['sample','span','pulse','custom']);
+  assert.deepEqual(query.track.worker,[1,'a']);
+  assert.deepEqual(query.interval,[50,53]);
+  const answer = cli('query',{id:receipt.id,revision:receipt.revision,query});
+  assert.equal(answer.rows.length,1);
+  await page.click('#save');
+  await page.getByLabel('title',{exact:true}).fill('read window');
+  await page.click('#submit');
+  const saved = page.locator('nav button').filter({hasText:'read window'});
+  await saved.waitFor();
+  const item = cli('get',{id:await saved.getAttribute('data-id')});
+  assert.deepEqual(item.result.rows,answer.rows);
+});

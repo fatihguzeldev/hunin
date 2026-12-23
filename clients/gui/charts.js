@@ -114,51 +114,40 @@ export function flame(container, rows, total, show, navigate) {
   return choose;
 }
 
-// Keep field names in the key. A queue id and worker id can have the same value.
-const trackFields = ['_recording','_source','_generation','clock','clock_id','epoch',
-  'execution','replay','clock_origin_ns','queue_id','target','pid','thread','tid','worker','producer','task','device','context','stream','pass','queue','kind','name'];
-
-export function timeline(container, rows, show, select) {
+// Analysis supplies the clock, precision and exact track identity. A displayed
+// label is never parsed back into a selection.
+export function timeline(container, rows, show, select, interval) {
   const tracks = new Map();
-  let omitted = 0;
   for (const row of rows) {
-    const field = ['time_ns','start_ns','time','start','source_ns','unix_ns','unix_ms'].find(k => row[k] != null);
-    const ticks = field === 'time' || field === 'start';
-    const end = ticks ? row.end : row.end_ns;
-    if (!field || !/^-?\d+$/.test(row[field]) || (end != null && !/^-?\d+$/.test(end)) ||
-        (ticks ? row.end_ns : row.end) != null) {
-      omitted++;
-      continue;
+    const {track, at, bounds, shape, end} = row._timeline;
+    const key = json(track);
+    if (!tracks.has(key)) tracks.set(key, {scope:track,marks:[],gaps:new Map()});
+    const series = tracks.get(key);
+    const [lo, hi] = bounds.map(BigInt);
+    const upper = end == null ? hi + 1n : BigInt(end);
+    const label = at == null ? 'observation bounded by ' + lo + ' and ' + hi : 'observation at ' + at;
+    series.marks.push({row, start:lo, end:upper, label, shape, uncertain:lo !== hi});
+    const gap = row.sampling_last_gap;
+    if (track.time_unit === 'ns' && gap && /^\d+$/.test(gap.after_ns) && /^\d+$/.test(gap.before_ns) &&
+        BigInt(gap.after_ns) < BigInt(gap.before_ns)) {
+      series.gaps.set(json(gap),gap);
     }
-    const start = BigInt(row[field]) * (field === 'unix_ms' ? 1000000n : 1n);
-    if (end != null && BigInt(end) < start) {
-      omitted++;
-      continue;
-    }
-    const scope = Object.fromEntries(trackFields.filter(k => row[k] != null).map(k => [k,row[k]]));
-    if (scope.clock == null && scope.clock_id == null) {
-      if (field.startsWith('unix_')) scope.clock_id = 'unix';
-      if (field === 'source_ns') scope.clock_id = 'producer-local';
-    }
-    const unit = ticks ? row.tick_unit ?? 'native ticks' : 'ns';
-    const key = json({scope,unit});
-    if (!tracks.has(key)) tracks.set(key, []);
-    tracks.get(key).push({start, end:BigInt(end ?? start), row});
   }
-  container.append(element('p', 'independent axes · individual observations on this page · no interpolation. use the table for overlapping marks and untimed rows.'));
-  if (omitted) container.append(element('p', omitted + ' rows have missing or incompatible timestamps', 'warning'));
-  for (const [key, marks] of tracks) {
-    const {scope,unit} = parse(key);
-    const label = Object.entries(scope).filter(([k]) => k !== '_generation').map(([k,v]) =>
-      k === '_recording' ? 'recording ' + String(v).slice(0,10) :
-      k === '_source' ? v : k + ' ' + (typeof v === 'object' ? json(v) : v)).join(' · ');
-    const low = marks.reduce((n, m) => m.start < n ? m.start : n, marks[0].start);
-    const high = marks.reduce((n, m) => m.end > n ? m.end : n, marks[0].end) + 1n;
+  container.append(element('p', 'independent axes · individual observations on this page · no interpolation. striped marks show timing uncertainty. hatched gaps show missed samples. use the table for overlapping marks.'));
+  for (const {scope, marks, gaps} of tracks.values()) {
+    const unit = scope.time_unit === 'ticks' ? scope.tick_unit ?? 'native ticks' : 'ns';
+    const label = Object.entries(scope).filter(([key]) => key !== 'time_unit').map(([key,v]) =>
+      key === '_recording' ? 'recording ' + String(v).slice(0,10) :
+      key === '_source' ? v : key === 'clock_id' && v == null ? 'clock unspecified' :
+      key + ' ' + (typeof v === 'object' ? json(v) : v)).join(' · ');
+    const low = interval ? BigInt(interval[0]) : marks.reduce((n,m) => m.start < n ? m.start : n, marks[0].start);
+    const high = interval ? BigInt(interval[1]) : marks.reduce((n,m) => m.end > n ? m.end : n, marks[0].end);
     const from = input(low, 'interval start');
     const to = input(high, 'interval end');
     const axis = element('div', null, 'axis');
     const track = element('div', null, 'track');
     const tools = element('div', null, 'tools');
+    const details = element('p');
     let left = low;
     let right = high;
     const render = (start, end) => {
@@ -166,23 +155,45 @@ export function timeline(container, rows, show, select) {
       left = start;
       right = end;
       const span = right - left;
-      const position = value => 100 * Number(value) / Number(span);
+      const position = value => 100 * Number(value - left) / Number(span);
       axis.replaceChildren(element('span', left), element('span', right));
       track.replaceChildren();
+      const place = (node, begin, finish) => {
+        const x = Math.max(0, position(begin));
+        node.style.left = 'min(' + x + '%, 100% - 5px)';
+        node.style.width = Math.max(0, Math.min(100,position(finish))-x) + '%';
+        track.append(node);
+      };
+      let missed = 0;
+      for (const gap of gaps.values()) {
+        const begin = BigInt(gap.after_ns);
+        const finish = BigInt(gap.before_ns);
+        if (finish <= left || begin >= right) continue;
+        missed++;
+        const title = 'sampling gap after ' + begin + ' and before ' + finish + ' ns · missed ' + gap.missed;
+        const band = button('', () => show({track:scope,gap}), 'sampling-gap');
+        band.title = title;
+        band.setAttribute('aria-label',title);
+        place(band,begin,finish);
+      }
+      let visible = 0;
       for (const m of marks) {
-        if (m.end < left || m.start >= right || (m.end === left && m.start < m.end)) continue;
+        if (m.end <= left || m.start >= right) continue;
+        visible++;
         const mark = button('', () => {
           from.value = m.start;
-          to.value = m.end > m.start ? m.end : m.start + 1n;
+          to.value = m.end;
           show(m.row);
-        }, 'mark');
-        mark.title = json(m.row);
-        mark.setAttribute('aria-label', 'observation at ' + m.start);
-        const begin = Math.max(0, position(m.start - left));
-        mark.style.left = 'min(' + begin + '%, 100% - 5px)';
-        mark.style.width = Math.max(0, Math.min(100,position(m.end-left))-begin) + '%';
-        track.append(mark);
+        }, 'mark ' + m.shape + (m.uncertain ? ' uncertain' : ''));
+        mark.title = m.label + ' · ' + m.shape + ' · ' + m.start + ' to ' + m.end + ' (exclusive) ' + unit;
+        mark.setAttribute('aria-label',m.label);
+        place(mark,m.start,m.end);
       }
+      const periods = [...new Set(marks.map(m => m.row.sampling_period_ns).filter(n => n != null))];
+      details.textContent = visible + ' of ' + marks.length + ' visible on this page' +
+        (periods.length ? ' · requested every ' + periods.join(', ') + ' ns' : '') +
+        (missed ? ' · ' + missed + ' reported sampling gap' + (missed === 1 ? '' : 's') : '') +
+        (marks.some(m => m.shape === 'incomplete') ? ' · incomplete spans show only known bounds' : '');
     };
     const step = () => (right - left) / 4n || 1n;
     const apply = button('inspect interval', () => {
@@ -199,7 +210,7 @@ export function timeline(container, rows, show, select) {
       button('zoom out', () => render(left-step(),right+step())),
       button('pan right', () => render(left+step(),right+step())),
       button('reset', () => render(low,high)), from, to, apply);
-    container.append(element('h3', label + ' · ' + unit + (scope.clock || scope.clock_id ? '' : ' · clock unspecified')), axis, track, tools);
+    container.append(element('h3',label + ' · ' + unit), details, axis, track, tools);
     render(low, high);
   }
 }

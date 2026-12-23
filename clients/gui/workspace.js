@@ -527,13 +527,8 @@ function renderQuery(input,response) {
   const chart = $('chart');
   chart.replaceChildren();
   if (input.query.op === 'timeline') {
-    timeline(chart,rows,evidence,(interval,scope) => {
-      const where = {...input.query.where};
-      for (const [key,value] of Object.entries(scope)) {
-        if (typeof value !== 'object' && !Object.hasOwn(where,key)) where[key] = value;
-      }
-      query({...selection,cursor:undefined,query:{...input.query,where,interval}});
-    });
+    timeline(chart,rows,evidence,(interval,track) =>
+      query({...selection,cursor:undefined,query:{...input.query,track,interval}}), input.query.interval);
   }
   if (input.query.op === 'paths') {
     const choose = flame(chart,rows,result.total,evidence,changes => query({...selection,cursor:undefined,query:{...input.query,...changes}}));
@@ -648,8 +643,8 @@ async function execute(name,input,signal) {
   if (name === 'inspect') {
     $('summary').append(element('p', 'file ' + input.path + ' · ' + response.size + ' bytes · sha256 ' + response.sha256));
     actions.append(button('change file query',() => edit('inspect',input)));
-    if (input.query?.op === 'timeline') timeline($('chart'),rows,evidence,interval =>
-      edit('inspect',{...input,query:{...input.query,interval}}));
+    if (input.query?.op === 'timeline') timeline($('chart'),rows,evidence,(interval,track) =>
+      edit('inspect',{...input,query:{...input.query,track,interval}}), input.query.interval);
   }
   if (Array.isArray(rows)) {
     const choose = input.query?.op === 'paths' ? flame($('chart'),rows,response.result?.total,evidence,changes =>

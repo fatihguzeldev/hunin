@@ -68,12 +68,16 @@ th, td:first-child button { white-space: nowrap }
 th { position: sticky; top: 0; background: var(--panel); color: var(--muted) }
 tr:focus-within, tr:hover { background: var(--panel) }
 .track { position: relative; height: 32px; background: var(--panel); border-bottom: 1px solid var(--line) }
-.mark, .frame { position: absolute; height: 100%; padding: 0; border-radius: 0; overflow: hidden; white-space: nowrap }
+.mark, .frame, .sampling-gap { position: absolute; height: 100%; padding: 0; border-radius: 0; overflow: hidden; white-space: nowrap }
+.sampling-gap { min-width: 5px; border: 1px dashed var(--warn); background: repeating-linear-gradient(45deg,transparent 0 6px,var(--warn) 6px 7px) }
+.mark.uncertain { border: 1px solid var(--accent); background: repeating-linear-gradient(90deg,var(--active) 0 3px,var(--accent) 3px 5px) }
+.mark.span { border: 2px solid var(--accent); background: var(--active) }
+.mark.incomplete { border-right: 2px dashed var(--warn) }
 .mark { min-width: 5px; background: var(--accent); border: 0 }
 .frame { border: 1px solid var(--paper); text-align: left; text-indent: 6px; font: .9rem var(--mono); background: var(--active) }
 .track:nth-child(odd) .frame { background: light-dark(#edd9bf,#5d4629) }
 .frame.match { background: var(--accent); color: var(--paper) }
-.mark:focus-visible, .frame:focus-visible { z-index: 1 }
+.mark:focus-visible, .sampling-gap:focus-visible, .frame:focus-visible { z-index: 1 }
 .axis { display: flex; justify-content: space-between; flex-wrap: wrap; color: var(--muted) }
 #latest, #revision { font: .88rem var(--mono); color: var(--muted); overflow-wrap: anywhere }
 dialog { width: min(640px,95%); color: inherit; background: var(--paper); border: 1px solid var(--line); padding: 20px; border-radius: 6px }

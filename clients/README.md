@@ -25,6 +25,10 @@ in prepared mode, selecting JFR or EventPipe shows the built-in defaults. supply
 
 ## inspect a recording
 
+a `timeline` query returns `_timeline.track` on each mark. copy that object unchanged into `query.track` with a half-open `interval` in the track's time unit. this keeps the source generation, worker, task, device and clock identity, including composite identifiers. other predicates still apply. a track with `time_unit: "ticks"` uses the producer's scale. without a rate, those ticks cannot be converted to seconds.
+
+`_timeline.bounds` gives inclusive bounds. `at` is null when only a range was observed. choosing a point includes its full uncertainty range. an interval cutting that range reports indeterminate membership. for a span, `end` remains the original endpoint and `intersection` identifies the selected portion. the timeline shows individual marks from the current page on independent axes. inspect a hatched gap for its reported bounds and missed count. an empty region alone cannot establish inactivity.
+
 open a recording from the left pane. select a view and inspect it. for a flame graph with multiple weights, enter the exact type and unit, such as `cpu/nanoseconds`. the graph uses the paths on the current page. use the table to inspect overlapping marks and small frames. edit the query to restrict a source or field, for example `{"op":"count","where":{"queue.delay":{"min":7,"unit":"ns"}},"group_by":"queue.delay"}`.
 
 a `count` query returns the full count with up to 64 kib of inline references per group, subject to the page budget. `omitted_count` gives the number left out. to read all references, repeat the same selection with `op` set to `references` and pass the count's `revision`. use each returned `cursor` until it is null. saved counts include every reference and fail if the selection exceeds its storage budget.
