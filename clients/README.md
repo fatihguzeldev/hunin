@@ -17,7 +17,9 @@ open the private link printed by `gui` in a modern browser. the server binds onl
 
 use **sdk guidance** in the project overview to choose a language. inspect and copy the supplied files, run the indicated build in a new directory if needed, then use **prepare preview** to set the working directory and inspect the recording plan. the displayed checks describe the expected output. after recording, choose the sdk source to inspect its reported signals.
 
-choose **discover capabilities** to filter sources by runtime, observation and start mode. inspect the host inventory, setup and reasons for blocked alternatives. **plan with** opens an editable draft. in a recording plan, **choose sources on this machine** keeps existing choices when a filter changes. choose required or optional sources, linux hardware events or an instruments mode before preview. discovery and preview start no work. recording requires a separate confirmation.
+choose **discover capabilities** to filter sources by runtime, observation and start mode. inspect host inventory, defaults and reasons for blocked alternatives. **plan with** opens an editable draft. in a recording plan, **choose sources on this machine** keeps existing choices when a filter changes. choose required or optional sources, linux hardware events, an Instruments mode and tables, or an [authorized Chromium document](../sources/README.md#attach-to-a-running-chromium-document). discovery and preview start no work. recording requires a separate confirmation.
+
+in prepared mode, selecting JFR or EventPipe shows the built-in defaults. supply the converter path to export after exit. choose event names and timing settings or provider names, keyword masks and levels. check the converter arguments and requested settings in the preview before confirming. custom selections can affect overhead and replace the default export filter.
 
 ## inspect a recording
 

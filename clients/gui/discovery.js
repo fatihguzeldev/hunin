@@ -1,4 +1,5 @@
 import {button,element,json} from './charts.js';
+import {settings,removeSettings} from './settings.js';
 
 function filters(inventory, initial, apply, includeMode) {
   const bar = element('div',null,'tools source-filters');
@@ -57,6 +58,7 @@ function sources(inventory,control) {
       element('p',[source.delivery,source.format,source.rolling ? 'rolling available' : 'no rolling history','overhead ' + source.overhead].join(' · ')),
       element('small','observations · ' + source.observations.join(', ')));
     if (source.plan_fields.length) more.append(element('small','plan fields · ' + source.plan_fields.join(', ')));
+    if (source.defaults) more.append(element('small','defaults'),element('pre',json(source.defaults,true)));
     if (source.choices) more.append(element('pre',json(source.choices,true)));
     item.append(more);
     list.append(item);
@@ -84,42 +86,6 @@ export function discovery(summary,results,inventory,input,apply,plan) {
   return show;
 }
 
-function settings(parent,inventory,selected,plan,change,schema) {
-  parent.replaceChildren();
-  if (selected.has('macos.instruments') && inventory.host.os === 'macos') {
-    const candidate = inventory.sources.find(s => s.id === 'macos.instruments');
-    const choices = candidate?.choices?.instruments ?? schema.instruments.enum;
-    const label = element('label','Instruments mode');
-    const choice = element('select');
-    for (const value of choices) choice.append(new Option(value,value));
-    choice.value = plan.instruments ?? 'time';
-    choice.onchange = () => change('instruments',choice.value);
-    label.append(choice);
-    parent.append(label,element('small','Instruments retains raw command lines. modes other than time can capture shared activity.','warning'));
-  }
-  const events = inventory.host.profile_sources?.events;
-  if (selected.has('hardware') && inventory.host.os === 'linux' && events?.length) {
-    const group = element('fieldset');
-    group.append(element('legend','Linux hardware events'),
-      element('small','leave all unchecked for the default counters. choosing events replaces the defaults.'));
-    for (const event of events) {
-      const label = element('label');
-      const box = element('input');
-      box.type = 'checkbox';
-      box.checked = plan.linux_events?.includes(event.name) ?? false;
-      box.onchange = () => {
-        const next = new Set(plan.linux_events ?? []);
-        if (box.checked) next.add(event.name);
-        else next.delete(event.name);
-        change('linux_events',next.size ? [...next] : undefined);
-      };
-      label.append(box,' ' + event.name);
-      group.append(label);
-    }
-    parent.append(group);
-  }
-}
-
 export function sourceChooser(parent,plan,mode,change,discover,schema) {
   const panel = element('section',null,'source-chooser');
   const header = element('div');
@@ -137,6 +103,7 @@ export function sourceChooser(parent,plan,mode,change,discover,schema) {
   panel.append(header,selection,options,message,results);
   parent.append(choose,panel);
 
+  const catalog = new Map();
   const identifier = item => item.id ?? item;
   function setRole(id,role) {
     const next = [...(plan.sources ?? [])];
@@ -145,8 +112,7 @@ export function sourceChooser(parent,plan,mode,change,discover,schema) {
     if (role === 'off') {
       if (index < 0) return;
       next.splice(index,1);
-      if (id === 'hardware') change('linux_events',undefined);
-      if (id === 'macos.instruments') change('instruments',undefined);
+      removeSettings(id,change);
     } else if (index < 0) next.push(value);
     else next[index] = value;
     change('sources',next.length ? next : undefined);
@@ -166,7 +132,7 @@ export function sourceChooser(parent,plan,mode,change,discover,schema) {
       const entry = plan.sources?.find(item => identifier(item) === picker.name);
       picker.value = entry ? (entry.optional ? 'optional' : 'required') : 'off';
     }
-    settings(options,inventory,new Set((plan.sources ?? []).map(identifier)),plan,change,schema);
+    settings(options,inventory,new Set((plan.sources ?? []).map(identifier)),plan,change,schema,catalog);
   }
   function role(source) {
     const picker = element('select');
@@ -188,6 +154,7 @@ export function sourceChooser(parent,plan,mode,change,discover,schema) {
       const response = await discover({...request,mode:mode.value});
       if (turn !== revision || !panel.isConnected) return;
       inventory = response;
+      for (const source of [...inventory.sources,...inventory.alternatives]) catalog.set(source.id,source);
       if (!header.childElementCount) header.append(hostSummary(inventory),filters(inventory,request,load,false));
       results.append(sources(inventory,role));
       displaySelection();

@@ -125,6 +125,12 @@ impl Workspace<'_> {
                 "text/javascript; charset=utf-8",
                 include_str!("discovery.js"),
             ),
+            (&Method::Get, "/settings.js") => respond(
+                request,
+                200,
+                "text/javascript; charset=utf-8",
+                include_str!("settings.js"),
+            ),
             (&Method::Get, "/charts.js") => respond(
                 request,
                 200,

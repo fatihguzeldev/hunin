@@ -158,7 +158,7 @@ the `chromium`, `firefox` and `safari` bundles contain a document and script. ty
 
 | id | setup and effects |
 | --- | --- |
-| `chromium.page` | attach to a [selected running document](#attach-to-a-running-chromium-document) on linux or macos with authorized local DevTools access. |
+| `chromium.page` | attach to a [selected running document](#attach-to-a-running-chromium-document) with authorized local DevTools access. exercised on macos and linux. the windows connection path has been cross-compiled only. |
 | `chromium.trace` | chromium startup tracing in a fresh user-data directory. records the devtools timeline, loading, user timing and v8 with cpu sampling. traces may include unrelated browser activity. the example dumps the dom. |
 | `firefox.profile` | firefox with a fresh profile and gecko profiler shutdown export. requests 4 ms sampling on main and dom worker threads. decoding depends on the format version. the example writes a screenshot in the working directory. |
 | `safari.timeline` | use `["node","{page}"]` on macos with node 22 or later and existing safari automation permission. launch mode serves the unchanged files. the helper opens one new visible webdriver session with `/usr/bin/safaridriver`, checks the apple listener with `lsof` and `ps`, reads `body.innerText` and up to 4096 buffered performance entries after load, then requests deletion of that session. earlier evictions may be unknown. process rows distinguish the node coordinator from the shared safari app, excluding webcontent. the shared app can stay open. |

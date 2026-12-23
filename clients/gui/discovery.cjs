@@ -1,7 +1,7 @@
 // Each test opens an isolated headless page and exercises passive GUI operations.
 const { project, gui } = require('./session.cjs');
 const assert = require('node:assert/strict');
-const { existsSync } = require('node:fs');
+const { existsSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const test = require('node:test');
 
@@ -139,12 +139,109 @@ test('instruments settings preview effects without starting an observer',async t
   assert.deepEqual(await mode.locator('option').allTextContents(),source.choices.instruments);
   await mode.selectOption('system');
   assert.equal((await draft()).plan.instruments,'system');
+  await page.getByLabel(/additional Instruments tables/).fill('virtual-memory\nthread-state');
+  assert.deepEqual((await draft()).plan.instruments_tables,['virtual-memory','thread-state']);
   await page.click('#submit');
   await page.getByRole('button',{name:'review recording'}).waitFor();
   const preview = JSON.parse(await page.textContent('#raw'));
   assert.equal(preview.effects.launches,0);
   assert.equal(preview.effects.instruments.shared_activity,true);
   assert.equal(preview.effects.instruments.mode,'system');
+  assert.deepEqual(preview.effects.instruments.tables,['virtual-memory','thread-state']);
   assert.equal(cli('status').recordings.length,0);
   assert.ok(!requests.some(r => r.operation === 'record'));
+});
+
+test('Chromium attachment needs explicit IDs and a matching process',async t => {
+  const {page,draft,choose,requests} = await workspace(t);
+  await page.getByRole('button',{name:'plan a recording'}).click();
+  await page.getByLabel('target mode').selectOption('attach');
+  // A valid-looking selection for a non-browser process must never arm.
+  await page.getByLabel('existing process id').fill(String(process.pid));
+  await choose();
+  await page.getByLabel('chromium.page',{exact:true}).selectOption('required');
+  const target = 'A'.repeat(32);
+  const loader = '1'.repeat(32);
+  await page.getByLabel('page target ID').fill(target);
+  await page.getByLabel('DevTools port').fill('9222');
+  await page.getByLabel('recording duration in ms').fill('2000');
+  await page.getByLabel('document loader ID').fill('../invalid');
+  await page.click('#submit');
+  assert.equal(requests.some(r => r.operation === 'preview'),false);
+  await page.getByLabel('document loader ID').fill(loader);
+  const selected = {target,loader,port:9222};
+  assert.deepEqual((await draft()).plan.browser_context,selected);
+  await page.click('#submit');
+  await page.getByRole('button',{name:'edit plan'}).waitFor();
+  const preview = JSON.parse(await page.textContent('#raw'));
+  assert.equal(preview.admissible,false);
+  assert.deepEqual(preview.effects.browser_context.selection,selected);
+  assert.equal(preview.effects.launches,0);
+  assert.equal(await page.getByRole('button',{name:'review recording'}).count(),0);
+  await page.getByRole('button',{name:'edit plan'}).click();
+  await choose();
+  await page.getByRole('button',{name:'remove chromium.page'}).click();
+  assert.equal((await draft()).plan.browser_context,undefined);
+  assert.equal((await draft()).plan.duration_ms,2000);
+  assert.ok(!requests.some(r => r.operation === 'record'));
+});
+
+test('JFR event controls retain nanoseconds and show converter effects before dispatch',async t => {
+  const {dir,page,draft,choose,requests} = await workspace(t);
+  // Only a plan is reviewed. Both paths are local sentinels with no dependency on a JDK.
+  const java = join(dir,process.platform === 'win32' ? 'java.exe' : 'java');
+  const tool = join(dir,'jfr');
+  writeFileSync(java,'fixture',{mode:0o700});
+  writeFileSync(tool,'fixture',{mode:0o700});
+  await page.getByRole('button',{name:'plan a recording'}).click();
+  await page.getByLabel('target mode').selectOption('prepared');
+  await page.getByLabel(/executable and arguments/).fill(java);
+  await choose();
+  await page.getByLabel('hotspot.jfr',{exact:true}).selectOption('required');
+  await page.getByLabel('JFR converter path').fill(tool);
+  const form = page.locator('.source-settings');
+  assert.ok((await form.locator('datalist option').evaluateAll(options => options.map(item => item.value))).includes('jdk.FileRead'));
+  await form.getByRole('button',{name:'add event'}).click();
+  await form.getByLabel('event name').fill('jdk.FileRead');
+  await form.getByLabel('threshold in ns').fill('0');
+  await form.getByLabel('period in ns').fill('1');
+  await page.click('#submit');
+  assert.equal(requests.some(r => r.operation === 'preview'),false);
+  await form.getByLabel('period in ns').fill('');
+  await form.getByLabel('stack trace').selectOption('off');
+  await form.getByRole('button',{name:'add event'}).click();
+  await form.getByLabel('event name').last().fill('custom.Timer');
+  const exact = '9007199254740993';
+  await form.getByLabel('period in ns').last().fill(exact);
+  assert.match(await page.inputValue('#arguments'),new RegExp(exact));
+  assert.deepEqual((await draft()).plan.jfr_events[0],{name:'jdk.FileRead',threshold_ns:0,stackTrace:false});
+  await page.click('#submit');
+  await page.getByRole('button',{name:'review recording'}).waitFor();
+  const result = JSON.parse(await page.textContent('#raw'));
+  const converter = result.sources[0].conversion;
+  assert.equal(converter.format,'jfr-json');
+  assert.ok((await page.textContent('#summary')).includes(converter.effect));
+  assert.ok((await page.textContent('#summary')).includes('custom.Timer#period=' + exact + 'ns'));
+  assert.match(converter.startup_settings,/jdk.FileRead#threshold=0ns,jdk.FileRead#stackTrace=false/);
+  assert.ok(converter.startup_settings.includes('custom.Timer#period=' + exact + 'ns'));
+  assert.ok(!requests.some(r => r.operation === 'record'));
+});
+
+test('EventPipe provider settings can be edited without retaining a removed converter',async t => {
+  const {page,draft,choose} = await workspace(t);
+  await page.getByRole('button',{name:'plan a recording'}).click();
+  await page.getByLabel('target mode').selectOption('prepared');
+  await choose();
+  await page.getByLabel('coreclr.eventpipe',{exact:true}).selectOption('required');
+  const form = page.locator('.source-settings');
+  await form.getByLabel('EventPipe converter path').fill('tools/TraceExport');
+  await form.getByRole('button',{name:'add provider'}).click();
+  await form.getByLabel('provider name').fill('MyProvider');
+  await form.getByLabel('keywords').fill('0x400');
+  await form.getByLabel('level').fill('3');
+  assert.deepEqual((await draft()).plan.eventpipe_providers,[{name:'MyProvider',keywords:'0x400',level:3}]);
+  await page.getByRole('button',{name:'remove coreclr.eventpipe'}).click();
+  const cleared = (await draft()).plan;
+  assert.equal(cleared.eventpipe_providers,undefined);
+  assert.equal(cleared.eventpipe_tool,undefined);
 });

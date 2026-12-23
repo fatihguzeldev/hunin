@@ -124,3 +124,8 @@ dialog::backdrop { background: #07171466 }
 .source-settings small { margin: 4px 0 }
 .source-settings fieldset { min-width: 0 }
 .chosen-sources button { padding: 4px 8px; background: var(--active); color: var(--accent) }
+.source-settings label:has(> :is(textarea,input:not([type=checkbox]))) { display: grid; gap: 3px; margin: 6px 0 }
+.managed-entry { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(140px,100%),1fr)); gap: 4px 8px; align-items: end; padding: 8px; margin-bottom: 6px; background: var(--panel) }
+.managed-entry label:first-child { grid-column: 1 / -1 }
+.managed-entry label:has(> select) { display: grid; gap: 3px; margin: 6px 0 }
+.managed-entry select { margin-left: 0 }

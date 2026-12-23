@@ -696,6 +696,12 @@ async function execute(name,input,signal) {
     $('summary').append(element('h3',response.admissible ? 'available for review' : 'blocked'),
       element('p',response.mode + ' · preparation deadline ' + response.preparation_ms + ' ms · interval ' + response.interval_ms + ' ms'),
       element('pre',json(response.effects,true)));
+    for (const source of response.sources) {
+      const conversion = source.conversion;
+      if (conversion) $('summary').append(element('h3',source.id + ' · ' + conversion.effect),
+        element('pre',json({executable:conversion.tool.path,arguments:conversion.args,
+          startup_settings:conversion.startup_settings},true)));
+    }
     table(response.sources);
   } else if (name === 'schedule') {
     table(response.trials);
