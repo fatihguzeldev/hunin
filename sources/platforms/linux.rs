@@ -53,6 +53,22 @@ pub fn sample(pid: u32) -> Result<Sample> {
         })
         .collect();
     let io = fs::read_to_string(format!("{path}/io")).ok();
+    let io_fields = io.as_deref().map(|text| {
+        text.lines()
+            .filter_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                let count = value.trim().parse::<u64>().ok()?;
+                Some((name.to_owned(), json!(count)))
+            })
+            .collect::<serde_json::Map<_, _>>()
+    });
+    let scheduler=fs::read_to_string(format!("{path}/schedstat")).ok().and_then(|line| {
+        let mut values=line.split_whitespace().map(|v|v.parse::<u64>().ok());
+        Some(json!({"runtime_ns":values.next()??,"runqueue_wait_ns":values.next()??,"timeslices":values.next()??,"scope":"thread group leader","accounting_enabled":"unknown"}))
+    });
+    let image_id = fs::metadata(format!("{path}/exe"))
+        .ok()
+        .map(|m| format!("{}:{}", m.dev(), m.ino()));
     let b = stat(pid)?;
     ensure!(a[6] == b[6], "process changed during acquisition");
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
@@ -64,15 +80,13 @@ pub fn sample(pid: u32) -> Result<Sample> {
             pid,
             parent: b[0] as u32,
             image,
-            image_id: fs::metadata(format!("{path}/exe"))
-                .ok()
-                .map(|m| format!("{}:{}", m.dev(), m.ino())),
+            image_id,
             lifetime: format!("{}:{}:{}", boot.trim(), namespace.display(), b[6]),
         },
         user_ns: ns(b[3]),
         kernel_ns: ns(b[4]),
         resident: b[8] * page as u64,
-        native: json!({"provider":"procfs","ticks_per_second":hz,"user_ticks":b[3],"system_ticks":b[4],"page_size":page,"minor_faults":b[1],"major_faults":b[2],"threads":b[5],"vsize":b[7],"status":status,"io":io}),
+        native: json!({"provider":"procfs","ticks_per_second":hz,"user_ticks":b[3],"system_ticks":b[4],"page_size":page,"minor_faults":b[1],"major_faults":b[2],"threads":b[5],"vsize":b[7],"status":status,"io":io,"io_fields":io_fields,"leader_scheduler":scheduler}),
     })
 }
 pub fn parents() -> Result<Vec<(u32, u32)>> {
@@ -104,4 +118,11 @@ pub fn threads(pid: u32) -> Result<Vec<Value>> {
         }
     }
     Ok(rows)
+}
+
+pub(super) fn native_units() -> Value {
+    json!({"native.minor_faults":"count","native.major_faults":"count","native.vsize":"bytes",
+        "native.io_fields.read_bytes":"bytes","native.io_fields.write_bytes":"bytes","native.io_fields.cancelled_write_bytes":"bytes",
+        "native.io_fields.rchar":"bytes","native.io_fields.wchar":"bytes","native.io_fields.syscr":"count","native.io_fields.syscw":"count",
+        "native.leader_scheduler.runqueue_wait_ns":"ns","native.leader_scheduler.runtime_ns":"ns","native.leader_scheduler.timeslices":"count"})
 }

@@ -9,8 +9,9 @@ use windows_sys::Win32::{
         },
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
         Threading::{
-            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-            QueryFullProcessImageNameW, WaitForSingleObject,
+            GetProcessIoCounters, GetProcessTimes, IO_COUNTERS, OpenProcess,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
+            WaitForSingleObject,
         },
     },
 };
@@ -78,6 +79,14 @@ pub fn sample(pid: u32) -> Result<Sample> {
     {
         return Err(std::io::Error::last_os_error().into());
     }
+    let mut io: IO_COUNTERS = unsafe { mem::zeroed() };
+    let counters = if unsafe { GetProcessIoCounters(handle.0, &mut io) } != 0 {
+        json!({"ReadOperationCount":io.ReadOperationCount,"WriteOperationCount":io.WriteOperationCount,
+          "OtherOperationCount":io.OtherOperationCount,"ReadTransferCount":io.ReadTransferCount,
+          "WriteTransferCount":io.WriteTransferCount,"OtherTransferCount":io.OtherTransferCount})
+    } else {
+        json!({"unavailable":std::io::Error::last_os_error().to_string()})
+    };
     ensure_live(handle.0)?;
     Ok(Sample {
         instance: Instance {
@@ -90,7 +99,9 @@ pub fn sample(pid: u32) -> Result<Sample> {
         user_ns: user * 100,
         kernel_ns: kernel * 100,
         resident: memory.WorkingSetSize as u64,
-        native: json!({"provider":"PROCESS_MEMORY_COUNTERS_EX","PrivateUsage":memory.PrivateUsage,"PageFaultCount":memory.PageFaultCount,"PeakWorkingSetSize":memory.PeakWorkingSetSize}),
+        native: json!({"provider":"PROCESS_MEMORY_COUNTERS_EX","io":counters,"PagefileUsage":memory.PagefileUsage,
+          "PeakPagefileUsage":memory.PeakPagefileUsage,"QuotaPagedPoolUsage":memory.QuotaPagedPoolUsage,
+          "QuotaNonPagedPoolUsage":memory.QuotaNonPagedPoolUsage,"PrivateUsage":memory.PrivateUsage,"PageFaultCount":memory.PageFaultCount,"PeakWorkingSetSize":memory.PeakWorkingSetSize}),
     })
 }
 pub fn parents() -> Result<Vec<(u32, u32)>> {
@@ -182,4 +193,10 @@ pub fn cycles(pid: u32) -> Result<u64> {
     }
     ensure_live(h.0)?;
     Ok(cycles)
+}
+
+pub(super) fn native_units() -> Value {
+    json!({"native.PrivateUsage":"bytes","native.PageFaultCount":"count","native.PeakWorkingSetSize":"bytes",
+        "native.io.ReadTransferCount":"bytes","native.io.WriteTransferCount":"bytes","native.io.OtherTransferCount":"bytes",
+        "native.io.ReadOperationCount":"count","native.io.WriteOperationCount":"count","native.io.OtherOperationCount":"count"})
 }

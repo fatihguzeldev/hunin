@@ -51,6 +51,9 @@ impl Sample {
         cpu["user_ns"] = json!(self.user_ns);
         cpu["kernel_ns"] = json!(self.kernel_ns);
         cpu["native"] = self.native.clone();
+        cpu["units"] = native_units();
+        cpu["units"]["user_ns"] = json!("ns");
+        cpu["units"]["kernel_ns"] = json!("ns");
         memory["name"] = json!("resident_memory");
         memory["unit"] = json!("bytes");
         memory["quantity"] = json!("gauge");
@@ -115,4 +118,25 @@ pub fn thread_rows(instance: &Instance) -> Result<Vec<Value>> {
     let rows = threads(instance.pid)?;
     instance.verify(&sample(instance.pid)?.instance)?;
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn process_snapshot_preserves_accounting_and_native_units() {
+        let sample = super::sample(std::process::id()).unwrap();
+        let rows = sample.rows(1, 2);
+        let cpu = &rows[0];
+        assert_eq!(cpu["units"]["kernel_ns"], "ns");
+        assert_eq!(
+            cpu["value"].as_u64().unwrap(),
+            sample.user_ns + sample.kernel_ns
+        );
+        #[cfg(target_os = "macos")]
+        assert!(cpu["native"]["qos_ticks"]["utility"].is_u64());
+        #[cfg(target_os = "linux")]
+        assert!(cpu["native"]["io_fields"]["write_bytes"].is_u64());
+        #[cfg(windows)]
+        assert!(cpu["native"]["io"]["ReadTransferCount"].is_u64());
+    }
 }

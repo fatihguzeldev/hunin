@@ -102,6 +102,18 @@ pub fn sample(pid: u32) -> Result<Sample> {
         resident: usage.ri_resident_size,
         native: json!({"provider":"proc_pid_rusage.v4","numer":scale.numer,"denom":scale.denom,"user_ticks":usage.ri_user_time,"kernel_ticks":usage.ri_system_time,
             "phys_footprint":usage.ri_phys_footprint,"diskio_bytesread":usage.ri_diskio_bytesread,"diskio_byteswritten":usage.ri_diskio_byteswritten,
+            "wired_size":usage.ri_wired_size, "logical_writes":usage.ri_logical_writes,
+            "lifetime_max_phys_footprint":usage.ri_lifetime_max_phys_footprint,"interval_max_phys_footprint":usage.ri_interval_max_phys_footprint,
+            "interrupt_wakeups":usage.ri_interrupt_wkups,"package_idle_wakeups":usage.ri_pkg_idle_wkups,
+            "runnable_ticks":usage.ri_runnable_time,"billed_system_ticks":usage.ri_billed_system_time,
+            "serviced_system_ticks":usage.ri_serviced_system_time,
+            "billed_energy_raw":usage.ri_billed_energy,"serviced_energy_raw":usage.ri_serviced_energy,
+            "qos_ticks":{"default":usage.ri_cpu_time_qos_default,"maintenance":usage.ri_cpu_time_qos_maintenance,
+              "background":usage.ri_cpu_time_qos_background,"utility":usage.ri_cpu_time_qos_utility,"legacy":usage.ri_cpu_time_qos_legacy,
+              "user_initiated":usage.ri_cpu_time_qos_user_initiated,"user_interactive":usage.ri_cpu_time_qos_user_interactive},
+            "children":{"user_ticks":usage.ri_child_user_time,"system_ticks":usage.ri_child_system_time,
+                "pageins":usage.ri_child_pageins,"elapsed_ticks":usage.ri_child_elapsed_abstime,
+                "interrupt_wakeups":usage.ri_child_interrupt_wkups,"package_idle_wakeups":usage.ri_child_pkg_idle_wkups},
             "pageins":usage.ri_pageins,"cycles_raw":usage.ri_cycles,"instructions_raw":usage.ri_instructions,"counter_coverage":"unknown"}),
     })
 }
@@ -144,4 +156,11 @@ pub fn threads(pid: u32) -> Result<Vec<Value>> {
             "handle":handle,"identity":"snapshot only","thread_name":String::from_utf8_lossy(&name),"run_state":t.pth_run_state,
             "sleep_seconds":t.pth_sleep_time,"priority":t.pth_curpri,"policy":t.pth_policy,"usage_raw":t.pth_cpu_usage}))
     }).collect()
+}
+
+pub(super) fn native_units() -> Value {
+    json!({"native.phys_footprint":"bytes","native.wired_size":"bytes","native.diskio_bytesread":"bytes",
+        "native.diskio_byteswritten":"bytes","native.lifetime_max_phys_footprint":"bytes","native.pageins":"count",
+        "native.interval_max_phys_footprint":"bytes","native.package_idle_wakeups":"count","native.interrupt_wakeups":"count",
+        "native.runnable_ticks":"mach ticks","native.user_ticks":"mach ticks","native.kernel_ticks":"mach ticks"})
 }
