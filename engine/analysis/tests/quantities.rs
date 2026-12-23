@@ -111,7 +111,7 @@ fn shares_require_subset_consistency_and_compatible_units() {
 #[test]
 fn timeline_clock_projection_selects_the_same_input_domain() {
     let rows = [
-        json!({"source_ns":20}),
+        json!({"source_ns":20,"unix_ns":1_760_000_000_000_000_123u64}),
         json!({"unix_ns":20}),
         json!({"time_ns":20}),
         json!({"time_ns":20,"clock":"monotonic"}),

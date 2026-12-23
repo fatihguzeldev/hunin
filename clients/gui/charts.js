@@ -116,13 +116,13 @@ export function flame(container, rows, total, show, navigate) {
 
 // Keep field names in the key. A queue id and worker id can have the same value.
 const trackFields = ['_recording','_source','_generation','clock','clock_id','epoch',
-  'execution','replay','clock_origin_ns','queue_id','target','pid','thread','tid','worker','task','device','context','stream','pass','queue','kind','name'];
+  'execution','replay','clock_origin_ns','queue_id','target','pid','thread','tid','worker','producer','task','device','context','stream','pass','queue','kind','name'];
 
 export function timeline(container, rows, show, select) {
   const tracks = new Map();
   let omitted = 0;
   for (const row of rows) {
-    const field = ['time_ns','start_ns','time','start','unix_ns','source_ns','unix_ms'].find(k => row[k] != null);
+    const field = ['time_ns','start_ns','time','start','source_ns','unix_ns','unix_ms'].find(k => row[k] != null);
     const ticks = field === 'time' || field === 'start';
     const end = ticks ? row.end : row.end_ns;
     if (!field || !/^-?\d+$/.test(row[field]) || (end != null && !/^-?\d+$/.test(end)) ||

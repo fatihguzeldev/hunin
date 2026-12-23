@@ -38,8 +38,8 @@ fn timestamp(row: &Value) -> Option<&'static str> {
         "start_ns",
         "time",
         "start",
-        "unix_ns",
         "source_ns",
+        "unix_ns",
         "unix_ms",
     ]
     .into_iter()

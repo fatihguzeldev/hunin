@@ -27,7 +27,9 @@ pub(crate) fn operations(rows: &[&Value]) -> Result<Vec<Value>> {
             row["_source"],
             row["_generation"],
             row["target"],
+            row["producer"],
             row["context"],
+            row["task"],
             id
         ]);
         boundaries.entry(key.to_string()).or_default()[side].push(row);
@@ -41,7 +43,8 @@ pub(crate) fn operations(rows: &[&Value]) -> Result<Vec<Value>> {
             .map(|r| reference(r))
             .collect::<Vec<_>>();
         let mut item = json!({"operation":first["operation"],"name":first["name"],"target":first["target"],
-            "source":first["_source"],"generation":first["_generation"],"refs":refs,"duration":null,
+            "source":first["_source"],"generation":first["_generation"],"producer":first["producer"],
+            "context":first["context"],"task":first["task"],"refs":refs,"duration":null,
             "starts":starts.len(),"ends":ends.len()});
         match (starts.as_slice(), ends.as_slice()) {
             ([], _) | (_, []) => item["status"] = json!("incomplete"),
@@ -115,7 +118,7 @@ pub(crate) fn relations(rows: &[&Value], spec: &Value) -> Result<Vec<Value>> {
             }
             let edge = json!({"link":link,"origin":reference(row),"target":row["target"],
                 "scope":{"recording":row["_recording"],"source":row["_source"],"generation":row["_generation"],"pid":row["pid"],"device":row["device"],
-                  "context":row["context"],"pass":row["pass"],"execution":row["execution"]}});
+                  "context":row["context"],"producer":row["producer"],"pass":row["pass"],"execution":row["execution"]}});
             remaining = remaining
                 .checked_sub(serde_json::to_vec(&edge)?.len())
                 .context("too many relations, narrow the query")?;

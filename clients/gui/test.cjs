@@ -316,7 +316,7 @@ test('timeline keeps producer ticks separate from scaled Unix time and reopens t
   const {cli,start,cleanup} = project();
   cli('contribute',{request:'clocks',source:'independent',title:'two clocks',rows:[
     {kind:'pulse',unix_ms:1760000000000},
-    {kind:'pulse',source_ns:19}
+    {kind:'pulse',source_ns:19,unix_ns:'1760000000000000123'}
   ]});
   const {page,close} = await gui(start);
   t.after(async () => { await close(); cleanup(); });

@@ -10,16 +10,24 @@ pub fn field<'a>(mut item: &'a Value, mut path: &str) -> Option<&'a Value> {
         if let Some(found) = item.get(path) {
             return Some(found);
         }
-        let (name, rest) = path.split_once('.').unwrap_or((path, ""));
-        item = if item.is_array() {
-            item.get(name.parse::<usize>().ok()?)?
+        let split = if item.is_array() {
+            path.find('.').unwrap_or(path.len())
         } else {
-            item.get(name)?
+            // A declaration such as fields["value.bytes"] may itself
+            // have children. Honor the longest literal prefix.
+            path.rmatch_indices('.')
+                .find(|(offset, _)| item.get(&path[..*offset]).is_some())?
+                .0
         };
-        if rest.is_empty() {
+        item = if item.is_array() {
+            item.get(path[..split].parse::<usize>().ok()?)?
+        } else {
+            item.get(&path[..split])?
+        };
+        if split == path.len() {
             return Some(item);
         }
-        path = rest;
+        path = &path[split + 1..];
     }
 }
 
@@ -72,6 +80,7 @@ type FieldKey = (String, String, String);
 #[derive(Default)]
 struct Column {
     kinds: BTreeSet<&'static str>,
+    meanings: BTreeSet<String>,
     count: usize,
     nulls: usize,
 }
@@ -120,19 +129,23 @@ pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
         *totals.entry(source.clone()).or_default() += 1;
         for key in ["units", "fields"] {
             if let Some(declared) = row[key].as_object() {
-                for name in declared.keys() {
-                    if field(row, name).is_none() {
+                for (name, declaration) in declared {
+                    let meaning = declaration.get("meaning").and_then(Value::as_str);
+                    if meaning.is_some() || field(row, name).is_none() {
                         ensure!(
                             columns.len() < 100_000 && name.len() < 4096,
                             "field discovery limit reached"
                         );
-                        columns
+                        let column = columns
                             .entry((
                                 source.clone(),
                                 name.clone(),
                                 unit(row, name).unwrap_or(&Value::Null).to_string(),
                             ))
                             .or_default();
+                        if let Some(meaning) = meaning {
+                            column.meanings.insert(meaning.to_owned());
+                        }
                     }
                 }
             }
@@ -149,7 +162,7 @@ pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
             let absent=n.checked_sub(present[&(source.clone(),path.clone())]).context("ambiguous field")?;
             Ok(
                 json!({"source":serde_json::from_str::<Value>(&source)?,"path":path,"types":c.kinds,"source_rows":n,"absent":absent,
-            "unit":serde_json::from_str::<Value>(&unit)?,"present":c.count,"null":c.nulls}),
+            "unit":serde_json::from_str::<Value>(&unit)?,"meanings":c.meanings,"present":c.count,"null":c.nulls}),
             )
         })
         .collect()
