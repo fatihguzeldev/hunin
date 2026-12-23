@@ -16,6 +16,16 @@ struct hunin_socket {
     uint8_t local[16], peer[16];
 };
 
+// IPv4 traffic on a dual-stack fd is stored without the mapped prefix.
+// Leave an absent peer unspecified.
+static void mapped_address(uint8_t dst[16], struct in_addr ip) {
+    memset(dst, 0, 16);
+    if (ip.s_addr != INADDR_ANY) {
+        dst[10] = dst[11] = 0xff;
+        memcpy(dst + 12, &ip, sizeof(ip));
+    }
+}
+
 int hunin_read_socket(int pid, int fd, struct hunin_socket *out, size_t size) {
     if (size != sizeof(*out)) return -EINVAL;
     struct socket_fdinfo info = {0};
@@ -41,6 +51,9 @@ int hunin_read_socket(int pid, int fd, struct hunin_socket *out, size_t size) {
     if (out->family == AF_INET) {
         memcpy(out->local, &ip->insi_laddr.ina_46.i46a_addr4, 4);
         memcpy(out->peer, &ip->insi_faddr.ina_46.i46a_addr4, 4);
+    } else if (ip->insi_vflag == INI_IPV4) {
+        mapped_address(out->local, ip->insi_laddr.ina_46.i46a_addr4);
+        mapped_address(out->peer, ip->insi_faddr.ina_46.i46a_addr4);
     } else {
         memcpy(out->local, &ip->insi_laddr.ina_6, 16);
         memcpy(out->peer, &ip->insi_faddr.ina_6, 16);

@@ -1,6 +1,7 @@
 """A persistent target belongs to the caller, including on stop or timeout."""
 
 import os
+import socket
 import sys
 import time
 import unittest
@@ -9,6 +10,46 @@ from workspace import Client
 
 
 class External(Client):
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "libproc and procfs")
+    def test_socket_snapshot_does_not_consume_or_sum_payloads(self):
+        mac = sys.platform == "darwin"
+        source = "macos.sockets" if mac else "linux.sockets"
+        metric = "receive_queue_bytes" if mac else "rx_sequence_bytes"
+        inventory = self.run_op("discover", mode="attach", observation="network")
+        self.assertIn(source, [s["id"] for s in inventory["sources"]])
+        data = b"z" * 1777
+        with socket.socket(socket.AF_INET6 if mac else socket.AF_INET) as listener:
+            # A dual-stack Darwin fd holds an IPv4 PCB for this connection.
+            if mac:
+                listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            listener.bind(("::ffff:127.0.0.1" if mac else "127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            listener.listen()
+            with socket.create_connection(("127.0.0.1", port), 2) as client, listener.accept()[0] as peer:
+                peer.settimeout(2)
+                client.sendall(data)
+                self.assertEqual(peer.recv(len(data), socket.MSG_PEEK | socket.MSG_WAITALL), data)
+                local, remote = peer.getsockname(), peer.getpeername()
+                plan = dict(pid=os.getpid(), sources=[source], duration_ms=300, interval_ms=50)
+                preview = self.run_op("preview", plan=plan)
+                self.assertEqual(preview["effects"]["launches"], 0)
+                rid = self.run_op("record", request="queue", plan=plan, preview=preview)["id"]
+                item = self.wait(rid)
+                self.assertEqual(item["status"], "stopped", item["summary"])
+                self.assertEqual(peer.recv(len(data), socket.MSG_WAITALL), data)
+        where = dict(name="socket_queue", local_port=port, state="established")
+        rows = self.run_op("query", id=rid, source=source, query=dict(where=where))["rows"]
+        self.assertGreater(len(rows), 1)
+        for row in rows:
+            self.assertEqual(row["pid"], os.getpid())
+            self.assertEqual(row["local_address"], local[0])
+            self.assertEqual((row["remote_address"], row["remote_port"]), remote[:2])
+            self.assertEqual(row[metric], len(data))
+            self.assertLessEqual(row["read_start_ns"], row["time_ns"])
+        query = dict(where=where, op="total", field=metric)
+        error = self.run_op("query", reject=True, id=rid, source=source, query=query)
+        self.assertIn("additive", error)
+
     def test_targets_and_comparison_fields_require_matching_boundaries(self):
         launch = dict(argv=[sys.executable, "-c", "pass"], sources=[])
         interval = dict(field="external.interval_ns")
