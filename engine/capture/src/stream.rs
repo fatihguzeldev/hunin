@@ -401,6 +401,7 @@ impl Source {
             && let Some(Output::File(name, format)) = provider(&self.id).map(|p| p.output)
         {
             if !exited && self.id != "macos.sample" {
+                self.offer["pending_exit_output"] = json!(true);
                 self.reject("exit-only output pending, instrumentation may continue")
             } else if matches!(self.id.as_str(), "node.cpu" | "deno.cpu") {
                 crate::sources::javascript::profiles(&self.id.clone(), dir, pid, |result| {
@@ -471,6 +472,8 @@ impl Source {
             "unavailable"
         } else if self.reason.is_none() {
             "complete"
+        } else if self.offer["pending_exit_output"] == true {
+            "partial"
         } else if self.accepted == 0 {
             "failed"
         } else {

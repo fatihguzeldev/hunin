@@ -138,7 +138,7 @@ impl Worker<'_> {
                         slot["recordings"].as_array_mut().context("invalid attempt")?.push(json!(recording));
                         let trial_id=slot["id"].clone();
                         experiment["links"].as_array_mut().context("missing schedule links")?.push(json!(recording));
-                        c.put(json!({"id":recording,"kind":"recording","origin":"trial","plan":public(plan),"preview":public(reviewed),"trial":position,"step":step,"trial_id":trial_id,"phase":role,"phase_attempt":attempt,"warmup":role=="warmup","case":trial["case"],"experiment":self.owner,"status":"active"}))?;
+                        c.put(json!({"id":recording,"kind":"recording","origin":"trial","work":{"state":"preparing"},"plan":public(plan),"preview":public(reviewed),"trial":position,"step":step,"trial_id":trial_id,"phase":role,"phase_attempt":attempt,"warmup":role=="warmup","case":trial["case"],"experiment":self.owner,"status":"active"}))?;
                         c.put(experiment)?;
                         Ok(true)
                     })?;
@@ -234,8 +234,7 @@ impl Worker<'_> {
                 self.db.borrow_mut().finalize(|c| {
                     c.authorized(self.owner, self.secret)?;
                     let mut item = c.get(&recording)?;
-                    item["status"] = summary["status"].clone();
-                    item["summary"] = summary.clone();
+                    recovery::close(&mut item, summary.clone());
                     c.put(item)?;
                     let mut exp = c.get(self.owner)?;
                     exp["history"] = json!(history);

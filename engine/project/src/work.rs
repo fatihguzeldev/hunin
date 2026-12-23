@@ -27,6 +27,7 @@ impl Change<'_> {
         for cmd in stmt.query_map([owner], |r| r.get::<_, Value>(0))? {
             let mut cmd = cmd?;
             cmd["status"] = json!("unconfirmed");
+            cmd["outcome"] = json!({"status":"unconfirmed","action":cmd["action"],"reason":"owner closed before confirming delivery"});
             self.put(cmd)?;
         }
         self.db

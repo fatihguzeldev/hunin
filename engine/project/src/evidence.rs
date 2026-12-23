@@ -290,3 +290,18 @@ impl Change<'_> {
         Ok(receipt)
     }
 }
+
+impl View<'_> {
+    /// Summarize committed positions without decoding whole profiles or
+    /// requiring a bounded analysis query during ownership recovery.
+    pub fn cutoffs(&self, recording: &str) -> Result<std::collections::BTreeMap<String, Value>> {
+        let mut q = self.db.prepare(
+            "SELECT d.source,count(*),sum(json_extract(d.receipt,'$.rows')),max(r.seq),r.token
+            FROM deliveries d JOIN revisions r ON r.token=json_extract(d.receipt,'$.revision')
+            WHERE d.recording=? AND r.seq<=? GROUP BY d.source",
+        )?;
+        Ok(q.query_map(params![recording,self.seq],|r|{
+            Ok((r.get::<_,String>(0)?,json!({"deliveries":r.get::<_,i64>(1)?,"rows":r.get::<_,i64>(2)?,"revision":r.get::<_,String>(4)?})))
+        })?.collect::<rusqlite::Result<_>>()?)
+    }
+}

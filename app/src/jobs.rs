@@ -1,6 +1,8 @@
 //! A submitted request owns at most one worker. The request receipt never
 //! contains the private dispatch grant or raw environment supplied to a run.
 mod experiment;
+mod recovery;
+pub use recovery::recover;
 pub(crate) mod external;
 use super::*;
 use crate::rolling::Buffer;
@@ -131,50 +133,6 @@ pub fn schedule(method: &Value) -> Result<Value> {
     Ok(schedule)
 }
 
-fn lock(dir: &Path, owner: &str) -> Result<File> {
-    ensure!(
-        owner.len() == 36 && owner.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-'),
-        "invalid worker identity"
-    );
-    let path = dir.join(format!("{owner}.lock"));
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)?;
-    file.try_lock().context("worker is still active")?;
-    Ok(file)
-}
-
-pub fn recover(dir: &Path, c: &Change, owner: &str) -> Result<Value> {
-    let mut item = c.get(owner)?;
-    ensure!(
-        workspace::active(&item["status"])
-            && matches!(item["kind"].as_str(), Some("experiment" | "recording"))
-            && item["origin"] == "local",
-        "not an unsettled local operation"
-    );
-    let _guard = lock(dir, owner)?;
-    let claimed = c.worker_claimed(owner)?;
-    c.release(owner)?;
-    let status = if claimed { "uncertain" } else { "unstarted" };
-    item["status"] = json!(status);
-    experiment::settle_positions(&mut item);
-    item["recovery"] = json!({"execution":if claimed{"unconfirmed"}else{"not dispatched"},"retry":false,"coverage":"unknown"});
-    if let Some(links) = item["links"].as_array() {
-        for link in links {
-            let mut record = c.get(link.as_str().context("missing trial")?)?;
-            if record["status"] == "active" {
-                record["status"] = json!("uncertain");
-                c.put(record)?;
-            }
-        }
-    }
-    c.put(item)?;
-    Ok(json!({"id":owner,"status":status}))
-}
-
 // Only the original live coordinator can consume this request. A restored
 // database, a new client, or a new worker cannot redispatch a position.
 pub fn resume(c: &Change, args: &Value) -> Result<Value> {
@@ -262,15 +220,19 @@ pub fn worker() -> Result<()> {
     let dir = Path::new(text(&input, "directory")?);
     let mut db = Project::open(dir, true)?;
     ensure!(db.identity == input["project"], "project changed");
-    let guard = lock(dir, owner)?;
+    let (guard, lock) = recovery::lock(dir, owner, true)?;
     db.change(|c| {
         c.claim(owner, secret)?;
         let mut item = c.get(owner)?;
         item["status"] = json!("active");
+        item["worker"] = json!({"pid":std::process::id(),"lock":lock});
+        item["work"] = json!({"state":"preparing"});
         c.put(item)?;
         Ok(())
     })?;
+    let (cleanup, reports) = std::sync::mpsc::channel();
     let worker = Worker {
+        cleanup,
         db: RefCell::new(db),
         owner,
         secret,
@@ -286,19 +248,35 @@ pub fn worker() -> Result<()> {
     worker.db.borrow_mut().finalize(|c| {
         c.authorized(owner, secret)?;
         let mut item = c.get(owner)?;
-        item["status"] = outcome["status"].clone();
+        recovery::close_trials(c, &item)?;
+        recovery::close(&mut item, outcome);
         experiment::settle_positions(&mut item);
-        item["summary"] = outcome;
         c.put(item)?;
         c.release(owner)
     })?;
+    drop(worker.cleanup);
+    for (recording, report) in reports {
+        worker.db.borrow_mut().finalize(|c| {
+            let mut item = c.get(&recording)?;
+            ensure!(
+                c.get(owner)?["worker"]["lock"] == lock
+                    && (recording == owner || item["experiment"] == owner)
+                    && item["cleanup"]["status"] == "pending"
+                    && item["cleanup"]["directory"] == report["directory"],
+                "stale cleanup authority"
+            );
+            item["cleanup"] = report;
+            c.put(item)?;
+            Ok(())
+        })?;
+    }
     drop(guard);
-    let _ = std::fs::remove_file(dir.join(format!("{owner}.lock")));
-    hunin_capture::drain_cleanup();
+    recovery::unlock(dir, owner, &lock);
     Ok(())
 }
 
 struct Worker<'a> {
+    cleanup: std::sync::mpsc::Sender<(String, Value)>,
     db: RefCell<Project>,
     owner: &'a str,
     secret: &'a str,
@@ -384,6 +362,7 @@ impl Worker<'_> {
                 });
                 if let Err(error) = saved {
                     db.finalize(|c| {
+                        c.authorized(self.owner, self.secret)?;
                         c.settle(
                             self.owner,
                             cmd,
@@ -423,7 +402,7 @@ impl Worker<'_> {
                 .borrow()
                 .update_monitor(self.owner, self.secret, &b.monitor())?;
         }
-        hunin_capture::record(
+        hunin_capture::record_with_lifecycle(
             plan,
             review,
             &mut |source, row| {
@@ -479,6 +458,31 @@ impl Worker<'_> {
                     }
                 }
                 Ok(cmd)
+            },
+            &mut |event| {
+                use hunin_capture::Lifecycle;
+                if let Lifecycle::Pending(job) = event {
+                    let complete = self.cleanup.clone();
+                    let id = recording.to_owned();
+                    thread::spawn(move || {
+                        let _ = complete.send((id, job.wait()));
+                    });
+                    return Ok(());
+                }
+                self.db.borrow_mut().change(|c| {
+                    c.authorized(self.owner, self.secret)?;
+                    let mut item = c.get(recording)?;
+                    match event {
+                        Lifecycle::Dispatch(work) => item["work"] = work,
+                        Lifecycle::Observing(target) => item["work"]
+                            .as_object_mut()
+                            .context("missing work")?
+                            .extend(target.as_object().unwrap().clone()),
+                        _ => unreachable!(),
+                    }
+                    c.put(item)?;
+                    Ok(())
+                })
             },
         )
     }

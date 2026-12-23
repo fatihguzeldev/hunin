@@ -319,10 +319,11 @@ impl View<'_> {
     pub fn impact(&self, id: &str) -> Result<Value> {
         let item = self.get(id)?;
         ensure!(
-            !matches!(
-                item["status"].as_str(),
-                Some("active" | "accepted" | "pending" | "paused" | "running" | "uncertain")
-            ),
+            item["cleanup"]["status"] != "pending"
+                && !matches!(
+                    item["status"].as_str(),
+                    Some("active" | "accepted" | "pending" | "paused" | "running" | "uncertain")
+                ),
             "active or unsettled work"
         );
         // Historical links still pin earlier versions. UNION also terminates
@@ -338,10 +339,13 @@ impl View<'_> {
         for dependent in &affected {
             let body = self.get(dependent)?;
             ensure!(
-                !matches!(
-                    body["status"].as_str(),
-                    Some("active" | "accepted" | "pending" | "paused" | "running" | "uncertain")
-                ),
+                body["cleanup"]["status"] != "pending"
+                    && !matches!(
+                        body["status"].as_str(),
+                        Some(
+                            "active" | "accepted" | "pending" | "paused" | "running" | "uncertain"
+                        )
+                    ),
                 "dependent work remains unsettled"
             );
             versions[dependent] = body["version"].clone();
