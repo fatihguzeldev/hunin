@@ -85,6 +85,67 @@ class Knowledge(Client):
             policy.write_text(json.dumps(dict(project=self.identity, items=approved)))
             self.run_op("reevaluate", id=updated["id"], reject=True)
 
+    def test_purpose_and_linked_premises_change_relevance(self):
+        facts = dict(operation="decode", caller="task", input="same", links=["job"],
+                     population="all", work="one block", implementation="decoder-v1",
+                     dependencies=["zlib-v1"], environment="release", device="m4",
+                     preparation="warm", clock="monotonic", mode="standalone")
+        claim = self.contribute("c", "context", "isolated decode", dependencies=facts)
+        use = dict(id=claim["id"], target="editor", current=dict(facts, caller="idle"))
+        cost = self.run_op("relevance", purpose="transfer_cost", **use)
+        self.assertEqual(cost["assessment"],"supported")
+        self.assertIn("caller",[entry["key"] for entry in cost["outside_rule"]])
+        occurrence = self.run_op("relevance", purpose="occurrence", **use)
+        self.assertEqual(occurrence["assessment"],"changed")
+        self.assertEqual(occurrence["changed"][0]["key"],"caller")
+        locate = self.run_op("relevance",purpose="locate_code", **use)
+        self.assertEqual(locate["assessment"],"inconclusive")
+        self.assertIn("image_sha256",locate["missing"])
+        missing = self.run_op("relevance",purpose="transfer_cost", required=["driver"], **use)
+        self.assertEqual(missing["missing"],["driver"])
+        use["current"]["check"] = "failed"
+        self.assertEqual(self.run_op("relevance",purpose="transfer_cost",**use)["assessment"],
+                         "inconclusive")
+        rule = dict(constraint="fast",consumer="user",output="decoded rgba")
+        decision = self.contribute("d","decision","ship decoder",claim["id"],dependencies=rule)
+        assessment = dict(id=decision["id"],purpose="reuse_decision",target="editor",current=rule)
+        self.assertEqual(self.run_op("relevance", **assessment)["assessment"],"inconclusive")
+        assessment["premises"] = {claim["id"]: facts}
+        self.assertEqual(self.run_op("relevance", **assessment)["assessment"],"supported")
+        facts["implementation"] = "decoder-v2"
+        changed = self.run_op("relevance", **assessment)
+        self.assertEqual(changed["assessment"],"inconclusive")
+        cause = changed["review"]["premises"][0]
+        self.assertEqual(cause["id"],claim["id"])
+        self.assertEqual(cause["facts"]["changed"][0]["key"],"implementation")
+
+    def test_fresh_driver_rule_preserves_the_saved_ratio(self):
+        def arm(name,size):
+            record = self.run_op("contribute", request=name, source="observer",
+                                 rows=[dict(value=size,unit="bytes")])
+            choice = self.run_op("save",request="save-"+name,id=record["id"],title=name,
+                                 revision=record["revision"],query=dict(op="total"))
+            return [dict(selection=choice["id"])]
+        compare = dict(a=arm("A",4096), b=arm("B",1024), method={})
+        saved = self.run_op("save_comparison", request="ratio", **compare, title="bytes",
+                            revision=self.run_op("status")["revision"],
+                            dependencies=dict(input="block",driver="v1"))
+        original = self.run_op("get",id=saved["id"])
+        self.assertEqual(original["result"]["ratio"],0.25)
+        use = dict(id=saved["id"], purpose="selected controls", target="release",
+                   current=dict(input="block",driver="v1"),required=["input"])
+        baseline = self.run_op("relevance",**use)
+        self.assertEqual(baseline["matched"],["input"])
+        use["required"].append("driver")
+        control = self.run_op("relevance",**use)
+        self.assertEqual(control["matched"],["driver","input"])
+        use["current"]["driver"] = "v2"
+        assessment = self.run_op("relevance",**use)
+        self.assertEqual(assessment["assessment"],"changed")
+        self.assertEqual(assessment["changed"],[dict(key="driver",before="v1",after="v2")])
+        self.assertEqual(self.run_op("get", id=saved["id"]),original)
+        self.assertEqual(self.run_op("status")["revision"],saved["revision"])
+
     def test_corrections_leave_historical_views_and_decisions_intact(self):
         record = self.run_op("contribute", request="r", source="lab", rows=[{"value": 11}])
         answer = self.run_op(

@@ -3,7 +3,7 @@
 use hunin_browser_formats as browser;
 mod gpu;
 mod history;
-pub use history::relevance;
+pub use history::{applicability, relevance};
 mod relations;
 mod select;
 mod stacks;

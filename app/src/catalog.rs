@@ -43,7 +43,7 @@ operations! {
 "related","read","find linked items and citations at a fixed view","id","revision limit cursor";
 "reevaluate","read","recompute a saved selection against this view. optional query replaces the entire calculation. report changes against the stored answer","id","query revision";
 "save_reevaluation","write","save a new assessment linked to the old selection, using the revision and optional replacement query reviewed with reevaluate","request id revision title","query dependencies";
-"relevance","read","check a saved selection against current dependencies for a stated purpose and target","id purpose target current","revision";
+"relevance","read","compare current facts with cited dependencies. locate_code, occurrence, order, transfer_cost and reuse_decision set minimum requirements. other purposes compare all facts unless required names a subset. premises can override current facts for a linked item by id","id purpose target current","revision required premises";
 "history","read","read earlier versions of one item","id","revision limit offset";
 "compare_saved","read","compare selection rows or experiment positions at a fixed view","a b method","revision";
 "save_comparison","write","pin comparison inputs, result, method and exclusions","request a b method revision","title dependencies";
@@ -110,14 +110,15 @@ fn property(key: &str) -> Value {
         "action" => {
             json!({"enum":["stop","terminate","save","add_source","remove_source","pause","stop_admission","cancel"]})
         }
+        "required" => json!({"type":"array","items":{"type":"string"},"maxItems":128}),
         "resolution" | "also" | "rows" | "links" | "entries" | "a" | "b" => json!({"type":"array"}),
         "index" | "sequence" | "timeout_ms" | "start_ns" | "end_ns" | "quota_bytes" | "limit"
         | "offset" => {
             json!({"type":"integer","minimum":0})
         }
         "close" | "optional" => json!({"type":"boolean"}),
-        "completion" | "loss" | "details" | "versions" | "current" | "dependencies" | "preview"
-        | "definition" | "report" => {
+        "premises" | "completion" | "loss" | "details" | "versions" | "current"
+        | "dependencies" | "preview" | "definition" | "report" => {
             json!({"type":"object"})
         }
         "request" => {

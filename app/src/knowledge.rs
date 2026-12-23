@@ -231,14 +231,43 @@ fn related(v: &View, scope: Option<&Scope>, id: &str) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
-fn review(v: &View, item: &Value, scope: Option<&Scope>) -> Result<Value> {
+fn review(
+    v: &View,
+    item: &Value,
+    scope: Option<&Scope>,
+    assessment: Option<&Value>,
+) -> Result<Value> {
     let mut pending = vec![(item.clone(), true)];
     let mut seen = BTreeSet::new();
     let mut issues = vec![];
+    let mut premises = vec![];
     while let Some((subject, current)) = pending.pop() {
         let id = text(&subject, "id")?;
         if !seen.insert((id.to_owned(), text(&subject, "version")?.to_owned())) {
             continue;
+        }
+        if let Some(args) = assessment
+            && scope.is_none()
+            && item["id"] != id
+            && subject["dependencies"]
+                .as_object()
+                .is_some_and(|m| !m.is_empty())
+        {
+            let explicit = args["premises"].get(id);
+            let current = if let Some(facts) = explicit {
+                facts.clone()
+            } else {
+                let mut facts = json!({});
+                for key in subject["dependencies"].as_object().unwrap().keys() {
+                    facts[key] = args["current"][key].clone();
+                }
+                facts
+            };
+            let check = hunin_analysis::relevance(&subject["dependencies"], &current, true)?;
+            if check["assessment"] != "supported" {
+                issues.push(json!({"issue":"premise dependencies","id":id,"version":subject["version"],"assessment":check["assessment"]}));
+            }
+            premises.push(json!({"id":id,"version":subject["version"],"facts":check}));
         }
         for link in subject["links"].as_array().into_iter().flatten() {
             let target = link.as_str().context("invalid link")?;
@@ -314,9 +343,11 @@ fn review(v: &View, item: &Value, scope: Option<&Scope>) -> Result<Value> {
             }
         }
     }
-    Ok(
-        json!({"scope":if scope.is_none() {"linked evidence"} else {"visible evidence only"},"issues":issues}),
-    )
+    let mut result = json!({"scope":if scope.is_none() {"linked evidence"} else {"visible evidence only"},"issues":issues});
+    if !premises.is_empty() {
+        result["premises"] = json!(premises);
+    }
+    Ok(result)
 }
 
 pub fn describe(v: &View, item: &mut Value, scope: Option<&Scope>) -> Result<()> {
@@ -334,7 +365,7 @@ pub fn describe(v: &View, item: &mut Value, scope: Option<&Scope>) -> Result<()>
         item["kind"].as_str(),
         Some("knowledge" | "investigation" | "selection" | "comparison")
     ) {
-        item["review"] = review(v, item, scope)?;
+        item["review"] = review(v, item, scope, None)?;
     }
     Ok(())
 }
@@ -352,8 +383,22 @@ fn relevance(v: &View, args: &Value, scope: Option<&Scope>) -> Result<Value> {
         ensure!(!text(args, field)?.trim().is_empty(), "specify {field}");
     }
     let dependencies = item.get("dependencies").cloned().unwrap_or(json!({}));
-    let mut report = hunin_analysis::relevance(&dependencies, &args["current"], scope.is_none())?;
-    let review = review(v, &item, scope)?;
+    let purpose = text(args, "purpose")?.trim();
+    let required = args["required"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut report = hunin_analysis::applicability(
+        &dependencies,
+        &args["current"],
+        scope.is_none(),
+        purpose,
+        required,
+    )?;
+    let review = review(v, &item, scope, Some(args))?;
+    if scope.is_none() {
+        report["question"] = json!({"purpose":purpose,"target":args["target"],"required":args["required"],"premises":args["premises"]});
+        report["declared"] = dependencies;
+        report["current"] = args["current"].clone();
+        report["rule_version"] = json!(1);
+    }
     if report["assessment"] == "supported"
         && review["issues"].as_array().is_some_and(|a| !a.is_empty())
     {
