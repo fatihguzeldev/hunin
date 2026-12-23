@@ -3,16 +3,24 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub fn field<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
-    v.get(path).or_else(|| {
-        path.split('.').try_fold(v, |item, name| {
-            if item.is_array() {
-                item.get(name.parse::<usize>().ok()?)
-            } else {
-                item.get(name)
-            }
-        })
-    })
+/// Literal keys take precedence at each level, including native dictionaries
+/// such as units["queue.delay"]. Arrays use their zero-based indexes.
+pub fn field<'a>(mut item: &'a Value, mut path: &str) -> Option<&'a Value> {
+    loop {
+        if let Some(found) = item.get(path) {
+            return Some(found);
+        }
+        let (name, rest) = path.split_once('.').unwrap_or((path, ""));
+        item = if item.is_array() {
+            item.get(name.parse::<usize>().ok()?)?
+        } else {
+            item.get(name)?
+        };
+        if rest.is_empty() {
+            return Some(item);
+        }
+        path = rest;
+    }
 }
 
 pub(crate) fn unit<'a>(row: &'a Value, path: &str) -> Option<&'a Value> {

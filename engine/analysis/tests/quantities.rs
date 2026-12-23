@@ -59,7 +59,7 @@ fn read_counters_require_established_continuity_and_matching_clock_worker_scope(
 #[test]
 fn field_units_are_scoped_and_discovery_exposes_absent_declared_fields() {
     let rows = [
-        json!({"_source":"clock","name":"span","value":3,"unit":"ns","fields":{"missing":{"unit":"bytes"}}}),
+        json!({"_source":"clock","name":"span","value":3,"unit":"ns","queue":{"delay":7},"units":{"queue.delay":"ns"},"fields":{"missing":{"unit":"bytes"}}}),
         json!({"_source":"other","name":"time","value":2,"unit":"cycles"}),
     ];
     let result = query(&rows, &json!({"op":"fields"})).unwrap();
@@ -71,6 +71,7 @@ fn field_units_are_scoped_and_discovery_exposes_absent_declared_fields() {
             .find(|r| r["path"] == k && r["source"] == "clock")
             .unwrap()
     };
+    assert_eq!(col("queue.delay")["unit"], "ns");
     assert_eq!(col("missing")["absent"], 1);
     assert_eq!(col("missing")["unit"], "bytes");
     assert!(col("name")["unit"].is_null());
