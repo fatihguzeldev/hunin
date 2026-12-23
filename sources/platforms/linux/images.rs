@@ -1,6 +1,7 @@
 // Snapshot the executable through procfs. A same-named file elsewhere on
 // the observer's filesystem is never a symbol source.
 use super::*;
+use hunin_native_formats::dwarf;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 
@@ -94,24 +95,42 @@ fn symbols(bytes: &[u8]) -> Result<Value> {
         json!({"machine":machine,"elf_type":u16_at(bytes,16)?,"symbols":entries,"truncated":truncated}),
     )
 }
+fn executable_maps(pid: u32) -> Result<Vec<String>> {
+    let mut maps = String::new();
+    fs::File::open(format!("/proc/{pid}/maps"))?
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_string(&mut maps)?;
+    ensure!(maps.len() <= 4 * 1024 * 1024, "mapping read limit exceeded");
+    let executable = maps
+        .lines()
+        .filter(|row| {
+            row.split_ascii_whitespace()
+                .nth(1)
+                .is_some_and(|flags| flags.contains('x'))
+        })
+        .map(str::to_owned)
+        .collect();
+    Ok(executable)
+}
+
+fn read_image(pid: u32, expected: &str) -> Result<(fs::Metadata, Vec<u8>)> {
+    let file = fs::File::open(format!("/proc/{pid}/exe"))?;
+    let meta = file.metadata()?;
+    ensure!(
+        format!("{}:{}", meta.dev(), meta.ino()) == expected,
+        "executable changed before symbol read"
+    );
+    let mut bytes = vec![];
+    file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    Ok((meta, bytes))
+}
+
 impl Images {
     pub fn read(&mut self, instance: &Instance) -> Result<Vec<Value>> {
         let pid = instance.pid;
         let current = sample(pid)?.instance;
         instance.verify(&current)?;
-        let mut maps = String::new();
-        fs::File::open(format!("/proc/{pid}/maps"))?
-            .take(4 * 1024 * 1024 + 1)
-            .read_to_string(&mut maps)?;
-        ensure!(maps.len() <= 4 * 1024 * 1024, "mapping read limit exceeded");
-        let executable: Vec<_> = maps
-            .lines()
-            .filter(|row| {
-                row.split_ascii_whitespace()
-                    .nth(1)
-                    .is_some_and(|flags| flags.contains('x'))
-            })
-            .collect();
+        let executable = executable_maps(pid)?;
         let key = (
             current
                 .image_id
@@ -125,14 +144,7 @@ impl Images {
         let mut row = json!({"kind":"mapping","name":"executable_mappings","image":current.image,"image_id":key.0,
             "maps":executable,"scope":"process","meaning":"executable ranges, offsets, devices, inodes and paths. Main image symbols use ELF virtual addresses. No samples or execution counts."});
         if self.last.as_ref().is_none_or(|(id, _)| id != &key.0) {
-            let file = fs::File::open(format!("/proc/{pid}/exe"))?;
-            let meta = file.metadata()?;
-            ensure!(
-                format!("{}:{}", meta.dev(), meta.ino()) == key.0,
-                "executable changed before symbol read"
-            );
-            let mut bytes = vec![];
-            file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+            let (_, bytes) = read_image(pid, &key.0)?;
             if bytes.len() <= 64 * 1024 * 1024 {
                 row["image_sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
                 match symbols(&bytes) {
@@ -166,62 +178,177 @@ fn inaccessible_and_stale_identity_never_publish_mappings() {
     assert!(symbols(b"\x7fELF\x02\x01\x01").is_err());
 }
 
-// A return address belongs to the calling instruction immediately before it.
-// Resolve only sized functions in the bound main executable. Other images,
-// JIT code and anonymous ranges keep their raw PCs and an unknown label.
+#[derive(Clone, PartialEq)]
+struct Mapping {
+    start: u64,
+    end: u64,
+    offset: u64,
+}
+
+fn main_mappings(pid: u32, dev: u64, inode: u64) -> Result<Vec<Mapping>> {
+    let mut result = Vec::new();
+    for line in executable_maps(pid)? {
+        let mut fields = line.split_ascii_whitespace();
+        let (start, end) = fields
+            .next()
+            .and_then(|f| f.split_once('-'))
+            .context("missing mapped range")?;
+        let offset = fields.nth(1).context("missing file offset")?;
+        let (major, minor) = fields
+            .next()
+            .and_then(|f| f.split_once(':'))
+            .context("missing mapped device")?;
+        if fields.next().and_then(|f| f.parse().ok()) == Some(inode)
+            && u32::from_str_radix(major, 16)? == libc::major(dev)
+            && u32::from_str_radix(minor, 16)? == libc::minor(dev)
+        {
+            result.push(Mapping {
+                start: u64::from_str_radix(start, 16)?,
+                end: u64::from_str_radix(end, 16)?,
+                offset: u64::from_str_radix(offset, 16)?,
+            });
+        }
+    }
+    ensure!(!result.is_empty(), "no executable mapping for bound image");
+    Ok(result)
+}
+
 #[derive(Default)]
 pub(crate) struct MainSymbols {
     image: Option<String>,
     id: Option<String>,
+    mapped: Vec<Mapping>,
+    object: Option<dwarf::Symbols>,
     functions: Vec<(u64, u64, String)>,
 }
 
 impl MainSymbols {
     pub fn bind(&mut self, root: &Instance) -> Result<()> {
-        let mut rows = Images::default().read(root)?;
-        let image = rows.pop().context("no executable binding")?;
-        self.image = image["image"].as_str().map(str::to_owned);
-        self.id = image["image_id"].as_str().map(str::to_owned);
-        let symbols = image["elf"]["symbols"]
-            .as_array()
-            .context("no ELF symbols")?;
-        for symbol in symbols {
-            let start = symbol["virtual_address"].as_u64().unwrap();
-            let size = symbol["size"].as_u64().unwrap();
-            if size != 0
-                && let Some(end) = start.checked_add(size)
-            {
-                self.functions
-                    .push((start, end, symbol["name"].as_str().unwrap().to_owned()));
+        let pid = root.pid;
+        let id = root
+            .image_id
+            .as_deref()
+            .context("missing executable identity")?;
+        root.verify(&sample(pid)?.instance)?;
+        let (meta, bytes) = read_image(pid, id)?;
+        ensure!(bytes.len() <= 64 << 20, "main executable exceeds 64 MiB");
+        let mapped = main_mappings(pid, meta.dev(), meta.ino())?;
+        let object = dwarf::Symbols::elf(&bytes)?;
+        let mut functions = Vec::new();
+        if let Ok(info) = symbols(&bytes)
+            && info["truncated"] == false
+            && let Some(entries) = info["symbols"].as_array()
+        {
+            for entry in entries {
+                let start = entry["virtual_address"].as_u64().unwrap();
+                let size = entry["size"].as_u64().unwrap();
+                if size != 0
+                    && let Some(end) = start.checked_add(size)
+                {
+                    functions.push((start, end, entry["name"].as_str().unwrap().to_owned()));
+                }
             }
+            functions.sort_unstable();
+            functions.dedup();
         }
-        self.functions.sort_unstable();
-        ensure!(!self.functions.is_empty(), "no sized ELF functions");
+        let after = sample(pid)?.instance;
+        root.verify(&after)?;
         ensure!(
-            image["elf"]["truncated"] == false,
-            "truncated ELF symbol table"
+            root.image_id == after.image_id,
+            "executable changed during symbol read"
         );
+        *self = Self {
+            image: Some(after.image),
+            id: after.image_id,
+            mapped,
+            object: Some(object),
+            functions,
+        };
         Ok(())
     }
-    fn frame(&self, address: u64, base: u64, caller: bool) -> Value {
-        let mut raw = json!({"address":format!("0x{address:x}"), "name":null});
-        let Some(relative) = address
-            .checked_sub(base)
-            .and_then(|a| a.checked_sub(caller as u64))
-        else {
-            return raw;
-        };
+
+    // A return PC points just past the calling instruction. Instrumented
+    // function entries and the sampled leaf use the address as reported.
+    fn resolve(&self, frame: &mut Value, pc: u64, base: Option<u64>) -> Option<()> {
+        let object = self.object.as_ref()?;
+        let map = self
+            .mapped
+            .iter()
+            .find(|m| (m.start..m.end).contains(&pc))?;
+        let offset = map.offset.checked_add(pc.checked_sub(map.start)?)?;
+        let relative = object.executable_pc(offset)?;
+        if base.is_some_and(|b| pc.checked_sub(b) != Some(relative)) {
+            return None;
+        }
+        frame["image"] = json!(self.image);
+        frame["image_id"] = json!(self.id);
+        frame["image_sha256"] = json!(object.sha256);
+        frame["arch"] = json!(object.arch);
+        frame["build"] = json!(object.build);
+        frame["mapping"] = json!(map.start);
+        frame["file_offset"] = json!(offset);
+        frame["virtual_address"] = json!(relative);
         let index = self
             .functions
             .partition_point(|(start, _, _)| *start <= relative);
         if let Some((start, end, name)) = self.functions[..index].last()
             && relative < *end
         {
-            raw["name"] = json!(name);
-            raw["image"] = json!(self.image);
-            raw["image_id"] = json!(self.id);
-            raw["virtual_address"] = json!(relative);
-            raw["symbol_offset"] = json!(relative - start);
+            let candidates = self.functions[..index]
+                .iter()
+                .rev()
+                .take_while(|(addr, _, _)| addr == start)
+                .filter(|(_, stop, _)| relative < *stop)
+                .map(|(_, _, name)| name)
+                .take(16)
+                .collect::<Vec<_>>();
+            frame["symbol_offset"] = json!(relative - start);
+            if candidates.len() > 1 {
+                frame["symbol_candidates"] = json!(candidates);
+            } else {
+                frame["symbol"] = json!(name);
+                frame["name"] = json!(dwarf::demangle(name));
+                frame["resolution"] = json!("ELF symbol");
+            }
+        }
+        match object.lookup(relative) {
+            Ok(Some(fields)) => dwarf::apply(frame, fields),
+            Err(e) => frame["debug_error"] = json!(e.to_string()),
+            _ => {}
+        }
+        if frame["name"].is_string() {
+            frame["id"] = json!([
+                object.sha256,
+                frame["symbol"],
+                frame["reported_name"],
+                frame["name"]
+            ]);
+        }
+        Some(())
+    }
+
+    pub fn instrumented(&self, row: &mut Value) {
+        if let Some(stack) = row.get_mut("stack").and_then(Value::as_array_mut) {
+            for frame in stack {
+                if let Some(pc) = frame["address"]
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("0x"))
+                    .and_then(|s| u64::from_str_radix(s, 16).ok())
+                {
+                    let name = frame["name"].clone();
+                    let image = frame["image"].clone();
+                    if self.resolve(frame, pc, None).is_some() {
+                        frame["producer_name"] = name;
+                        frame["producer_image"] = image;
+                    }
+                }
+            }
+        }
+    }
+    fn frame(&self, address: u64, base: u64, caller: bool) -> Value {
+        let mut raw = json!({"address":format!("0x{address:x}"),"name":null});
+        if let Some(pc) = address.checked_sub(caller as u64) {
+            self.resolve(&mut raw, pc, Some(base));
         }
         raw
     }

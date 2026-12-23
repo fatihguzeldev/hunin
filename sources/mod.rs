@@ -104,12 +104,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         Provider{
             id:"linux.calls",output:Stream("calls.jsonl"),modes:PREPARED,
             scope:"function entries and root-to-leaf stacks in instrumented translation units",
-            setup:"Link calls.c, -finstrument-functions, -rdynamic and -ldl. 8192 events and 128 frames. Excludes code without hooks. Not async signal safe.",hold:true
+            setup:"Link calls.c, -finstrument-functions, -rdynamic and -ldl. 8192 events and 128 frames. Excludes code without hooks. Not async signal safe. Reads the loaded main ELF and embedded DWARF locations up to 64 MiB.",hold:true
         },
         #[cfg(all(target_os="linux",target_env="gnu",any(target_arch="aarch64",target_arch="x86_64")))]
         Provider{
             id:"linux.wall",output:Stream("linux-wall.jsonl"),modes:PREPARED,
-            scope:"initial-thread wall samples by frame pointer, main ELF symbols and raw addresses",
+            scope:"initial-thread wall samples by frame pointer, main ELF symbols, DWARF locations and raw addresses",
             setup:"Link wall.c into the target. Reserves SIGRTMIN+7. Uses a monotonic timer, process_vm_readv and frame pointers. Can interrupt syscalls. Up to 8192 samples, 64 frames each. Missing frame pointers, blocked signals and optimized frames limit visibility.",hold:true
         },
         #[cfg(target_os="linux")]

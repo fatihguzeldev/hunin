@@ -159,7 +159,9 @@ impl Source {
     ) -> Result<()> {
         let mut row: Value = serde_json::from_slice(line)?;
         #[cfg(target_os = "linux")]
-        if self.id == "linux.wall" {
+        if self.id == "linux.calls" {
+            self.symbols.instrumented(&mut row);
+        } else if self.id == "linux.wall" {
             if let Some(fields) = row.as_array() {
                 row = self.symbols.wall_sample(fields)?;
             } else {

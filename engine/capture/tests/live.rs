@@ -442,6 +442,19 @@ fn instrumented_recursive_calls() {
         .iter()
         .filter(|(_, r)| r["name"] == "instrumented_calls")
         .collect();
+    assert!(
+        samples
+            .iter()
+            .all(|(_, r)| r["stack"].as_array().unwrap().iter().all(|f| {
+                f["resolution"] == "DWARF"
+                    && f["file"].as_str().is_some_and(|p| p.ends_with("probe.c"))
+                    && f["line"].is_u64()
+                    && f["debug_sha256"] == f["image_sha256"]
+                    && f["mapping"].is_u64()
+            })),
+        "{:?}",
+        samples.first()
+    );
     assert_eq!(
         samples
             .iter()
@@ -575,6 +588,12 @@ fn sampled_rust_stacks_are_bound_to_the_running_elf() {
                 .any(|p| p[0]["name"] == "measured_parent"
                     && p[1]["name"] == "measured_leaf"
                     && p[1]["image_id"].is_string()
+                    && p[1]["file"]
+                        .as_str()
+                        .is_some_and(|s| s.ends_with("probe.rs"))
+                    && p[1]["line"].is_u64()
+                    && p[1]["image_sha256"].is_string()
+                    && p[1]["debug_sha256"] == p[1]["image_sha256"]
                     && row["time_ns"].is_u64())),
         "{out} {:?}",
         samples.first()

@@ -352,7 +352,7 @@ pub fn record(
     #[cfg(target_os = "linux")]
     if let Some(source) = sources
         .iter_mut()
-        .find(|s| s.enabled && s.id == "linux.wall")
+        .find(|s| s.enabled && matches!(s.id.as_str(), "linux.wall" | "linux.calls"))
         && let Err(e) = instances
             .get(&pid)
             .context("missing target lifetime")

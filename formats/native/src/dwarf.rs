@@ -17,6 +17,7 @@ pub struct Symbols {
     pub arch: String,
     pub sha256: String,
     text: Option<(u64, u64)>,
+    executable: Vec<(u64, u64, u64)>,
 }
 
 pub fn demangle(name: &str) -> String {
@@ -26,6 +27,18 @@ pub fn demangle(name: &str) -> String {
 impl Symbols {
     pub fn elf(bytes: &[u8]) -> Result<Self> {
         Self::read(bytes, BinaryFormat::Elf)
+    }
+
+    /// Map a file offset only when exactly one executable PT_LOAD covers it.
+    pub fn executable_pc(&self, offset: u64) -> Option<u64> {
+        let mut pcs = self
+            .executable
+            .iter()
+            .filter_map(|&(start, size, address)| {
+                address.checked_add(offset.checked_sub(start).filter(|&n| n < size)?)
+            });
+        let pc = pcs.next()?;
+        pcs.next().is_none().then_some(pc)
     }
 
     fn read(bytes: &[u8], format: BinaryFormat) -> Result<Self> {
@@ -49,6 +62,16 @@ impl Symbols {
             .segments()
             .find(|s| s.name().ok().flatten() == Some("__TEXT"))
             .map(|s| (s.address(), s.size()));
+        let executable = object
+            .segments()
+            .filter_map(|segment| {
+                let object::SegmentFlags::Elf { p_flags } = segment.flags() else {
+                    return None;
+                };
+                let (start, size) = segment.file_range();
+                (p_flags & object::elf::PF_X != 0).then_some((start, size, segment.address()))
+            })
+            .collect();
         let endian = if object.is_little_endian() {
             RunTimeEndian::Little
         } else {
@@ -69,6 +92,7 @@ impl Symbols {
             build,
             arch,
             text,
+            executable,
             sha256: format!("{:x}", Sha256::digest(bytes)),
             context: LineContext::from_dwarf(dwarf)?,
         })

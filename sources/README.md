@@ -38,8 +38,8 @@ the following sources require `prepared` mode. use `sdk` with the language in th
 
 | id | setup and limits |
 | --- | --- |
-| `linux.calls` | use `linux-calls`. compile measured c or c++ units with `-finstrument-functions`, link `calls.c` with `-rdynamic -ldl`. reports entry stacks up to 128 frames and 8192 events. callbacks use locks, are unsafe in signal handlers and omit uninstrumented functions. inspect dropped events and outstanding frames. |
-| `linux.wall` | use `linux-wall` with glibc on aarch64 or x86_64. link `wall.o` and enable frame pointers. reserve `SIGRTMIN+7` for the helper throughout the run. a monotonic timer interrupts the initial thread and reads its frame links via `process_vm_readv`. up to 8192 samples and 64 frames each. other threads, inlined code and omitted frame pointers limit coverage. main image symbolization requires sized elf functions. other addresses keep unknown labels. |
+| `linux.calls` | use `linux-calls`. compile measured c or c++ units with `-finstrument-functions`, link `calls.c` with `-rdynamic -ldl`. reports entry stacks up to 128 frames and 8192 events. callbacks use locks, are unsafe in signal handlers and omit uninstrumented functions. loaded main-image addresses are checked against the executable ranges and matched to embedded DWARF. inspect dropped events and outstanding frames. |
+| `linux.wall` | use `linux-wall` with glibc on aarch64 or x86_64. link `wall.o` and enable frame pointers. reserve `SIGRTMIN+7` for the helper throughout the run. a monotonic timer interrupts the initial thread and reads its frame links via `process_vm_readv`. up to 8192 samples and 64 frames each. other threads, inlined code and omitted frame pointers limit coverage. the running executable supplies sized elf functions and embedded DWARF information where available, including file, line and inline locations. other addresses keep unknown labels. |
 
 ## recording with Instruments
 
