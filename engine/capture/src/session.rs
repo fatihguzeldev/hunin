@@ -656,7 +656,7 @@ pub fn record_with_batches(
             let tick = ns(start);
             #[cfg(target_os = "linux")]
             if let Some(perf) = perf.as_mut() {
-                perf.poll(&mut sources, tick, emit, false);
+                perf.poll(&mut sources, tick, &mut batch, emit, false);
             }
             let previous = previous_tick.replace(tick);
             for source in sources.iter_mut().filter(|s| s.enabled && s.periodic()) {
@@ -935,7 +935,7 @@ pub fn record_with_batches(
     }
     #[cfg(target_os = "linux")]
     if let Some(mut perf) = perf {
-        perf.poll(&mut sources, duration_ns, emit, true);
+        perf.poll(&mut sources, duration_ns, &mut batch, emit, true);
     }
     #[cfg(windows)]
     if let Some(etw) = etw {

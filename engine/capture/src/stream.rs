@@ -14,10 +14,19 @@ const STREAM_LIMIT: u64 = 16 << 20;
 pub(crate) type Emit<'a> = dyn FnMut(&str, Value) -> Result<()> + 'a;
 /// An error means no member of the delivery was committed.
 pub type EmitBatch<'a> = dyn FnMut(&str, &[Value]) -> Result<()> + 'a;
-struct Pending<'a, 'b> {
+pub(crate) struct Pending<'a, 'b> {
     deliver: &'a mut EmitBatch<'b>,
     rows: Vec<Value>,
 }
+impl<'a, 'b> Pending<'a, 'b> {
+    pub(crate) fn new(deliver: &'a mut EmitBatch<'b>) -> Self {
+        Self {
+            deliver,
+            rows: Vec::new(),
+        }
+    }
+}
+
 pub(crate) struct Source {
     pub id: String,
     pub clock_origin: Option<(u64, u64)>,
@@ -171,10 +180,7 @@ impl Source {
         batch: &mut Option<&mut EmitBatch>,
         emit: &mut Emit,
     ) {
-        let mut pending = batch.as_deref_mut().map(|deliver| Pending {
-            deliver,
-            rows: Vec::new(),
-        });
+        let mut pending = batch.as_deref_mut().map(Pending::new);
         for mut row in rows {
             self.snapshot(&mut row, before, at);
             if let Some(pending) = pending.as_mut() {
@@ -234,14 +240,14 @@ impl Source {
         self.last = Some(at);
         Ok(())
     }
-    fn enqueue(&mut self, pending: &mut Pending, mut row: Value, at: u64) {
+    pub(crate) fn enqueue(&mut self, pending: &mut Pending, mut row: Value, at: u64) {
         self.annotate(&mut row);
         pending.rows.push(row);
         if pending.rows.len() >= 128 {
             self.flush(pending, at);
         }
     }
-    fn flush(&mut self, pending: &mut Pending, at: u64) {
+    pub(crate) fn flush(&mut self, pending: &mut Pending, at: u64) {
         let count = pending.rows.len() as u64;
         if count == 0 {
             return;
@@ -653,10 +659,7 @@ impl Source {
                     "node.tasks" | "deno.tasks" | "python.calls" | "ruby.calls" | "python.memory"
                 )
             })
-            .map(|deliver| Pending {
-                deliver,
-                rows: Vec::new(),
-            });
+            .map(Pending::new);
         let mut start = 0;
         for (i, &byte) in buf.iter().enumerate().skip(pending) {
             if byte == b'\n' {

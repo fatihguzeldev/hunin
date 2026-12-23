@@ -154,3 +154,68 @@ fn wrapped_ring_is_drained_once_and_overruns_are_refused() {
         .unwrap();
     assert!(ring.take().is_err());
 }
+
+#[test]
+fn switch_batches_preserve_native_timestamps_and_account_for_a_failed_commit() {
+    use super::{Perf, Source, Task, Trace, sample};
+    use serde_json::json;
+    use std::os::unix::fs::FileExt;
+    let pid = std::process::id();
+    let root = sample(pid).unwrap().instance;
+    let dir = tempfile::tempdir().unwrap();
+    let mut source =
+        Source::start(&json!({"id":"linux.perf","available":true}), dir.path()).unwrap();
+    let perf = Perf::arm(
+        std::slice::from_mut(&mut source),
+        Some(&root),
+        Some((100, 1)),
+        15,
+        None,
+    )
+    .unwrap();
+    let file = tempfile::tempfile().unwrap();
+    let ring = Ring::map(file.try_clone().unwrap(), false).unwrap();
+    file.set_len((ring.page + ring.capacity) as u64).unwrap();
+    let mut bytes = Vec::new();
+    for index in 0..130u64 {
+        bytes.extend(14u32.to_ne_bytes()); // PERF_RECORD_SWITCH
+        bytes.extend((((index % 2) as u16) << 13).to_ne_bytes());
+        bytes.extend(32u16.to_ne_bytes());
+        bytes.extend(pid.to_ne_bytes());
+        bytes.extend(pid.to_ne_bytes());
+        bytes.extend((index + 100).to_ne_bytes());
+        bytes.extend(0u64.to_ne_bytes());
+    }
+    file.write_all_at(&bytes, ring.page as u64).unwrap();
+    file.write_all_at(&(bytes.len() as u64).to_ne_bytes(), 1024)
+        .unwrap();
+    let mut task = Task {
+        tid: pid,
+        birth: 1,
+        ring,
+        trace: Trace::default(),
+        can_resolve: true,
+    };
+    let mut sizes = vec![];
+    perf.observe(
+        &mut task,
+        false,
+        &mut source,
+        500,
+        &mut Some(&mut |id, rows| {
+            assert_eq!(id, "linux.perf");
+            sizes.push(rows.len());
+            ensure!(rows.len() != 128, "failed group");
+            assert_eq!(rows[0]["time_ns"], 128);
+            assert_eq!(rows[1]["source_ns"], 229);
+            assert_eq!(rows[1]["scheduled_ns"], 1);
+            Ok(())
+        }),
+        &mut |_, _| panic!("unexpected single delivery"),
+    );
+    assert_eq!(sizes, [128, 2]);
+    let result = source.finish(dir.path(), pid, true, 500, &mut |_, _| Ok(()));
+    assert_eq!(result["observations"], 2);
+    assert_eq!(result["rejected"], 128);
+    assert_eq!(result["status"], "partial");
+}

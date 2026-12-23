@@ -5,7 +5,7 @@ mod record;
 mod ring;
 
 use super::{Instance, events::Sampling, fs, sample, stat_path};
-use crate::stream::{Emit, Source};
+use crate::stream::{Emit, EmitBatch, Pending, Source};
 use anyhow::{Context, Result, ensure};
 use record::Trace;
 use ring::Ring;
@@ -95,13 +95,24 @@ impl Perf {
         })
     }
 
-    fn observe(&self, task: &mut Task, close: bool, source: &mut Source, at: u64, emit: &mut Emit) {
+    fn observe(
+        &self,
+        task: &mut Task,
+        close: bool,
+        source: &mut Source,
+        at: u64,
+        batch: &mut Option<&mut EmitBatch>,
+        emit: &mut Emit,
+    ) {
         if close && let Err(e) = task.ring.enable(false) {
             source.reject(e);
         }
         let tid = task.tid;
         let worker = format!("{tid}:{}", task.birth);
-        let mut publish = |source: &mut Source, mut row: Value| {
+        // Batch only this ring read, preserving kernel timestamps and
+        // publishing the closing summary independently of any failed batch.
+        let mut pending = batch.as_deref_mut().map(Pending::new);
+        let mut publish = |source: &mut Source, mut row: Value, pending: Option<&mut Pending>| {
             row["pid"] = json!(self.root.pid);
             row["target"] = json!(self.root.id());
             row["tid"] = json!(tid);
@@ -121,7 +132,11 @@ impl Perf {
             if let Some(gap) = row["gap"].as_str() {
                 source.reject(gap);
             }
-            source.publish(row, at, emit);
+            if let Some(pending) = pending {
+                source.enqueue(pending, row, at);
+            } else {
+                source.publish(row, at, emit);
+            }
         };
         let mut current = None;
         if let Err(e) = task.read(self.root.pid, self.clock.0, |mut row, allowed| {
@@ -131,13 +146,17 @@ impl Perf {
             {
                 source.symbols.sampled(&mut row);
             }
-            publish(source, row);
+            publish(source, row, pending.as_mut());
         }) {
             task.can_resolve = false;
             publish(
                 source,
                 json!({"kind":"event","name":"perf_gap","gap":e.to_string(),"time_ns":at,"uncertain_after_ns":task.trace.interrupt()}),
+                pending.as_mut(),
             );
+        }
+        if let Some(pending) = pending.as_mut() {
+            source.flush(pending, at);
         }
         if !close {
             return;
@@ -161,7 +180,7 @@ impl Perf {
             }
             Err(e) => row["gap"] = json!(format!("missing perf counts: {e}")),
         }
-        publish(source, row);
+        publish(source, row, None);
     }
 
     fn workers(&self, source: &mut Source) -> Result<BTreeMap<u32, u64>> {
@@ -193,7 +212,14 @@ impl Perf {
         Ok(workers)
     }
 
-    pub fn poll(&mut self, sources: &mut [Source], at: u64, emit: &mut Emit, close: bool) {
+    pub fn poll(
+        &mut self,
+        sources: &mut [Source],
+        at: u64,
+        batch: &mut Option<&mut EmitBatch>,
+        emit: &mut Emit,
+        close: bool,
+    ) {
         let source = &mut sources[self.source];
         if !source.enabled {
             return;
@@ -211,7 +237,7 @@ impl Perf {
         };
         for (tid, mut task) in std::mem::take(&mut self.tasks) {
             let same = workers.get(&tid) == Some(&task.birth);
-            self.observe(&mut task, !same, source, at, emit);
+            self.observe(&mut task, !same, source, at, batch, emit);
             if same {
                 workers.remove(&tid);
                 self.tasks.insert(tid, task);
