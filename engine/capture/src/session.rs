@@ -111,32 +111,6 @@ fn checks(plan: &Value, execution: &Value, sdk: &Outputs, sources: &[Value]) -> 
     result
 }
 
-fn follow(instances: &mut BTreeMap<u32, Instance>, source: &mut Source) {
-    let entries = match platforms::parents() {
-        Ok(entries) => entries,
-        Err(e) => {
-            source.reject(e);
-            return;
-        }
-    };
-    loop {
-        let before = instances.len();
-        for &(pid, parent) in &entries {
-            if !instances.contains_key(&pid)
-                && let Some(known) = instances.get(&parent)
-                && let Ok(child) = platforms::sample(pid)
-                && child.instance.parent == parent
-                && let Ok(current) = platforms::sample(parent)
-                && known.verify(&current.instance).is_ok()
-            {
-                instances.insert(pid, child.instance);
-            }
-        }
-        if before == instances.len() {
-            break;
-        }
-    }
-}
 // Reap only a launch we own. A missing PID can be a normal exit between
 // try_wait and the OS counter read. Access and identity errors remain losses.
 fn exit_during_read(
@@ -318,6 +292,11 @@ pub fn record_with_batches(
     let gated = gate.is_some();
     let attach = actual["mode"] == "attach";
     let mut instances = BTreeMap::new();
+    let mut family = (plan["descendants"] == true
+        || actual["binding"]["peers"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty()))
+    .then(crate::processes::Family::default);
     for peer in actual["binding"]["peers"]
         .as_array()
         .unwrap()
@@ -658,8 +637,10 @@ pub fn record_with_batches(
             let tick = ns(start);
             if let Some(source) = sources.iter_mut().find(|s| s.id == "process" && s.enabled) {
                 source.sampling_tick(tick, tick, period.as_nanos() as u64);
-                if plan["descendants"] == true {
-                    follow(&mut instances, source);
+                if plan["descendants"] == true
+                    && let Some(family) = &mut family
+                {
+                    family.follow(&mut instances, source, start);
                 }
                 let mut lost = vec![];
                 for (&id, instance) in &mut instances {
@@ -695,6 +676,11 @@ pub fn record_with_batches(
                                 }
                                 readings.push(row);
                             }
+                            if let Some(family) = &family {
+                                for row in &mut readings {
+                                    family.annotate(pid, id, row);
+                                }
+                            }
                             source.publish_snapshots(readings, before, at, &mut batch, emit);
                         }
                         Err(e) => {
@@ -703,6 +689,20 @@ pub fn record_with_batches(
                             {
                                 end = Some(status);
                                 break 'observe "exit".into();
+                            }
+                            if let Some(family) = &mut family {
+                                let mut event = json!({"kind":"event","name":"process_lost",
+                                    "target":instance.id(), "pid":id, "reason":e.to_string(),
+                                    "boundary":"first failed lifetime check. Exact exit unknown"});
+                                family.annotate(pid, id, &mut event);
+                                family.lost(id);
+                                source.publish_snapshots(
+                                    [event],
+                                    before,
+                                    ns(start),
+                                    &mut batch,
+                                    emit,
+                                );
                             }
                             lost.push(id);
                             source.reject(format!("lost process {id}: {e}"));
@@ -993,6 +993,9 @@ pub fn record_with_batches(
         execution["browser"] = json!(safari);
         execution["stdout_scope"] =
             json!("loaded automation document body.innerText followed by newline");
+    }
+    if let Some(family) = family {
+        execution["process_membership"] = family.summary(&instances);
     }
     if let Some(pipes) = outputs {
         for (name, pipe) in pipes {

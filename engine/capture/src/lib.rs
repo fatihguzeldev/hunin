@@ -10,6 +10,7 @@ mod output;
 mod plan;
 #[path = "../../../sources/platforms/mod.rs"]
 mod platforms;
+mod processes;
 mod session;
 #[path = "../../../sources/mod.rs"]
 mod sources;

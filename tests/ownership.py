@@ -18,6 +18,108 @@ from workspace import BIN, Client
 
 
 class Ownership(Client):
+    def test_process_membership_and_detach(self):
+        service = """
+import subprocess, sys
+children = []
+try:
+    for command in sys.stdin:
+        if command.strip() == 'spawn':
+            c = subprocess.Popen(
+                [sys.executable, '-c', 'import time; time.sleep(30)'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            )
+            children.append(c)
+            print(c.pid, flush=True)
+        elif command.strip() == 'retire':
+            c = children.pop()
+            c.terminate()
+            c.wait(timeout=3)
+            print(c.pid, flush=True)
+        else:
+            print([c.pid for c in children if c.poll() is None], flush=True)
+finally:
+    for c in children:
+        c.terminate()
+        c.wait(timeout=3)
+"""
+
+        def sleeper():
+            p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            self.addCleanup(p.wait, timeout=3)
+            self.addCleanup(p.terminate)
+            return p
+
+        peer, unrelated = sleeper(), sleeper()
+        with subprocess.Popen(
+            [sys.executable, "-c", service],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as root:
+
+            def command(name):
+                print(name, file=root.stdin, flush=True)
+                return json.loads(root.stdout.readline())
+
+            initial = command("spawn")
+            plan = dict(
+                pid=root.pid,
+                peers=[peer.pid],
+                descendants=True,
+                interval_ms=35,
+                sources=["process"],
+                duration_ms=10000,
+            )
+            for extra in (
+                dict(sources=["threads"]),
+                dict(peers=[root.pid]),
+                dict(peers=[peer.pid, peer.pid]),
+            ):
+                self.run_op("preview", plan=plan | extra, reject=True)
+            review = self.run_op("preview", plan=plan)
+            scope = review["sources"][0]["membership"]
+            self.assertTrue(scope["follow_descendants"])
+            rid = self.run_op("record", request="attach", preview=review, plan=plan)["id"]
+
+            def rows():
+                return self.run_op("query", id=rid, source="process", limit=1000)["rows"]
+
+            def observed(pid, name="cpu_time"):
+                self.until(
+                    rid, lambda _: any(r["name"] == name and r["pid"] == pid for r in rows())
+                )
+
+            observed(initial)
+            late = command("spawn")
+            observed(late)
+            self.assertEqual(command("retire"), late)
+            observed(late, "process_lost")
+            self.run_op("control", id=rid, request="detach", action="stop")
+            item = self.wait(rid)
+            self.assertEqual(item["status"], "stopped")
+            self.assertIsNone(root.poll())
+            self.assertIsNone(peer.poll())
+            self.assertIsNone(unrelated.poll())
+            self.assertEqual(command("alive"), [initial])
+            root.stdin.close()
+            self.assertEqual(root.wait(timeout=4), 0)
+
+        members = item["summary"]["execution"]["process_membership"]
+        self.assertEqual(members["lost_members"], 1)
+        self.assertEqual(members["descendants_at_last_poll"], 1)
+        roles = {root.pid: "root", peer.pid: "peer", initial: "descendant", late: "descendant"}
+        records = rows()
+        self.assertEqual({r["pid"] for r in records}, set(roles))
+        targets = {r["pid"]: r["target"] for r in records}
+        self.assertEqual(scope["peers"], [targets[peer.pid]])
+        self.assertEqual(members["last_observed_descendants"], [targets[initial]])
+        for row in records:
+            self.assertEqual(row["process_role"], roles[row["pid"]])
+            if row["process_role"] == "descendant":
+                self.assertEqual(row["parent_at_discovery"], targets[root.pid])
+                self.assertLessEqual(row["discovered_ns"], row["time_ns"])
+
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "Linux pthreads")
     def test_group_memory_and_cpu_survive_initial_thread_exit(self):
         source = self.root / "group.c"

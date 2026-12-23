@@ -254,8 +254,14 @@ pub fn preview(plan: &Value) -> Result<Value> {
     binding["inputs"] = json!(inputs);
     let mut peers = vec![];
     if let Some(p) = plan.get("peers") {
+        let mut selected = BTreeSet::new();
         for item in p.as_array().context("peers must be a PID array")? {
-            peers.push(platforms::sample(pid(item)?)?.instance);
+            let peer = pid(item)?;
+            ensure!(
+                plan["pid"] != peer && selected.insert(peer),
+                "peers must be distinct from each other and the root"
+            );
+            peers.push(platforms::sample(peer)?.instance);
         }
     }
     binding["peers"] = json!(peers);
@@ -336,6 +342,18 @@ pub fn preview(plan: &Value) -> Result<Value> {
     }
     offers.sort_by_key(|&(index, _)| index);
     let mut offers: Vec<_> = offers.into_iter().map(|(_, offer)| offer).collect();
+    if !peers.is_empty() || plan["descendants"] == true {
+        let process = offers
+            .iter_mut()
+            .find(|s| s["id"] == "process")
+            .context("peers and descendants require the process source")?;
+        process["membership"] = json!({
+            "peers":peers.iter().map(|p|p.id()).collect::<Vec<_>>(),
+            "follow_descendants":plan["descendants"] == true,
+            "population":"observed process lifetimes only. Short-lived or inaccessible members can be missed",
+            "attribution":"parentage and explicit selection do not establish request ownership",
+        });
+    }
     ensure!(
         plan["checks"].get("sdk").is_none()
             || offers

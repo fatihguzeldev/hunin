@@ -269,3 +269,17 @@ pub(crate) use tcp::owns as owns_tcp;
 pub(crate) mod sockets;
 
 pub(crate) mod vm;
+
+pub(crate) fn verify_creation_order(parent: &Instance, child: &Instance) -> Result<()> {
+    let birth = |p: &Instance| -> Result<u64> {
+        Ok(p.lifetime
+            .strip_prefix("filetime:")
+            .ok_or_else(|| anyhow::anyhow!("unknown process creation time"))?
+            .parse()?)
+    };
+    ensure!(
+        birth(parent)? < birth(child)?,
+        "creator PID may have been reused"
+    );
+    Ok(())
+}
