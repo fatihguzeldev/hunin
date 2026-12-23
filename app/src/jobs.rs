@@ -177,6 +177,7 @@ pub fn resume(dir: &Path, c: &Change, args: &Value) -> Result<Value> {
         "position is not confirmed unstarted"
     );
     c.check_position(owner, position)?;
+    c.check_worker_lock(&item["worker"])?;
     recovery::require_coordinator(dir, &item)?;
     item["admission"] = json!("resume");
     item["admission_request"] = args["request"].clone();
