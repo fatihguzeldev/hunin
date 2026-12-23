@@ -16,8 +16,8 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
         ("node.cpu",File("0.cpuprofile","cpuprofile"),"V8 main and inherited worker isolate CPU samples","Node --require with node:inspector. Exclusive CPU profiler. Exports on isolate exit. May miss forcibly terminated workers. Debugger reads matching script inputs and retains declared source maps. 128 isolates, 64 MiB total.",false),
         ("deno.cpu",File("0.cpuprofile","cpuprofile"),"Deno V8 main isolate CPU samples","deno run --preload with node:inspector and beforeunload export. Requires explicit --allow-write --allow-sys=inspector. Debugger reads matching script inputs and retains declared source maps. Explicit exit bypasses export.",false),
         ("bun.cpu",File("bun.cpuprofile","cpuprofile"),"JavaScriptCore main VM CPU samples","Bun --cpu-prof, --cpu-prof-dir and --cpu-prof-name. Exclusive CPU profiler. Worker coverage and script builds unavailable.",false),
-        ("hotspot.jfr",File("java.jfr","jfr"),"HotSpot runtime events","-XX:StartFlightRecording with profile settings and dumponexit. Select jfr_tool to convert execution and native method samples.",false),
-        ("coreclr.eventpipe",File("clr.nettrace","nettrace"),"CoreCLR runtime events","DOTNET_EnableEventPipe and EventPipe output path. Select eventpipe_tool for a separate TraceExport conversion.",false),
+        ("hotspot.jfr",File("java.jfr","jfr"),"HotSpot runtime events","-XX:StartFlightRecording with profile settings and dumponexit. Raw recording only unless jfr_tool is set. jfr_events enables named events and selects the JSON export, with zero thresholds for supported waits, I/O, loading and compilation.",false),
+        ("coreclr.eventpipe",File("clr.nettrace","nettrace"),"CoreCLR runtime events","DOTNET_EnableEventPipe and EventPipe output path. Raw recording only unless eventpipe_tool is set. eventpipe_providers replaces the default provider set. TraceExport reads declared portable PDB inputs for managed source lines.",false),
     ].into_iter().map(|(id,output,scope,setup,hold)|Provider{id,output,scope,setup,hold,modes:PREPARED})
 }
 pub(super) fn prepare(
@@ -60,11 +60,12 @@ pub(super) fn prepare(
             None
         }
         "hotspot.jfr" => {
+            let (_, settings) = export::jfr_settings(plan)?;
             args.insert(0, "-Xlog:jfr+startup=off".into());
             args.insert(
                 0,
                 format!(
-                    "-XX:StartFlightRecording=filename={},settings=profile,dumponexit=true",
+                    "-XX:StartFlightRecording=filename={},settings=profile,dumponexit=true{settings}",
                     dir.join("java.jfr").display()
                 ),
             );
@@ -72,7 +73,7 @@ pub(super) fn prepare(
         }
         "coreclr.eventpipe" => {
             cmd.env("DOTNET_EnableEventPipe", "1")
-                .env("DOTNET_EventPipeConfig","Microsoft-DotNETCore-SampleProfiler:0xF00000000000:4,Microsoft-Windows-DotNETRuntime:0x100003801D:4")
+                .env("DOTNET_EventPipeConfig", export::eventpipe_config(plan)?)
                 .env("DOTNET_EventPipeOutputPath", dir.join("clr.nettrace"));
             None
         }

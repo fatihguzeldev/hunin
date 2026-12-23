@@ -10,8 +10,10 @@ internal static class TraceExport
 
     static void Main(string[] args)
     {
-        if (args.Length != 2) throw new ArgumentException("expected input.nettrace output.json");
-        Export(Path.GetFullPath(args[0]), Path.GetFullPath(args[1]));
+        if (args.Length < 2) throw new ArgumentException("expected input.nettrace output.json [symbols.pdb ...]");
+        using var symbols = new PortableSymbols();
+        foreach (var path in args.Skip(2)) symbols.Open(path);
+        Export(Path.GetFullPath(args[0]), Path.GetFullPath(args[1]), symbols);
     }
 
     static long ClockField(TraceEventSource source, string name)
@@ -23,7 +25,7 @@ internal static class TraceExport
         return (long)(field.GetValue(source) ?? throw new InvalidOperationException("missing trace clock"));
     }
 
-    static void Export(string raw, string profile)
+    static void Export(string raw, string profile, PortableSymbols symbols)
     {
         var etlx = TraceLog.CreateFromEventPipeDataFile(raw, Path.ChangeExtension(raw, ".etlx"));
         using var log = new TraceLog(etlx);
@@ -37,6 +39,7 @@ internal static class TraceExport
         using var seenFrames = Scratch(profile, "seen");
         using var stackDepths = Scratch(profile, "depth");
         var pending = new List<int>();
+        var providers = new SortedSet<string>(StringComparer.Ordinal);
         static void Add(FileStream table, object value)
         {
             if (table.Position > 0) table.WriteByte((byte)',');
@@ -44,6 +47,7 @@ internal static class TraceExport
         }
         foreach (var data in log.Events)
         {
+            providers.Add(data.ProviderName);
             var stack = data.CallStack();
             int? head = stack == null ? null : (int)stack.CallStackIndex;
             int depth = 0;
@@ -67,10 +71,12 @@ internal static class TraceExport
                     WriteSlot(seenFrames, frameId, 1);
                     var token = address.Method?.MethodToken;
                     var module = address.ModuleFile;
+                    var source = symbols.Lookup(address);
                     Add(frames, new { id = frameId, address = address.Address, function = EmptyNull(address.FullMethodName),
                         module = module?.FilePath, module_pdb = module?.PdbSignature.ToString(), token,
-                        il_offset = address.ILOffset,
-                        source_mapping = "unresolved" });
+                        module_pdb_age = module?.PdbAge, il_offset = address.ILOffset,
+                        source_file = source.file, source_line = source.line, source_column = source.column,
+                        source_mapping = source.line == null ? "unresolved" : "matched portable-pdb il sequence point" });
                 }
             }
             if (pending.Count + depth > MaxStackDepth)
@@ -99,8 +105,9 @@ internal static class TraceExport
         var header = JsonSerializer.SerializeToUtf8Bytes(new { format = "hunin-eventpipe-v1", traceevent = "4.0.0", runtime = Environment.Version.ToString(),
             frequency, origin_qpc = origin, events_lost = log.EventsLost,
             clock_projection = "signed integer qpc difference scaled to nanoseconds; raw source ticks retained",
-            providers = new[] { "Microsoft-DotNETCore-SampleProfiler:0xF00000000000:4", "Microsoft-Windows-DotNETRuntime:0x100003801D:4" },
-            source_binding = "native metadata only", warnings = Array.Empty<string>() });
+            providers = Environment.GetEnvironmentVariable("HUNIN_EVENTPIPE_PROVIDERS")?.Split(','),
+            observed_providers = providers, stack_limit = MaxStackDepth, stack_truncation = "unknown at recording boundary",
+            source_binding = symbols.Binding, warnings = Array.Empty<string>() });
         output.Write(header, 0, header.Length - 1);
         foreach (var (name, table) in new[]{ ("frames", frames), ("stacks", stacks), ("events", events) })
         {

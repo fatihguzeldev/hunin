@@ -11,27 +11,149 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Startup settings and export filters must agree. JFR still records the other
+// profile-template events in the native file. Only selected events are printed.
+const JFR_DEFAULT: &str = "jdk.ExecutionSample,jdk.NativeMethodSample,jdk.ObjectAllocationSample,jdk.ThreadAllocationStatistics,jdk.GarbageCollection,jdk.GCHeapSummary,jdk.GCPhasePause,jdk.GCPhaseConcurrent,jdk.Compilation,jdk.Deoptimization,jdk.ThreadStart,jdk.ThreadEnd,jdk.JavaMonitorEnter,jdk.JavaMonitorWait,jdk.ThreadPark,jdk.ThreadSleep,jdk.FileRead,jdk.FileWrite,jdk.SocketRead,jdk.SocketWrite,jdk.DataLoss";
+const CLR_DEFAULT: &str = "Microsoft-DotNETCore-SampleProfiler:0xF00000000000:4,Microsoft-Windows-DotNETRuntime:0x100003801D:4";
+
+fn selection<'a>(plan: &'a Value, key: &str, tool: &str) -> Result<&'a [Value]> {
+    let Some(items) = plan.get(key) else {
+        return Ok(&[]);
+    };
+    ensure!(plan.get(tool).is_some(), "{key} requires {tool}");
+    let items = items
+        .as_array()
+        .filter(|a| (1..=64).contains(&a.len()))
+        .with_context(|| format!("{key} needs 1 to 64 entries"))?;
+    Ok(items)
+}
+
+pub(super) fn jfr_settings(plan: &Value) -> Result<(String, String)> {
+    let selected = selection(plan, "jfr_events", "jfr_tool")?;
+    if selected.is_empty() {
+        return Ok((JFR_DEFAULT.into(), String::new()));
+    }
+    let mut names = vec![];
+    let mut settings = String::new();
+    for value in selected {
+        let name = value.as_str().context("expected JFR event name")?;
+        ensure!(
+            (1..=200).contains(&name.len())
+                && name.contains('.')
+                && name.split('.').all(|part| !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))),
+            "expected exact JFR event name"
+        );
+        ensure!(!names.contains(&name), "duplicate JFR event");
+        names.push(name);
+        settings.push_str(&format!(",{name}#enabled=true"));
+        if matches!(
+            name,
+            "jdk.Compilation"
+                | "jdk.JavaMonitorEnter"
+                | "jdk.JavaMonitorWait"
+                | "jdk.ThreadPark"
+                | "jdk.ThreadSleep"
+                | "jdk.FileRead"
+                | "jdk.FileWrite"
+                | "jdk.SocketRead"
+                | "jdk.SocketWrite"
+                | "jdk.ClassLoad"
+                | "jdk.ClassDefine"
+        ) {
+            settings.push_str(&format!(",{name}#threshold=0ms"));
+        }
+    }
+    if !names.contains(&"jdk.DataLoss") {
+        names.push("jdk.DataLoss");
+    }
+    Ok((names.join(","), settings))
+}
+
+pub(super) fn eventpipe_config(plan: &Value) -> Result<String> {
+    let providers = selection(plan, "eventpipe_providers", "eventpipe_tool")?;
+    if providers.is_empty() {
+        return Ok(CLR_DEFAULT.into());
+    }
+    let mut names = std::collections::BTreeSet::new();
+    let mut config = vec![];
+    for item in providers {
+        ensure!(
+            item.as_object().is_some_and(|o| o.len() == 3),
+            "expected provider name, keywords and level"
+        );
+        let name = item["name"]
+            .as_str()
+            .context("missing EventPipe provider name")?;
+        ensure!(
+            (1..=200).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')),
+            "invalid EventPipe provider name"
+        );
+        ensure!(names.insert(name), "duplicate EventPipe provider");
+        let hex = item["keywords"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("0x"))
+            .filter(|h| (1..=16).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .context("expected 0x-prefixed 64-bit EventPipe keywords")?;
+        let level = item["level"]
+            .as_u64()
+            .filter(|n| (1..=5).contains(n))
+            .context("expected EventPipe level from 1 to 5")?;
+        config.push(format!("{name}:0x{hex}:{level}"));
+    }
+    Ok(config.join(","))
+}
+
+// A .NET apphost executable can remain unchanged across converter rebuilds.
+fn sidecars(path: &Path, format: &str) -> Result<Vec<Value>> {
+    let mut bound = vec![];
+    if format == "eventpipe-json" {
+        for file in [
+            path.with_extension("dll"),
+            path.with_extension("runtimeconfig.json"),
+            path.with_extension("deps.json"),
+            path.with_file_name("Microsoft.Diagnostics.Tracing.TraceEvent.dll"),
+            path.with_file_name("Microsoft.Diagnostics.FastSerialization.dll"),
+        ] {
+            if file.try_exists()? {
+                bound.push(file_binding(&file)?);
+            }
+        }
+    }
+    Ok(bound)
+}
+
 pub(crate) fn conversion(id: &str, plan: &Value, cwd: &Path) -> Result<Option<Value>> {
-    let (key, args, filename, format) = match id {
-        "hotspot.jfr" => (
-            "jfr_tool",
-            json!([
-                "print",
-                "--json",
-                "--events",
-                "jdk.ExecutionSample,jdk.NativeMethodSample,jdk.DataLoss",
-                "--stack-depth",
-                "4096",
-                "input.jfr"
-            ]),
-            "input.jfr",
-            "jfr-json",
-        ),
+    let (key, mut args, filename, format, settings) = match id {
+        "hotspot.jfr" => {
+            let (events, extra) = jfr_settings(plan)?;
+            (
+                "jfr_tool",
+                json!([
+                    "print",
+                    "--json",
+                    "--events",
+                    events,
+                    "--stack-depth",
+                    "4096",
+                    "input.jfr"
+                ]),
+                "input.jfr",
+                "jfr-json",
+                format!("settings=profile,dumponexit=true{extra}"),
+            )
+        }
         "coreclr.eventpipe" => (
             "eventpipe_tool",
             json!(["input.nettrace", "output.json"]),
             "input.nettrace",
             "eventpipe-json",
+            eventpipe_config(plan)?,
         ),
         _ => return Ok(None),
     };
@@ -44,14 +166,40 @@ pub(crate) fn conversion(id: &str, plan: &Value, cwd: &Path) -> Result<Option<Va
             .context("expected converter executable path")?,
     );
     let tool = file_binding(&path)?;
+    let sidecars = sidecars(Path::new(tool["path"].as_str().unwrap()), format)?;
+    let mut symbols = vec![];
+    if format == "eventpipe-json" {
+        let mut bytes = 0;
+        for input in plan["inputs"].as_array().into_iter().flatten() {
+            let file = cwd.join(input.as_str().context("invalid input path")?);
+            if file
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("pdb"))
+            {
+                let binding = file_binding(&file)?;
+                bytes += binding["bytes"].as_u64().unwrap();
+                ensure!(
+                    symbols.len() < 64 && bytes <= 64 * 1024 * 1024,
+                    "too many or oversized PDB inputs"
+                );
+                let copy = format!("symbols-{}.pdb", symbols.len());
+                args.as_array_mut().unwrap().push(json!(copy));
+                symbols.push(binding);
+            }
+        }
+    }
     Ok(Some(
-        json!({"tool":tool,"args":args,"input":filename,"format":format,"timeout_ms":15000,"effect":"one post-exit conversion in an isolated working directory"}),
+        json!({"tool":tool,"symbols":symbols,"sidecars":sidecars,"startup_settings":settings,"args":args,"input":filename,"format":format,"timeout_ms":15000,"effect":"one post-exit conversion in an isolated working directory"}),
     ))
 }
 pub(crate) fn convert(spec: &Value, input: &[u8]) -> Result<Vec<u8>> {
     let path = Path::new(spec["tool"]["path"].as_str().context("missing converter")?);
     ensure!(
-        file_binding(path)? == spec["tool"],
+        file_binding(path)? == spec["tool"]
+            && json!(sidecars(
+                path,
+                spec["format"].as_str().context("missing converter kind")?
+            )?) == spec["sidecars"],
         "conversion executable changed"
     );
     let temp = tempfile::tempdir()?;
@@ -63,7 +211,31 @@ pub(crate) fn convert(spec: &Value, input: &[u8]) -> Result<Vec<u8>> {
     } else {
         Stdio::null()
     };
-    let mut child = Command::new(path)
+    let mut command = Command::new(path);
+    if spec["format"] == "eventpipe-json" {
+        for (i, binding) in spec["symbols"]
+            .as_array()
+            .context("missing PDB inputs")?
+            .iter()
+            .enumerate()
+        {
+            let file = Path::new(binding["path"].as_str().context("missing PDB path")?);
+            let (bytes, truncated) = original(file, 64 * 1024 * 1024)?;
+            let copy = dir.join(format!("symbols-{i}.pdb"));
+            fs::write(&copy, bytes)?;
+            ensure!(
+                !truncated && file_binding(&copy)?["sha256"] == binding["sha256"],
+                "PDB input changed"
+            );
+        }
+        command.env(
+            "HUNIN_EVENTPIPE_PROVIDERS",
+            spec["startup_settings"]
+                .as_str()
+                .context("missing provider config")?,
+        );
+    }
+    let mut child = command
         .current_dir(dir)
         .args(
             spec["args"]
@@ -95,4 +267,74 @@ pub(crate) fn convert(spec: &Value, input: &[u8]) -> Result<Vec<u8>> {
         "empty or oversized conversion"
     );
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_jfr_selection_keeps_loss_and_rejects_startup_injection() {
+        let mut plan = json!({"jfr_events":["jdk.FileRead","jdk.ExecutionSample"]});
+        assert!(jfr_settings(&plan).is_err());
+        plan["jfr_tool"] = json!("jfr");
+        let (events, settings) = jfr_settings(&plan).unwrap();
+        assert_eq!(events, "jdk.FileRead,jdk.ExecutionSample,jdk.DataLoss");
+        assert!(settings.contains("jdk.FileRead#threshold=0ms"));
+        for invalid in [
+            json!(["jdk.FileRead,filename=other"]),
+            json!(["jdk.*"]),
+            json!(["jdk.ThreadSleep", "jdk.ThreadSleep"]),
+            json!([]),
+        ] {
+            plan["jfr_events"] = invalid;
+            assert!(jfr_settings(&plan).is_err());
+        }
+    }
+
+    #[test]
+    fn clr_selection_binds_tools_and_keywords() {
+        let mut plan = json!({"eventpipe_providers":[{"name":"System.Threading.Tasks.TplEventSource","level":5,"keywords":"0xFFFFFFFFFFFFFFFF"}]});
+        assert!(eventpipe_config(&plan).is_err());
+        plan["eventpipe_tool"] = json!("TraceExport");
+        assert_eq!(
+            eventpipe_config(&plan).unwrap(),
+            "System.Threading.Tasks.TplEventSource:0xFFFFFFFFFFFFFFFF:5"
+        );
+        for (key, value) in [
+            ("name", json!("a,b")),
+            ("keywords", json!("0x00000000000000000")),
+            ("level", json!(6)),
+            ("other", json!("arg")),
+        ] {
+            let mut invalid = plan.clone();
+            invalid["eventpipe_providers"][0][key] = value;
+            assert!(eventpipe_config(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn changed_managed_dependencies_prevent_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("TraceExport");
+        fs::write(&tool, b"apphost").unwrap();
+        let dll = tool.with_extension("dll");
+        fs::write(&dll, b"original").unwrap();
+        fs::write(dir.path().join("app.pdb"), b"sample").unwrap();
+        let spec = conversion(
+            "coreclr.eventpipe",
+            &json!({"eventpipe_tool":tool,"inputs":["app.pdb"]}),
+            dir.path(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(spec["args"][2], "symbols-0.pdb");
+        fs::write(&dll, b"changed").unwrap();
+        assert!(
+            convert(&spec, b"")
+                .unwrap_err()
+                .to_string()
+                .contains("changed")
+        );
+    }
 }
