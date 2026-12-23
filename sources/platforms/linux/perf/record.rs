@@ -127,7 +127,7 @@ impl Trace {
                     .collect();
                 self.samples += 1;
                 json!({"kind":"sample","name":"task_clock","unit":"count","value":1,
-                    "period_ns":number(body,32),"ip":format!("0x{ip:x}"),"stack":stack,
+                    "resolution":"unresolved","period_ns":number(body,32),"ip":format!("0x{ip:x}"),"stack":stack,
                     "callchain_entries":count,"collector_truncated":truncated})
             }
             SWITCH if body.len() == 24 => self.switch(misc, cpu, stamp)?,

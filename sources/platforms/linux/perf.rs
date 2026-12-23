@@ -126,7 +126,7 @@ impl Perf {
         publish(source, row);
     }
 
-    fn workers(&self) -> Result<BTreeMap<u32, u64>> {
+    fn workers(&self, source: &mut Source) -> Result<BTreeMap<u32, u64>> {
         self.root.verify(&sample(self.root.pid)?.instance)?;
         let mut workers = BTreeMap::new();
         for entry in fs::read_dir(format!("/proc/{}/task", self.root.pid))? {
@@ -136,9 +136,19 @@ impl Perf {
                 .to_str()
                 .context("invalid task id")?
                 .parse()?;
-            if let Ok(fields) = stat_path(&entry.path().join("stat")) {
-                ensure!(workers.len() < 64, "linux.perf thread limit exceeded");
-                workers.insert(tid, fields[6]);
+            if workers.len() >= 4096 {
+                source.reject("perf task enumeration truncated at 4096");
+                break;
+            }
+            match stat_path(&entry.path().join("stat")) {
+                Ok(fields) => {
+                    workers.insert(tid, fields[6]);
+                }
+                Err(error)
+                    if error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                        matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH))
+                    }) => {} // Exited between readdir and stat.
+                Err(error) => source.reject(format!("unavailable perf task {tid}: {error}")),
             }
         }
         ensure!(!workers.is_empty(), "no accessible perf tasks");
@@ -153,7 +163,7 @@ impl Perf {
         let mut workers = if close {
             BTreeMap::new()
         } else {
-            match self.workers() {
+            match self.workers(source) {
                 Ok(workers) => workers,
                 Err(e) => {
                     source.reject(e);
@@ -169,17 +179,18 @@ impl Perf {
                 self.tasks.insert(tid, task);
             }
         }
+        // Retain the existing subset first, even when other tasks are
+        // denied or the process has grown beyond the descriptor budget.
         for (tid, birth) in workers {
+            if self.tasks.len() == 64 {
+                source.reject("perf limited to 64 concurrently observed threads");
+                break;
+            }
             match Task::open(&self.root, tid, birth, self.period) {
                 Ok(task) => {
                     self.tasks.insert(tid, task);
                 }
-                Err(e) => {
-                    source.reject(e);
-                    if self.tasks.is_empty() {
-                        break;
-                    }
-                }
+                Err(e) => source.reject(e),
             }
         }
         if self.tasks.is_empty() {
