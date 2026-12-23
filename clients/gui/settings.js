@@ -6,6 +6,7 @@ export function removeSettings(id,change) {
     hardware:['linux_events'], 'linux.perf':['linux_sample'],
     'metal.compute':['gpu','metal_set'], 'cuda.events':['gpu'], 'macos.instruments':['instruments','instruments_tables'],
     'chromium.page':['browser_context'], 'hotspot.jfr':['jfr_events','jfr_tool'],
+    'bun.cpu':['bun_scripts'],
     'coreclr.eventpipe':['eventpipe_providers','eventpipe_tool']
   };
   for (const key of Object.hasOwn(keys,id) ? keys[id] : []) change(key,undefined);
@@ -70,6 +71,9 @@ function chromium(parent,plan,change,schema) {
   const duration = control(parent,'recording duration in ms',plan.duration_ms,value =>
     change('duration_ms',value ? Number(value) : undefined));
   Object.assign(duration,{type:'number',min:100,max:30000,required:true,placeholder:'100 – 30000'});
+}
+
+function scripts(parent,plan,change) {
   const files = control(parent,'recording inputs · one local path per line',plan.inputs?.join('\n'),value => {
     const paths = value.split('\n').filter(Boolean);
     change('inputs',paths.length ? paths : undefined);
@@ -334,6 +338,21 @@ function gpuSettings(parent,plan,change,metal,limit) {
 export function settings(parent,inventory,selected,plan,change,schema,catalog) {
   parent.replaceChildren();
   if (selected.has('chromium.page')) chromium(parent,plan,change,schema);
+  if (['chromium.page','node.cpu','deno.cpu','bun.cpu'].some(id => selected.has(id))) {
+    scripts(parent,plan,change);
+  }
+  if (selected.has('bun.cpu')) {
+    const modules = control(parent,'Bun modules to instrument · one input path per line',
+      plan.bun_scripts?.join('\n'),value => {
+        const paths = value.split('\n').filter(Boolean);
+        const max = schema.bun_scripts.maxItems;
+        modules.setCustomValidity(paths.length > max ? 'choose up to ' + max + ' modules' :
+          new Set(paths).size !== paths.length ? 'duplicate module' : '');
+        change('bun_scripts',paths.length ? paths : undefined);
+      },'textarea');
+    modules.rows = 2;
+    parent.append(element('small','optional. list exact JavaScript or TypeScript recording inputs. a Bun preload appends an identity probe to these modules in memory and retains their source. timing and behavior can change.','warning'));
+  }
   for (const id of ['hotspot.jfr','coreclr.eventpipe']) {
     if (selected.has(id) && catalog.has(id)) managed(parent,plan,change,catalog.get(id),schema);
   }

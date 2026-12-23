@@ -152,6 +152,23 @@ test('instruments settings preview effects without starting an observer',async t
   assert.ok(!requests.some(r => r.operation === 'record'));
 });
 
+test('Bun instrumentation is optional and scoped to selected inputs',async t => {
+  const {page,draft,choose,requests} = await workspace(t);
+  await page.getByRole('button',{name:'plan a recording'}).click();
+  await page.getByLabel('target mode').selectOption('prepared');
+  await choose();
+  const source = page.getByLabel('bun.cpu',{exact:true});
+  await source.selectOption('required');
+  await page.getByLabel(/recording inputs/).fill('library.mjs\nmain.ts');
+  assert.equal((await draft()).plan.bun_scripts,undefined);
+  await page.getByLabel(/Bun modules to instrument/).fill('main.ts');
+  assert.deepEqual((await draft()).plan.bun_scripts,['main.ts']);
+  await source.selectOption('off');
+  assert.deepEqual((await draft()).plan.inputs,['library.mjs','main.ts']);
+  assert.equal((await draft()).plan.bun_scripts,undefined);
+  assert.ok(!requests.some(r => ['preview','record'].includes(r.operation)));
+});
+
 test('Chromium attachment needs explicit IDs and a matching process',async t => {
   const {dir,page,draft,choose,requests} = await workspace(t);
   await page.getByRole('button',{name:'plan a recording'}).click();
