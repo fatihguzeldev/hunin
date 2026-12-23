@@ -3,7 +3,8 @@ import {button,element,json} from './charts.js';
 // Only clear settings owned by a removed source. Duration applies to the whole plan.
 export function removeSettings(id,change) {
   const keys = {
-    hardware:['linux_events'], 'macos.instruments':['instruments','instruments_tables'],
+    hardware:['linux_events'], 'linux.perf':['linux_sample'],
+    'metal.compute':['gpu','metal_set'], 'cuda.events':['gpu'], 'macos.instruments':['instruments','instruments_tables'],
     'chromium.page':['browser_context'], 'hotspot.jfr':['jfr_events','jfr_tool'],
     'coreclr.eventpipe':['eventpipe_providers','eventpipe_tool']
   };
@@ -155,6 +156,181 @@ function managed(parent,plan,change,candidate,schema) {
   render();
 }
 
+function linuxCounters(parent,profiles,plan,change,selected) {
+  const entries = [...(plan.linux_events ?? [])];
+  const devices = profiles.pmus?.devices ?? {};
+  const pmus = Object.keys(devices).filter(name => devices[name].selectable);
+  const names = element('datalist');
+  names.id = 'linux-counter-names';
+  const identifiers = new Set(profiles.events.map(e => e.name));
+  for (const pmu of pmus) {
+    for (const name of Object.keys(devices[pmu].events)) {
+      if (!/\.(unit|scale)$/.test(name)) identifiers.add(name);
+    }
+  }
+  for (const name of identifiers) names.append(new Option('',name));
+  const info = element('details');
+  info.append(element('summary','native event definitions and CPU masks'),element('pre',json(profiles,true)));
+  parent.append(names,info);
+
+  function eventFields(group,entry,save) {
+    const event = typeof entry === 'string' ? {name:entry} : {...entry};
+    const title = control(group,'event name',event.name,value => {event.name=value; save(event);});
+    title.required = true;
+    title.setAttribute('list',names.id);
+    const pmu = control(group,'CPU PMU',null,value => {
+      if (value) event.pmu = value;
+      else delete event.pmu;
+      save(event);
+    },'select');
+    pmu.append(new Option('generic',''));
+    for (const name of pmus) pmu.append(new Option(name,name));
+    if (event.pmu && !pmus.includes(event.pmu)) pmu.append(new Option(event.pmu + ' · unavailable',event.pmu));
+    pmu.value = event.pmu ?? '';
+    const text = Object.entries(event.terms ?? {}).map(([key,value]) => key+'='+value).join(', ');
+    const terms = control(group,'PMU fields',text,value => {
+      const pairs = new Map();
+      for (const part of value.trim() ? value.split(',') : []) {
+        const pair = /^([\w.-]+)\s*=\s*(0[xX][0-9a-fA-F]+|\d+)$/.exec(part.trim());
+        if (!pair || pairs.has(pair[1])) {
+          terms.setCustomValidity('use unique field names with unsigned values');
+          return;
+        }
+        pairs.set(pair[1],BigInt(pair[2]));
+      }
+      terms.setCustomValidity('');
+      if (pairs.size) event.terms = Object.fromEntries(pairs);
+      else delete event.terms;
+      save(event);
+    });
+    terms.placeholder = 'event=0x3c, umask=1';
+    return event;
+  }
+
+  if (selected.has('hardware')) {
+    const group = element('fieldset');
+    group.append(element('legend','Linux hardware events'),
+      element('small','leave all unchecked for the default counters. choosing events replaces the defaults.'));
+    const list = element('div');
+    const save = () => change('linux_events',entries.length ? entries : undefined);
+    const boxes = new Map();
+    const nameOf = entry => entry.name ?? entry;
+    function render() {
+      list.replaceChildren();
+      for (const [name,box] of boxes) box.checked = entries.some(e => nameOf(e) === name);
+      entries.forEach((entry,index) => {
+        const row = element('div',null,'managed-entry');
+        const update = value => {
+          entries[index] = value;
+          for (const [name,box] of boxes) box.checked = entries.some(e => nameOf(e) === name);
+          save();
+        };
+        const event = eventFields(row,entry,update);
+        control(row,'counter group',event.group,value => {
+          if (value) event.group = value;
+          else delete event.group;
+          update(event);
+        }).placeholder = 'independent';
+        const filter = control(row,'privilege filter',null,value => {
+          event.privilege_filter = value;
+          update(event);
+        },'select');
+        for (const value of ['user','kernel','user_kernel']) filter.append(new Option(value,value));
+        filter.value = event.privilege_filter ?? 'user';
+        row.append(button('remove counter',() => {entries.splice(index,1); save(); render();}));
+        list.append(row);
+      });
+    }
+    for (const {name} of profiles.events) {
+      const label = element('label');
+      const box = element('input');
+      box.type = 'checkbox';
+      boxes.set(name,box);
+      box.onchange = () => {
+        if (box.checked) entries.push(name);
+        else {
+          for (let i = entries.length-1; i >= 0; --i) {
+            if (nameOf(entries[i]) === name) entries.splice(i,1);
+          }
+        }
+        save();
+        render();
+      };
+      label.append(box,' ' + name);
+      group.append(label);
+    }
+    parent.append(group,element('small','equal group names require simultaneous scheduling on one PMU with the same privilege filter. never scaled automatically.'),
+      list,button('add native counter',() => { entries.push(''); save(); render(); list.lastChild.querySelector('input').focus(); }));
+    render();
+  }
+  if (selected.has('linux.perf')) {
+    const toggle = element('label');
+    const hardware = element('input');
+    hardware.type = 'checkbox';
+    hardware.checked = plan.linux_sample != null;
+    toggle.append(hardware,' sample a hardware event');
+    const details = element('div');
+    parent.append(toggle,element('small','default samples use the software task clock. hardware overflow samples can compete with counting groups.'),details);
+    function render() {
+      details.replaceChildren();
+      if (!hardware.checked) return;
+      const sample = {...(plan.linux_sample ?? {event:'cycles',period:1000000})};
+      const save = () => change('linux_sample',sample);
+      eventFields(details,sample.event,event => {sample.event = event; save();});
+      const period = control(details,'events per sample',sample.period,value => {
+        if (/^\d+$/.test(value)) sample.period = BigInt(value);
+        else delete sample.period;
+        save();
+      });
+      Object.assign(period,{required:true,inputMode:'numeric',pattern:'[0-9]*[1-9][0-9]*'});
+      const precision = control(details,'precise_ip',null,value => {sample.precise_ip = Number(value); save();},'select');
+      for (let i=0; i<=3; i++) precision.append(new Option(String(i),String(i)));
+      precision.value = String(sample.precise_ip ?? 0);
+      return sample;
+    }
+    hardware.onchange = () => change('linux_sample',render());
+    render();
+  }
+}
+
+function gpuSettings(parent,plan,change,metal,limit) {
+  const gpu = {...plan.gpu};
+  const groups = gpu.passes?.map(pass => pass.join(', ')).join('\n') ?? plan.metal_set;
+  parent.append(element('h3',metal ? 'Metal counter passes' : 'CUDA counter passes'));
+  const text = control(parent,metal ? 'one Metal set per line' : 'one CUDA group per line',groups,update,'textarea');
+  text.rows = 3;
+  text.placeholder = metal ? 'timestamp' : 'comma-separated native metrics';
+  const maximum = control(parent,'maximum GPU passes',gpu.max_passes ?? 1,update);
+  Object.assign(maximum,{type:'number',min:1,max:limit,required:true});
+  const label = element('label');
+  const replay = element('input');
+  replay.type = 'checkbox';
+  replay.checked = gpu.allow_replay === true;
+  replay.onchange = update;
+  label.append(replay,' authorize GPU replay within this limit');
+  const effects = element('small');
+  parent.append(label,effects,element('small','each additional pass repeats the workload range with restored inputs. caches and clocks can change. review before launch.','warning'));
+  function preview() {
+    const passes = text.value.split('\n').map(line => line.trim()).filter(Boolean);
+    const count = passes.length || 1;
+    effects.textContent = count + (count === 1 ? ' pass' : ' passes') + ' · ' + (count-1) + ' additional executions';
+    if (!passes.length) effects.textContent += metal ? ' · default timestamp set' : ' · CUDA activity only';
+    text.setCustomValidity(count > 1 && !replay.checked ? 'authorize replay or select one pass' :
+      count > Number(maximum.value) ? 'pass count exceeds the selected limit' : '');
+    return passes;
+  }
+  function update() {
+    const passes = preview();
+    if (passes.length) gpu.passes = passes.map(line => metal ? [line] : line.split(',').map(s => s.trim()));
+    else delete gpu.passes;
+    gpu.max_passes = Number(maximum.value);
+    gpu.allow_replay = replay.checked;
+    if (plan.metal_set != null) change('metal_set',undefined);
+    change('gpu',gpu);
+  }
+  preview();
+}
+
 export function settings(parent,inventory,selected,plan,change,schema,catalog) {
   parent.replaceChildren();
   if (selected.has('chromium.page')) chromium(parent,plan,change,schema);
@@ -182,25 +358,18 @@ export function settings(parent,inventory,selected,plan,change,schema,catalog) {
     tables.rows = 2;
     tables.placeholder = 'use exact names from the Instruments table of contents';
   }
-  const events = inventory.host.profile_sources?.events;
-  if (selected.has('hardware') && inventory.host.os === 'linux' && events?.length) {
-    const group = element('fieldset');
-    group.append(element('legend','Linux hardware events'),
-      element('small','leave all unchecked for the default counters. choosing events replaces the defaults.'));
-    for (const event of events) {
-      const label = element('label');
-      const box = element('input');
-      box.type = 'checkbox';
-      box.checked = plan.linux_events?.includes(event.name) ?? false;
-      box.onchange = () => {
-        const next = new Set(plan.linux_events ?? []);
-        if (box.checked) next.add(event.name);
-        else next.delete(event.name);
-        change('linux_events',next.size ? [...next] : undefined);
-      };
-      label.append(box,' ' + event.name);
-      group.append(label);
-    }
-    parent.append(group);
+  const profiles = inventory.host.profile_sources;
+  if (inventory.host.os === 'linux' && profiles?.events?.length && (selected.has('hardware') || selected.has('linux.perf'))) {
+    linuxCounters(parent,profiles,plan,change,selected);
+  }
+  if (inventory.host.os === 'macos' && selected.has('hardware') && profiles) {
+    const details = element('details');
+    details.append(element('summary','CPU core types and native counter definitions'),element('pre',json(profiles,true)));
+    parent.append(details,element('small','process accounting exposes fixed fields. use Instruments for sampled CPU counters.'));
+  }
+  if (selected.has('cuda.events') && selected.has('metal.compute')) {
+    parent.append(element('small','choose one GPU profiler per prepared launch.','warning'));
+  } else if (selected.has('cuda.events') || selected.has('metal.compute')) {
+    gpuSettings(parent,plan,change,selected.has('metal.compute'),inventory.gpu?.replay?.limit ?? 32);
   }
 }

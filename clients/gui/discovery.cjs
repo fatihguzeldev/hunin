@@ -265,3 +265,60 @@ test('EventPipe provider settings can be edited without retaining a removed conv
   assert.equal(cleared.eventpipe_providers,undefined);
   assert.equal(cleared.eventpipe_tool,undefined);
 });
+
+test('counter controls preserve PMU group, overflow sampling and explicit GPU replay bounds',async t => {
+  const {page,draft,choose,requests} = await workspace(t);
+  await page.route('**/api',async route => {
+    if (route.request().postDataJSON().operation !== 'discover') return route.continue();
+    const response = await route.fetch();
+    const data = await response.json();
+    const profile_sources = {events:[{name:'cycles'},{name:'instructions'}],
+      pmus:{devices:{cpu_core:{selectable:true,events:{retired:'event=0xc0'}}}}};
+    data.host = {...data.host,os:'linux',profile_sources};
+    const hardware = data.sources.find(s => s.id === 'hardware');
+    data.sources = ['hardware','linux.perf','cuda.events'].map(id => ({...hardware,id}));
+    data.alternatives = [];
+    await route.fulfill({response,json:data});
+  });
+  await page.getByRole('button',{name:'plan a recording'}).click();
+  await page.getByLabel('target mode').selectOption('prepared');
+  await choose();
+  const setting = name => page.locator('#fields').getByLabel(name,{exact:!['CPU PMU','privilege filter','precise_ip'].includes(name)});
+  await setting('hardware').selectOption('optional');
+  await setting('cycles').check();
+  await setting('counter group').fill('pair');
+  await setting('CPU PMU').selectOption('cpu_core');
+  await setting('privilege filter').selectOption('user_kernel');
+  await page.getByRole('button',{name:'add native counter'}).click();
+  await setting('event name').last().fill('retired');
+  await setting('CPU PMU').last().selectOption('cpu_core');
+  await setting('counter group').last().fill('pair');
+  await setting('privilege filter').last().selectOption('user_kernel');
+  await setting('PMU fields').last().fill('umask=0x10');
+  assert.deepEqual((await draft()).plan.linux_events,[
+    {name:'cycles',group:'pair',pmu:'cpu_core',privilege_filter:'user_kernel'},
+    {name:'retired',group:'pair',pmu:'cpu_core',privilege_filter:'user_kernel',terms:{umask:16}}
+  ]);
+  await setting('linux.perf').selectOption('optional');
+  await setting('sample a hardware event').check();
+  await setting('events per sample').fill('25000');
+  await setting('precise_ip').selectOption('2');
+  assert.deepEqual((await draft()).plan.linux_sample,{event:'cycles',period:25000,precise_ip:2});
+  await setting('linux.perf').selectOption('off');
+  assert.equal((await draft()).plan.linux_sample,undefined);
+  assert.equal((await draft()).plan.linux_events.length,2);
+  await setting('cuda.events').selectOption('required');
+  const passes = setting('one CUDA group per line');
+  await passes.fill('sm__cycles_active.sum, dram__bytes.sum\nl1tex__t_bytes.sum');
+  assert.equal((await draft()).plan.gpu.allow_replay,false);
+  assert.equal(await passes.evaluate(e => e.checkValidity()),false);
+  await setting('authorize GPU replay within this limit').check();
+  assert.equal(await passes.evaluate(e => e.checkValidity()),false);
+  await setting('maximum GPU passes').fill('2');
+  assert.equal(await passes.evaluate(e => e.checkValidity()),true);
+  assert.deepEqual((await draft()).plan.gpu,{allow_replay:true,max_passes:2,
+    passes:[['sm__cycles_active.sum','dram__bytes.sum'],['l1tex__t_bytes.sum']]});
+  await setting('cuda.events').selectOption('off');
+  assert.equal((await draft()).plan.gpu,undefined);
+  assert.ok(!requests.some(r => r.operation === 'record'));
+});
