@@ -65,3 +65,17 @@ fn loaded_modules_include_the_test_image() {
     assert_eq!(main["image"]["size"], main["image"]["pe"]["image_size"]);
     assert_eq!(main["image"]["pe"]["architecture"], std::env::consts::ARCH);
 }
+
+#[test]
+fn system_wide_tracing_is_never_implicitly_authorized() {
+    let mut plan = json!({"pid":std::process::id(),"sources":["windows.etw"]});
+    assert_eq!(preview(&plan).unwrap()["admissible"], false);
+    plan["sources"] = json!(["process",{"id":"windows.etw","optional":true}]);
+    let offer = preview(&plan).unwrap();
+    assert_eq!(offer["admissible"], true);
+    assert_eq!(offer["sources"][1]["available"], false);
+    plan["etw_scope"] = json!("system");
+    let offer = preview(&plan).unwrap();
+    assert_eq!(offer["sources"][1]["available"], true);
+    assert_eq!(offer["sources"][1]["format"], "windows-etl");
+}
