@@ -160,3 +160,101 @@ impl Trace {
         Ok(row)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const OUT: u16 = 1 << 13;
+    const PREEMPT: u16 = 1 << 14;
+    const TASK: u64 = 41 | (42 << 32);
+
+    fn record(kind: u32, misc: u16, fields: &[u64]) -> Vec<u8> {
+        let mut data = Vec::from(kind.to_ne_bytes());
+        data.extend(misc.to_ne_bytes());
+        data.extend(((8 + fields.len() * 8) as u16).to_ne_bytes());
+        for field in fields {
+            data.extend(field.to_ne_bytes());
+        }
+        data
+    }
+
+    fn read(trace: &mut Trace, bytes: &[u8]) -> Value {
+        trace.next(&mut &*bytes, 41, 42, 100).unwrap()
+    }
+
+    #[test]
+    fn callchain_is_root_first_and_preserves_period_and_raw_leaf() {
+        let mut trace = Trace::default();
+        let fields = [
+            0x44,
+            TASK,
+            145,
+            3,
+            1_000_000,
+            4,
+            (-512i64) as u64,
+            0x44,
+            0x33,
+            0x11,
+        ];
+        let sample = record(SAMPLE, 2, &fields);
+        for i in 0..sample.len() {
+            assert!(trace.next(&mut &sample[..i], 41, 42, 100).is_err());
+        }
+        assert!(trace.next(&mut &*sample, 41, 43, 100).is_err());
+        assert!(trace.next(&mut &*sample, 41, 42, 146).is_err());
+        assert!(
+            trace
+                .next(&mut &*record(SAMPLE, 2, &fields[..9]), 41, 42, 100)
+                .is_err()
+        );
+        let row = read(&mut trace, &sample);
+        assert_eq!(row["time_ns"], 45);
+        assert_eq!(row["cpu"], 3);
+        assert_eq!(row["period_ns"], 1_000_000);
+        assert_eq!(row["stack"][0]["address"], "0x11");
+        assert_eq!(row["stack"][2]["address"], "0x44");
+        assert_eq!(row["stack"].as_array().unwrap().len(), 3);
+        assert!(row["stack"][0]["name"].is_null());
+        assert_eq!(trace.samples, 1);
+    }
+
+    #[test]
+    fn switches_distinguish_runtime_preemption_and_migration() {
+        let mut trace = Trace::default();
+        let mut switch =
+            |flags, stamp, cpu| read(&mut trace, &record(SWITCH, flags, &[TASK, stamp, cpu]));
+        assert!(switch(0, 120, 3)["off_cpu_ns"].is_null());
+        let out = switch(OUT | PREEMPT, 141, 3);
+        assert_eq!(out["scheduled_ns"], 21);
+        let resume = switch(0, 173, 4);
+        assert_eq!(resume["preemption_reported"], true);
+        assert_eq!(resume["migrated"], true);
+        assert_eq!(resume["off_cpu_ns"], 32);
+        let skipped = switch(0, 211, 4);
+        assert!(skipped["gap"].is_string());
+        assert_eq!(skipped["uncertain_after_ns"], 73);
+        assert!(skipped["off_cpu_ns"].is_null());
+        assert!(switch(OUT, 212, 5)["scheduled_ns"].is_null());
+    }
+
+    #[test]
+    fn neither_lost_records_nor_throttled_periods_bridge_a_switch_pair() {
+        for bytes in [
+            record(LOST, 0, &[70, 5, TASK, 135, 2]),
+            record(LOST_SAMPLES, 0, &[1, TASK, 135, 2]),
+            record(THROTTLE, 0, &[134, 70, 71, TASK, 135, 2]),
+        ] {
+            let mut trace = Trace::default();
+            read(&mut trace, &record(SWITCH, OUT, &[TASK, 120, 2]));
+            let gap = read(&mut trace, &bytes);
+            assert!(gap["gap"].is_string());
+            assert_eq!(gap["uncertain_after_ns"], 20);
+            if gap["perf_type"] == LOST {
+                assert_eq!(trace.lost, 5);
+            }
+            let resumed = read(&mut trace, &record(SWITCH, 0, &[TASK, 180, 2]));
+            assert!(resumed["off_cpu_ns"].is_null());
+        }
+    }
+}
