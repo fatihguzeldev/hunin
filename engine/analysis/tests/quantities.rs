@@ -278,3 +278,36 @@ fn counter_ratios_keep_independent_wrap_evidence_for_both_changes() {
     spec.as_object_mut().unwrap().remove("denominator_counter");
     assert!(query(&rows, &spec).is_err());
 }
+
+#[test]
+fn grouped_hardware_changes_report_only_scheduled_work() {
+    let mut rows = [
+        json!({"provider":"perf_event_open","mode":"counting","kernel_event_id":1,
+            "group_ids":{"cycles":1,"instructions":2},"group_values":{"cycles":10,"instructions":20},
+            "enabled_ns":100,"running_ns":30,"time_ns":100}),
+        json!({"provider":"perf_event_open","mode":"counting","kernel_event_id":1,
+            "group_ids":{"cycles":1,"instructions":2},"group_values":{"cycles":10,"instructions":20},
+            "enabled_ns":150,"running_ns":30,"time_ns":150}),
+        json!({"provider":"perf_event_open","mode":"counting","kernel_event_id":1,
+            "group_ids":{"cycles":1,"instructions":2},"group_values":{"cycles":30,"instructions":70},
+            "enabled_ns":200,"running_ns":75,"time_ns":200}),
+    ];
+    let counters = json!({"continuous":true,"extended":true});
+    let ratio = json!({"op":"ratio","field":"group_values.instructions","denominator":"group_values.cycles",
+       "counter":counters,"denominator_counter":counters});
+    let measured = row(&rows, ratio.clone());
+    assert_eq!(measured["value"], 2.5);
+    let span = &measured["numerator_change"]["scheduling"];
+    assert_eq!(span["running_ns"], 45);
+    assert_eq!(span["enabled_ns"], 100);
+    assert_eq!(span["unscheduled_intervals"], 1);
+    assert_eq!(span["multiplexed"], true);
+    let idle = row(&rows[..2], ratio.clone());
+    assert!(idle["numerator"].is_null());
+    assert!(idle["denominator"].is_null());
+    rows[1]["running_ns"] = json!(28);
+    assert!(row(&rows, ratio.clone())["value"].is_null());
+    rows[1]["running_ns"] = json!(30);
+    rows[1]["group_ids"]["instructions"] = json!(5);
+    assert!(query(&rows, &ratio).is_err());
+}

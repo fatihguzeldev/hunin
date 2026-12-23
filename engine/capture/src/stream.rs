@@ -42,6 +42,7 @@ pub(crate) struct Source {
     gaps: Vec<Value>,
     omitted_gaps: u64,
     missed: u64,
+    unscheduled: BTreeSet<u64>,
 }
 pub(crate) fn original(path: &Path, max: u64) -> Result<(Vec<u8>, bool)> {
     ensure!(path.symlink_metadata()?.is_file(), "non-regular output");
@@ -102,6 +103,7 @@ impl Source {
             gaps: vec![],
             omitted_gaps: 0,
             missed: 0,
+            unscheduled: BTreeSet::new(),
         })
     }
     pub fn remove(&mut self, at: u64) -> Value {
@@ -138,6 +140,20 @@ impl Source {
         }
     }
     pub fn publish_snapshot(&mut self, mut row: Value, before: u64, at: u64, emit: &mut Emit) {
+        if self.id == "hardware"
+            && let Some(id) = row["kernel_event_id"].as_u64()
+        {
+            // A group opened on a sleeping target may have no running time
+            // until after release. Require evidence of scheduling by close.
+            if row["name"] == "counter_unscheduled" {
+                self.unscheduled.insert(id);
+            } else if row["running_ns"].as_u64().is_some_and(|n| n > 0) {
+                self.unscheduled.remove(&id);
+            }
+            if row["reset"] == true {
+                self.reject("hardware count or scheduling clock discontinuity");
+            }
+        }
         // The OS can observe each field at any point during the read.
         row["read_start_ns"] = json!(before);
         row["time_ns"] = json!(at);
@@ -539,6 +555,10 @@ impl Source {
         if self.id.ends_with(".memory") && !self.completed {
             self.reject("missing final allocation snapshot");
         }
+        if !self.unscheduled.is_empty() {
+            self.offer["unscheduled_event_ids"] = json!(self.unscheduled);
+            self.reject("no running time observed for requested hardware events");
+        }
         if !self.open.is_empty() {
             self.reject("abandoned operations")
         }
@@ -686,5 +706,40 @@ mod tests {
         assert_eq!(file.metadata().unwrap().len(), STREAM_LIMIT);
         assert!(sdk.overflow);
         assert_eq!(sdk.failed, 1);
+    }
+
+    #[test]
+    fn sleeping_thread_counters_can_start_after_the_first_read() {
+        let dir = tempfile::tempdir().unwrap();
+        for ran in [false, true] {
+            let mut source = Source::start(
+                &json!({"id":"hardware","available":true,"required":true,"delivery":"periodic"}),
+                dir.path(),
+            )
+            .unwrap();
+            let mut emit = |_: &str, _: Value| Ok(());
+            source.publish_snapshot(
+                json!({"name":"counter_unscheduled","kernel_event_id":7,"running_ns":0}),
+                0,
+                1,
+                &mut emit,
+            );
+            assert!(!source.failed_required());
+            if ran {
+                source.publish_snapshot(
+                    json!({"name":"cycles","kernel_event_id":7,"running_ns":4,"value":17}),
+                    10,
+                    11,
+                    &mut emit,
+                );
+            }
+            let summary = source.finish(dir.path(), 99, true, 20, &mut emit);
+            if ran {
+                assert_eq!(summary["status"], "complete");
+            } else {
+                assert_eq!(summary["status"], "partial");
+                assert_eq!(summary["unscheduled_event_ids"], json!([7]));
+            }
+        }
     }
 }

@@ -348,7 +348,18 @@ pub(crate) fn change<'a>(
         || first["quantity"] == "cumulative"
         || first["kind"] == "counter";
     const INSTANCE: &[&str] = &[
-        "scope", "counter", "pid", "tid", "provider", "device", "context", "queue", "stream",
+        "scope",
+        "counter",
+        "pid",
+        "tid",
+        "provider",
+        "device",
+        "context",
+        "queue",
+        "stream",
+        "kernel_event_id",
+        "core_type",
+        "pmu",
     ];
     if cumulative {
         let left = point_bounds(first)?.context("missing initial time")?.0;
@@ -408,6 +419,7 @@ pub(crate) fn change<'a>(
             "scaled",
             "definition",
             "counter_width",
+            "group_ids",
         ] {
             ensure!(first[prop] == row[prop], "mismatched counter {prop}");
         }
@@ -421,6 +433,36 @@ pub(crate) fn change<'a>(
             && upper >= lower
         {
             out["reason"] = json!("uncertain counter order");
+            return Ok(out);
+        }
+    }
+    if first["provider"] == "perf_event_open" && first["mode"] == "counting" {
+        let mut enabled = 0_u64;
+        let mut running = 0_u64;
+        let mut unscheduled = 0;
+        for pair in points.windows(2) {
+            let delta = |key: &str| {
+                pair[1].1[key]
+                    .as_u64()?
+                    .checked_sub(pair[0].1[key].as_u64()?)
+            };
+            let (Some(e), Some(r)) = (delta("enabled_ns"), delta("running_ns")) else {
+                out["reason"] = json!("missing or decreasing perf scheduling times");
+                return Ok(out);
+            };
+            if r > e {
+                out["reason"] = json!("invalid perf scheduling interval");
+                return Ok(out);
+            }
+            enabled += e;
+            running += r;
+            unscheduled += usize::from(r == 0);
+        }
+        out["scheduling"] = json!({"enabled_ns":enabled,"running_ns":running,
+             "multiplexed":running<enabled,"unscheduled_intervals":unscheduled,
+             "basis":"unscaled count during scheduled periods only"});
+        if running == 0 && !matches!(key, "enabled_ns" | "running_ns") {
+            out["reason"] = json!("no event running time in the selected interval");
             return Ok(out);
         }
     }
