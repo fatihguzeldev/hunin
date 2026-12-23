@@ -1,0 +1,404 @@
+//! Calculations over an already authorized, immutable population.
+//! Publication, view identity and continuation authorization stay with the caller.
+use hunin_browser_formats as browser;
+mod select;
+mod stacks;
+mod statistics;
+mod time;
+use anyhow::{Context, Result, bail, ensure};
+pub use select::field;
+use select::{reference, unit};
+use serde_json::{Value, json};
+pub use statistics::{deterioration, difference, distribution, finite, numeric};
+use statistics::{order, sum};
+use std::collections::BTreeMap;
+
+pub fn decode(format: &str, bytes: &[u8]) -> Result<Vec<Value>> {
+    ensure!(
+        bytes.len() <= 32 * 1024 * 1024,
+        "input exceeds 32 MiB decoding limit"
+    );
+    let rows = match format {
+        "chromium-trace" => browser::chromium(bytes)?,
+        "firefox-profiler" => browser::firefox(bytes)?,
+        "pprof" => hunin_pprof::decode(bytes)?,
+        "cpuprofile" => hunin_cpuprofile::decode(bytes)?,
+        "json" => match serde_json::from_slice(bytes)? {
+            Value::Array(values) => values,
+            value => vec![value],
+        },
+        "jsonl" => std::str::from_utf8(bytes)?
+            .lines()
+            .filter(|s| !s.trim().is_empty())
+            .map(serde_json::from_str)
+            .collect::<serde_json::Result<Vec<Value>>>()?,
+        _ => bail!("unsupported profile format {format}"),
+    };
+    ensure!(
+        rows.len() <= 500_000,
+        "observation count exceeds decoding limit"
+    );
+    ensure!(
+        rows.iter().all(|row| row
+            .as_object()
+            .is_some_and(|obj| obj.keys().all(|key| !key.starts_with('_')))),
+        "expected objects without reserved metadata"
+    );
+    Ok(rows)
+}
+
+fn validate_unit<'a>(
+    rows: &[&'a Value],
+    key: &str,
+    requested: Option<&'a Value>,
+) -> Result<Option<&'a Value>> {
+    let mut seen = requested;
+    for row in rows.iter().filter(|r| field(r, key).is_some()) {
+        if let Some(unit) = unit(row, key) {
+            ensure!(
+                seen.is_none_or(|v| v == unit),
+                "unit conflict for {key}, narrow the source"
+            );
+            seen = Some(unit);
+        } else {
+            ensure!(requested.is_none(), "missing unit for {key}")
+        }
+    }
+    Ok(seen)
+}
+
+fn reduce(rows: &[&Value], spec: &Value, op: &str) -> Result<Value> {
+    let key = spec["field"].as_str().unwrap_or("value");
+    let mut result =
+        json!({"refs":rows.iter().map(|r|reference(r)).collect::<Vec<_>>(),"count":rows.len()});
+    if op == "count" {
+        result["value"] = json!(rows.len());
+        return Ok(result);
+    }
+    if op == "occupancy" {
+        result
+            .as_object_mut()
+            .unwrap()
+            .extend(time::occupancy(rows, spec)?.as_object().unwrap().clone());
+        return Ok(result);
+    }
+    let unit = validate_unit(rows, key, spec.get("unit"))?;
+    result["unit"] = json!(unit);
+    result["field"] = json!(key);
+    let values = rows
+        .iter()
+        .filter_map(|r| field(r, key))
+        .filter(|v| !v.is_null())
+        .cloned()
+        .collect::<Vec<_>>();
+    result["missing"] = json!(rows.len() - values.len());
+    if !rows.is_empty() && rows.iter().all(|r| field(r, key).is_none()) {
+        bail!("unsupported field {key}")
+    }
+    if matches!(op, "change" | "rate") {
+        result
+            .as_object_mut()
+            .unwrap()
+            .extend(time::change(rows, spec, key)?.as_object().unwrap().clone());
+        return Ok(result);
+    }
+    if op == "value" {
+        ensure!(values.len() <= 1, "choose a single value or a reduction");
+        result["value"] = values.first().cloned().unwrap_or(Value::Null);
+        return Ok(result);
+    }
+    ensure!(
+        values.iter().all(Value::is_number),
+        "expected numeric {key}"
+    );
+    if !values.is_empty()
+        && rows.iter().any(|r| {
+            r["coverage"] == "partial" || r["coverage"] == "unknown" || r["valid"] == false
+        })
+    {
+        result["reason"] = json!("population coverage incomplete");
+        result["observed"] = json!(values);
+        return Ok(result);
+    }
+    if let Some(first) = rows.first() {
+        for k in [
+            "name",
+            "scope",
+            "method",
+            "boundary",
+            "population",
+            "denominator",
+            "role",
+        ] {
+            ensure!(
+                rows.iter().all(|r| r[k] == first[k]),
+                "incompatible {k}, narrow or group the selection"
+            );
+        }
+    }
+    match op {
+        "total" => {
+            result["value"] = sum(&values)?;
+            result["total"] = result["value"].clone();
+        }
+        "distribution" => {
+            let summary = distribution(&values, spec)?;
+            result
+                .as_object_mut()
+                .unwrap()
+                .extend(summary.as_object().unwrap().clone());
+        }
+        "ratio" | "share" => {
+            let divisor = spec["denominator"]
+                .as_str()
+                .context("denominator field required")?;
+            if op == "share" {
+                ensure!(spec["subset"] == true, "share requires subset evidence")
+            }
+            let denom = rows
+                .iter()
+                .map(|r| field(r, divisor).context("missing denominator").cloned())
+                .collect::<Result<Vec<_>>>()?;
+            ensure!(values.len() == denom.len(), "mismatched ratio population");
+            let a = sum(&values)?;
+            let b = sum(&denom)?;
+            result["numerator"] = a.clone();
+            result["denominator"] = b.clone();
+            if !b.is_null() && numeric(&b)? != 0. {
+                result["value"] = finite(numeric(&a)? / numeric(&b)?)?
+            } else {
+                result["reason"] = json!("zero or missing denominator")
+            }
+        }
+        _ => bail!("unsupported operation {op}"),
+    }
+    Ok(result)
+}
+
+fn grouped(rows: &[&Value], spec: &Value, op: &str) -> Result<Vec<Value>> {
+    let Some(group) = spec.get("group_by") else {
+        return Ok(vec![reduce(rows, spec, op)?]);
+    };
+    let keys = if let Some(key) = group.as_str() {
+        vec![key]
+    } else {
+        group
+            .as_array()
+            .context("expected group field")?
+            .iter()
+            .map(|v| v.as_str().context("invalid group field"))
+            .collect::<Result<Vec<_>>>()?
+    };
+    ensure!(!keys.is_empty(), "empty group_by");
+    for &key in &keys {
+        ensure!(
+            rows.is_empty() || rows.iter().any(|r| field(r, key).is_some()),
+            "unsupported grouping field {key}"
+        );
+        if !keys.contains(&"_source") {
+            validate_unit(rows, key, None)?;
+        }
+    }
+    let mut groups = BTreeMap::<String, (Value, Vec<&Value>)>::new();
+    if let Some(requested) = spec.get("groups") {
+        for group in requested.as_array().context("expected groups")? {
+            let group = if keys.len() == 1 {
+                json!({(keys[0]):group})
+            } else {
+                group.clone()
+            };
+            groups.insert(group.to_string(), (group, vec![]));
+        }
+    }
+    for &row in rows {
+        let mut key = json!({});
+        for &k in &keys {
+            if let Some(v) = field(row, k) {
+                key[k] = v.clone()
+            }
+        }
+        groups
+            .entry(key.to_string())
+            .or_insert_with(|| (key, vec![]))
+            .1
+            .push(row);
+    }
+    groups
+        .into_values()
+        .map(|(key, items)| {
+            let mut result = reduce(&items, spec, op)?;
+            result["group"] = key;
+            Ok(result)
+        })
+        .collect()
+}
+
+fn size(spec: &Value, key: &str, default: usize) -> Result<usize> {
+    match spec.get(key) {
+        Some(v) => Ok(usize::try_from(
+            v.as_u64().with_context(|| format!("invalid {key}"))?,
+        )?),
+        None => Ok(default),
+    }
+}
+
+pub fn query(rows: &[Value], spec: &Value) -> Result<Value> {
+    ensure!(spec.is_object() || spec.is_null(), "expected query object");
+    for key in spec.as_object().into_iter().flat_map(|obj| obj.keys()) {
+        ensure!(
+            matches!(
+                key.as_str(),
+                "op" | "field"
+                    | "group_by"
+                    | "groups"
+                    | "population"
+                    | "where"
+                    | "unit"
+                    | "measure"
+                    | "interval"
+                    | "contained"
+                    | "anywhere"
+                    | "leaf"
+                    | "path"
+                    | "frame"
+                    | "limit"
+                    | "offset"
+                    | "sort"
+                    | "descending"
+                    | "percentiles"
+                    | "confidence"
+                    | "resolution"
+                    | "independent"
+                    | "adaptive"
+                    | "iqr"
+                    | "counter"
+                    | "modulus"
+                    | "max_increment"
+                    | "wraps"
+                    | "extended"
+                    | "continuous"
+                    | "ticks_per_second"
+                    | "denominator"
+                    | "subset"
+                    | "max_work"
+                    | "max_bytes"
+                    | "timeout_ms"
+                    | "cancelled"
+            ),
+            "unsupported query parameter {key}"
+        );
+    }
+    let start = std::time::Instant::now();
+    let timeout_ms = size(spec, "timeout_ms", 30_000)?.min(30_000);
+    let max_work = size(spec, "max_work", 500_000)?.min(500_000);
+    let max_bytes = size(spec, "max_bytes", 16 * 1024 * 1024)?.min(16 * 1024 * 1024);
+    ensure!(spec["cancelled"] != true, "query cancelled");
+    ensure!(
+        rows.len() <= max_work,
+        "query work limit exceeded; narrow the input"
+    );
+    let limit = size(spec, "limit", 100)?.min(10_000);
+    ensure!(limit > 0, "limit must be positive");
+    let offset = size(spec, "offset", 0)?;
+    let op = spec
+        .get("op")
+        .map(|v| v.as_str().context("invalid operation"))
+        .transpose()?
+        .unwrap_or("rows");
+    let selected = select::select(rows, spec)?;
+    let raw = matches!(op, "rows" | "timeline" | "fields" | "series");
+    let population = spec["population"]
+        .as_str()
+        .unwrap_or(if raw || op == "count" {
+            "rows"
+        } else {
+            "events"
+        });
+    ensure!(
+        matches!(population, "events" | "rows"),
+        "expected rows or events population"
+    );
+    let (evidence, conflicts) = if population == "events" {
+        select::events(&selected.rows)
+    } else {
+        (selected.rows.clone(), vec![])
+    };
+    let mut result = json!({"op":op,"selection":spec,"population":population,"version":1,
+        "reported":selected.rows.len(),"included":evidence.len(),"excluded":selected.rejected.len(),
+        "indeterminate":selected.unknown,"conflicts":conflicts,
+        "limits":{"limit":limit,"offset":offset,"max_work":max_work,"max_bytes":max_bytes,"timeout_ms":timeout_ms}});
+    let mut output = if !conflicts.is_empty() && !raw {
+        result["reason"] = json!("unresolved event identity or conflicting reports");
+        vec![]
+    } else if spec.get("group_by").is_some() {
+        grouped(&evidence, spec, if op == "rows" { "count" } else { op })?
+    } else {
+        match op {
+            "rows" | "series" => evidence.into_iter().cloned().collect(),
+            "timeline" => {
+                let mut timed = Vec::new();
+                for row in &evidence {
+                    if let Some(t) = time::tick(row)? {
+                        timed.push((
+                            json!([row["clock"], row["target"], row["_source"], row["worker"]])
+                                .to_string(),
+                            t,
+                            *row,
+                        ))
+                    }
+                }
+                result["untimed"] = json!(evidence.len() - timed.len());
+                timed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                timed.into_iter().map(|(_, _, row)| row.clone()).collect()
+            }
+            "fields" => select::discover(&evidence)?,
+            "paths" | "ranking" | "callers" | "callees" => {
+                stacks::analyze(&evidence, &selected.rejected, spec, &mut result)?
+            }
+            _ => grouped(&evidence, spec, op)?,
+        }
+    };
+    if let Some(key) = spec.get("sort") {
+        let key = key.as_str().context("expected sort field")?;
+        ensure!(
+            output.is_empty() || output.iter().any(|r| field(r, key).is_some()),
+            "unsupported sort field {key}"
+        );
+        output.sort_by(|a, b| {
+            let ord = order(
+                field(a, key).unwrap_or(&Value::Null),
+                field(b, key).unwrap_or(&Value::Null),
+            );
+            if spec["descending"] == true {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
+    }
+    let total = output.len();
+    ensure!(offset <= total, "offset outside selection");
+    let mut page = Vec::new();
+    let mut remaining = max_bytes;
+    for row in output.into_iter().skip(offset).take(limit) {
+        let Some(left) = remaining.checked_sub(serde_json::to_vec(&row)?.len() + 1) else {
+            ensure!(
+                !page.is_empty(),
+                "row exceeds page byte limit at offset {offset}, narrow the query or read a field"
+            );
+            break;
+        };
+        remaining = left;
+        page.push(row);
+    }
+    let next = offset + page.len();
+    result["rows"] = Value::Array(page);
+    result["total_rows"] = json!(total);
+    result["next_offset"] = json!((next < total).then_some(next));
+    result["partial_page"] = json!(offset != 0 || next != total);
+    ensure!(
+        start.elapsed().as_millis() < timeout_ms as u128,
+        "query time limit exceeded"
+    );
+    Ok(result)
+}

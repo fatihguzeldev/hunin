@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine/project", "engine/capture"]
+members = ["engine/project", "engine/capture", "engine/analysis", "formats/*"]
 resolver = "3"
 
 [workspace.package]

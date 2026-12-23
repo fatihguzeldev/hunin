@@ -1,0 +1,201 @@
+use super::{
+    select::{frame_matches, reference},
+    statistics::{add, order},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn weight(row: &Value, measure: &mut Option<String>) -> Result<(Value, String)> {
+    let mut values = vec![];
+    if let Some(weights) = row["weights"].as_array() {
+        for w in weights {
+            let name = w["type"].as_str().context("missing weight type")?;
+            let unit = w["unit"].as_str().context("missing weight unit")?;
+            values.push((format!("{name}/{unit}"), unit, &w["value"]));
+        }
+    } else {
+        let name = row["name"].as_str().unwrap_or("samples");
+        let unit = row["unit"].as_str().unwrap_or("count");
+        values.push((
+            format!("{name}/{unit}"),
+            unit,
+            row.get("value").unwrap_or(&row["weight"]),
+        ));
+    }
+    values.retain(|(ty, _, _)| measure.as_ref().is_none_or(|m| ty == m));
+    ensure!(
+        values.len() == 1,
+        "missing or ambiguous weight, choose a unique type/unit"
+    );
+    let (ty, unit, value) = values.pop().unwrap();
+    *measure = Some(ty);
+    ensure!(
+        value.is_number() && !order(value, &json!(0)).is_lt(),
+        "nonnegative stack weight required"
+    );
+    Ok((value.clone(), unit.to_string()))
+}
+
+fn identity(frame: &Value) -> String {
+    if frame.get("id").is_some() {
+        json!([
+            frame["build"],
+            frame["mapping"],
+            frame["generation"],
+            frame["id"]
+        ])
+        .to_string()
+    } else {
+        frame.to_string()
+    }
+}
+
+fn unresolved(frame: &Value) -> bool {
+    frame.is_null()
+        || frame == ""
+        || (frame.is_object() && frame["name"].as_str().is_none_or(str::is_empty))
+}
+
+pub(crate) fn analyze(
+    rows: &[&Value],
+    rejected: &[&Value],
+    spec: &Value,
+    output: &mut Value,
+) -> Result<Vec<Value>> {
+    let op = spec["op"].as_str().context("missing operation")?;
+    let mut measure = spec
+        .get("measure")
+        .map(|v| v.as_str().context("expected type/unit").map(String::from))
+        .transpose()?;
+    let mut unit = None;
+    let mut result = BTreeMap::<Vec<String>, Value>::new();
+    let mut total = json!(0);
+    let mut missing = json!(0);
+    let mut lost = json!(0);
+    let mut truncated = json!(0);
+    let mut filtered = json!(0);
+    let mut budget = 128usize * 1024 * 1024;
+    let mut scope = None;
+    let mut count = 0;
+    for row in rows {
+        let Some(stack) = row["stack"].as_array() else {
+            continue;
+        };
+        let origin = json!([
+            row["_recording"],
+            row["_source"],
+            row["_generation"],
+            row["_artifact"]
+        ]);
+        ensure!(
+            scope.get_or_insert(origin.clone()) == &origin,
+            "select one profile or source before combining stack weights"
+        );
+        let (value, units) = weight(row, &mut measure)?;
+        unit = Some(units);
+        count += 1;
+        total = add(&total, &value)?;
+        if stack.last().is_none_or(unresolved) {
+            missing = add(&missing, &value)?
+        }
+        if row["lost"] == true {
+            lost = add(&lost, &value)?
+        }
+        if row["truncated"] == true {
+            truncated = add(&truncated, &value)?
+        }
+        let mut seen = BTreeSet::new();
+        let mut path = vec![];
+        let mut cost = 0;
+        let mut source = reference(row);
+        for (i, frame) in stack.iter().enumerate() {
+            let key = identity(frame);
+            cost += key.len() + serde_json::to_vec(frame)?.len() + 8;
+            let identity = match op {
+                "ranking" => {
+                    if unresolved(frame) || !seen.insert(key.clone()) {
+                        continue;
+                    }
+                    vec![key]
+                }
+                "paths" => {
+                    path.push(key);
+                    budget = budget
+                        .checked_sub(cost)
+                        .context("path expansion limit exceeded, narrow the selection")?;
+                    path.clone()
+                }
+                "callers" | "callees" => {
+                    let needle = spec.get("frame").context("choose a frame for edge costs")?;
+                    let neighbor = if op == "callers" {
+                        stack.get(i + 1)
+                    } else {
+                        i.checked_sub(1).and_then(|n| stack.get(n))
+                    };
+                    if !neighbor.is_some_and(|v| frame_matches(v, needle)) {
+                        continue;
+                    }
+                    vec![key]
+                }
+                _ => bail!("unsupported stack operation"),
+            };
+            source["position"] = json!(i);
+            budget = budget
+                .checked_sub(serde_json::to_vec(&source)?.len() + key_cost(frame)?)
+                .context("stack result exceeds limit")?;
+            let entry = result.entry(identity).or_insert_with(|| {
+                let mut row = json!({"frame":frame,"self":0,"inclusive":0,"refs":[]});
+                if op == "paths" {
+                    row["stack"] = json!(&stack[..=i])
+                }
+                row
+            });
+            entry["inclusive"] = add(&entry["inclusive"], &value)?;
+            let leaf = if op == "ranking" {
+                stack.last().is_some_and(|f| identity_matches(f, frame))
+            } else {
+                i + 1 == stack.len()
+            };
+            if leaf && !unresolved(frame) {
+                entry["self"] = add(&entry["self"], &value)?
+            }
+            entry["refs"].as_array_mut().unwrap().push(source.clone());
+        }
+    }
+    let mut unknown_filter = false;
+    for row in rejected.iter().filter(|row| row["stack"].is_array()) {
+        if let Ok((value, u)) = weight(row, &mut measure) {
+            unit = Some(u);
+            filtered = add(&filtered, &value)?;
+        } else {
+            unknown_filter = true
+        }
+    }
+    ensure!(unit.is_some(), "no usable stacks or measure");
+    output["measure"] = json!(measure);
+    output["unit"] = json!(unit);
+    output["total"] = total;
+    output["samples"] = json!(count);
+    output["unresolved"] = missing;
+    output["lost"] = lost;
+    output["truncated_weight"] = truncated;
+    output["filtered_weight"] = if unknown_filter {
+        Value::Null
+    } else {
+        filtered
+    };
+    output["coverage"] = json!("observed weights only");
+    let mut rows = result.into_values().collect::<Vec<_>>();
+    if op != "paths" {
+        rows.sort_by(|a, b| order(&b["inclusive"], &a["inclusive"]))
+    }
+    Ok(rows)
+}
+
+fn key_cost(frame: &Value) -> Result<usize> {
+    Ok(serde_json::to_vec(frame)?.len() + 64)
+}
+fn identity_matches(a: &Value, b: &Value) -> bool {
+    identity(a) == identity(b)
+}
