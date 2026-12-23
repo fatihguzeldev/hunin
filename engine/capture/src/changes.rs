@@ -39,6 +39,8 @@ impl Snapshots {
         match id {
             "threads" => platforms::thread_rows(root),
             "hardware" => self.counters.read(root),
+            #[cfg(target_os = "macos")]
+            "macos.vm" => platforms::vm::rows(root),
             #[cfg(target_os = "linux")]
             "linux.images" => self.images.read(root),
             #[cfg(windows)]

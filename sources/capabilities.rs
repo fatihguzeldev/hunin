@@ -92,6 +92,12 @@ impl Provider {
                 "inputs",
                 "instrumented entries, counts",
             ),
+            "macos.vm" => (
+                "*",
+                "memory process virtual resident_memory footprint peak fault",
+                "interval_ms",
+                "periodic byte gauges and cumulative fault snapshots",
+            ),
             "macos.sample" => (
                 "*",
                 "wall stack sample",

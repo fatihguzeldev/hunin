@@ -1,3 +1,4 @@
+pub(crate) mod vm;
 use super::*;
 use std::{io, mem, sync::OnceLock};
 

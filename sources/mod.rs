@@ -58,8 +58,8 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
-            | "linux.host" | "linux.io" | "linux.perf" | "linux.images" | "linux.cgroup"
-            | "windows.images" | "windows.etw" => Ok(()),
+            | "macos.vm" | "linux.host" | "linux.io" | "linux.perf" | "linux.images"
+            | "linux.cgroup" | "windows.images" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -143,6 +143,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"linux.images",output:Process,modes:MODES,
             scope:"executable file mappings and main ELF64 little endian function symbols",
             setup:"Reads /proc/PID/maps and /proc/PID/exe on change. 64 MiB image and 16384 symbol limits. No execution attribution.",hold:false
+        },
+        #[cfg(target_os="macos")]
+        Provider{
+            id:"macos.vm",output:Process,modes:MODES,hold:false,
+            scope:"root process virtual memory, resident bytes, footprint, lifetime peak and page faults",
+            setup:"Reads libproc snapshots. Counts may wrap. Cumulative faults and the lifetime peak can include work before the first read."
         },
         #[cfg(target_os="macos")]
         Provider{
