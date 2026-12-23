@@ -7,6 +7,7 @@ import runpy
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 
 jit = None
@@ -26,14 +27,47 @@ root = os.getpid()
 active = False
 locations = {}
 events = []
-dropped = 0
+dropped = omitted_calls = 0
 workers = itertools.count(1)
 local = threading.local()
 lock = threading.Lock()
+codes = {}
+instances = itertools.count(1)
+native_tid = getattr(threading, "get_native_id", lambda: None)
+jit_api = getattr(sys, "_jit", None)
+
+
+def identity_for(item, table, counter):
+    # Compare identities without invoking user equality or retaining the
+    # target's code and Thread instances. Object addresses can be reused.
+    key = id(item)
+    if key not in table or table[key][0]() is not item:
+
+        def forget(reference):
+            if key in table and table[key][0] is reference:
+                del table[key]
+
+        table[key] = weakref.ref(item, forget), next(counter)
+    return table[key][1]
+
+
+def code_instance(code):
+    return identity_for(code, codes, instances)
+
+
+def jit_settings():
+    # These describe interpreter settings only. The callback runs outside
+    # the measured frame and cannot prove a JIT executed that frame.
+    if jit_api is None:
+        return None
+    return {"available": jit_api.is_available(), "enabled": jit_api.is_enabled()}
+
+
+settings = jit_settings()
 
 
 def count(frame, event, arg):
-    global dropped
+    global dropped, omitted_calls
     if not active or os.getpid() != root:
         return
     code = frame.f_code
@@ -43,11 +77,27 @@ def count(frame, event, arg):
     if not selected and not (native and code.co_name == name):
         return
     with lock:
+        if not active:
+            return
         if not hasattr(local, "worker"):
             local.worker = next(workers)
+        identity = code_instance(code)
+        module = getattr(arg, "__module__", None) if native else None
+        qualname = getattr(arg, "__qualname__", None) if native else None
         if selected and event in ("call", "c_call"):
-            key = (code.co_filename, code.co_firstlineno, local.worker, event)
-            locations[key] = locations.get(key, 0) + 1
+            key = (
+                code.co_filename,
+                code.co_firstlineno,
+                local.worker,
+                event,
+                identity,
+                module,
+                qualname,
+            )
+            if len(locations) < 8192 or key in locations:
+                locations[key] = locations.get(key, 0) + 1
+            else:
+                omitted_calls += 1
         if len(events) == 8192:
             dropped += 1
             return
@@ -59,6 +109,7 @@ def count(frame, event, arg):
                 name=caller.f_code.co_name,
                 file=caller.f_code.co_filename,
                 line=caller.f_lineno,
+                code_instance=code_instance(caller.f_code),
             )
         events.append(
             dict(
@@ -70,6 +121,11 @@ def count(frame, event, arg):
                 line=frame.f_lineno,
                 definition=code.co_firstlineno,
                 worker=local.worker,
+                frame_code_instance=identity,
+                domain="native_call" if native else "python_frame",
+                native_module=module,
+                native_qualname=qualname,
+                native_tid=native_tid(),
                 ident=str(threading.get_ident()),
                 caller=edge,
                 runtime="native" if native else sys.implementation.name,
@@ -85,28 +141,53 @@ def emit(**row):
 
 
 def sample():
+    numbers = {}
     while not stop.wait(period):
-        stamp = time.monotonic_ns()
-        for worker, frame in sys._current_frames().items():
-            if worker == threading.get_ident():
-                continue
-            frames = []
-            while frame is not None and len(frames) < 512:
-                code = frame.f_code
-                frames.append(
-                    dict(name=code.co_name, file=code.co_filename, line=frame.f_lineno)
+        sample_once(numbers)
+
+
+def sample_once(numbers):
+    before = {t.ident: t for t in threading.enumerate()}
+    stamp = time.monotonic_ns()
+    seen = sys._current_frames()
+    seen.pop(threading.get_ident(), None)
+    after = {t.ident: t for t in threading.enumerate()}
+    for ident, frame in seen.items():
+        thread = before.get(ident)
+        if thread is None or thread is not after.get(ident):
+            # An untracked or exiting OS thread has no proven lifetime.
+            worker = next(workers)
+            thread = None
+        else:
+            worker = identity_for(thread, numbers, workers)
+        frames = []
+        while frame is not None and len(frames) < 512:
+            code = frame.f_code
+            frames.append(
+                dict(
+                    name=code.co_name,
+                    file=code.co_filename,
+                    line=frame.f_lineno,
+                    code_instance=code_instance(code),
+                    domain="python_frame",
                 )
-                frame = frame.f_back
-            emit(
-                name="wall",
-                kind="sample",
-                unit="count",
-                value=1,
-                worker=str(worker),
-                source_ns=stamp,
-                stack=frames[::-1],
-                truncated=frame is not None,
             )
+            frame = frame.f_back
+        emit(
+            name="wall",
+            kind="sample",
+            unit="count",
+            value=1,
+            worker=str(worker),
+            ident=str(ident),
+            native_tid=getattr(thread, "native_id", None),
+            lifetime="thread object" if thread is not None else "single snapshot",
+            interpreter=sys.implementation.name,
+            jit_settings=settings,
+            source_ns=stamp,
+            stack=frames[::-1],
+            truncated=frame is not None,
+        )
 
 
 if jit:
@@ -178,6 +259,7 @@ finally:
                 emit(
                     kind="total",
                     interpreter=sys.implementation.name,
+                    jit_settings=settings,
                     builtin_sum_c_call=native_sum,
                     scope=(
                         "profile events on main and new threading workers"
@@ -187,15 +269,33 @@ finally:
                     main_hook_at_end=main_valid,
                     worker_hook_at_end=workers_valid,
                     name=name,
-                    value=sum(locations.values()),
+                    value=sum(locations.values()) + omitted_calls,
+                    calls_without_location=omitted_calls,
                     unit="calls",
                     start_source_ns=begin,
                     end_source_ns=end,
                     events=len(events),
                     dropped=dropped,
                     locations=[
-                        dict(file=f, line=n, worker=w, event=k, calls=c)
-                        for (f, n, w, k), c in locations.items()
+                        dict(
+                            file=f,
+                            line=n,
+                            worker=w,
+                            event=k,
+                            calls=c,
+                            frame_code_instance=identity,
+                            native_module=module,
+                            native_qualname=qualname,
+                        )
+                        for (
+                            f,
+                            n,
+                            w,
+                            k,
+                            identity,
+                            module,
+                            qualname,
+                        ), c in locations.items()
                     ],
                     complete=completed and main_valid and workers_valid,
                 )

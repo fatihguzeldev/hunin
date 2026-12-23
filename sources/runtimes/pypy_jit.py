@@ -71,6 +71,7 @@ def report(name, driver, key, info=None, reason=None):
                 clock="time.monotonic_ns",
                 worker=local.worker,
                 ident=str(threading.get_ident()),
+                native_tid=getattr(threading,"get_native_id",lambda:None)(),
                 jitdriver=driver,
                 **location(driver, key),
             )

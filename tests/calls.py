@@ -30,11 +30,12 @@ class Calls(Client):
         )
         preview = self.run_op("preview", plan=plan)
         self.assertTrue(preview["admissible"], preview)
+        self.started = getattr(self, "started", 0) + 1
         rid = self.run_op(
             "record",
             plan=plan,
             preview=preview,
-            request="start-" + runtime.replace("/", "-").replace("\\", "-")[-30:],
+            request=f"start-{self.started}",
         )["id"]
         item = self.run_op("wait", id=rid, timeout_ms=20000)
         self.assertEqual(item["status"], expected, str(item.get("summary"))[:1500])
@@ -87,6 +88,176 @@ print(1777)
             rows[0]["builtin_sum_c_call"],
         )
 
+    def test_fixed_totals_variable_order_and_native_calls(self):
+        runtimes = [sys.executable]
+        if shutil.which("pypy3"):
+            runtimes.append("pypy3")
+        program = """import json,math,os,threading
+log=[]
+def work():
+    try:
+        math.sqrt(-1)
+    except ValueError:
+        return int(math.sqrt(100))+1767
+def left():
+    log.append(("left",threading.get_native_id(),threading.get_ident()))
+    assert work()==1777
+def right():
+    log.append(("right",threading.get_native_id(),threading.get_ident()))
+    assert work()==1777
+first,second=(right,left) if os.getenv("REVERSE_WORK") else (left,right)
+first()
+worker=threading.Thread(target=second)
+worker.start()
+worker.join()
+with open("observed","w") as out:
+    json.dump(log,out)
+print(1777)
+"""
+        for runtime in runtimes:
+            baseline = None
+            for order in [("left", "right"), ("right", "left")]:
+                env = {"REVERSE_WORK": "yes" if order[0] == "right" else ""}
+                with self.subTest(runtime=runtime, order=order):
+                    rows = self.trace(program, "python.calls", runtime=runtime, env=env)
+                    self.assertEqual(rows[0]["value"], 2)
+                    log = json.loads((self.root / "observed").read_text())
+                    calls = [r for r in rows if r["name"] == "call"]
+                    self.assertEqual([r["caller"]["name"] for r in calls], list(order))
+                    self.assertEqual(len({r["frame_code_instance"] for r in calls}), 1)
+                    self.assertEqual(len({r["worker"] for r in calls}), 2)
+                    for (name, tid, ident), entry in zip(log, calls):
+                        self.assertEqual(entry["native_tid"], tid)
+                        self.assertEqual(entry["ident"], str(ident))
+                        self.assertEqual(entry["domain"], "python_frame")
+                        self.assertEqual(entry["caller"]["name"], name)
+                        transitions = [
+                            r
+                            for r in rows
+                            if r.get("native_tid") == tid
+                            and r.get("function") == "sqrt"
+                        ]
+                        self.assertEqual(
+                            [r["name"] for r in transitions],
+                            ["c_call", "c_exception", "c_call", "c_return"],
+                        )
+                        for r in transitions:
+                            self.assertEqual(r["native_module"], "math")
+                            self.assertEqual(r["domain"], "native_call")
+                            self.assertEqual(
+                                r["caller"]["code_instance"],
+                                entry["frame_code_instance"],
+                            )
+                            self.assertNotIn("generation", r)
+                    if runtime == sys.executable and hasattr(sys, "_jit"):
+                        self.assertEqual(
+                            rows[0]["jit_settings"]["available"],
+                            sys._jit.is_available(),
+                        )
+                    total = self.aggregate_comparison(runtime, env, order)
+                    if baseline is not None:
+                        self.assertEqual(baseline, total)
+                    baseline = total
+
+    def aggregate_comparison(self, runtime, env, order):
+        plan = {
+            "mode": "prepared",
+            "argv": [runtime, "trace.python"],
+            "cwd": str(self.root),
+            "sources": ["python.cprofile"],
+            "env": env,
+            "checks": {"exit_code": 0, "stdout": "1777" + os.linesep},
+        }
+        rid = self.run_op("record", plan=plan, request=f"aggregate-{self.started}")[
+            "id"
+        ]
+        item = self.wait(rid)
+        self.assertEqual(item["status"], "complete", item["summary"]["sources"])
+        rows = self.run_op(
+            "query", id=rid, source="python.cprofile", query={"where": {"name": "work"}}
+        )["rows"]
+        totals = [r for r in rows if r["kind"] == "cprofile.function"]
+        self.assertEqual(len(totals), 1, rows)
+        calls = totals[0]["value"]
+        # Some builds include only the profiler's current thread.
+        self.assertIn(calls, (1, 2))
+        self.assertEqual(
+            calls, sum(r["value"] for r in rows if r["kind"] == "cprofile.caller")
+        )
+        self.assertFalse(
+            any(
+                {"worker", "sequence", "time_ns", "source_ns"}.intersection(r)
+                for r in rows
+            )
+        )
+
+        callers = {r["caller"]["name"] for r in rows if r["kind"] == "cprofile.caller"}
+        self.assertEqual(callers, set(order[:calls]))
+        return calls
+
+    def test_python_wall_tracks_lifetimes(self):
+        script = self.root / "threads.py"
+        script.write_text("""import threading,time,json
+log=[]
+def blocked():
+    log.append(threading.get_native_id())
+    time.sleep(.12)
+for _ in range(2):
+    t=threading.Thread(target=blocked)
+    t.start()
+    t.join()
+with open("tids","w") as out:
+    json.dump(log,out)
+""")
+        runtimes = [sys.executable]
+        if shutil.which("pypy3"):
+            runtimes.append("pypy3")
+        for index, runtime in enumerate(runtimes):
+            with self.subTest(runtime=runtime):
+                plan = {
+                    "mode": "prepared",
+                    "cwd": str(self.root),
+                    "argv": [runtime, str(script)],
+                    "sources": ["python.wall"],
+                    "interval_ms": 10,
+                }
+                rid = self.run_op("record", plan=plan, request=f"wall-{index}")["id"]
+                item = self.wait(rid)
+                tids = json.loads((self.root / "tids").read_text())
+                rows = self.run_op("query", id=rid, source="python.wall", limit=1000)[
+                    "rows"
+                ]
+                frames = [
+                    r
+                    for r in rows
+                    if any(f["name"] == "blocked" for f in r.get("stack", []))
+                ]
+                self.assertTrue(frames, item["summary"]["sources"])
+                self.assertEqual(len({r["worker"] for r in frames}), 2)
+                self.assertEqual(set(tids), {r["native_tid"] for r in frames})
+                for row in frames:
+                    self.assertEqual(row["name"], "wall")
+                    self.assertEqual(row["lifetime"], "thread object")
+                    self.assertTrue(
+                        all(f["domain"] == "python_frame" for f in row["stack"])
+                    )
+                    self.assertIn("time_ns", row)
+
+    def test_equal_recompiled_code_has_separate_sites(self):
+        rows = self.trace(
+            """for i in range(2):
+    ns={}
+    exec(compile("def work(): return 1777","same.py","exec"),ns)
+    assert ns["work"]()==1777
+print(1777)
+""",
+            "python.calls",
+        )
+        self.assertEqual(rows[0]["value"], 2)
+        self.assertEqual(
+            len({r["frame_code_instance"] for r in rows[0]["locations"]}), 2
+        )
+
     def test_cpython(self):
         self.python_runtime(sys.executable)
 
@@ -135,7 +306,7 @@ work()
             r"""import threading, sys, os
 def worker():
     with open("worker", "w") as out:
-        print(threading.get_ident(), file=out)
+        print(threading.get_ident(), threading.get_native_id(), file=out)
     namespace = {}
     for shift in (1, 2):
         body = "def measured(n):\n    s = 0\n    for i in range(n): s += i+" + str(shift) + "\n    return s"
@@ -231,7 +402,7 @@ sys.exit(0)
                 end["counts"]["jit_compile"],
                 sum(r["name"] == "jit_compile" for r in rows),
             )
-            worker = (self.root / "worker").read_text().strip()
+            worker, tid = (self.root / "worker").read_text().split()
             aborted = [
                 r
                 for r in rows
@@ -240,12 +411,14 @@ sys.exit(0)
             self.assertTrue(aborted)
             for r in aborted:
                 self.assertEqual(r["ident"], worker)
+                self.assertEqual(r["native_tid"], int(tid))
                 self.assertTrue(r["reason"])
                 self.assertNotIn("generation", r)
                 self.assertNotIn("assembly_address", r)
             log = (self.root / "loops.log").read_text()
             for r in compiled:
                 self.assertEqual(r["ident"], worker)
+                self.assertEqual(r["native_tid"], int(tid))
                 self.assertIsNone(r["retired_ns"])
                 self.assertGreater(int(r["assembly_address"], 16), 0)
                 self.assertGreater(r["assembly_bytes"], 0)
