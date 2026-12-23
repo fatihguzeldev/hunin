@@ -7,7 +7,6 @@ use windows_sys::Win32::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
             TH32CS_SNAPPROCESS,
         },
-        JobObjects::IsProcessInJob,
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
         Threading::{
             ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetProcessAffinityMask,
@@ -66,15 +65,8 @@ fn unavailable() -> Value {
     json!({"unavailable":std::io::Error::last_os_error().to_string()})
 }
 
-fn job_membership(handle: HANDLE) -> Value {
-    let mut member = 0;
-    if unsafe { IsProcessInJob(handle, std::ptr::null_mut(), &mut member) } == 0 {
-        return unavailable();
-    }
-    // A null job handle tests membership in any job. It cannot identify a
-    // shared job or supply a quota for another process.
-    json!({"member":member != 0,"scope":"any job","identity":null,"cpu_quota":null})
-}
+mod limits;
+pub(crate) use limits::frequency;
 
 fn processor_capacity(handle: HANDLE) -> Value {
     let (mut process, mut system) = (0, 0);
@@ -125,7 +117,8 @@ pub fn sample(pid: u32) -> Result<Sample> {
     } else {
         unavailable()
     };
-    let job = job_membership(handle.0);
+    let job = limits::job(pid, handle.0);
+    let limits = limits::process(handle.0);
     let processors = processor_capacity(handle.0);
     ensure_live(handle.0)?;
     Ok(Sample {
@@ -139,7 +132,7 @@ pub fn sample(pid: u32) -> Result<Sample> {
         user_ns: user * 100,
         kernel_ns: kernel * 100,
         resident: memory.WorkingSetSize as u64,
-        native: json!({"provider":"PROCESS_MEMORY_COUNTERS_EX","job":job,"processors":processors,
+        native: json!({"provider":"PROCESS_MEMORY_COUNTERS_EX","job":job,"processors":processors,"limits":limits,
           "io":counters,"PagefileUsage":memory.PagefileUsage,
           "PeakPagefileUsage":memory.PeakPagefileUsage,"QuotaPagedPoolUsage":memory.QuotaPagedPoolUsage,
           "QuotaNonPagedPoolUsage":memory.QuotaNonPagedPoolUsage,"PrivateUsage":memory.PrivateUsage,"PageFaultCount":memory.PageFaultCount,"PeakWorkingSetSize":memory.PeakWorkingSetSize}),

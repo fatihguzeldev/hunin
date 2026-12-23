@@ -27,6 +27,11 @@ fn own_job_and_thread_membership_have_distinct_scopes() {
     let native = &process["native"];
     assert!(native["job"]["member"].is_boolean());
     assert!(native["job"]["identity"].is_null());
+    if native["job"]["member"] == true {
+        assert!(native["job"]["shared_limits"].is_object());
+    }
+    assert!(native["limits"]["working_set"].is_object());
+    assert!(native["limits"]["power_throttling"].is_object());
     assert!(native["processors"]["system_times"]["kernel_including_idle"].is_u64());
     assert!(
         native["processors"]["active_processors_all_groups"]
@@ -178,4 +183,24 @@ fn windows_etw_roundtrip() {
             .iter()
             .any(|r| r["pid"] == root && r["kind"] == "windows.etw.sample")
     );
+}
+
+#[test]
+fn profile_discovery_and_frequency_keep_their_system_scope() {
+    let inventory = hunin_capture::discover();
+    let sources = &inventory["host"]["profile_sources"];
+    assert_eq!(sources["session_started"], false);
+    assert!(
+        sources["sources"].is_array()
+            || sources["unavailable"].is_object()
+            || sources["unavailable"].is_string()
+    );
+    let readings = attach(json!(["hardware"]));
+    let frequency = &readings.first().unwrap()["frequency"];
+    if frequency["processors"].is_array() {
+        assert_eq!(frequency["unit"], "MHz");
+        assert_eq!(frequency["scope"], "system logical processors");
+    } else {
+        assert!(!frequency["unavailable"].is_null());
+    }
 }

@@ -25,7 +25,7 @@ impl Counters {
         }
         #[cfg(windows)]
         {
-            rows.push(json!({"kind":"metric","name":"cycles","value":super::cycles(instance.pid)?,"quantity":"cumulative","unit":"count","provider":"QueryProcessCycleTime","scope":"process"}));
+            rows.push(json!({"kind":"metric","name":"cycles","value":super::cycles(instance.pid)?,"quantity":"cumulative","unit":"count","provider":"QueryProcessCycleTime","frequency":super::frequency(),"scope":"process"}));
         }
         #[cfg(target_os = "linux")]
         {
