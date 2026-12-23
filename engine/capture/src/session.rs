@@ -557,7 +557,9 @@ pub fn record_with_lifecycle(
                         }
                         Ok(rows) => {
                             for mut row in rows {
-                                if source.id == "linux.host" && row["scope"] == "system" {
+                                if matches!(source.id.as_str(), "linux.host" | "macos.vm")
+                                    && row["scope"] == "system"
+                                {
                                     row["target"] = row["host_id"].clone();
                                 } else if source.id == "linux.cgroup" {
                                     row["member_pid"] = json!(pid);
@@ -572,11 +574,14 @@ pub fn record_with_lifecycle(
                                 }
                                 row["read_start_ns"] = json!(before);
                                 row["time_ns"] = json!(at);
-                                if row["name"] == "io_incomplete" {
+                                if matches!(
+                                    row["name"].as_str(),
+                                    Some("io_incomplete" | "sockets_incomplete" | "vm_incomplete")
+                                ) {
                                     source.reject(
                                         row["reason"]
                                             .as_str()
-                                            .unwrap_or("incomplete I/O observation"),
+                                            .unwrap_or("incomplete platform snapshot"),
                                     );
                                 }
                                 if row["name"] == "counter_unavailable" {
