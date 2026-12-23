@@ -11,6 +11,8 @@ use std::{path::Path, process::Command};
 
 pub(crate) enum Output {
     Process,
+    #[cfg(target_os = "linux")]
+    Perf,
     #[cfg(any(windows, target_os = "macos"))]
     Observer(&'static str),
     Stream(&'static str),
@@ -31,9 +33,12 @@ impl Provider {
             Output::Stream(_) => ("during_work", "jsonl"),
             #[cfg(any(windows, target_os = "macos"))]
             Output::Observer(fmt) => ("observer_close", fmt),
+            #[cfg(target_os = "linux")]
+            Output::Perf => ("during_work", "perf_event_open"),
             Output::Process => ("periodic", "platform"),
         };
         let permissions = match self.id {
+            "linux.perf" => "per-thread perf_event_open access checked on the target",
             "windows.etw" => "privileged kernel session; access and contention checked when arming",
             _ => "same-user target access and private output directory",
         };
@@ -48,7 +53,9 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
-            | "linux.images" | "linux.cgroup" | "windows.images" | "windows.etw" => Ok(()),
+            | "linux.perf" | "linux.images" | "linux.cgroup" | "windows.images" | "windows.etw" => {
+                Ok(())
+            }
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -105,6 +112,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         },
         #[cfg(target_os="linux")]
         Provider{
+            id:"linux.perf",output:Perf,modes:MODES,hold:false,
+            scope:"user-mode task-clock samples, raw PCs, switches and loss by root process thread",
+            setup:"Checks perf_event_open access after binding. Up to 64 tasks, 128 user frames, no kernel frames. interval_ms controls both period and thread discovery. Short tasks and startup can be missed. Off-CPU time alone cannot establish why a thread stopped running."
+        },
+        #[cfg(target_os="linux")]
+        Provider{
             id:"linux.cgroup",output:Process,modes:MODES,
             scope:"shared cgroup v2 cpu counters and visible group limits, including other work",
             setup:"Reads the observer's cgroup v2 mount and verifies membership of the selected process. Ancestor limits can be hidden.",hold:false
@@ -150,6 +163,6 @@ pub(crate) fn provider(id: &str) -> Option<Provider> {
 }
 pub(crate) fn inventory() -> Value {
     json!({"sources":registered().map(|p|p.describe()).collect::<Vec<_>>(),"gpu":gpu::inventory(),
-        "unimplemented":["full provider enumeration","scheduler traces","general DWARF unwind","full device counters","managed task attribution","browser context attachment","shared library symbolization"],
+        "unimplemented":["full provider enumeration","scheduler wakeup causality","general DWARF unwind","full device counters","managed task attribution","browser context attachment","shared library symbolization"],
         "platform_checks":"actual per-target access is checked at binding"})
 }

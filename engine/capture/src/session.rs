@@ -360,6 +360,13 @@ pub fn record(
     {
         source.reject(e);
     }
+    #[cfg(target_os = "linux")]
+    let mut perf = platforms::perf::Perf::arm(
+        &mut sources,
+        instances.get(&pid),
+        anchor,
+        period.as_nanos() as u64,
+    );
     let mut observer = None;
     let native = sources
         .iter()
@@ -449,6 +456,10 @@ pub fn record(
         }
         if start.elapsed() >= next {
             let tick = ns(start);
+            #[cfg(target_os = "linux")]
+            if let Some(perf) = perf.as_mut() {
+                perf.poll(&mut sources, tick, emit, false);
+            }
             if let Some(previous) = previous_tick.replace(tick) {
                 for source in sources.iter_mut().filter(|s| s.enabled && s.periodic()) {
                     source.gap(previous, tick, period.as_nanos() as u64);
@@ -627,6 +638,10 @@ pub fn record(
         );
     };
     let duration_ns = ns(start);
+    #[cfg(target_os = "linux")]
+    if let Some(mut perf) = perf {
+        perf.poll(&mut sources, duration_ns, emit, true);
+    }
     #[cfg(windows)]
     if let Some(etw) = etw {
         etw.close(&mut sources, duration_ns, emit);

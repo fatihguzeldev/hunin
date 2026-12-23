@@ -59,7 +59,7 @@ impl Admission {
         }
         if plan.get("rolling").is_some()
             && !matches!(provider.output, Output::Process)
-            && !matches!(id, "python.wall" | "python.memory")
+            && !matches!(id, "python.wall" | "python.memory" | "linux.perf")
         {
             return Some("source has no supported rolling clock or only exports at exit");
         }
@@ -130,7 +130,7 @@ impl Admission {
         if !matches!(provider.output, Output::Process)
             && !matches!(
                 id,
-                "sdk" | "macos.sample" | "macos.instruments" | "windows.etw"
+                "sdk" | "linux.perf" | "macos.sample" | "macos.instruments" | "windows.etw"
             )
         {
             if let Some(prior) = self.profile

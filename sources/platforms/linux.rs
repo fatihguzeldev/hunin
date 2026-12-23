@@ -2,6 +2,7 @@ use super::*;
 use anyhow::{Context, bail};
 pub(crate) mod cgroup;
 pub(crate) mod images;
+pub(crate) mod perf;
 use std::{fs, os::unix::fs::MetadataExt};
 
 pub const RESIDENT: &str = "linux.proc.stat.rss_pages (approximate)";
