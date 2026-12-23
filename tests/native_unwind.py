@@ -97,6 +97,98 @@ int main(void) {
     def debug(self, path):
         return self.root / (path.name + ".dSYM") / "Contents/Resources/DWARF" / path.name
 
+    def test_reload_keeps_builds_separate_when_an_address_is_reused(self):
+        fixture = FIXTURE.with_name("reload.c")
+        flags = ["-O3", "-g", "-fomit-frame-pointer", "-fasynchronous-unwind-tables"]
+        inputs, builds = [], {}
+        for stem, name, value in [("first", "alpha_spin", 1000), ("other", "bravo_spin", 777)]:
+            lib = self.root / (stem + ".so")
+            self.run_tool(
+                "cc",
+                *flags,
+                "-fPIC",
+                f"-DHOT={name}",
+                f"-DRESULT={value}",
+                "-c",
+                fixture,
+                "-o",
+                stem + ".o",
+            )
+            self.run_tool("cc", "-dynamiclib" if MAC else "-shared", stem + ".o", "-o", lib)
+            inputs.append(str(lib))
+            if MAC:
+                self.run_tool("dsymutil", lib)
+                inputs.append(str(self.debug(lib)))
+            builds[name] = hashlib.sha256(lib.read_bytes()).hexdigest()
+        if MAC:
+            sdk = self.run_op("sdk", language="macos-unwind")
+            (self.root / "unwind.c").write_text(sdk["files"]["unwind.c"])
+            self.run_tool(*sdk["prepare"])
+        exe = self.root / "work"
+        self.run_tool("cc", *flags, "-c", fixture, "-o", "main.o")
+        self.run_tool("cc", "main.o", "unwind.o" if MAC else "-ldl", "-o", exe)
+        if MAC:
+            self.run_tool("dsymutil", exe)
+            inputs.append(str(self.debug(exe)))
+        source = "macos.unwind" if MAC else "linux.unwind"
+        plan = dict(
+            mode="prepared" if MAC else "launch",
+            argv=[str(exe)],
+            cwd=str(self.root),
+            inputs=inputs,
+            sources=[source],
+            interval_ms=25,
+            checks={"exit_code": 0, "stdout": "1777\n"},
+        )
+        offer = self.run_op("preview", plan=plan)
+        self.assertTrue(offer["admissible"], offer["sources"])
+        log = self.root / "loaded"
+        self.assertFalse(log.exists())
+        self.assertEqual(self.run_tool(exe), "1777\n")
+        log.unlink()
+        rid = self.run_op("record", request="reload", plan=plan, preview=offer)["id"]
+        item = self.wait(rid)
+        self.assertTrue(
+            all(c["passed"] for c in item["summary"]["checks"]), item["summary"]["sources"]
+        )
+        # The loader, independently of the profiler, supplies the live PCs.
+        entries = [
+            (name, int(base, 16), int(pc, 16))
+            for name, base, pc in map(str.split, log.read_text().splitlines())
+        ]
+        self.assertEqual([name for name, _, _ in entries], list(builds))
+        self.assertEqual(entries[0][1:], entries[1][1:], entries)
+        question = dict(id=rid, source=source, limit=1000)
+        rows = self.run_op("query", **question)["rows"]
+        frames = []
+        for row in rows:
+            stack = row.get("stack", [])
+            for frame in stack:
+                if frame.get("name") in builds:
+                    phase = frame["name"].replace("_spin", "_phase")
+                    self.assertIn(phase, [f.get("name") for f in stack])
+                    frames.append(frame)
+        positions = []
+        for name, base, entry in entries:
+            current = [f for f in frames if f["name"] == name]
+            self.assertTrue(current, item["summary"]["sources"])
+            positions.append({f["mapping_generation"] for f in current})
+            for f in current:
+                self.assertEqual(f["image_sha256"], builds[name])
+                pc = int(f["address"], 16) - int(f["return_address"])
+                self.assertGreaterEqual(pc, entry)
+                self.assertEqual(pc - base, f["virtual_address"])
+        self.assertLess(max(positions[0]), min(positions[1]))
+        ranking = self.run_op("query", **question, query=dict(op="ranking"))["rows"]
+        self.assertEqual(
+            {
+                f["name"]: f["image_sha256"]
+                for f in (r["frame"] for r in ranking)
+                if f.get("name") in builds
+            },
+            builds,
+        )
+
     def test_retained_debug_file_reinterprets_only_the_new_selection(self):
         exe, lib = self.build("c")
         if MAC:

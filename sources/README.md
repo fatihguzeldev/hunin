@@ -72,6 +72,8 @@ the recording retains addresses, thread identities, observed Mach run states fro
 
 each request covers up to 64 threads and 128 frames each. dyld callbacks track up to 1024 images. a mapping change during acquisition invalidates that batch. the walker binds up to 16 mapping generations. resolution matches the running executable, loaded UUIDs, reviewed SHA-256 digests and dSYM architectures. up to 64 reviewed binaries totaling 64 MiB and 32 MiB of dSYM files are read. `python3 scripts/test.py native-unwind` checks optimized C, C++ and Rust callers and an inlined library function against `dwarfdump` and `atos`.
 
+the same test checks address reuse on macOS and Linux. it unloads an optimized library, loads a second build at the same path and checks that the loader reused the address. the callers in the executable identify each phase independently. each stack and the combined ranking must identify the matching library.
+
 ### linux shared libraries
 
 `linux.unwind` uses `PTRACE_SEIZE` and `PTRACE_INTERRUPT` on up to 64 selected process threads per scan. it can disrupt syscalls or conflict with debuggers. preview never attaches. select it at launch or initial attach. the reader checks lifetimes, copies up to 64 KiB of temporary stack data per thread and releases each thread before walking. the recording retains instruction pointers, including up to 128 frames per stack. raw stack bytes and registers are discarded.
