@@ -1,5 +1,6 @@
 //! Apple's sample v7 report carries aggregate inclusive thread stacks.
 //! A leaf remainder is wall sample weight. There is no point timestamp.
+pub mod dwarf;
 pub mod gpu;
 pub mod instruments;
 pub mod metal;

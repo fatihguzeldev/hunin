@@ -686,6 +686,16 @@ pub fn record(
         .into_iter()
         .map(|s| {
             s.finish(dir, pid, exited, ns(start), &mut |source, mut row| {
+                #[cfg(target_os = "macos")]
+                if source == "macos.sample"
+                    && let Some(artifact) = row.get_mut("artifact")
+                    && let Some(bindings) = platforms::observer::debug_bindings(
+                        &actual["binding"]["inputs"],
+                        plan["inputs"].as_array().map_or(0, Vec::len),
+                    )
+                {
+                    artifact["bindings"] = bindings;
+                }
                 if matches!(source, "chromium.trace" | "firefox.profile")
                     && let Some(artifact) = row.get_mut("artifact")
                     && let Some(bindings) = scripts.take()

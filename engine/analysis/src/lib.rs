@@ -37,7 +37,7 @@ pub fn decode_bound(format: &str, bytes: &[u8], bindings: Option<&Value>) -> Res
         "metal-xml" => hunin_native_formats::metal::decode(bytes, bindings)?,
         "ncu-csv" => hunin_native_formats::ncu(bytes)?,
         "nsys-csv" => hunin_native_formats::nsys(bytes)?,
-        "macos-sample" => hunin_native_formats::sample(bytes)?,
+        "macos-sample" => hunin_native_formats::dwarf::sample(bytes, bindings)?,
         "jfr-json" => hunin_managed_formats::jfr(bytes)?,
         "eventpipe-json" => hunin_managed_formats::eventpipe(bytes)?,
         "chromium-trace" => browser::chromium(bytes)?,

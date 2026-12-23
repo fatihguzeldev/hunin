@@ -15,7 +15,7 @@ pub(crate) fn native() -> Option<Provider> {
         id:"macos.sample",output:Output::File("sample.txt","macos-sample"),
         modes:&["launch","prepared","attach"],hold:false,
         scope:"root process wall stack counts by thread without per-sample time or CPU attribution",
-        setup:"One /usr/bin/sample process for 1 s at 5 ms with -mayDie and -fullPaths. Starts after binding. May pause the target. Requires stack access. Up to 3 s to finalize after target exit."
+        setup:"One /usr/bin/sample process for 1 s at 5 ms with -mayDie and -fullPaths. Starts after binding. May pause the target. Requires stack access. Up to 3 s to finalize after target exit. Explicit dSYM Contents/Resources/DWARF files in inputs supply build-matched source locations up to 32 MiB total."
     })
 }
 pub(crate) struct Observer {
@@ -72,4 +72,42 @@ impl Drop for Observer {
             let _ = self.child.wait();
         }
     }
+}
+
+// Only explicit regular files within dSYM bundles may supply extra code
+// locations. Do not follow a report path or search the host for a UUID.
+#[cfg(target_os = "macos")]
+pub(crate) fn debug_bindings(
+    inputs: &serde_json::Value,
+    count: usize,
+) -> Option<serde_json::Value> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    let mut remaining = 32u64 << 20;
+    let mut files = Vec::new();
+    for input in inputs.as_array()?.iter().take(count) {
+        let Some(path) = input["path"].as_str().map(Path::new) else {
+            continue;
+        };
+        if !path.parent().is_some_and(|p| {
+            p.ends_with("Contents/Resources/DWARF")
+                && p.ancestors()
+                    .nth(3)
+                    .and_then(Path::extension)
+                    .is_some_and(|e| e == "dSYM")
+        }) {
+            continue;
+        }
+        let mut meta = input.clone();
+        if input["bytes"].as_u64().is_some_and(|n| n <= remaining)
+            && let Ok((bytes, false)) = crate::stream::original(path, remaining)
+            && input["sha256"] == format!("{:x}", Sha256::digest(&bytes))
+        {
+            remaining -= bytes.len() as u64;
+            meta["base64"] = json!(STANDARD.encode(bytes));
+        }
+        files.push(meta);
+    }
+    (!files.is_empty()).then(|| json!({"dsym":files}))
 }
