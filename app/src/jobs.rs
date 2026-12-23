@@ -315,7 +315,13 @@ struct Worker<'a> {
 }
 
 impl Worker<'_> {
-    fn publish(&self, recording: &str, source: &str, rows: &[Value]) -> Result<()> {
+    fn publish(
+        &self,
+        recording: &str,
+        source: &str,
+        rows: &[Value],
+        waiting: Option<&Value>,
+    ) -> Result<()> {
         let row = rows.first().context("empty capture delivery")?;
         let decoded = self.db.borrow_mut().change(|c| {
             c.authorized(self.owner, self.secret)?;
@@ -338,6 +344,9 @@ impl Worker<'_> {
             }
             let generation = row["source_generation"].as_str().unwrap_or(recording);
             c.publish(recording, source, generation, &id(), rows, None)?;
+            if let Some(spec) = waiting {
+                self.waiting(c, recording, spec)?;
+            }
             Ok(None)
         })?;
         if let Some(info) = decoded {
@@ -430,11 +439,19 @@ impl Worker<'_> {
                 .borrow()
                 .update_monitor(self.owner, self.secret, &b.monitor())?;
         }
+        let persist = |source: &str, rows: &[Value]| {
+            let waiting = external.filter(|_| source == "process" && !announced.get());
+            self.publish(recording, source, rows, waiting)?;
+            if waiting.is_some() {
+                announced.set(true);
+            }
+            Ok(())
+        };
         hunin_capture::record_with_batches(
             plan,
             review,
             deadline,
-            Some(&mut |source, rows| self.publish(recording, source, rows)),
+            Some(&mut |source, rows| persist(source, rows)),
             &mut |source, row| {
                 if source == "@control" {
                     self.db.borrow_mut().finalize(|c| {
@@ -460,15 +477,7 @@ impl Worker<'_> {
                         .borrow()
                         .update_monitor(self.owner, self.secret, &b.monitor())
                 } else {
-                    self.publish(recording, source, std::slice::from_ref(&row))?;
-                    if let Some(spec) = external
-                        && source == "process"
-                        && !announced.get()
-                    {
-                        self.waiting(recording, spec)?;
-                        announced.set(true);
-                    }
-                    Ok(())
+                    persist(source, std::slice::from_ref(&row))
                 }
             },
             &mut || {

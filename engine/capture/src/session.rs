@@ -673,8 +673,8 @@ pub fn record_with_batches(
                             source.reject(e);
                             source.enabled = false;
                         }
-                        Ok(rows) => {
-                            for mut row in rows {
+                        Ok(mut rows) => {
+                            for row in &mut rows {
                                 if matches!(
                                     source.id.as_str(),
                                     "linux.host"
@@ -722,8 +722,8 @@ pub fn record_with_batches(
                                 if row["name"] == "thread_unavailable" {
                                     source.reject("partial thread enumeration");
                                 }
-                                source.publish_snapshot(row, before, at, emit)
                             }
+                            source.publish_snapshots(rows, before, at, &mut batch, emit);
                         }
                     }
                 }
@@ -741,17 +741,15 @@ pub fn record_with_batches(
                     }) {
                         Ok(s) => {
                             let at = ns(start);
+                            let mut readings = Vec::with_capacity(3);
                             if instance.image != s.instance.image
                                 || instance.image_id != s.instance.image_id
                             {
-                                source.publish_snapshot(
+                                readings.push(
                                     json!({"kind":"event","name":"image_changed","target":instance.id(),"pid":id,
                                         "previous_image":instance.image,"previous_image_id":instance.image_id,
                                         "image":s.instance.image,"image_id":s.instance.image_id,
                                         "boundary":"first observed with new image"}),
-                                    before,
-                                    at,
-                                    emit,
                                 );
                                 *instance = s.instance.clone();
                             }
@@ -763,8 +761,9 @@ pub fn record_with_batches(
                                         "shared Safari application, excludes WebContent"
                                     });
                                 }
-                                source.publish_snapshot(row, before, at, emit)
+                                readings.push(row);
                             }
+                            source.publish_snapshots(readings, before, at, &mut batch, emit);
                         }
                         Err(e) => {
                             if id == pid

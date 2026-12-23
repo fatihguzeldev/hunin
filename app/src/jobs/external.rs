@@ -66,20 +66,20 @@ pub(crate) fn signal(c: &Change, args: &Value) -> Result<Value> {
 }
 
 impl Worker<'_> {
-    pub(super) fn waiting(&self, recording: &str, external: &Value) -> Result<()> {
-        self.db.borrow_mut().change(|c|{
-            c.authorized(self.owner,self.secret)?;
-            ensure!(c.control(self.owner)?.is_none(),"observation stopped");
-            let mut item=c.get(self.owner)?;
-            let step=c.get(recording)?;
-            let now=hunin_capture::host_monotonic_ns().context("host clock unavailable")?;
-            let deadline=now.checked_add(external["timeout_ms"].as_u64().context("no deadline")?*1_000_000).context("deadline overflow")?;
-            item["external"]=json!({"recording":recording,"definition":external,"state":"waiting",
+    // The first process snapshot and its waiting state share one commit.
+    pub(super) fn waiting(&self, c: &Change, recording: &str, external: &Value) -> Result<()> {
+        ensure!(c.control(self.owner)?.is_none(), "observation stopped");
+        let mut item = c.get(self.owner)?;
+        let step = c.get(recording)?;
+        let now = hunin_capture::host_monotonic_ns().context("host clock unavailable")?;
+        let deadline = now
+            .checked_add(external["timeout_ms"].as_u64().context("no deadline")? * 1_000_000)
+            .context("deadline overflow")?;
+        item["external"] = json!({"recording":recording,"definition":external,"state":"waiting",
                 "phase":step["phase"],"phase_attempt":step["phase_attempt"],"position":step["trial"],"case":step["case"],
                 "waiting_ns":now,"deadline_ns":deadline,"scope":"participant acknowledgements on the observer monotonic clock"});
-            c.put(item)?;
-            Ok(())
-        })
+        c.put(item)?;
+        Ok(())
     }
     pub(super) fn boundary(&self, recording: &str) -> Result<Option<String>> {
         self.db.borrow().read(None, |v| {

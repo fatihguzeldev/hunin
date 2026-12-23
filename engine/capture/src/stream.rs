@@ -163,7 +163,31 @@ impl Source {
             self.reason.get_or_insert_with(|| "sampling gap".into());
         }
     }
-    pub fn publish_snapshot(&mut self, mut row: Value, before: u64, at: u64, emit: &mut Emit) {
+    pub fn publish_snapshots(
+        &mut self,
+        rows: impl IntoIterator<Item = Value>,
+        before: u64,
+        at: u64,
+        batch: &mut Option<&mut EmitBatch>,
+        emit: &mut Emit,
+    ) {
+        let mut pending = batch.as_deref_mut().map(|deliver| Pending {
+            deliver,
+            rows: Vec::new(),
+        });
+        for mut row in rows {
+            self.snapshot(&mut row, before, at);
+            if let Some(pending) = pending.as_mut() {
+                self.enqueue(pending, row, at);
+            } else {
+                self.publish(row, at, emit);
+            }
+        }
+        if let Some(pending) = pending.as_mut() {
+            self.flush(pending, at);
+        }
+    }
+    fn snapshot(&mut self, row: &mut Value, before: u64, at: u64) {
         if self.id == "hardware"
             && let Some(id) = row["kernel_event_id"].as_u64()
         {
@@ -182,14 +206,13 @@ impl Source {
         row["read_start_ns"] = json!(before);
         row["time_ns"] = json!(at);
         row["time_bounds"] = json!([before, at]);
-        self.publish(row, at, emit)
     }
     pub fn publish(&mut self, row: Value, at: u64, emit: &mut Emit) {
         if let Err(error) = self.try_publish(row, at, emit) {
             self.reject(error);
         }
     }
-    pub fn try_publish(&mut self, mut row: Value, at: u64, emit: &mut Emit) -> Result<()> {
+    fn annotate(&self, row: &mut Value) {
         if let Some(generation) = self.offer.get("generation") {
             row["source_generation"] = generation.clone();
         }
@@ -202,11 +225,21 @@ impl Source {
                 row["sampling_last_gap"] = gap.clone();
             }
         }
+    }
+    pub fn try_publish(&mut self, mut row: Value, at: u64, emit: &mut Emit) -> Result<()> {
+        self.annotate(&mut row);
         emit(&self.id, row)?;
         self.accepted += 1;
         self.first.get_or_insert(at);
         self.last = Some(at);
         Ok(())
+    }
+    fn enqueue(&mut self, pending: &mut Pending, mut row: Value, at: u64) {
+        self.annotate(&mut row);
+        pending.rows.push(row);
+        if pending.rows.len() >= 128 {
+            self.flush(pending, at);
+        }
     }
     fn flush(&mut self, pending: &mut Pending, at: u64) {
         let count = pending.rows.len() as u64;
@@ -510,13 +543,7 @@ impl Source {
                 _ => row["kind"] == "event",
             };
             if independent {
-                if let Some(generation) = self.offer.get("generation") {
-                    row["source_generation"] = generation.clone();
-                }
-                pending.rows.push(row);
-                if pending.rows.len() >= 128 {
-                    self.flush(pending, now);
-                }
+                self.enqueue(pending, row, now);
                 return Ok(());
             }
             self.flush(pending, now);
@@ -1147,18 +1174,20 @@ mod tests {
             )
             .unwrap();
             let mut emit = |_: &str, _: Value| Ok(());
-            source.publish_snapshot(
-                json!({"name":"counter_unscheduled","kernel_event_id":7,"running_ns":0}),
+            source.publish_snapshots(
+                [json!({"name":"counter_unscheduled","kernel_event_id":7,"running_ns":0})],
                 0,
                 1,
+                &mut None,
                 &mut emit,
             );
             assert!(!source.failed_required());
             if ran {
-                source.publish_snapshot(
-                    json!({"name":"cycles","kernel_event_id":7,"running_ns":4,"value":17}),
+                source.publish_snapshots(
+                    [json!({"name":"cycles","kernel_event_id":7,"running_ns":4,"value":17})],
                     10,
                     11,
+                    &mut None,
                     &mut emit,
                 );
             }
