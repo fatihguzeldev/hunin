@@ -13,6 +13,7 @@ CONTROLS = {
     "go": "go_profile_and_sdk_are_independent",
     "stacks": "call_counters_and_stacks",
     "page": "browser_page_sdk",
+    "linux-cgroup": "cgroup_totals_belong_to_the_group",
     "linux-calls": "instrumented_recursive_calls",
     "linux-wall": "sampled_rust_stacks_are_bound_to_the_running_elf",
     "safari": "safari_page_sdk",

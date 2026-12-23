@@ -39,7 +39,8 @@ impl Provider {
         plan: &Value,
     ) -> Result<()> {
         match self.id {
-            "process" | "threads" | "hardware" | "macos.sample" | "linux.images" => Ok(()),
+            "process" | "threads" | "hardware" | "macos.sample" | "linux.images"
+            | "linux.cgroup" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -93,6 +94,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"linux.wall",output:Stream("linux-wall.jsonl"),modes:PREPARED,
             scope:"initial-thread wall samples by frame pointer, main ELF symbols and raw addresses",
             setup:"Link wall.c into the target. Reserves SIGRTMIN+7. Uses a monotonic timer, process_vm_readv and frame pointers. Can interrupt syscalls. Up to 8192 samples, 64 frames each. Missing frame pointers, blocked signals and optimized frames limit visibility.",hold:true
+        },
+        #[cfg(target_os="linux")]
+        Provider{
+            id:"linux.cgroup",output:Process,modes:MODES,
+            scope:"shared cgroup v2 cpu counters and visible group limits, including other work",
+            setup:"Reads the observer's cgroup v2 mount and verifies membership of the selected process. Ancestor limits can be hidden.",hold:false
         },
         #[cfg(target_os="linux")]
         Provider{

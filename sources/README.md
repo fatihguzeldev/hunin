@@ -27,6 +27,7 @@ before previewing the last example, copy the sdk response's `files` into an empt
 | `threads` | cumulative per-thread cpu time in the root process. macos thread handles have snapshot scope. missing thread reads can leave partial results. |
 | `hardware` | macos process cycles and instructions from `proc_pid_rusage`, windows process cycles from `QueryProcessCycleTime`, linux user-mode leader-thread counts via `perf_event_open`. linux records raw independent counters for cycles, instructions, cache references and misses, branches and misses, with enabled and running times. check permission and multiplexing before comparing. |
 | `macos.sample` | one `/usr/bin/sample` run for one second at 5 ms. this can pause the target. it yields aggregate thread wall stacks with full paths. rank by `wall/count`. individual sample times and cpu ownership are unavailable. |
+| `linux.cgroup` | shared cgroup v2 cpu and throttling counters, cpu quota, effective cpu list and visible memory limits. requires the v2 root at `/sys/fs/cgroup` and membership visible within 64 KiB. the selected process identifies the group at the read endpoints. ancestor limits and intervening moves can be unknown. |
 | `linux.images` | changed executable mappings and the bound main image's little-endian 64-bit elf symbols. limits are 4 MiB of mappings, 64 MiB of executable bytes and 16384 symbols. a mapping alone establishes no execution count. |
 
 the following sources require `prepared` mode. use `sdk` with the language in the setup instructions to obtain the helper and a matching example.

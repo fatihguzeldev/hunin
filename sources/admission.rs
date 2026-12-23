@@ -66,6 +66,10 @@ impl Admission {
         if !executable_matches(id, binding["program"]["path"].as_str().unwrap_or_default()) {
             return Some("resolved executable name does not match selected runtime");
         }
+        #[cfg(target_os = "linux")]
+        if id == "linux.cgroup" && !crate::platforms::cgroup::mounted() {
+            return Some("visible cgroup v2 root unavailable");
+        }
         if id == "macos.sample" && !Path::new("/usr/bin/sample").is_file() {
             return Some("missing /usr/bin/sample");
         }

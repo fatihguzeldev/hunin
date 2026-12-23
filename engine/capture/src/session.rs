@@ -413,13 +413,19 @@ pub fn record(
             }
             if let Some(root) = instances.get(&pid) {
                 for source in sources.iter_mut().filter(|s| {
-                    s.enabled && matches!(s.id.as_str(), "threads" | "hardware" | "linux.images")
+                    s.enabled
+                        && matches!(
+                            s.id.as_str(),
+                            "threads" | "hardware" | "linux.images" | "linux.cgroup"
+                        )
                 }) {
                     let before = ns(start);
                     let readings = match source.id.as_str() {
                         "hardware" => counters.read(root),
                         #[cfg(target_os = "linux")]
                         "linux.images" => images.read(root),
+                        #[cfg(target_os = "linux")]
+                        "linux.cgroup" => platforms::cgroup::rows(root),
                         _ => platforms::thread_rows(root),
                     };
                     let at = ns(start);
@@ -434,8 +440,14 @@ pub fn record(
                         }
                         Ok(rows) => {
                             for mut row in rows {
-                                row["pid"] = json!(pid);
-                                row["target"] = json!(target);
+                                if source.id == "linux.cgroup" {
+                                    row["member_pid"] = json!(pid);
+                                    row["member"] = json!(target);
+                                    row["target"] = row["group_id"].clone();
+                                } else {
+                                    row["pid"] = json!(pid);
+                                    row["target"] = json!(target);
+                                }
                                 if source.id == "threads" {
                                     row["scope"] = json!("thread")
                                 }

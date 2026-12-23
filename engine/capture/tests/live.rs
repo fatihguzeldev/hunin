@@ -606,3 +606,39 @@ fn a_pending_source_change_cannot_hide_a_queued_stop() {
     assert_eq!(result["execution"]["started"], false);
     assert!(!dir.path().join("marker").exists());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a readable unified cgroup hierarchy"]
+fn cgroup_totals_belong_to_the_group() {
+    let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap();
+    let dir = std::path::Path::new("/sys/fs/cgroup")
+        .join(cgroup.lines().find_map(|s| s.strip_prefix("0::/")).unwrap());
+    let usage = || {
+        fs::read_to_string(dir.join("cpu.stat"))
+            .unwrap()
+            .lines()
+            .find_map(|s| s.strip_prefix("usage_usec "))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let before = usage();
+    let (result, events) = run(
+        &json!({"pid":std::process::id(),"sources":["process","linux.cgroup"],"interval_ms":50,"duration_ms":240}),
+    );
+    let after = usage();
+    let hits: Vec<_> = events
+        .iter()
+        .filter(|(s, r)| s == "linux.cgroup" && r["name"] == "usage_usec")
+        .collect();
+    assert!(hits.len() >= 2, "{result}");
+    for (_, row) in hits {
+        assert_ne!(row["target"], result["execution"]["target"]);
+        assert_eq!(row["member"], result["execution"]["target"]);
+        assert!((before..=after).contains(&row["value"].as_u64().unwrap()));
+        if let Ok(limit) = fs::read_to_string(dir.join("cpu.max")) {
+            assert_eq!(row["cpu_max"], limit.trim());
+        }
+    }
+}
