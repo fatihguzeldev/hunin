@@ -140,14 +140,16 @@ fn metal_commands() {
         .iter()
         .filter(|row| row["name"] == "gpu_execution")
         .collect();
-    assert_eq!(gpu.len(), 2);
+    assert_eq!(gpu.len(), 4);
     assert_ne!(gpu[0]["operation"], gpu[1]["operation"]);
     assert!(
         gpu.iter()
-            .all(|r| r["raw_uint64_samples"].as_array().unwrap().len() == 2
+            .all(|r| r["raw_uint64_samples"].as_array().unwrap().len() >= 2
                 && r["gpu_end_s"].as_f64() > r["gpu_start_s"].as_f64())
     );
-    eprintln!("{}", gpu[0]);
+    assert_eq!(gpu[2]["counter_scope"], "render_encoder");
+    assert_eq!(gpu[2]["raw_uint64_samples"].as_array().unwrap().len(), 4);
+    assert_eq!(gpu[3]["requested_bytes"], 16384);
     plan["metal_set"] = json!("missing-set");
     let (bad, rows) = invoke(plan);
     assert_eq!(bad["execution"]["released"], false);

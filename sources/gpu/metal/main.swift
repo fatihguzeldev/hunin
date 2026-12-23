@@ -11,11 +11,27 @@ func run() throws {
         #include <metal_stdlib>
         using namespace metal;
         kernel void add(device uint &value [[buffer(0)]]) { value += 777; }
+        vertex float4 triangle(uint id [[vertex_id]]) {
+            return float4(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0, 0.0, 1.0);
+        }
+        fragment float4 solid() { return float4(1.0, 0.0, 0.0, 1.0); }
         """, options: nil)
     let desc = MTLComputePipelineDescriptor()
     desc.computeFunction = library.makeFunction(name: "add")
     desc.label = "add"
     let pipeline = try device.makeComputePipelineState(descriptor: desc, options: [], reflection: nil)
+    let render = MTLRenderPipelineDescriptor()
+    render.label = "triangle"
+    render.vertexFunction = library.makeFunction(name: "triangle")
+    render.fragmentFunction = library.makeFunction(name: "solid")
+    render.colorAttachments[0].pixelFormat = .rgba8Unorm
+    let renderPipeline = try device.makeRenderPipelineState(descriptor: render)
+    let texture = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
+        width: 64, height: 64, mipmapped: false)
+    texture.usage = .renderTarget
+    guard let color = device.makeTexture(descriptor: texture),
+          let destination = device.makeBuffer(length: 64 * 64 * 4, options: .storageModeShared)
+    else { throw CaptureError.failed("render target") }
     let capture = try HuninMetal(queue: queue)
     let result = value.contents().assumingMemoryBound(to: UInt32.self)
     result.pointee = 223
@@ -25,6 +41,22 @@ func run() throws {
             let one = MTLSize(width: 1, height: 1, depth: 1)
             encoder.dispatchThreads(one, threadsPerThreadgroup: one)
         }
+    }
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = color
+    pass.colorAttachments[0].loadAction = .clear
+    pass.colorAttachments[0].storeAction = .store
+    try capture.render(renderPipeline, pass: pass, operation: "render-1") { encoder in
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    }
+    try capture.blit(operation: "transfer-1", requestedBytes: 64 * 64 * 4) { encoder in
+        encoder.copy(from: color, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+            sourceSize: MTLSize(width: 64, height: 64, depth: 1), to: destination, destinationOffset: 0,
+            destinationBytesPerRow: 64 * 4, destinationBytesPerImage: 64 * 64 * 4)
+    }
+    guard destination.contents().load(as: UInt32.self) == 0xff0000ff else {
+        throw CaptureError.failed("unexpected rendered bytes")
     }
     print(result.pointee)
 }

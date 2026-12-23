@@ -41,12 +41,21 @@ int main() {
     int value = 1000;
     CHECK(cudaMemcpy(buffer, &value, sizeof(value), cudaMemcpyHostToDevice));
     if (path) {
-        std::ofstream ready(std::getenv("HUNIN_READY"));
+        const char *readyPath = std::getenv("HUNIN_READY");
+        const char *gatePath = std::getenv("HUNIN_GO");
+        const char *limit = std::getenv("HUNIN_PREPARATION_MS");
+        if (!readyPath || !gatePath || !limit || std::ifstream(readyPath) || std::ifstream(gatePath))
+            return 1;
+        const long ms = std::strtol(limit, nullptr, 10);
+        if (ms <= 0 || ms > 86400000) return 1;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        std::ofstream ready(readyPath);
         ready << driver;
         ready.close();
         if (!ready) return 1;
         for (;;) {
-            std::ifstream gate(std::getenv("HUNIN_GO"));
+            if (std::chrono::steady_clock::now() >= deadline || !std::ifstream(readyPath)) return 1;
+            std::ifstream gate(gatePath);
             std::string message;
             if (gate >> message && message == "release") break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));

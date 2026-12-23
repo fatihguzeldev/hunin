@@ -48,7 +48,8 @@ fn launch_command(plan: &Value, actual: &Value, dir: &Path, sources: &[Source]) 
         p.prepare(&mut cmd, dir, &mut args, plan)?;
         if p.hold {
             cmd.env("HUNIN_READY", dir.join("ready"))
-                .env("HUNIN_GO", dir.join("go"));
+                .env("HUNIN_GO", dir.join("go"))
+                .env("HUNIN_PREPARATION_MS", actual["preparation_ms"].to_string());
         }
     }
     if let Some(input) = plan["stdin"].as_str() {
