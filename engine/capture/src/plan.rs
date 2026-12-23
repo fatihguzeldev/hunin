@@ -94,6 +94,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "jfr_tool"
                     | "eventpipe_tool"
                     | "xdebug"
+                    | "metal_set"
                     | "function"
             ),
             "unknown recording setting {key}"
@@ -239,6 +240,8 @@ pub fn preview(plan: &Value) -> Result<Value> {
             offer = p.describe();
             if !p.modes.contains(&mode) {
                 Some("source requires prepared mode")
+            } else if let Some(reason) = sources::gpu::unavailable(id) {
+                Some(reason)
             } else if id.ends_with(".calls") && plan["function"].as_str().is_none_or(str::is_empty)
             {
                 Some("missing plan.function")
@@ -293,6 +296,15 @@ pub fn preview(plan: &Value) -> Result<Value> {
         let extension = Path::new(path.as_str().context("expected absolute Xdebug path")?);
         ensure!(extension.is_absolute(), "Xdebug extension must be absolute");
         binding["xdebug"] = file_binding(extension)?;
+    }
+    if let Some(set) = plan.get("metal_set") {
+        ensure!(
+            seen.contains("metal.compute")
+                && set
+                    .as_str()
+                    .is_some_and(|v| !v.is_empty() && !v.contains('\0')),
+            "metal_set requires a native counter name and metal.compute"
+        );
     }
     let admissible = offers
         .iter()

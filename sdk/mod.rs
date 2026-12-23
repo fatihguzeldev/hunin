@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 pub const LANGUAGES: &[&str] = &[
     "go", "python", "pypy", "node", "deno", "bun", "ruby", "php", "c", "cpp", "rust", "java",
-    "csharp",
+    "csharp", "metal", "cuda",
 ];
 
 macro_rules! files {
@@ -14,6 +14,9 @@ macro_rules! files {
     }
 }
 pub fn sdk(language: &str) -> Result<Value> {
+    if let Some(example) = crate::sources::gpu::example(language) {
+        return Ok(example);
+    }
     let (files, build, argv) = match language {
         "go" => (
             files!("go", "hunin.go", "cpu.go", "probe.go"),

@@ -109,3 +109,47 @@ fn xdebug_calls() {
         assert_eq!(rows[0]["value"], calls);
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires Metal on Apple Silicon and swiftc"]
+fn metal_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = sdk("metal").unwrap();
+    for (name, text) in bundle["files"].as_object().unwrap() {
+        fs::write(dir.path().join(name), text.as_str().unwrap()).unwrap();
+    }
+    let mut args = bundle["build"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap());
+    assert!(
+        Command::new(args.next().unwrap())
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut plan = bundle["plan"].clone();
+    plan["cwd"] = json!(dir.path());
+    let (out, rows) = invoke(plan.clone());
+    assert_eq!(out["status"], "complete", "{out}");
+    let gpu: Vec<_> = rows
+        .iter()
+        .filter(|row| row["name"] == "gpu_execution")
+        .collect();
+    assert_eq!(gpu.len(), 2);
+    assert_ne!(gpu[0]["operation"], gpu[1]["operation"]);
+    assert!(
+        gpu.iter()
+            .all(|r| r["raw_uint64_samples"].as_array().unwrap().len() == 2
+                && r["gpu_end_s"].as_f64() > r["gpu_start_s"].as_f64())
+    );
+    eprintln!("{}", gpu[0]);
+    plan["metal_set"] = json!("missing-set");
+    let (bad, rows) = invoke(plan);
+    assert_eq!(bad["execution"]["released"], false);
+    assert!(!rows.iter().any(|row| row["name"] == "gpu_execution"));
+}
