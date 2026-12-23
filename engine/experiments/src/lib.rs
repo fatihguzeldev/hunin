@@ -352,10 +352,26 @@ pub fn outcome(schedule: &Value, position: usize, actual: &Value) -> Result<Valu
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let failed_output = results.iter().any(|v| v["passed"] != true);
-    if failed_output {
-        blockers.push("failed")
+    // The capture's failed status combines check failures and process failure.
+    // Keep the actual check verdict for continuation decisions.
+    for result in results {
+        let reason = if result["invalidated"] == true || result["withdrawn"] == true {
+            "unavailable"
+        } else {
+            match result["verdict"].as_str() {
+                Some("conflicting") => "conflicting",
+                Some("skipped") => "skipped",
+                Some("unavailable") => "unavailable",
+                Some("passed") | None if result["passed"] == true => continue,
+                Some("failed") | None if result["passed"] == false => "failed",
+                _ => "unavailable",
+            }
+        };
+        if !blockers.contains(&reason) {
+            blockers.push(reason);
+        }
     }
+    let failed_output = !blockers.is_empty();
     if let Some(expected) = trial["plan"]["checks"].as_object() {
         for (key, want) in expected {
             let required = if key == "sdk" {
@@ -370,6 +386,7 @@ pub fn outcome(schedule: &Value, position: usize, actual: &Value) -> Result<Valu
             if required
                 .iter()
                 .any(|name| !results.iter().any(|r| r["name"] == *name))
+                && !blockers.contains(&"unavailable")
             {
                 blockers.push("unavailable");
             }
@@ -392,7 +409,10 @@ pub fn outcome(schedule: &Value, position: usize, actual: &Value) -> Result<Valu
     match actual["status"].as_str() {
         Some("complete" | "completed") => {}
         Some("failed") => {
-            if !failed_output {
+            let unexpected_exit = actual["exited"] == true
+                && actual["exit_code"] != 0
+                && trial["plan"]["checks"].get("exit_code").is_none();
+            if !failed_output || (unexpected_exit && !blockers.contains(&"failed")) {
                 blockers.push("failed")
             }
         }

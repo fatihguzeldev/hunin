@@ -9,6 +9,47 @@ from workspace import Client
 
 
 class Experiments(Client):
+    def test_continuation_is_specific_to_the_observed_sdk_verdict(self):
+        files = self.run_op("sdk", language="python")["files"]
+        (self.root / "hunin.py").write_text(files["hunin.py"])
+        script = self.root / "checks.py"
+        script.write_text("""import sys
+from hunin import observe
+with open("entries", "a") as f: print(sys.argv[1], file=f)
+observe("mark", "entered")
+for _ in range(int(sys.argv[2])): observe("check", "valid", True)
+""")
+        log = self.root / "entries"
+        for count, verdict in [(2, "conflicting"), (0, "unavailable")]:
+            for allowed in ("failed", verdict):
+                cases = []
+                for name, reports in [("A", count), ("B", 1)]:
+                    plan = dict(
+                        mode="prepared",
+                        argv=[sys.executable, str(script), name, str(reports)],
+                        cwd=str(self.root),
+                        inputs=["hunin.py"],
+                        sources=["sdk"],
+                        checks={"sdk": {"valid": True}},
+                        sdk_check_scope={"valid": "one"},
+                    )
+                    cases.append(dict(name=name, plan=plan, warmups=int(name == "B")))
+                method = dict(cases=cases, continue_on=[allowed])
+                preview = self.run_op("schedule", method=method)
+                job = self.run_op(
+                    "experiment", request=f"scope-{count}-{allowed}", method=method, preview=preview
+                )
+                item = self.run_op(
+                    "wait", id=job["id"], timeout_ms=10000, expected_exit=int(allowed == verdict)
+                )
+                self.assertEqual(item["status"], "failed" if allowed == verdict else "partial")
+                expected = ["A", "B", "B"] if allowed == verdict else ["A"]
+                self.assertEqual(log.read_text().splitlines(), expected, (allowed, verdict))
+                first = item["summary"]["history"][0]
+                self.assertEqual(first["blockers"], [verdict])
+                self.assertFalse(first["passed"])
+                log.unlink()
+
     def measured(self, field, second="ok", first="ok", repetitions=1, **bounds):
         sdk = Path(__file__).resolve().parents[1] / "sdk" / "python" / "hunin.py"
         (self.root / "hunin.py").write_bytes(sdk.read_bytes())
