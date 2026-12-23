@@ -379,3 +379,33 @@ test('field actions keep separate recordings of the same source and generation',
   assert.deepEqual(count.result.selection.where,{and:[{_generation:'worker'}]});
   assert.deepEqual(count.rows.map(item => item.group.duration),[8]);
 });
+
+test('reevaluation pins a fresh answer and keeps its historical predecessor', async t => {
+  const {cli,start,cleanup} = project();
+  const record = cli('contribute',{request:'open',source:'samples',close:false,rows:[{value:1}]});
+  const prior = cli('save',{request:'one',title:'before',id:record.id,revision:record.revision,query:{op:'total'}});
+  cli('contribute',{request:'more',id:record.id,source:'samples',close:false,rows:[{value:2}]});
+  const agent = await mcp(start);
+  const {page,close} = await gui(start);
+  t.after(async () => {await close();await agent.close();cleanup();});
+  const preview = await agent.read('reevaluate',{id:prior.id});
+  await page.locator('nav button[data-id="' + prior.id + '"]').click();
+  await page.getByRole('button',{name:'apply to latest'}).click();
+  await page.locator('#summary').getByText(/1 inputs added/).waitFor();
+  await page.getByRole('button',{name:'change details'}).click();
+  assert.deepEqual(JSON.parse(await page.textContent('#evidence')),preview.changes);
+  await page.click('#save');
+  const payload = JSON.parse(await page.inputValue('#arguments'));
+  assert.equal(payload.revision,preview.revision);
+  assert.equal(payload.id,prior.id);
+  cli('contribute',{request:'last',id:record.id,source:'samples',rows:[{value:9}]});
+  await page.getByLabel('title',{exact:true}).fill('after');
+  await page.click('#submit');
+  await page.locator('#title').getByText(/save_reevaluation/).waitFor();
+  const receipt = cli('request',{request:payload.request});
+  const saved = await agent.read('get',{id:receipt.id});
+  assert.equal(saved.previous,prior.id);
+  assert.equal(saved.result.rows[0].value,3);
+  assert.equal((await agent.read('get',{id:prior.id})).result.rows[0].value,1);
+  assert.equal((await agent.read('reevaluate',{id:saved.id})).answer.rows[0].value,12);
+});

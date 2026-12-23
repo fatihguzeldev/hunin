@@ -63,6 +63,10 @@ in the CLI or MCP, repeat `inspect` with its `cursor` and the same query to cont
 
 ## keep and challenge a result
 
+**reopen selection** displays the stored answer. **apply to latest** runs the same calculation on a fresh view. **change calculation** replaces the query. both show changes in input membership, source outcomes, frame mappings, calculation and output. **save** on that review creates a separate selection linked to its predecessor. it stays at the reviewed revision even if new observations arrived while the dialog was open.
+
+use `reevaluate` with the saved selection `id` in the CLI or MCP. an optional `query` replaces the whole calculation. this read returns `answer`, `changes` and the resolved input. to store it, call `save_reevaluation` with that same selection id, revision, query if supplied, a title and a new request. record any current `dependencies` explicitly.
+
 start a **new investigation** with a question. use **add linked knowledge** on a selection or a saved comparison to record a finding. a finding without a linked recording, selection, experiment or comparison is labeled a hypothesis. link a decision to its premises and record its limitations in the notes. an author name is a supplied label.
 
 ```sh

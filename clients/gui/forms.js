@@ -70,7 +70,7 @@ export function editorFields(name,input,latest,discover,schema) {
   const keys = {
     investigate:['title','notes','author','reason'],knowledge:['title','notes','author','reason'],
     relevance:['purpose','target'],changes:['from'],related:['id'],save_comparison:['title'],
-    save:['title'],save_inspection:['title'],import:['path','format','title'],inspect:['path','format'],
+    save:['title'],save_reevaluation:['title'],save_inspection:['title'],import:['path','format','title'],inspect:['path','format'],
     status:['search'],request:['request'],get:['id'],query:['id'],export:['id','path'],wait:['id']
   }[name] ?? [];
   function update(key,value) {

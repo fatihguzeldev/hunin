@@ -475,7 +475,7 @@ async function openItem(id,revision) {
     }
   }
   if (item.kind === 'selection' && item.query) {
-    const input = {id:item.input,also:item.links.slice(1),source:item.source ?? undefined,artifact:item.artifact ?? undefined,query:item.query};
+    const input = {id:item.input,also:(item.recordings ?? item.links).slice(1),source:item.source ?? undefined,artifact:item.artifact ?? undefined,query:item.query};
     $('actions').append(button('reopen selection',async () => {
       const turn = ++browsing;
       const saved = await api('get',{id:item.id,revision:item.version});
@@ -483,7 +483,11 @@ async function openItem(id,revision) {
         renderQuery({...input,revision:saved.view},saved.result);
         $('summary').prepend(element('p','saved method version ' + saved.method_version + ' · ' + saved.title));
       }
-    }),button('apply to latest',() => query(input)));
+    }));
+    if (allowed('reevaluate')) $('actions').append(button('apply to latest',() =>
+      execute('reevaluate',{id:item.id})),button('change calculation',() =>
+      edit('reevaluate',{id:item.id,query:item.query})));
+    if (item.previous) $('actions').append(button('previous assessment',() => openItem(item.previous,item.view)));
   }
 }
 
@@ -521,6 +525,15 @@ function renderQuery(input,response) {
   summary.replaceChildren();
   for (const key of ['reason','population','untimed','measure','unit','total','included','excluded','indeterminate','filtered_weight','unresolved','lost','truncated_weight','exact','coverage','value']) {
     if (key in result) summary.append(element('strong',key + ' ' + json(result[key])));
+  }
+  if (response.changes) {
+    const {inputs,output,frame_mappings,method_changed,source_outcomes_changed,previous_view} = response.changes;
+    summary.append(element('h3','changes since ' + short(previous_view)),
+      element('p',inputs.added + ' inputs added · ' + inputs.removed + ' removed · ' +
+        (method_changed ? 'calculation changed' : 'same calculation') + ' · frame mappings ' + frame_mappings),
+      element('p',(source_outcomes_changed ? 'source outcomes changed' : 'same source outcomes') + ' · ' +
+        (output.changed ? 'first changed output row ' + (output.first_changed_row + 1) : 'same output rows')),
+      button('change details',() => evidence(response.changes)));
   }
   if (result.relations) {
     const {status,scopes,conflicting_reports} = result.relations;
@@ -684,6 +697,12 @@ async function execute(name,input,signal) {
     notify('project created');
     return refresh();
   }
+  if (name === 'reevaluate') {
+    $('title').textContent = 'reevaluation · ' + short(input.id);
+    renderQuery(response.input,{...response.answer,changes:response.changes,reevaluation:input.id});
+    $('actions').append(button('previous assessment',() => openItem(input.id,response.revision)));
+    return;
+  }
   if (name === 'query') {
     input.query ??= {};
     $('title').textContent = 'selection · ' + input.id;
@@ -834,7 +853,8 @@ $('update').onclick = () => query({...selectedQuery(),revision:undefined});
 $('save').onclick = () => {
   freeze();
   const {id,source,revision,query,also,artifact} = selection;
-  edit('save',{id,source,revision,query,also,artifact});
+  if (page?.reevaluation) edit('save_reevaluation',{id:page.reevaluation,revision,query});
+  else edit('save',{id,source,revision,query,also,artifact});
 };
 $('copy-query').onclick = () => copy({...selection,project});
 $('more').onclick = () => query({...selection,cursor:page.cursor});
