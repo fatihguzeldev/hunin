@@ -1,0 +1,76 @@
+# recording sources
+
+start with the [workspace commands](../clients/README.md). these reads list the current host, return an integration example and check a proposed launch. they do not run the program.
+
+```sh
+hunin --project .hunin discover
+hunin --project .hunin sdk '{"language":"python"}'
+hunin --project .hunin preview '{"plan":{"argv":["python3","probe.py"],"mode":"prepared","sources":["process","sdk","python.wall"],"interval_ms":20,"checks":{"exit_code":0,"stdout":"1777\n","sdk":{"checksum":1777}}}}'
+```
+
+before previewing the last example, copy the sdk response's `files` into an empty directory and set the plan's `cwd` to that directory. run `prepare` and then `build` there when the response includes these argument arrays. the checksum probe may finish before the first wall sample. use a longer workload for stack measurements. to authorize a run, pass the same plan and the returned preview to `record` with a fresh request id. inspect execution, output checks and each source separately.
+
+## choose scope and lifetime
+
+- `launch` runs `argv` directly, once. `prepared` also allows startup flags, helpers and instrumentation. a source with `hold_before_work` waits for its preparation handshake before releasing the workload. startup code can run before that boundary.
+- `attach` takes a `pid` instead of a command. inspection requires operating system access. the process lifetime is checked again at dispatch. an observed executable change within that lifetime has a separate image identity. use explicit `peers` or `descendants: true` for additional process accounting. snapshots can miss short processes, threads and image changes.
+- the default source is `process`. each selected source is required unless marked optional, for example `{"id":"hardware","optional":true}`. preview checks the selected mode, resolved executable, declared inputs and known incompatibilities. tool versions, device access and permissions can still fail during acquisition.
+- `interval_ms` defaults to 50 and `preparation_ms` to 5000. omit `duration_ms` to observe until exit, target loss or a control request. supplied millisecond settings range from 1 through 86400000. profile engines may use their own sample period. preparation includes binding checks, so a large binary may need a higher deadline.
+- `stop` and a duration limit end observation. a released program may continue and write output. a held launch is cancelled before release. `terminate` targets the owned root only. existing processes and their descendants remain outside that authority. `pending_cleanup` indicates temporary output retained until the owned root exits.
+- `process`, `threads` and `hardware` can join or leave during observation. rejoining starts a new generation. a late source has no observations from before it joined.
+
+## operating system sources
+
+| id | measurement and limits |
+| --- | --- |
+| `process` | cumulative user and kernel cpu time in ns, resident memory in bytes and available native accounting fields. inspect the definition and units on the rows. resident memory uses procfs rss on linux, process accounting on macos and working set on windows. |
+| `threads` | cumulative per-thread cpu time in the root process. macos thread handles have snapshot scope. missing thread reads can leave partial results. |
+| `hardware` | macos process cycles and instructions from `proc_pid_rusage`, windows process cycles from `QueryProcessCycleTime`, linux user-mode leader-thread counts via `perf_event_open`. linux records raw independent counters for cycles, instructions, cache references and misses, branches and misses, with enabled and running times. check permission and multiplexing before comparing. |
+| `macos.sample` | one `/usr/bin/sample` run for one second at 5 ms. this can pause the target. it yields aggregate thread wall stacks with full paths. rank by `wall/count`. individual sample times and cpu ownership are unavailable. |
+| `linux.images` | changed executable mappings and the bound main image's little-endian 64-bit elf symbols. limits are 4 MiB of mappings, 64 MiB of executable bytes and 16384 symbols. a mapping alone establishes no execution count. |
+
+the following sources require `prepared` mode. use `sdk` with the language in the setup instructions to obtain the helper and a matching example.
+
+| id | setup and limits |
+| --- | --- |
+| `linux.calls` | use `linux-calls`. compile measured c or c++ units with `-finstrument-functions`, link `calls.c` with `-rdynamic -ldl`. reports entry stacks up to 128 frames and 8192 events. callbacks use locks, are unsafe in signal handlers and omit uninstrumented functions. inspect dropped events and outstanding frames. |
+| `linux.wall` | use `linux-wall` with glibc on aarch64 or x86_64. link `wall.o` and enable frame pointers. reserve `SIGRTMIN+7` for the helper throughout the run. a monotonic timer interrupts the initial thread and reads its frame links via `process_vm_readv`. up to 8192 samples and 64 frames each. other threads, inlined code and omitted frame pointers limit coverage. main image symbolization requires sized elf functions. other addresses keep unknown labels. |
+
+## runtime and application sources
+
+combine `process` and `sdk` with one runtime profiler. `node.cpu` and `node.memory` can run together. keep startup profiler flags out of the original command when selecting the corresponding source.
+
+| id | preparation and evidence |
+| --- | --- |
+| `sdk` | use a bundle from [sdk](../sdk) or emit one json object per line to `HUNIN_SDK`. include the launch pid, kind and name. numeric values need a unit. pair `start` and `end` with an operation id. sequence numbers, when present, start at one within a producer. use unique producer identities for independent writers. checks compare the latest accepted named value. |
+| `go.cpu` | use `go`, call `ArmCPU` before measured work and call its returned finish function. requires exclusive `runtime/pprof` access. the cpu profile arrives at exit, independently of sdk events. |
+| `python.wall` | pass a script immediately after the cpython or pypy executable. the wrapper samples other python threads with `sys._current_frames`. the gil can delay the sampler. each stack is bounded to 512 frames. |
+| `python.memory` | cpython script with `tracemalloc` available and inactive. records gc callbacks, traced live and peak bytes and an exit snapshot with depth 16 and up to 4096 sites. includes helper allocations. |
+| `python.calls`, `ruby.calls`, `php.calls` | put the script immediately after the interpreter and set plan field `function`. python matches main-thread code names via `sys.setprofile`. ruby uses `TracePoint` for ruby and c method calls, with thread and fiber ids. php requires xdebug function monitoring. supply `xdebug` as an absolute extension path to load it in develop mode. verify the completion flag before interpreting zero. |
+| `node.cpu`, `bun.cpu` | startup cpu profiling to a private `.cpuprofile`. node uses v8 and bun uses javascriptcore. samples arrive at exit. |
+| `deno.cpu` | use `deno run --allow-write --allow-sys=inspector` followed by the script. add `--allow-env=HUNIN_SDK` for sdk reports. the inspector preload exports on `beforeunload`. explicit exits can skip export. |
+| `node.memory` | preload the main isolate with an inspector heap sampler at a 32768-byte interval. reports heap statistics, observed gc entries and sampled allocations still live at `beforeExit`. |
+| `hotspot.jfr` | start java with a profile recording dumped at exit. specify `jfr_tool` as the jdk `jfr` executable to extract execution samples, native method samples and loss events. |
+| `coreclr.eventpipe` | run via `dotnet`. retain the startup eventpipe trace. for sample conversion set `eventpipe_tool` to the executable built from [TraceExport](runtimes/eventpipe/TraceExport.csproj) with the .net 10 sdk. |
+
+managed conversions run once in a separate temporary directory after exit. preview binds the converter executable and arguments. conversion has a 15-second deadline. the original and the conversion have separate delivery outcomes. reading stored data does not run the converter.
+
+## browsers and devices
+
+the `chromium`, `firefox` and `safari` bundles contain a document and script. typescript variants are `browser-typescript`, `firefox-typescript` and `safari-typescript`. set `browser_page`, optionally `browser_script`, and end `argv` with `{page}`. a private loopback listener serves the bound page, embedded sdk and optional script under a random path. keep profiles and page urls private. sdk delivery is synchronous and can change timings. omitting `sdk` makes `observe` a no-op.
+
+| id | setup and effects |
+| --- | --- |
+| `chromium.trace` | chromium startup tracing in a fresh user-data directory. traces may include unrelated browser activity. the example dumps the dom. |
+| `firefox.profile` | firefox with a fresh profile and gecko profiler shutdown export. decoding depends on the format version. the example writes a screenshot in the working directory. |
+| `safari.timeline` | use `["node","{page}"]` on macos with node 22 or later and existing safari automation permission. opens one visible webdriver session. the helper launches `/usr/bin/safaridriver`, checks the apple listener with `lsof` and `ps`, reads `body.innerText` and up to 4096 buffered performance entries at load, then requests deletion of that session. the shared safari app can stay open. process rows describe the node coordinator. timing entries cannot attribute javascript cpu and earlier evictions may be unknown. |
+| `metal.compute` | use `metal` with swift on apple silicon. the helper waits for each compute, render or blit command buffer. stage counters default to timestamps. select another exposed counter set by its exact `metal_set` name. read raw samples with the reported device and stage order. |
+| `cuda.events` | use `cuda` with `nvcc`, a compatible driver and device. cuda events synchronize the measured stream. the launch constraints describe theoretical limits. live device access must be verified on that host. |
+
+## retention and interpretation
+
+- launch input defaults to eof. pass `stdin` as a string. inherited `HUNIN_*` variables are removed. stdout and stderr are drained separately, retaining the first 1 MiB each. inspect omitted bytes and truncation. redirected pipes still open after the 100 ms close wait can leave an incomplete prefix.
+- each original has a 64 MiB import limit. each stream has a 16 MiB delivery limit. the recorder trims oversized open stream files while polling. this does not bound all temporary disk use, including output between polls, detached producers and vendor-created files. treat paths, arguments, output, native profiles and application events as sensitive.
+- `time_ns` on process readings is relative to the recording's monotonic clock. keep source timestamps, receipt times and clock uncertainty distinct. a missing aligned timestamp cannot establish ordering against other sources. inspect sampling gaps, dropped events, rejection counts and source coverage even when output checks pass.
+- `rolling: {}` requests a volatile buffer of up to 10000 rows and 8 MiB. the maximum settings are 500000 rows and 64 MiB. use periodic sources or `python.wall` and `python.memory`. save an interval before analysis. exit-only profiles require ordinary recording.
+- no automatic privilege changes, browser attachment to an existing document, general native unwind, scheduler trace, device replay or achieved gpu occupancy measurement is provided. collection overhead depends on the workload. use separate controls to assess it.
