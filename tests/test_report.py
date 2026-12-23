@@ -44,6 +44,31 @@ class Report(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "interpreter"):
             collect([(path, None)])
 
+    @unittest.skipIf(os.name == "nt", "cost controls require resource")
+    def test_cost_report_requires_all_trials_before_reopening(self):
+        import cost
+
+        binary = self.root / "bin"
+        binary.write_bytes(b"bin")
+        attempts = [
+            dict(round=i, mode=name, checked=True, folder=f"{i:02}-{name}")
+            for i, batch in enumerate((cost.MODES, ["direct", "live", "rolling"]))
+            for name in batch
+        ]
+        report = dict(
+            binary_changed=False,
+            hunin_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+            modes=cost.MODES,
+            rounds=1,
+        )
+        with patch.dict(os.environ), patch("cost.BIN", binary), patch("cost.cli") as read:
+            for rows in ([], attempts[1:], attempts[:-1] + attempts[:1], attempts + attempts[:1]):
+                (self.root / "cost.json").write_text(json.dumps(dict(report, results=rows)))
+                with self.assertRaisesRegex(RuntimeError, "missing"):
+                    cost.verify(self.root)
+            self.assertEqual(os.environ["HUNIN_PERMISSIONS"], "read")
+            read.assert_not_called()
+
     def test_reopening_must_verify_recordings_without_issuing_new_requests(self):
         rows = list(matrix.inventory())
         first = rows[0]["variants"]["default"]

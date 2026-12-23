@@ -182,19 +182,34 @@ def live_probe(root, owner):
 def verify(folder):
     root = folder.resolve()
     report = json.loads((root / "cost.json").read_text())
+    os.environ["HUNIN_PERMISSIONS"] = "read"
     require(
         not report["binary_changed"]
         and report["hunin_sha256"] == hashlib.sha256(BIN.read_bytes()).hexdigest(),
         "wrong Hunin binary",
     )
+    attempts = report["results"]
+    ordinary = [name for name in report["modes"] if name not in ("rolling", "live")]
+    require(set(MODES) <= set(ordinary) and attempts, "missing cost controls")
+    # Earlier reports stored the last round number only on the trials.
+    rounds = report.get("rounds", attempts[-1]["round"])
+    require(type(rounds) is int and 1 <= rounds <= 10, "invalid round count")
+    expected = {(i, mode) for i in range(rounds) for mode in ordinary}
+    expected.update((rounds, mode) for mode in ("direct", "live", "rolling"))
+    actual = {(r["round"], r["mode"]) for r in attempts}
+    require(len(attempts) == len(expected) and actual == expected, "missing or repeated trial")
     checked = 0
-    for attempt in report["results"]:
+    for attempt in attempts:
         require(attempt.get("checked"), attempt.get("error", "incomplete trial"))
-        path = root / attempt["folder"]
-        require(path.resolve().parent == root, "invalid trial location")
-        attempts = (path / "attempts").read_bytes()
         require(
-            attempts.decode().splitlines() == [str(attempt["application_pid"])],
+            attempt["folder"] == f'{attempt["round"]:02}-{attempt["mode"]}',
+            "trial folder mismatch",
+        )
+        path = root / attempt["folder"]
+        require(path.resolve().parent == root and not path.is_symlink(), "invalid trial location")
+        entries = (path / "attempts").read_bytes()
+        require(
+            entries.decode().splitlines() == [str(attempt["application_pid"])],
             "unexpected workload entries",
         )
         require(
@@ -219,7 +234,7 @@ def verify(folder):
                     digest(subset[: live["rows"]]) == live["digest"],
                     f"changed live {name} series",
                 )
-        require((path / "attempts").read_bytes() == attempts, "read started the workload")
+        require((path / "attempts").read_bytes() == entries, "read started the workload")
         checked += 1
     print(
         json.dumps(
@@ -441,6 +456,7 @@ def main():
                 "container_marker": Path("/.dockerenv").exists(),
             },
             "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "rounds": args.rounds,
             "interval_ms": INTERVAL_MS,
             "rolling_limits": BUFFER,
             "results": results,
