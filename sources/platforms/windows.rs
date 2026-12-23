@@ -1,0 +1,119 @@
+use super::*;
+use std::mem;
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT},
+    System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+        Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            QueryFullProcessImageNameW, WaitForSingleObject,
+        },
+    },
+};
+pub const RESIDENT: &str = "windows.PROCESS_MEMORY_COUNTERS_EX.WorkingSetSize";
+struct Handle(HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+fn open(pid: u32) -> Result<Handle> {
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if handle.is_null() {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let handle = Handle(handle);
+    ensure_live(handle.0)?;
+    Ok(handle)
+}
+fn integer(time: FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+fn times(handle: HANDLE) -> Result<(u64, u64, u64)> {
+    let mut creation: FILETIME = unsafe { mem::zeroed() };
+    let mut exit: FILETIME = unsafe { mem::zeroed() };
+    let mut kernel: FILETIME = unsafe { mem::zeroed() };
+    let mut user: FILETIME = unsafe { mem::zeroed() };
+    if unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok((integer(creation), integer(user), integer(kernel)))
+}
+fn ensure_live(handle: HANDLE) -> Result<()> {
+    ensure!(
+        unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT,
+        "cannot verify process lifetime"
+    );
+    Ok(())
+}
+pub fn sample(pid: u32) -> Result<Sample> {
+    let handle = open(pid)?;
+    let (creation, user, kernel) = times(handle.0)?;
+    let mut path = vec![0u16; 32768];
+    let mut len = path.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(handle.0, 0, path.as_mut_ptr(), &mut len) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let image = String::from_utf16_lossy(&path[..len as usize]);
+    let parent = parents()?
+        .into_iter()
+        .find_map(|(p, ppid)| (pid == p).then_some(ppid))
+        .unwrap_or(0);
+    let mut memory: PROCESS_MEMORY_COUNTERS_EX = unsafe { mem::zeroed() };
+    memory.cb = mem::size_of_val(&memory) as u32;
+    if unsafe { GetProcessMemoryInfo(handle.0, std::ptr::from_mut(&mut memory).cast(), memory.cb) }
+        == 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    ensure_live(handle.0)?;
+    Ok(Sample {
+        instance: Instance {
+            pid,
+            parent,
+            image,
+            lifetime: format!("filetime:{creation}"),
+        },
+        user_ns: user * 100,
+        kernel_ns: kernel * 100,
+        resident: memory.WorkingSetSize as u64,
+        native: json!({"provider":"PROCESS_MEMORY_COUNTERS_EX","PrivateUsage":memory.PrivateUsage,"PageFaultCount":memory.PageFaultCount,"PeakWorkingSetSize":memory.PeakWorkingSetSize}),
+    })
+}
+pub fn parents() -> Result<Vec<(u32, u32)>> {
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let snapshot = Handle(raw);
+    let mut entry: PROCESSENTRY32W = unsafe { mem::zeroed() };
+    entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut result = Vec::new();
+    let mut available = unsafe { Process32FirstW(snapshot.0, &mut entry) };
+    while available != 0 {
+        if entry.th32ProcessID > 0 {
+            result.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        }
+        if result.len() > 1_000_000 {
+            anyhow::bail!("process list exceeds bound");
+        }
+        available = unsafe { Process32NextW(snapshot.0, &mut entry) };
+    }
+    let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    if code != windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES {
+        return Err(std::io::Error::from_raw_os_error(code as i32).into());
+    }
+    Ok(result)
+}

@@ -1,0 +1,193 @@
+use hunin_capture::{preview, record, sdk};
+use serde_json::{Value, json};
+use std::{fs, process::Command, time::Duration};
+
+fn run(plan: &Value) -> (Value, Vec<(String, Value)>) {
+    let mut events = vec![];
+    let review = preview(plan).unwrap();
+    assert_eq!(review["admissible"], true, "{review}");
+    let result = record(
+        plan,
+        &review,
+        &mut |id, row| {
+            events.push((id.to_string(), row));
+            Ok(())
+        },
+        &mut || Ok(None),
+    )
+    .unwrap();
+    (result, events)
+}
+#[test]
+fn borrowed_process_survives_stop_and_rejects_stale_binding() {
+    let id = std::process::id();
+    let plan = json!({"pid":id,"duration_ms":70,"interval_ms":10});
+    let (result, events) = run(&plan);
+    assert_eq!(result["status"], "stopped");
+    assert!(
+        events
+            .iter()
+            .any(|(_, r)| r["pid"] == id && r["name"] == "cpu_time")
+    );
+    assert!(events.iter().any(|(_, r)| r["pid"] == id
+        && r["name"] == "resident_memory"
+        && r["value"].as_u64().unwrap() > 0));
+    let mut reviewed = preview(&plan).unwrap();
+    reviewed["binding"]["target"]["lifetime"] = json!("stale");
+    assert!(record(&plan, &reviewed, &mut |_, _| panic!(), &mut || Ok(None)).is_err());
+}
+#[test]
+fn delayed_publication_leaves_a_gap() {
+    let plan = json!({"pid":std::process::id(),"duration_ms":180,"interval_ms":10});
+    let mut first = true;
+    let result = record(
+        &plan,
+        &preview(&plan).unwrap(),
+        &mut |_, _| {
+            if first {
+                std::thread::sleep(Duration::from_millis(80));
+                first = false;
+            }
+            Ok(())
+        },
+        &mut || Ok(None),
+    )
+    .unwrap();
+    assert!(
+        result["sources"][0]["missed_intervals"].as_u64().unwrap() >= 5,
+        "{result}"
+    );
+}
+#[cfg(unix)]
+#[test]
+fn preview_revalidation_and_required_source_never_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("job.sh");
+    fs::write(&file, "echo entry > launched").unwrap();
+    let mut plan = json!({"argv":["/bin/sh","job.sh"],"cwd":dir.path(),"sources":["missing"]});
+    let denied = preview(&plan).unwrap();
+    assert_eq!(denied["admissible"], false);
+    assert!(record(&plan, &denied, &mut |_, _| panic!(), &mut || Ok(None)).is_err());
+    plan["sources"] = json!([{"id":"missing","optional":true}]);
+    let review = preview(&plan).unwrap();
+    fs::write(&file, "echo changed > launched").unwrap();
+    assert!(record(&plan, &review, &mut |_, _| panic!(), &mut || Ok(None)).is_err());
+    assert!(!dir.path().join("launched").exists());
+    let (out, _) = run(&plan);
+    assert_eq!(out["sources"][0]["status"], "unavailable");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("launched")).unwrap(),
+        "changed\n"
+    );
+    plan["extra_effect"] = json!(true);
+    assert!(preview(&plan).is_err());
+}
+#[cfg(unix)]
+#[test]
+fn held_launch_deadline_and_stopped_detach() {
+    let plan = json!({"argv":["/bin/sleep","5"],"mode":"prepared","sources":["go.cpu"],"preparation_ms":100});
+    let (out, _) = run(&plan);
+    assert_eq!(out["execution"]["released"], false);
+    assert_eq!(out["execution"]["stop_reason"], "preparation timeout");
+    assert_eq!(out["execution"]["exited"], true);
+    let dir = tempfile::tempdir().unwrap();
+    let regular = json!({"argv":["/bin/sh","-c","sleep 0.15; echo done > result"],"cwd":dir.path(),"duration_ms":40});
+    let (out, _) = run(&regular);
+    assert_eq!(out["execution"]["exited"], false);
+    hunin_capture::drain_cleanup();
+    assert!(dir.path().join("result").exists());
+}
+#[test]
+#[ignore = "requires Go toolchain"]
+fn go_profile_and_sdk_are_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let sdk = sdk("go").unwrap();
+    for (k, v) in sdk["files"].as_object().unwrap() {
+        fs::write(dir.path().join(k), v.as_str().unwrap()).unwrap()
+    }
+    let status = Command::new("go")
+        .current_dir(dir.path())
+        .args(["build", "-o", "probe", "cpu.go", "hunin.go", "probe.go"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut plan = sdk["plan"].clone();
+    plan["cwd"] = json!(dir.path());
+    for bad in ["none", "go.cpu", "sdk"] {
+        let mut seen = vec![];
+        let result = record(
+            &plan,
+            &preview(&plan).unwrap(),
+            &mut |source, row| {
+                if source == bad {
+                    anyhow::bail!("controlled delivery failure")
+                }
+                if source == "go.cpu" {
+                    assert!(
+                        row["artifact"]["base64"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("H4sI")
+                    )
+                }
+                seen.push(source.to_string());
+                Ok(())
+            },
+            &mut || Ok(None),
+        )
+        .unwrap();
+        assert_eq!(result["execution"]["stdout"], "1777\n", "{result}");
+        assert_eq!(result["execution"]["exit_code"], 0);
+        for id in ["go.cpu", "sdk", "process"] {
+            assert_eq!(seen.iter().any(|s| s == id), id != bad)
+        }
+        assert_eq!(result["status"] == "complete", bad == "none", "{result}");
+    }
+}
+#[test]
+#[ignore = "requires Python, Ruby and Node"]
+fn call_counters_and_stacks() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("probe.py"),"import threading, time\ndef foo(n): return foo(n-1) if n else 0\nfoo(8)\ndef blocked(): time.sleep(0.3)\nt=threading.Thread(target=blocked)\nt.start()\nblocked()\nt.join()\n").unwrap();
+    fs::write(
+        dir.path().join("probe.rb"),
+        "def foo(n); foo(n-1) if n>0; end; foo(8)",
+    )
+    .unwrap();
+    fs::write(dir.path().join("probe.js"), "setTimeout(()=>{},100)").unwrap();
+    for (runtime, script, id) in [
+        ("python3", "probe.py", "python.calls"),
+        ("ruby", "probe.rb", "ruby.calls"),
+    ] {
+        for (name, expected) in [("foo", 9), ("absent", 0)] {
+            let (out, events) = run(
+                &json!({"cwd":dir.path(),"argv":[runtime,script],"mode":"prepared","sources":[id],"function":name}),
+            );
+            assert_eq!(out["status"], "complete", "{out}");
+            assert_eq!(events[0].1["value"], expected);
+        }
+    }
+    let (out, events) = run(
+        &json!({"cwd":dir.path(),"argv":["python3","probe.py"],"mode":"prepared","sources":["python.wall"],"interval_ms":20}),
+    );
+    assert_eq!(out["status"], "complete", "{out}");
+    assert!(events.iter().all(|(_, row)| row["time_ns"].is_u64()
+        && row["time_ns"].as_u64() <= row["received_ns"].as_u64()));
+    let workers: std::collections::BTreeSet<_> = events
+        .iter()
+        .filter(|(_, row)| {
+            row["stack"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["name"] == "blocked")
+        })
+        .map(|(_, row)| row["worker"].to_string())
+        .collect();
+    assert_eq!(workers.len(), 2);
+    let (out, events) = run(
+        &json!({"cwd":dir.path(),"argv":["node","probe.js"],"mode":"prepared","sources":["node.cpu"]}),
+    );
+    assert_eq!(out["status"], "complete", "{out}");
+    assert_eq!(events[0].1["artifact"]["format"], "cpuprofile");
+}

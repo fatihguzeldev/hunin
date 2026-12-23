@@ -1,0 +1,78 @@
+use super::*;
+use anyhow::Context;
+use std::fs;
+
+pub const RESIDENT: &str = "linux.proc.stat.rss_pages (approximate)";
+fn stat(pid: u32) -> Result<Vec<u64>> {
+    let bytes = fs::read(format!("/proc/{pid}/stat"))?;
+    // comm is arbitrary bytes and can contain a closing parenthesis.
+    let fields = bytes
+        .rsplitn(2, |&c| c == b')')
+        .next()
+        .context("missing proc fields")?;
+    let parts: Vec<_> = std::str::from_utf8(fields)?
+        .split_ascii_whitespace()
+        .collect();
+    ensure!(
+        parts.len() > 21 && parts[0] != "Z",
+        "process exited or invalid stat"
+    );
+    [1, 7, 9, 11, 12, 17, 19, 20, 21]
+        .into_iter()
+        .map(|i| Ok(parts[i].parse()?))
+        .collect()
+}
+pub fn sample(pid: u32) -> Result<Sample> {
+    let a = stat(pid)?;
+    let path = format!("/proc/{pid}");
+    let image = fs::read_link(format!("{path}/exe"))?
+        .to_string_lossy()
+        .into_owned();
+    let namespace = fs::read_link("/proc/self/ns/pid")?;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let status = fs::read_to_string(format!("{path}/status")).ok();
+    let status: Vec<_> = status
+        .as_deref()
+        .unwrap_or("")
+        .lines()
+        .filter(|line| {
+            [
+                "NSpid:",
+                "Cpus_allowed_list:",
+                "VmSwap:",
+                "VmHWM:",
+                "voluntary_ctxt_switches:",
+                "nonvoluntary_ctxt_switches:",
+            ]
+            .iter()
+            .any(|k| line.starts_with(k))
+        })
+        .collect();
+    let io = fs::read_to_string(format!("{path}/io")).ok();
+    let b = stat(pid)?;
+    ensure!(a[6] == b[6], "process changed during acquisition");
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    ensure!(hz > 0 && page > 0, "unavailable system counter scale");
+    let ns = |ticks: u64| (ticks as u128 * 1_000_000_000 / hz as u128) as u64;
+    Ok(Sample {
+        instance: Instance {
+            pid,
+            parent: b[0] as u32,
+            image,
+            lifetime: format!("{}:{}:{}", boot.trim(), namespace.display(), b[6]),
+        },
+        user_ns: ns(b[3]),
+        kernel_ns: ns(b[4]),
+        resident: b[8] * page as u64,
+        native: json!({"provider":"procfs","ticks_per_second":hz,"user_ticks":b[3],"system_ticks":b[4],"page_size":page,"minor_faults":b[1],"major_faults":b[2],"threads":b[5],"vsize":b[7],"status":status,"io":io}),
+    })
+}
+pub fn parents() -> Result<Vec<(u32, u32)>> {
+    Ok(fs::read_dir("/proc")?
+        .filter_map(|entry| {
+            let pid = entry.ok()?.file_name().to_str()?.parse().ok()?;
+            Some((pid, stat(pid).ok()?[0] as u32))
+        })
+        .collect())
+}

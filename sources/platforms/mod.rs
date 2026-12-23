@@ -1,0 +1,107 @@
+// OS resources are read against a lifetime, never a remembered PID alone.
+use anyhow::{Result, ensure};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::*;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::*;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::*;
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Instance {
+    pub pid: u32,
+    pub parent: u32,
+    pub lifetime: String,
+    pub image: String,
+}
+impl Instance {
+    pub fn id(&self) -> String {
+        format!("{}:{}:{}", std::env::consts::OS, self.pid, self.lifetime)
+    }
+    pub fn verify(&self, after: &Self) -> Result<()> {
+        ensure!(
+            self.pid == after.pid && self.lifetime == after.lifetime,
+            "target instance changed"
+        );
+        ensure!(self.image == after.image, "executable image changed");
+        Ok(())
+    }
+}
+pub(crate) struct Sample {
+    pub instance: Instance,
+    pub user_ns: u64,
+    pub kernel_ns: u64,
+    pub resident: u64,
+    pub native: Value,
+}
+impl Sample {
+    pub fn rows(&self, start: u64, end: u64) -> [Value; 2] {
+        let i = &self.instance;
+        let mut cpu = json!({"kind":"metric","name":"cpu_time","unit":"ns","quantity":"cumulative","value":self.user_ns+self.kernel_ns,"time_ns":end,"read_start_ns":start,"target":i.id(),"pid":i.pid,"parent_pid":i.parent,"scope":"process","image":i.image});
+        let mut memory = cpu.clone();
+        cpu["user_ns"] = json!(self.user_ns);
+        cpu["kernel_ns"] = json!(self.kernel_ns);
+        cpu["native"] = self.native.clone();
+        memory["name"] = json!("resident_memory");
+        memory["unit"] = json!("bytes");
+        memory["quantity"] = json!("gauge");
+        memory["value"] = json!(self.resident);
+        memory["definition"] = json!(RESIDENT);
+        [cpu, memory]
+    }
+}
+
+pub(crate) fn targets() -> Value {
+    let mut visible = vec![];
+    let mut inaccessible = 0;
+    let ids = match parents() {
+        Ok(ids) => ids,
+        Err(e) => return json!({"error":e.to_string()}),
+    };
+    for (pid, _) in ids {
+        match sample(pid) {
+            Ok(s) => visible.push(s.instance),
+            Err(_) => inaccessible += 1,
+        }
+    }
+    json!({"processes":visible,"inaccessible_or_exited":inaccessible})
+}
+
+/// Python's time.monotonic_ns uses CLOCK_MONOTONIC on Linux, the Mach
+/// absolute clock on macOS, and the performance counter on Windows.
+#[cfg(unix)]
+pub fn python_clock() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    let clock = libc::CLOCK_UPTIME_RAW;
+    #[cfg(target_os = "linux")]
+    let clock = libc::CLOCK_MONOTONIC;
+    let mut value = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    (unsafe { libc::clock_gettime(clock, &mut value) } == 0)
+        .then_some(value.tv_sec as u64 * 1_000_000_000 + value.tv_nsec as u64)
+}
+#[cfg(windows)]
+pub fn python_clock() -> Option<u64> {
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
+    let (mut count, mut freq) = (0, 0);
+    if unsafe { QueryPerformanceFrequency(&mut freq) } == 0
+        || freq <= 0
+        || unsafe { QueryPerformanceCounter(&mut count) } == 0
+    {
+        return None;
+    }
+    Some((count as u128 * 1_000_000_000 / freq as u128) as u64)
+}

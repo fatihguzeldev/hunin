@@ -1,0 +1,61 @@
+mod browsers;
+mod gpu;
+mod runtimes;
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::{path::Path, process::Command};
+
+pub(crate) enum Output {
+    Process,
+    Stream(&'static str),
+    File(&'static str, &'static str),
+}
+pub(crate) struct Provider {
+    pub id: &'static str,
+    pub output: Output,
+    pub scope: &'static str,
+    pub setup: &'static str,
+    pub modes: &'static [&'static str],
+    pub hold: bool,
+}
+impl Provider {
+    pub fn describe(&self) -> Value {
+        let (delivery, format) = match self.output {
+            Output::File(_, fmt) => ("exit", fmt),
+            Output::Stream(_) => ("during_work", "jsonl"),
+            Output::Process => ("periodic", "platform"),
+        };
+        json!({"id":self.id,"version":1,"delivery":delivery,"format":format,"scope":self.scope,"setup":self.setup,"modes":self.modes,"hold_before_work":self.hold,"overhead":"unmeasured","permissions":"same-user target access and private output directory","access":"rechecked at use"})
+    }
+    pub fn prepare(
+        &self,
+        cmd: &mut Command,
+        dir: &Path,
+        args: &mut Vec<String>,
+        plan: &Value,
+    ) -> Result<()> {
+        match self.id {
+            "process" => Ok(()),
+            "sdk" => {
+                cmd.env("HUNIN_SDK", dir.join("sdk.jsonl"));
+                Ok(())
+            }
+            "chromium.trace" | "firefox.profile" => browsers::prepare(self.id, cmd, dir, args),
+            _ => runtimes::prepare(self.id, cmd, dir, args, plan),
+        }
+    }
+}
+pub(crate) const PREPARED: &[&str] = &["prepared"];
+pub(crate) fn registered() -> impl Iterator<Item = Provider> {
+    use Output::*;
+    [Provider{id:"process",output:Process,modes:&["launch","prepared","attach"],scope:"process CPU time (cumulative ns) and resident memory (bytes)",setup:"OS accounting from first accessible sample. Startup and short work can be missed.",hold:false},
+    Provider{id:"sdk",output:Stream("sdk.jsonl"),modes:PREPARED,scope:"application events, values, checks, boundaries, counters and custom records",setup:"Instrument program with SDK. HUNIN_SDK points to a private JSONL file.",hold:false}].into_iter().chain(runtimes::providers()).chain(browsers::providers())
+}
+pub(crate) fn provider(id: &str) -> Option<Provider> {
+    registered().find(|p| p.id == id)
+}
+pub(crate) fn inventory() -> Value {
+    json!({"sources":registered().map(|p|p.describe()).collect::<Vec<_>>(),"gpu":gpu::inventory(),
+        "unimplemented":["full provider enumeration","scheduler traces","native unwind","device profiling","managed task attribution","browser context attachment","address symbolization"],
+        "platform_checks":"actual per-target access is checked at binding"})
+}

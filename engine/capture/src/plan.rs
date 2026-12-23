@@ -1,0 +1,279 @@
+use crate::{platforms, sources};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+pub fn discover() -> Value {
+    let mut inventory = sources::inventory();
+    inventory["host"] = json!({"os":env::consts::OS,"architecture":env::consts::ARCH,"logical_parallelism":std::thread::available_parallelism().ok().map(|n|n.get()),"ci":env::var_os("CI").is_some()});
+    inventory["targets"] = platforms::targets();
+    inventory["effects"] = json!("passive OS process inspection only");
+    inventory
+}
+fn file_binding(path: &Path) -> Result<Value> {
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("cannot resolve input {}", path.display()))?;
+    ensure!(path.is_file(), "input must be a regular file");
+    let mut hash = Sha256::new();
+    let bytes = std::io::copy(&mut fs::File::open(&path)?, &mut hash)?;
+    Ok(json!({"path":path,"bytes":bytes,"sha256":format!("{:x}",hash.finalize())}))
+}
+fn executable(program: &str, cwd: &Path, plan: &Value) -> Result<PathBuf> {
+    let paths = plan["env"]["PATH"]
+        .as_str()
+        .map(Into::into)
+        .or_else(|| env::var_os("PATH"))
+        .unwrap_or_default();
+    let dirs = if Path::new(program).components().count() > 1 {
+        vec![cwd.to_owned()]
+    } else {
+        env::split_paths(&paths).collect()
+    };
+    for dir in dirs {
+        let path = cwd.join(dir).join(program);
+        #[cfg(windows)]
+        let path = if path.extension().is_none() {
+            path.with_extension("exe")
+        } else {
+            path
+        };
+        if path.is_file() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if path.metadata()?.permissions().mode() & 0o111 == 0 {
+                    continue;
+                }
+            }
+            return Ok(path);
+        }
+    }
+    bail!("executable missing or not runnable: {program}")
+}
+fn pid(v: &Value) -> Result<u32> {
+    Ok(v.as_u64()
+        .filter(|&n| n > 0 && n <= i32::MAX as u64)
+        .context("expected positive PID")? as u32)
+}
+fn millis(plan: &Value, key: &str, default: u64) -> Result<u64> {
+    match plan.get(key) {
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=86_400_000).contains(n))
+            .with_context(|| format!("{key} should be 1..86400000 ms")),
+        None => Ok(default),
+    }
+}
+pub fn preview(plan: &Value) -> Result<Value> {
+    for key in plan.as_object().context("expected plan")?.keys() {
+        ensure!(
+            matches!(
+                key.as_str(),
+                "mode"
+                    | "argv"
+                    | "cwd"
+                    | "env"
+                    | "stdin"
+                    | "pid"
+                    | "sources"
+                    | "interval_ms"
+                    | "duration_ms"
+                    | "preparation_ms"
+                    | "peers"
+                    | "descendants"
+                    | "inputs"
+                    | "checks"
+                    | "rolling"
+                    | "function"
+            ),
+            "unknown recording setting {key}"
+        );
+    }
+    if let Some(rolling) = plan.get("rolling") {
+        for (key, v) in rolling.as_object().context("rolling must be an object")? {
+            ensure!(
+                matches!(key.as_str(), "max_rows" | "max_bytes")
+                    && v.as_u64().is_some_and(|n| n > 0),
+                "invalid rolling setting {key}"
+            )
+        }
+    }
+    let attach = plan.get("pid").is_some();
+    let mode = if let Some(m) = plan.get("mode") {
+        m.as_str().context("invalid mode")?
+    } else if attach {
+        "attach"
+    } else {
+        "launch"
+    };
+    ensure!(
+        matches!(mode, "attach" | "launch" | "prepared") && attach == (mode == "attach"),
+        "attach requires pid. Launch and prepared work require argv without pid"
+    );
+    let cwd = if let Some(dir) = plan.get("cwd") {
+        PathBuf::from(dir.as_str().context("invalid cwd")?).canonicalize()?
+    } else {
+        env::current_dir()?
+    };
+    ensure!(cwd.is_dir(), "invalid working directory");
+    let mut binding =
+        json!({"plan_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(plan)?)),"cwd":cwd});
+    if let Some(vars) = plan.get("env") {
+        for (key, v) in vars.as_object().context("invalid env")? {
+            ensure!(
+                !key.is_empty()
+                    && !key.contains(['=', '\0'])
+                    && !key.to_uppercase().starts_with("HUNIN_")
+                    && v.as_str().is_some_and(|s| !s.contains('\0')),
+                "invalid or reserved environment setting"
+            );
+        }
+    }
+    let mut inputs = vec![];
+    if let Some(paths) = plan.get("inputs") {
+        for path in paths
+            .as_array()
+            .context("inputs must be an array of paths")?
+        {
+            inputs.push(file_binding(
+                &cwd.join(path.as_str().context("invalid input path")?),
+            )?);
+        }
+    }
+    let mut args = vec![];
+    if attach {
+        for key in ["argv", "env", "stdin", "cwd"] {
+            ensure!(
+                plan.get(key).is_none(),
+                "cannot set {key} on a running process"
+            )
+        }
+        binding["target"] = json!(platforms::sample(pid(&plan["pid"])?)?.instance);
+    } else {
+        for a in plan["argv"].as_array().context("argv must be an array")? {
+            args.push(
+                a.as_str()
+                    .filter(|s| !s.contains('\0'))
+                    .context("invalid argument")?,
+            );
+        }
+        let program = args.first().context("empty argv")?;
+        let resolved = executable(program, &cwd, plan)?;
+        binding["program"] = file_binding(&resolved)?;
+        binding["launch_path"] = json!(resolved);
+        if let Some(arg) = args
+            .get(1)
+            .filter(|a| !a.starts_with('-') && cwd.join(a).is_file())
+        {
+            inputs.push(file_binding(&cwd.join(arg))?);
+        }
+        if let Some(stdin) = plan.get("stdin") {
+            ensure!(stdin.is_string(), "stdin must be a string")
+        }
+    }
+    binding["inputs"] = json!(inputs);
+    let mut peers = vec![];
+    if let Some(p) = plan.get("peers") {
+        for item in p.as_array().context("peers must be a PID array")? {
+            peers.push(platforms::sample(pid(item)?)?.instance);
+        }
+    }
+    binding["peers"] = json!(peers);
+    if let Some(follow) = plan.get("descendants") {
+        ensure!(follow.is_boolean(), "descendants must be boolean")
+    }
+    if let Some(checks) = plan.get("checks") {
+        ensure!(!attach, "output checks require a launch");
+        for (k, v) in checks.as_object().context("checks must be an object")? {
+            ensure!(
+                match k.as_str() {
+                    "exit_code" => v.is_i64(),
+                    "stdout" | "stderr" => v.is_string(),
+                    "sdk" => v.is_object(),
+                    _ => false,
+                },
+                "unknown or invalid output check {k}"
+            );
+        }
+    }
+    let mut offers = vec![];
+    let mut seen = BTreeSet::new();
+    let defaults = json!(["process"]);
+    let mut profile = None;
+    for request in plan
+        .get("sources")
+        .unwrap_or(&defaults)
+        .as_array()
+        .context("sources must be an array")?
+    {
+        let id = request
+            .as_str()
+            .or_else(|| request["id"].as_str())
+            .context("source needs id")?;
+        ensure!(
+            !id.is_empty() && seen.insert(id),
+            "duplicate or empty source {id}"
+        );
+        if let Some(opts) = request.as_object() {
+            ensure!(
+                opts.keys().all(|k| matches!(k.as_str(), "id" | "optional")),
+                "unsupported source setting for {id}"
+            )
+        }
+        let required = match request.get("optional") {
+            Some(v) => !v.as_bool().context("optional must be boolean")?,
+            None => true,
+        };
+        let mut offer = json!({"id":id});
+        let reason = if let Some(p) = sources::provider(id) {
+            offer = p.describe();
+            if !p.modes.contains(&mode) {
+                Some("source requires prepared mode")
+            } else if id.ends_with(".calls") && plan["function"].as_str().is_none_or(str::is_empty)
+            {
+                Some("missing plan.function")
+            } else if (id.ends_with(".calls") || id == "python.wall")
+                && args.get(1).is_none_or(|a| !cwd.join(a).is_file())
+            {
+                Some("expected script path immediately after interpreter")
+            } else if id == "node.cpu" && args.iter().any(|a| a.starts_with("--cpu-prof")) {
+                Some("existing CPU profiler options conflict")
+            } else if !matches!(id, "sdk" | "process") && profile.is_some() {
+                Some("incompatible launch helpers")
+            } else {
+                if !matches!(id, "sdk" | "process") {
+                    profile = Some(id);
+                }
+                None
+            }
+        } else {
+            Some("unimplemented source")
+        };
+        offer["available"] = json!(reason.is_none());
+        offer["required"] = json!(required);
+        offer["reason"] = json!(reason);
+        offers.push(offer);
+    }
+    ensure!(
+        plan["checks"].get("sdk").is_none()
+            || offers
+                .iter()
+                .any(|s| s["id"] == "sdk" && s["required"] == true),
+        "SDK checks require a required sdk source"
+    );
+    let admissible = offers
+        .iter()
+        .all(|s| s["required"] == false || s["available"] == true);
+    Ok(
+        json!({"binding":binding,"admissible":admissible,"mode":mode,"sources":offers,"checks":plan["checks"],
+        "interval_ms":millis(plan,"interval_ms",50)?,"duration_ms":millis(plan,"duration_ms",0)?,"preparation_ms":millis(plan,"preparation_ms",5000)?,
+        "effects":{"launches":if attach{0}else{1},"attach":attach,"stop":"detach without termination","terminate":if attach{"denied"}else{"launched root only"},"passes":1,
+        "stdio":"explicit stdin or EOF. stdout and stderr retained up to 1 MiB each","sensitive":["output","paths","workload records","native profiles"],"storage":"64 MiB per original, 16 MiB per stream. Producer disk usage unbounded.","clock":"recording relative monotonic nanoseconds. SDK source timestamps kept separately.","overhead":"unmeasured"}}),
+    )
+}

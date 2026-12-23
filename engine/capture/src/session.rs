@@ -1,0 +1,411 @@
+use crate::{
+    platforms::{self, Instance},
+    preview,
+    sources::provider,
+    stream::{Emit, Source, original},
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::Write,
+    path::Path,
+    process::{Command, ExitStatus, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn ns(start: Instant) -> u64 {
+    start.elapsed().as_nanos() as u64
+}
+fn launch_command(plan: &Value, actual: &Value, dir: &Path, sources: &[Source]) -> Result<Command> {
+    let mut cmd = Command::new(
+        actual["binding"]["launch_path"]
+            .as_str()
+            .context("invalid executable")?,
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.arg0(plan["argv"][0].as_str().unwrap());
+    }
+    cmd.current_dir(actual["binding"]["cwd"].as_str().unwrap());
+    if let Some(vars) = plan["env"].as_object() {
+        for (k, v) in vars {
+            cmd.env(k, v.as_str().unwrap());
+        }
+    }
+    let mut args = plan["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|s| s.as_str().unwrap().to_owned())
+        .collect();
+    for source in sources.iter().filter(|s| s.enabled) {
+        let p = provider(&source.id).context("source disappeared")?;
+        p.prepare(&mut cmd, dir, &mut args, plan)?;
+        if p.hold {
+            cmd.env("HUNIN_READY", dir.join("ready"))
+                .env("HUNIN_GO", dir.join("go"));
+        }
+    }
+    if let Some(input) = plan["stdin"].as_str() {
+        fs::write(dir.join("stdin"), input)?;
+        cmd.stdin(File::open(dir.join("stdin"))?);
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.args(args)
+        .stdout(File::create_new(dir.join("stdout"))?)
+        .stderr(File::create_new(dir.join("stderr"))?);
+    Ok(cmd)
+}
+
+fn output(dir: &Path, name: &str) -> (Value, bool) {
+    match original(&dir.join(name), 1024 * 1024) {
+        Ok((bytes, truncated)) => match String::from_utf8(bytes) {
+            Ok(text) => (json!(text), truncated),
+            Err(e) => {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                (json!({"base64":STANDARD.encode(e.into_bytes())}), truncated)
+            }
+        },
+        Err(_) => (Value::Null, true),
+    }
+}
+fn checks(plan: &Value, execution: &Value, sdk: Option<&Source>) -> Vec<Value> {
+    let mut result = vec![];
+    let mut check = |name: &str, expected: &Value, actual: &Value, valid: bool| {
+        result.push(json!({"name":name,"expected":expected,"actual":actual,"passed":valid && actual==expected}))
+    };
+    if let Some(criteria) = plan["checks"].as_object() {
+        for (name, v) in criteria {
+            if name == "sdk" {
+                for (key, want) in v.as_object().unwrap() {
+                    let value = sdk.and_then(|s| s.values.get(key));
+                    check(
+                        &format!("sdk.{key}"),
+                        want,
+                        value.unwrap_or(&Value::Null),
+                        value.is_some(),
+                    );
+                }
+            } else {
+                check(
+                    name,
+                    v,
+                    &execution[name],
+                    execution["exited"] == true && execution[format!("{name}_truncated")] != true,
+                );
+            }
+        }
+    }
+    result
+}
+
+fn follow(instances: &mut BTreeMap<u32, Instance>, source: &mut Source) {
+    let entries = match platforms::parents() {
+        Ok(entries) => entries,
+        Err(e) => {
+            source.reject(e);
+            return;
+        }
+    };
+    loop {
+        let before = instances.len();
+        for &(pid, parent) in &entries {
+            if !instances.contains_key(&pid)
+                && let Some(known) = instances.get(&parent)
+                && let Ok(child) = platforms::sample(pid)
+                && child.instance.parent == parent
+                && let Ok(current) = platforms::sample(parent)
+                && known.verify(&current.instance).is_ok()
+            {
+                instances.insert(pid, child.instance);
+            }
+        }
+        if before == instances.len() {
+            break;
+        }
+    }
+}
+fn signal(_status: Option<ExitStatus>) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        _status.and_then(|s| s.signal())
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+pub fn record(
+    plan: &Value,
+    reviewed: &Value,
+    emit: &mut Emit,
+    control: &mut dyn FnMut() -> Result<Option<String>>,
+) -> Result<Value> {
+    let preparation = Instant::now();
+    let actual = preview(plan)?;
+    ensure!(
+        reviewed["admissible"] == true && actual["admissible"] == true,
+        "required source unavailable"
+    );
+    ensure!(
+        reviewed["binding"] == actual["binding"],
+        "target, plan or input changed before dispatch"
+    );
+    let deadline = Duration::from_millis(actual["preparation_ms"].as_u64().unwrap());
+    let period = Duration::from_millis(actual["interval_ms"].as_u64().unwrap());
+    let duration = Duration::from_millis(actual["duration_ms"].as_u64().unwrap());
+    let temp = tempfile::Builder::new().prefix("hunin-").tempdir()?;
+    let dir = temp.path();
+    let mut sources: Vec<_> = actual["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|offer| Source::start(offer, dir))
+        .collect::<Result<_>>()?;
+    let gated = sources
+        .iter()
+        .any(|s| s.enabled && provider(&s.id).is_some_and(|p| p.hold));
+    let attach = actual["mode"] == "attach";
+    let mut instances = BTreeMap::new();
+    for peer in actual["binding"]["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(actual["binding"].get("target"))
+    {
+        let bound = platforms::sample(peer["pid"].as_u64().unwrap() as u32)?.instance;
+        ensure!(json!(bound) == *peer, "target changed before attachment");
+        instances.insert(bound.pid, bound);
+    }
+    let command = if attach {
+        None
+    } else {
+        Some(launch_command(plan, &actual, dir, &sources)?)
+    };
+    ensure!(control()?.is_none(), "stopped before launch");
+    ensure!(
+        preparation.elapsed() < deadline,
+        "preparation deadline before launch"
+    );
+    let start = Instant::now();
+    if let Some(source) = sources.iter_mut().find(|s| s.id == "python.wall")
+        && let Some(zero) = platforms::python_clock()
+    {
+        source.clock_origin = Some((zero, ns(start)));
+    }
+    let mut child = command.map(|mut command| command.spawn()).transpose()?;
+    let pid = child
+        .as_ref()
+        .map(|c| c.id())
+        .unwrap_or_else(|| plan["pid"].as_u64().unwrap() as u32);
+    if !attach && let Ok(s) = platforms::sample(pid) {
+        instances.insert(pid, s.instance);
+    }
+    // A very short child may have exited before the first OS read. It still
+    // has an execution and may have left a report via its private channel.
+    let target = instances
+        .get(&pid)
+        .map(|p| p.id())
+        .unwrap_or_else(|| format!("unresolved:{pid}"));
+    let mut released = !gated;
+    let mut released_ns = if released { Some(0) } else { None };
+    let mut version = None;
+    let mut end = None;
+    let mut next = Duration::ZERO;
+    let mut cleanup = None;
+    let reason = loop {
+        if let Some(child) = child.as_mut() {
+            end = child.try_wait()?;
+            if end.is_some() {
+                break "exit".to_owned();
+            }
+        }
+        let mut stop = match control() {
+            Ok(cmd) => cmd,
+            Err(e) => Some(format!("control failed: {e}")),
+        };
+        if !released && preparation.elapsed() >= deadline {
+            stop = Some("preparation timeout".into())
+        }
+        if !duration.is_zero() && start.elapsed() >= duration {
+            stop = Some("duration".into())
+        }
+        if let Some(reason) = stop {
+            if (!released || reason == "terminate")
+                && let Some(child) = child.as_mut()
+            {
+                // Child owns the process handle (or an unreaped Unix child).
+                if let Err(e) = child.kill() {
+                    cleanup = Some(e.to_string());
+                }
+                let since = Instant::now();
+                while since.elapsed() < Duration::from_secs(1) {
+                    end = child.try_wait()?;
+                    if end.is_some() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+                if end.is_none() {
+                    cleanup = Some("owned exit unconfirmed".into())
+                }
+            }
+            break reason;
+        }
+        if start.elapsed() >= next {
+            let tick = ns(start);
+            if let Some(source) = sources.iter_mut().find(|s| s.id == "process" && s.enabled) {
+                if let Some(previous) = source.last {
+                    source.gap(previous, tick, period.as_nanos() as u64);
+                }
+                if plan["descendants"] == true {
+                    follow(&mut instances, source);
+                }
+                let mut lost = vec![];
+                for (&id, instance) in &instances {
+                    let before = ns(start);
+                    match platforms::sample(id).and_then(|s| {
+                        instance.verify(&s.instance)?;
+                        Ok(s)
+                    }) {
+                        Ok(s) => {
+                            let at = ns(start);
+                            for row in s.rows(before, at) {
+                                source.publish(row, at, emit)
+                            }
+                        }
+                        Err(e) => {
+                            lost.push(id);
+                            if id != pid || attach {
+                                source.reject(e)
+                            }
+                        }
+                    }
+                }
+                for id in lost {
+                    instances.remove(&id);
+                }
+            } else if attach
+                && let Some(inst) = instances.get(&pid)
+                && platforms::sample(pid)
+                    .and_then(|s| inst.verify(&s.instance))
+                    .is_err()
+            {
+                instances.remove(&pid);
+            }
+            if attach && !instances.contains_key(&pid) {
+                break "target lost".into();
+            }
+            next = Duration::from_nanos(tick) + period;
+        }
+        if !released
+            && let Ok((bytes, false)) = original(&dir.join("ready"), 4096)
+            && !bytes.is_empty()
+        {
+            version = Some(String::from_utf8_lossy(&bytes).to_string());
+            if let Some(reason) = match control() {
+                Ok(v) => v,
+                Err(e) => Some(e.to_string()),
+            } {
+                let c = child.as_mut().unwrap();
+                if c.kill().is_ok() {
+                    end = Some(c.wait()?)
+                } else {
+                    cleanup = Some("owned exit unconfirmed".into())
+                }
+                break reason;
+            }
+            if preparation.elapsed() >= deadline {
+                continue;
+            }
+            let release =
+                File::create_new(dir.join("go")).and_then(|mut f| f.write_all(b"release"));
+            if release.is_err() {
+                let c = child.as_mut().unwrap();
+                if c.kill().is_ok() {
+                    end = Some(c.wait()?)
+                } else {
+                    cleanup = Some("owned exit unconfirmed".into())
+                }
+                break "release failed".into();
+            }
+            released = true;
+            released_ns = Some(ns(start));
+        }
+        for source in &mut sources {
+            source.drain(pid, &target, ns(start), false, emit)
+        }
+        thread::sleep(
+            next.saturating_sub(start.elapsed())
+                .min(Duration::from_millis(5)),
+        );
+    };
+    let duration_ns = ns(start);
+    for source in &mut sources {
+        source.drain(pid, &target, ns(start), true, emit);
+    }
+    let exited = end.is_some();
+    let mut execution = json!({"pid":pid,"target":target,"mode":actual["mode"],"exited":exited,"exit_code":end.and_then(|s|s.code()),"signal":signal(end),"duration_ns":duration_ns,
+        "duration_scope":"observation start through stop or observed exit","released":released,"released_ns":released_ns,"runtime":version,"stop_reason":reason,"cleanup_error":cleanup});
+    if !attach {
+        for name in ["stdout", "stderr"] {
+            let (text, trunc) = output(dir, name);
+            execution[name] = text;
+            execution[format!("{name}_truncated")] = json!(trunc);
+        }
+    }
+    let checks = checks(plan, &execution, sources.iter().find(|s| s.id == "sdk"));
+    let results: Vec<_> = sources
+        .into_iter()
+        .map(|s| s.finish(dir, exited, ns(start), emit))
+        .collect();
+    let failed = results
+        .iter()
+        .any(|s| s["required"] == true && s["status"] != "complete");
+    let status = if !released
+        || checks.iter().any(|c| c["passed"] != true)
+        || exited && execution["exit_code"] != 0 && plan["checks"].get("exit_code").is_none()
+    {
+        "failed"
+    } else if reason != "exit" {
+        "stopped"
+    } else if failed {
+        "partial"
+    } else {
+        "complete"
+    };
+    if !exited && let Some(mut child) = child {
+        // On early stop leave the producer its output directory until exit.
+        let keep = temp.keep();
+        execution["pending_cleanup"] = json!(keep);
+        let cleanup = thread::spawn(move || {
+            if child.wait().is_ok() {
+                let _ = fs::remove_dir_all(keep);
+            }
+        });
+        CLEANUP.lock().unwrap().push(cleanup);
+    } else if let Err(e) = temp.close() {
+        execution["cleanup_error"] = json!(e.to_string())
+    }
+    Ok(
+        json!({"status":status,"checks":checks,"execution":execution,"sources":results,"elapsed_ns":ns(start)}),
+    )
+}
+
+static CLEANUP: std::sync::Mutex<Vec<thread::JoinHandle<()>>> = std::sync::Mutex::new(vec![]);
+
+/// A worker waits here only after publishing every recording closure.
+pub fn drain_cleanup() {
+    let pending = std::mem::take(&mut *CLEANUP.lock().unwrap());
+    for job in pending {
+        let _ = job.join();
+    }
+}
