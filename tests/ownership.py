@@ -63,6 +63,44 @@ class Ownership(Client):
             self.run_op("read", reject=True, **args)
             self.assertEqual(self.run_op("status", search="allowed-key")["total"], 0)
 
+    def test_search_cites_projected_fields_and_pins_membership(self):
+        ids = []
+        for i in range(2):
+            ids.append(self.run_op(
+                "contribute", request=f"receipt-{i}", source="worker", generation=f"v{i}",
+                rows=[{"frames": [{"module/name~id": "Café.cpp", "line": i}], "secret": "hidden"}],
+            )["id"])
+        query = dict(search="CAFÉ", limit=1)
+        page = self.run_op("status", **query)
+        self.assertEqual(page["total"], 2)
+        self.assertEqual(page["scope"], "project")
+        first = page["recordings"][0]
+        match = first["match"]
+        self.assertEqual(match["pointer"], "/frames/0/module~1name~0id")
+        self.assertEqual(match["_generation"], "v1")
+        data = self.run_op(
+            "read", id=first["id"], row=match["row"], pointer=match["pointer"], revision=page["revision"]
+        )
+        self.assertEqual(json.loads(base64.b64decode(data["base64"])), "Café.cpp")
+        self.run_op("contribute", request="new", source="worker", rows=[{"name":"Café.cpp"}])
+        next_page = self.run_op("status", **query, cursor=page["cursor"])
+        self.assertEqual(next_page["revision"], page["revision"])
+        self.assertEqual(next_page["recordings"][0]["id"], ids[0])
+        self.assertIsNone(next_page["cursor"])
+        self.run_op("status", search="other", cursor=page["cursor"], reject=True)
+        self.assertEqual(self.run_op("status", **query)["total"], 3)
+        policy = self.root / "policy.json"
+        grants = {rid: {"sources": {"worker": ["frames"]}} for rid in ids}
+        policy.write_text(json.dumps(dict(project=self.identity, items=grants)))
+        with patch.dict(os.environ, HUNIN_SCOPE_FILE=str(policy)):
+            self.run_op("status", **query, cursor=page["cursor"], reject=True)
+            restricted = self.run_op("status", **query)
+            self.assertEqual(restricted["scope"], "visible evidence only")
+            self.assertNotIn("_generation", restricted["recordings"][0]["match"])
+            self.assertEqual(self.run_op("status", search="hidden")["total"], 0)
+            policy.write_text(json.dumps(dict(project=self.identity, items={ids[0]: True})))
+            self.run_op("status", **query, cursor=restricted["cursor"], reject=True)
+
     def test_exit_profile_requires_explicit_late_import(self):
         # Exercise the file protocol with an intentionally undecodable profile.
         code = """import os,time

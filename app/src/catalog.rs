@@ -16,7 +16,7 @@ macro_rules! operations {
 operations! {
 "init","write","create a new project at the selected directory without replacing an existing store","","quota_bytes";
 "space","read","show current filesystem capacity, quota, retained bytes and pending owners","","";
-"status","read","browse the current or a frozen project and its space limits","","revision search offset limit";
+"status","read","browse the current or a frozen project. search visible fields and observations. reuse cursor with the same search for the next page","","revision search offset limit cursor";
 "discover","read","list candidates and alternatives for an observation, runtime and start mode without starting a probe","","observation runtime mode source";
 "sdk","read","show the selected instrumentation source and preparation instructions","language","";
 "preview","read","resolve target identity, required sources, limits and effects without executing work","plan","";

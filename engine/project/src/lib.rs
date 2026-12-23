@@ -300,10 +300,22 @@ impl View<'_> {
         Ok(item)
     }
 
-    pub fn list(&self) -> Result<Vec<Value>> {
+    pub fn visit_items(&self, mut visit: impl FnMut(Value) -> Result<()>) -> Result<()> {
         let mut q=self.db.prepare("SELECT body FROM history WHERE (id,rev) IN (SELECT id,max(rev) FROM history WHERE rev<=? GROUP BY id) ORDER BY rev DESC,id")?;
-        Ok(q.query_map([self.seq], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
+        let mut rows = q.query([self.seq])?;
+        while let Some(row) = rows.next()? {
+            visit(row.get(0)?)?;
+        }
+        Ok(())
+    }
+
+    pub fn list(&self) -> Result<Vec<Value>> {
+        let mut items = vec![];
+        self.visit_items(|item| {
+            items.push(item);
+            Ok(())
+        })?;
+        Ok(items)
     }
 
     pub fn history(&self, id: &str) -> Result<Vec<Value>> {

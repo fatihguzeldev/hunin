@@ -36,6 +36,7 @@ fn limit(args: &Value, default: u64, max: u64) -> Result<usize> {
 }
 
 mod inspection;
+mod search;
 pub use inspection::{inspect, read_inspection, save_inspection};
 
 pub fn artifact(
@@ -202,61 +203,7 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
     match op {
         "compare_saved" => comparisons::read(v, args, scope),
         "space" if scope.is_none() => v.capacity(),
-        "status" => {
-            let mut out = json!({"recordings":[],"knowledge":[],"comparisons":[],"selections":[],"investigations":[],"experiments":[],"methods":[],"controls":[],"exports":[],"space":if scope.is_none(){v.space()?}else{Value::Null}});
-            let search = args["search"].as_str().unwrap_or_default().to_lowercase();
-            let mut matching = vec![];
-            for mut item in v.list()? {
-                if let Some(policy) = scope {
-                    let Ok(filtered) = policy.item(v, text(&item, "id")?) else {
-                        continue;
-                    };
-                    item = filtered;
-                }
-                if matches!(item["kind"].as_str(), Some("selection" | "comparison"))
-                    && item["links"]
-                        .as_array()
-                        .context("missing links")?
-                        .iter()
-                        .any(|link| v.get(link.as_str().unwrap_or_default()).is_err())
-                {
-                    item.as_object_mut().unwrap().remove("result");
-                    item["unavailable"] = json!(true);
-                }
-                knowledge::describe(v, &mut item, scope)?;
-                if !search.is_empty() && !item.to_string().to_lowercase().contains(&search) {
-                    if item["kind"] != "recording"
-                        || Scope::find_observation(scope, v, text(&item, "id")?, None, |r| {
-                            r.to_string().to_lowercase().contains(&search)
-                        })?
-                        .is_none()
-                    {
-                        continue;
-                    }
-                    item["matched"] = json!("observation");
-                }
-                if let Some(obj) = item.as_object_mut() {
-                    obj.remove("result");
-                    obj.remove("trials");
-                }
-                matching.push(item);
-            }
-            let p = page(args, matching)?;
-            for item in p["items"].as_array().unwrap() {
-                let group = if item["kind"] == "knowledge" {
-                    "knowledge".to_owned()
-                } else {
-                    format!("{}s", text(item, "kind")?)
-                };
-                out[&group]
-                    .as_array_mut()
-                    .context("invalid item type")?
-                    .push(item.clone());
-            }
-            out["total"] = p["total"].clone();
-            out["next_offset"] = p["next_offset"].clone();
-            Ok(out)
-        }
+        "status" => search::status(v, args, scope),
         "get" | "wait" => {
             let mut item = resolve(id)?;
             knowledge::describe(v, &mut item, scope)?;
@@ -282,7 +229,11 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
                 Scope::find_observation(scope, v, id, Some(row), |_| true)?
                     .context("row unavailable")?
             } else {
-                resolve(id)?
+                let mut item = resolve(id)?;
+                if text(args, "pointer")?.starts_with("/review") {
+                    knowledge::describe(v, &mut item, scope)?;
+                }
+                item
             };
             let data = item
                 .pointer(text(args, "pointer")?)
