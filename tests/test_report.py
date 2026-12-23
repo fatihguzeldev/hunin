@@ -102,6 +102,34 @@ class Report(unittest.TestCase):
             self.assertEqual(os.environ["HUNIN_PERMISSIONS"], "read")
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "host process counters required")
+    def test_browser_cost_stops_and_refuses_an_unsettled_schedule(self):
+        import js_cost
+        from contextlib import nullcontext
+
+        retained = self.root / "cost"
+        with (
+            patch.object(sys, "argv", ["js_cost.py", "--retain", str(retained)]),
+            patch.object(js_cost, "cli") as read,
+            patch.object(js_cost, "file_digest", return_value="build"),
+            patch.object(js_cost, "prepare", return_value=({}, {})),
+            patch.object(js_cost, "serve", return_value=nullcontext()),
+            patch.object(js_cost, "trial", side_effect=TimeoutError("still busy")) as run,
+            patch("builtins.print"),
+            patch.dict(os.environ),
+        ):
+            with self.assertRaises(SystemExit) as stopped:
+                js_cost.main()
+            self.assertEqual(stopped.exception.code, 1)
+            run.assert_called_once()
+            report = json.loads((retained / "cost.json").read_text())
+            self.assertEqual(report["runs"][0]["attempts"][0]["error"], "still busy")
+            read.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "schedule"):
+                js_cost.verify(retained)
+            self.assertEqual(os.environ["HUNIN_PERMISSIONS"], "read")
+            read.assert_not_called()
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "host process counters required")
     def test_cost_witness_keeps_worker_and_child_measurements_separate(self):
         import cost
 

@@ -54,3 +54,18 @@ python3 tests/gpu_cost.py --verify target/metal-cost
 ```
 
 the two rounds reverse the order of direct execution, empty capture, process accounting, GPU collection and combined capture. each invocation runs the same checked probe once. Metal renders overlapping draws and checks three compute buffers. CUDA checks graph and direct launches in two streams. the application timer starts after setup and an 80 ms sampling window. it includes input initialization, device work, output checks and any in-process collection through pass completion. worker measurements are snapshots and can miss final drain. the application log checks the work independently of the recorder. verification reads the log, compiled inputs, recordings and saved observations without starting the GPU workload.
+
+## headless browser controls
+
+choose isolated headless executables in `HUNIN_CHROMIUM` and `HUNIN_FIREFOX`. use Node.js 22 or newer for the Chromium fixture and put `tsc` on `PATH` for TypeScript. use a new private directory and the same release build for both commands.
+
+```sh
+python3 tests/js_cost.py --variants js ts --retain target/browser-cost
+python3 tests/js_cost.py --verify target/browser-cost
+```
+
+`--run chromium` or `--run firefox` selects a single engine. each round runs the same checked loop in direct execution, ordinary launch with zero or one source, and prepared launch with the engine profiler alone or combined with process accounting, SDK reports or both. Chromium adds a separate direct baseline and four attachment controls in a fresh, already running headless browser. the fixture releases its waiting document once observation starts. it checks that stopping observation leaves the browser alive, then closes its own process.
+
+`application_ns` spans two synchronous loopback request markers in the browser's network log. the second request depends on the exact loop count and checksum. the interval includes the first request, work and any synchronous SDK writes. Chromium uses network ticks and Firefox uses wall timestamps, which can move with clock adjustments. `application_delta_ns` uses the corresponding direct baseline within the same round. serving setup and host load can differ. process snapshots at 25 ms can miss short-lived helpers and the final drain. reviews should include per-source gaps.
+
+fresh verification checks script digests, scheduling, workload markers, saved recording summaries, original metadata, the first 100 rows and representative per-source results with counts. it does not replay browser work or compare every row of large engine profiles. keep the projects private, as browser observations can contain URLs.
