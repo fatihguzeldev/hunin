@@ -1,0 +1,39 @@
+name: tests
+
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: ${{ !github.event.deleted }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUST_TEST_THREADS: "3"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.x"
+      - run: cargo fmt --all -- --check
+      - run: cargo build --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: python scripts/test.py default
+      - name: check a noninteractive python workload and reopen the evidence
+        shell: bash
+        run: |
+          run_dir=$(mktemp -d target/ci.XXXXXXXX)
+          python tests/matrix.py --run python --repeat --retain "$run_dir/python" --require-passing < /dev/null > /dev/null
+          python tests/matrix.py --verify "$run_dir/python" < /dev/null

@@ -509,6 +509,10 @@ def main():
     parser.add_argument("--retain", type=Path, help="keep projects and evidence in a new directory")
     parser.add_argument("--verify", type=Path, help="reopen retained receipts and comparisons read-only")
     parser.add_argument(
+        "--require-passing", action="store_true",
+        help="exit unsuccessfully after reporting any selected smoke check that did not pass",
+    )
+    parser.add_argument(
         "--repeat",
         action="store_true",
         help="repeat each combined recording and compare saved operation durations",
@@ -517,6 +521,8 @@ def main():
         "--journal", type=Path, help="append each attempted mode to a new JSON Lines file"
     )
     args = parser.parse_args()
+    if args.require_passing and not args.run:
+        parser.error("--require-passing requires --run")
     if args.verify:
         if args.run or args.retain or args.journal or args.repeat or args.modes != MODES:
             parser.error("--verify cannot be combined with capture options")
@@ -655,6 +661,16 @@ def main():
         with (args.retain / "matrix.json").open("x", encoding="utf8") as f:
             print(report, file=f)
     print(report)
+    if args.require_passing:
+        failed = [
+            (row["runtime"], variant, row["mode"])
+            for row in rows
+            if row["host"] == host and row["runtime"] in args.run and row["mode"] in args.modes
+            for variant, result in row["variants"].items()
+            if result.get("smoke") is not True
+        ]
+        if failed:
+            sys.exit(f"smoke checks did not pass: {failed}")
 
 
 if __name__ == "__main__":

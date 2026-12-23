@@ -82,6 +82,8 @@ the default suite uses the debug build. opt-in controls run real workloads. `tes
 
 `tests/report.py` keeps attempts in input order and separates alternate environments. smoke results demonstrate the checks in that configuration. full support also requires source attribution, negative controls, coverage and loss evidence.
 
+the [tests workflow](.github/workflows/tests.yml) runs the workspace checks and a noninteractive python control on linux, macos and windows. `--require-passing` returns a failure after writing the report if any selected smoke check fails or is blocked. a verification pass reopens the projects in the same job. the workflow does not upload the recording directories.
+
 - use `HUNIN_CHROMIUM` and `HUNIN_FIREFOX` for headless browser controls. the separate safari suite uses a visible WebDriver session. it requires prior automation permission and `HUNIN_SAFARI_NODE`.
 - linux perf access depends on kernel policy and container permissions. for native windows controls use a developer command prompt with the compiler and matching pdb files. `HUNIN_TEST_ETW=system` opts into system-wide ETW tracing. use it only with authorization to record other processes.
 - run `python3 tests/portable.py` for large transfers. the [cost controls](tests/cost/README.md) retain workload logs and project evidence for independent reopening. use an idle host for time comparisons.
