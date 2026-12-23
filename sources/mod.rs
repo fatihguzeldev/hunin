@@ -39,7 +39,9 @@ impl Provider {
             Output::Process => ("periodic", "platform"),
         };
         let permissions = match self.id {
-            "chromium.page" => "explicit same-user loopback DevTools access to the selected page and loader, including permission to enable the debugger and V8 CPU profiler",
+            "chromium.page" => {
+                "explicit same-user loopback DevTools access to the selected page and loader, including permission to enable the debugger and V8 CPU profiler"
+            }
             "linux.perf" => "per-thread perf_event_open access checked on the target",
             "windows.etw" => "privileged kernel session; access and contention checked when arming",
             _ => "same-user target access and private output directory",
