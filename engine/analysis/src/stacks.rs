@@ -37,18 +37,41 @@ fn weight(row: &Value, measure: &mut Option<String>) -> Result<(Value, String)> 
     Ok((value.clone(), unit.to_string()))
 }
 
-fn identity(frame: &Value) -> String {
-    if frame.get("id").is_some() {
-        json!([
-            frame["build"],
-            frame["mapping"],
-            frame["generation"],
-            frame["id"]
-        ])
-        .to_string()
-    } else {
-        frame.to_string()
+// A provider's function ID is local to its code and loading context.
+// Locations inside the same function may vary from sample to sample. A
+// DWARF DIE names the resolved inline instance more precisely than the
+// containing dynamic symbol, and is meaningful only in its debug file.
+pub(crate) fn identity(frame: &Value) -> String {
+    let debug = frame["debug_sha256"].is_string() && frame["debug_die"].is_u64();
+    if !debug && frame["id"].is_null() {
+        return frame.to_string();
     }
+    let mut key = serde_json::Map::new();
+    for name in [
+        "build",
+        "arch",
+        "mapping",
+        "mapping_generation",
+        "generation",
+        "module",
+        "image_sha256",
+        "module_pdb",
+        "pdb_sha256",
+        "loader",
+        "descriptor",
+        "script_hash",
+        "engine_sha256",
+        "execution_context",
+        "debug_sha256",
+        "name",
+        "reported_name",
+        if debug { "debug_die" } else { "id" },
+    ] {
+        if let Some(v) = frame.get(name).filter(|v| !v.is_null()) {
+            key.insert(name.into(), v.clone());
+        }
+    }
+    Value::Object(key).to_string()
 }
 
 fn unresolved(frame: &Value) -> bool {
@@ -130,6 +153,7 @@ pub(crate) fn analyze<'a>(
     let mut budget = 128usize * 1024 * 1024;
     let mut scope = None;
     let mut count = 0;
+    let mut edge_focus = None;
     for row in rows {
         let Some(stack) = definitions.get(row) else {
             ensure!(
@@ -166,6 +190,21 @@ pub(crate) fn analyze<'a>(
         if row["truncated"] == true {
             truncated = add(&truncated, &value)?
         }
+        if matches!(op, "callers" | "callees") {
+            let needle = spec.get("frame").context("choose a frame for edge costs")?;
+            for frame in stack.iter().filter(|f| frame_matches(f, needle)) {
+                let key = identity(frame);
+                ensure!(
+                    edge_focus.get_or_insert_with(|| key.clone()) == &key,
+                    "ambiguous frame, choose the complete frame from ranking for edge costs"
+                );
+            }
+        }
+        let self_key = if op == "ranking" {
+            stack.last().map(identity)
+        } else {
+            None
+        };
         let mut seen = BTreeSet::new();
         let mut path = vec![];
         let mut prefix = vec![];
@@ -173,6 +212,11 @@ pub(crate) fn analyze<'a>(
         let mut source = reference(row);
         for (i, frame) in stack.iter().enumerate() {
             let key = identity(frame);
+            let leaf = if let Some(last) = &self_key {
+                last == &key
+            } else {
+                i + 1 == stack.len()
+            };
             cost += key.len() + serde_json::to_vec(frame)?.len() + 8;
             let identity = match op {
                 "ranking" => {
@@ -201,11 +245,6 @@ pub(crate) fn analyze<'a>(
                     vec![key]
                 }
                 _ => bail!("unsupported stack operation"),
-            };
-            let leaf = if op == "ranking" {
-                stack.last().is_some_and(|f| identity_matches(f, frame))
-            } else {
-                i + 1 == stack.len()
             };
             source["position"] = json!(if leaf { stack.len() - 1 } else { i });
             budget = budget
@@ -262,7 +301,4 @@ pub(crate) fn analyze<'a>(
 
 fn key_cost(frame: &Value) -> Result<usize> {
     Ok(serde_json::to_vec(frame)?.len() + 64)
-}
-fn identity_matches(a: &Value, b: &Value) -> bool {
-    identity(a) == identity(b)
 }

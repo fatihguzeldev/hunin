@@ -131,3 +131,52 @@ fn masked_original_cannot_resolve_an_independent_stack_reference() {
     assert_eq!(filtered["indeterminate"], 1);
     assert!(query(&rows, &json!({"op":"ranking"})).is_err());
 }
+
+#[test]
+fn stack_cost_and_focus_use_the_same_code_identity() {
+    let mut frames = vec![
+        json!({"id":null,"address":2,"name":"shared"}),
+        json!({"id":null,"address":3,"name":"shared"}),
+    ];
+    for qualifier in [
+        "module",
+        "descriptor",
+        "image_sha256",
+        "execution_context",
+        "script_hash",
+        "generation",
+        "mapping_generation",
+    ] {
+        for value in ["a", "b"] {
+            frames.push(json!({"id":1,"name":"shared",(qualifier):value}));
+        }
+    }
+    for (die, line) in [(2, 9), (2, 11), (3, 9)] {
+        frames.push(json!({"id":1,"debug_sha256":"d","debug_die":die,"name":"shared","line":line}));
+    }
+    let rows: Vec<_> = frames
+        .iter()
+        .enumerate()
+        .map(|(i, f)| json!({"stack":[format!("p{i}"),f],"value":1}))
+        .collect();
+    let flat = query(&rows, &json!({"op":"ranking"})).unwrap();
+    let functions = flat["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["frame"]["name"] == "shared")
+        .collect::<Vec<_>>();
+    assert_eq!(functions.len(), frames.len() - 1);
+    assert_eq!(functions[0]["self"], 2);
+    assert!(query(&rows, &json!({"op":"callers","frame":"shared"})).is_err());
+    for row in functions {
+        let focus = &row["frame"];
+        let edges = query(&rows, &json!({"op":"callers","frame":focus})).unwrap();
+        assert_eq!(
+            edges["rows"].as_array().unwrap().len() as u64,
+            row["self"].as_u64().unwrap()
+        );
+        let selected = query(&rows, &json!({"op":"paths","leaf":focus})).unwrap();
+        assert_eq!(selected["total"], row["self"]);
+    }
+}

@@ -304,6 +304,11 @@ impl Unwind {
             row["worker"] = json!(tid.to_string());
             row["state_before"] = json!(state);
             row["mapping_generation"] = json!(self.generation);
+            if let Some(frames) = row.get_mut("stack").and_then(Value::as_array_mut) {
+                for frame in frames {
+                    frame["mapping_generation"] = json!(self.generation);
+                }
+            }
             self.images.resolve(&mut row);
             rows.push(row);
         }

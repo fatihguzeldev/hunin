@@ -251,6 +251,11 @@ impl Unwind {
             row["state_before"] = json!(reading.state);
             row["acquisition_ns"] = json!(reading.elapsed);
             row["mapping_generation"] = json!(self.generation);
+            if let Some(frames) = row.get_mut("stack").and_then(Value::as_array_mut) {
+                for frame in frames {
+                    frame["mapping_generation"] = json!(self.generation);
+                }
+            }
             rows.push(row);
         }
         Ok(rows)
