@@ -41,6 +41,8 @@ operations! {
 "knowledge","write","add a finding, question, correction, disagreement or decision. edits require the previous version and reason","request","id expected_version category title notes author reason links versions details resolution state dependencies";
 "changes","read","list changes since a fixed revision up to the selected view","from","revision id limit cursor";
 "related","read","find linked items and citations at a fixed view","id","revision limit cursor";
+"reevaluate","read","recompute a saved selection against this view. optional query replaces the entire calculation. report changes against the stored answer","id","query revision";
+"save_reevaluation","write","save a new assessment linked to the old selection, using the revision and optional replacement query reviewed with reevaluate","request id revision title","query dependencies";
 "relevance","read","check a saved selection against current dependencies for a stated purpose and target","id purpose target current","revision";
 "history","read","read earlier versions of one item","id","revision limit offset";
 "compare_saved","read","compare selection rows or experiment positions at a fixed view","a b method","revision";

@@ -36,6 +36,8 @@ fn limit(args: &Value, default: u64, max: u64) -> Result<usize> {
 }
 
 mod inspection;
+mod reevaluate;
+pub use reevaluate::save as save_reevaluation;
 mod search;
 pub use inspection::{inspect, read_inspection, save_inspection};
 
@@ -247,6 +249,7 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
             Ok(page)
         }
         "query" => query(v, args, scope, false),
+        "reevaluate" => reevaluate::evaluate(v, args, scope),
         _ => bail!("unknown read"),
     }
 }
@@ -384,6 +387,18 @@ pub fn save(c: &Change, args: &Value) -> Result<Value> {
 
 fn put_selection(c: &Change, args: &Value, revision: &str, answer: Value) -> Result<Value> {
     let dependencies = args.get("dependencies").cloned().unwrap_or(json!({}));
-    let item=c.put(json!({"id":id(),"kind":"selection","title":args["title"],"links":members(args)?,"input":args["id"],"dependencies":dependencies,"source":args["source"],"artifact":args["artifact"],"view":revision,"query":args["query"],"method_version":1,"result":answer}))?;
+    let mut links = members(args)?;
+    let mut selection = json!({
+        "id":id(),"kind":"selection","title":args["title"],"input":args["id"],"recordings":links,
+        "dependencies":dependencies,"source":args["source"],"artifact":args["artifact"],
+        "view":revision,"query":args["query"],"method_version":answer["result"]["version"]
+    });
+    if let Some(previous) = answer["changes"]["previous"].as_str() {
+        links.push(previous.to_owned());
+        selection["previous"] = json!(previous);
+    }
+    selection["links"] = json!(links);
+    selection["result"] = answer;
+    let item = c.put(selection)?;
     Ok(json!({"status":"saved","id":item["id"]}))
 }

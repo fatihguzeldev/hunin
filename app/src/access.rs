@@ -163,6 +163,7 @@ impl Scope {
                     | "query"
                     | "read"
                     | "relevance"
+                    | "reevaluate"
                     | "compare_saved"
                     | "changes"
                     | "related"

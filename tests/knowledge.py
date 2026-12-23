@@ -32,6 +32,59 @@ class Knowledge(Client):
     def review(self, item):
         return self.run_op("get", id=item["id"])["review"]["issues"]
 
+    def test_reevaluation_preserves_named_inputs_and_previous_answer(self):
+        def sample(value, build):
+            return dict(value=value, unit="ns", stack=[{"name": "work", "id": 1, "build": build}])
+
+        first = self.run_op("contribute", request="first", source="clock", close=False,
+                            rows=[sample(3, "a")])
+        saved = self.run_op("save", request="save", id=first["id"], revision=first["revision"],
+                            title="baseline", query={"op":"ranking"})
+        baseline = self.run_op("get", id=saved["id"])
+        self.assertTrue(baseline["result"]["provisional"])
+        same = self.run_op("reevaluate", id=saved["id"])["changes"]
+        self.assertEqual(same["inputs"]["added"], 0)
+        self.assertFalse(same["output"]["changed"])
+        self.run_op("contribute", request="second", source="clock", id=first["id"],
+                    rows=[sample(5, "b")], close=False)
+        state = self.run_op("status")
+        review = self.run_op("reevaluate", id=saved["id"])
+        self.assertEqual(state, self.run_op("status"))
+        change = review["changes"]
+        self.assertEqual(change["previous_view"], first["revision"])
+        self.assertEqual(change["inputs"]["added"], 1)
+        self.assertEqual(change["inputs"]["removed"], 0)
+        self.assertFalse(change["method_changed"])
+        self.assertEqual(change["frame_mappings"], "changed")
+        self.assertTrue(change["output"]["changed"])
+        self.assertEqual(review["answer"]["result"]["total"], 8)
+        self.run_op("contribute", request="third", source="clock", id=first["id"],
+                    rows=[sample(12, "c")])
+        write = dict(request="update", id=saved["id"], revision=review["revision"], title="later")
+        updated = self.run_op("save_reevaluation", **write)
+        self.assertEqual(updated, self.run_op("save_reevaluation", **write))
+        self.assertEqual(baseline, self.run_op("get", id=saved["id"], revision=saved["revision"]))
+        current = self.run_op("get", id=saved["id"])
+        self.assertEqual(current["result"], baseline["result"])
+        self.assertIn("changed premise", [issue["issue"] for issue in current["review"]["issues"]])
+        later = self.run_op("get", id=updated["id"])
+        self.assertEqual(later["previous"], saved["id"])
+        self.assertEqual(later["recordings"], [first["id"]])
+        self.assertEqual(later["result"]["changes"], change)
+        self.assertEqual(later["result"]["result"]["total"], 8)
+        newest = self.run_op("reevaluate", id=updated["id"], query={"op":"paths"})
+        self.assertTrue(newest["changes"]["method_changed"])
+        self.assertTrue(newest["changes"]["source_outcomes_changed"])
+        self.assertEqual(newest["answer"]["result"]["total"], 20)
+        policy = self.root / "policy.json"
+        approved = {saved["id"]: True, updated["id"]: True, first["id"]: True}
+        policy.write_text(json.dumps(dict(project=self.identity, items=approved)))
+        with patch.dict(os.environ, HUNIN_SCOPE_FILE=str(policy)):
+            self.run_op("reevaluate", id=updated["id"])
+            del approved[saved["id"]]
+            policy.write_text(json.dumps(dict(project=self.identity, items=approved)))
+            self.run_op("reevaluate", id=updated["id"], reject=True)
+
     def test_corrections_leave_historical_views_and_decisions_intact(self):
         record = self.run_op("contribute", request="r", source="lab", rows=[{"value": 11}])
         answer = self.run_op(

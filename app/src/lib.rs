@@ -150,6 +150,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
                 "save_comparison" => comparisons::save(c, &args),
                 "save_method" => methods::save(c, &args),
                 "save" => workspace::save(c, &args),
+                "save_reevaluation" => workspace::save_reevaluation(c, &args),
                 "knowledge" => knowledge::write(c, &args),
                 "investigate" => knowledge::investigate(c, &args),
                 "resume" => jobs::resume(c, &args),
