@@ -65,6 +65,7 @@ def main():
         run(sys.executable, "tests/knowledge.py", "-v")
         run(sys.executable, "tests/admission.py", "-v")
         run(sys.executable, "tests/experiments.py", "-v")
+        run(sys.executable, "tests/methods.py", "-v")
         run(sys.executable, "tests/test_report.py", "-v")
     else:
         case = CONTROLS[args.suite]

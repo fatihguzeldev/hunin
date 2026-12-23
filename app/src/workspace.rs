@@ -137,7 +137,7 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
         "compare_saved" => comparisons::read(v, args, scope),
         "space" if scope.is_none() => v.capacity(),
         "status" => {
-            let mut out = json!({"recordings":[],"knowledge":[],"comparisons":[],"selections":[],"investigations":[],"experiments":[],"controls":[],"exports":[],"space":if scope.is_none(){v.space()?}else{Value::Null}});
+            let mut out = json!({"recordings":[],"knowledge":[],"comparisons":[],"selections":[],"investigations":[],"experiments":[],"methods":[],"controls":[],"exports":[],"space":if scope.is_none(){v.space()?}else{Value::Null}});
             let search = args["search"].as_str().unwrap_or_default().to_lowercase();
             let mut matching = vec![];
             for mut item in v.list()? {

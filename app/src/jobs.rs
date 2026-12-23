@@ -186,10 +186,10 @@ pub fn submit(db: &mut Project, dir: &Path, op: &str, args: &Value) -> Result<Va
     let mut payload = Value::Null;
     let (receipt,fresh)=db.submit(op,args,|c|{
         let experiment=op=="experiment";
-        let reviewed=if experiment{schedule(&args["method"])?}else{
+        let (method,reviewed)=if experiment{methods::review(c,args)?}else{
             let review=preview(&args["plan"])?;
             ensure!(review["admissible"]==true,"required source unavailable, inspect preview");
-            review
+            (Value::Null,review)
         };
         let mut visible=public(&reviewed);
         visible["project"]=json!(c.project);
@@ -198,7 +198,12 @@ pub fn submit(db: &mut Project, dir: &Path, op: &str, args: &Value) -> Result<Va
         }
         let kind=if experiment{"experiment"}else{"recording"};
         c.reserve(&owner,&secret)?;
-        c.put(json!({"id":owner,"kind":kind,"origin":"local","plan":public(&args["plan"]),"method":public(&args["method"]),"request":args["request"],"preview":visible,"status":"accepted","links":[]}))?;
+        let mut item = json!({"id":owner,"kind":kind,"origin":"local","plan":public(&args["plan"]),"method":public(&method),"request":args["request"],"preview":visible,"status":"accepted","links":[]});
+        if let Some(key) = reviewed["method_reference"]["id"].as_str(){
+            item["links"]=json!([key]);
+            item["versions"]=json!({(key):reviewed["method_reference"]["version"]});
+        }
+        c.put(item)?;
         payload=json!({"directory":dir.canonicalize()?,"project":c.project,"owner":owner,"secret":secret,"plan":args["plan"],"review":reviewed,"experiment":experiment});
         Ok(json!({"id":owner,"status":"accepted"}))
     })?;

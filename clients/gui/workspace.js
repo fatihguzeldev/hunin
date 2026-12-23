@@ -74,7 +74,7 @@ function navigation(status) {
   const focused = nav.contains(document.activeElement) && document.activeElement.dataset.id;
   nav.replaceChildren();
   let empty = true;
-  for (const group of ['recordings','investigations','knowledge','selections','comparisons','experiments','controls','exports']) {
+  for (const group of ['recordings','investigations','knowledge','selections','comparisons','methods','experiments','controls','exports']) {
     const items = status[group] ?? [];
     if (!items.length) continue;
     empty = false;
@@ -225,6 +225,15 @@ function actions(item) {
     button('changes since this version', () => execute('changes',{from:item.version})));
   if (['selection','comparison','knowledge','investigation'].includes(item.kind)) {
     bar.append(button('check relevance',() => edit('relevance',{id:item.id})));
+  }
+  if (item.kind === 'method') {
+    if (allowed('schedule')) bar.append(button('preview method', () => edit('schedule',{
+      method_id:item.id,method_version:item.version,...(item.definition.requires_binding ? {method:item.definition.method} : {})
+    })));
+    if (allowed('save_method')) bar.append(button('revise method', () => edit('save_method',{
+      id:item.id,expected_version:item.version,title:item.title,method:item.definition.method
+    })));
+    bar.append(button('copy definition', () => copy(item.definition)));
   }
   if (['selection','experiment'].includes(item.kind)) {
     bar.append(button('compare',() => edit('compare_saved',{a:[{[item.kind]:item.id}]})));
@@ -600,7 +609,7 @@ async function execute(name,input,signal) {
     if (response.admissible && allowed('record')) actions.append(button('review recording', () => edit('record',{plan:input.plan,preview:response})));
     actions.append(button('edit plan',() => edit('preview',input)));
   }
-  if (name === 'schedule' && allowed('experiment')) actions.append(button('review experiment', () => edit('experiment',{method:input.method,preview:response})));
+  if (name === 'schedule' && allowed('experiment')) actions.append(button('review experiment', () => edit('experiment',{...input,preview:response})));
   if (name === 'compare_saved') {
     actions.append(button('edit comparison',() => edit('compare_saved',input)));
     if (allowed('save_comparison')) actions.append(button('save comparison',() => edit('save_comparison',{...input,revision:response.revision})));

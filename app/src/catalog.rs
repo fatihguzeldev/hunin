@@ -43,8 +43,9 @@ operations! {
 "compare_saved","read","compare selection rows or experiment positions at a fixed view","a b method","revision";
 "save_comparison","write","pin comparison inputs, result, method and exclusions","request a b method revision","title dependencies";
 "compare","read","evaluate retained values with an explicit comparison method. does not run trials","a b method","";
-"schedule","read","expand a trial method and preview all effects before execution","method","";
-"experiment","execute","execute an authorized finite schedule, including approved warmups and checks","request method","preview";
+"save_method","write","store or revise a portable experiment definition without preparing or executing work","request","title id expected_version method definition";
+"schedule","read","expand a method or pinned method_id and method_version and preview effects","","method method_id method_version";
+"experiment","execute","execute an authorized finite schedule, including approved warmups and checks","request","method method_id method_version preview";
 "export","export","write a verified original or portable recording to a new path. never replace a file","request id path","artifact revision";
 "restore","write","import a portable recording as evidence. no execution rights transfer","request path","sha256";
 "remove_preview","read","show the current dependencies and originals affected by removal","id","";
@@ -74,7 +75,8 @@ fn property(key: &str) -> Value {
             json!({"type":"integer","minimum":0})
         }
         "close" | "optional" => json!({"type":"boolean"}),
-        "completion" | "loss" | "details" | "versions" | "current" | "dependencies" | "preview" => {
+        "completion" | "loss" | "details" | "versions" | "current" | "dependencies" | "preview"
+        | "definition" => {
             json!({"type":"object"})
         }
         "request" => {

@@ -14,6 +14,7 @@ mod comparisons;
 mod delivery;
 mod jobs;
 mod knowledge;
+mod methods;
 mod rolling;
 mod rolling_window;
 mod transfer;
@@ -92,7 +93,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
             "sdk" => hunin_capture::sdk(text(&args, "language")?)?,
             "inspect" => workspace::inspect(&args)?,
             "preview" => jobs::preview(&args["plan"])?,
-            "schedule" => jobs::public(&jobs::schedule(&args["method"])?),
+            "schedule" => db.read(None, |v| Ok(jobs::public(&methods::review(v, &args)?.1)))?,
             "compare" => hunin_experiments::compare(
                 args["a"].as_array().unwrap(),
                 args["b"].as_array().unwrap(),
@@ -130,6 +131,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
                 "restore" => transfer::restore(c, &args),
                 "contribute" => delivery::contribute(c, &args),
                 "save_comparison" => comparisons::save(c, &args),
+                "save_method" => methods::save(c, &args),
                 "save" => workspace::save(c, &args),
                 "knowledge" => knowledge::write(c, &args),
                 "investigate" => knowledge::investigate(c, &args),
