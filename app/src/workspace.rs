@@ -215,9 +215,10 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
                 knowledge::describe(v, &mut item, scope)?;
                 if !search.is_empty() && !item.to_string().to_lowercase().contains(&search) {
                     if item["kind"] != "recording"
-                        || !read_rows(v, scope, text(&item, "id")?, None)?
-                            .iter()
-                            .any(|r| r.to_string().to_lowercase().contains(&search))
+                        || Scope::find_observation(scope, v, text(&item, "id")?, None, |r| {
+                            r.to_string().to_lowercase().contains(&search)
+                        })?
+                        .is_none()
                     {
                         continue;
                     }
@@ -267,9 +268,7 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
         "remove_preview" => v.impact(id),
         "read" => {
             let item = if let Some(row) = args["row"].as_str() {
-                read_rows(v, scope, id, None)?
-                    .into_iter()
-                    .find(|r| r["_row"] == row)
+                Scope::find_observation(scope, v, id, Some(row), |_| true)?
                     .context("row unavailable")?
             } else {
                 resolve(id)?

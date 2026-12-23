@@ -1,6 +1,8 @@
 """Opt-in live Xcode tests. Profile only these throwaway workloads."""
 
+import base64
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -272,6 +274,11 @@ class Instruments(Client):
                 "query", id=recording, artifact=artifact, query={"op": "rows"}, limit=1
             )
             self.assertEqual(result["result"]["included"], result["result"]["total_rows"])
+            row = result["rows"][0]
+            field = self.run_op("read", id=recording, row=row["_row"], pointer="/schema")
+            self.assertEqual(json.loads(base64.b64decode(field["base64"])), row["schema"])
+            found = self.run_op("status", search=row["_row"])["recordings"]
+            self.assertEqual([r["id"] for r in found], [recording])
             return result["result"]["total_rows"]
 
         largest = max(

@@ -28,6 +28,31 @@ impl View<'_> {
     ) -> Result<Vec<Value>> {
         self.rows_after(recording, source, self.at(from)?.seq, None)
     }
+
+    // Looking up a citation or the first search match must not require
+    // materializing an entire recording. Apply the source grant in SQL.
+    pub fn find_observation(
+        &self,
+        recording: &str,
+        source: Option<&str>,
+        row: Option<&str>,
+        mut select: impl FnMut(Value) -> Result<Option<Value>>,
+    ) -> Result<Option<Value>> {
+        let mut stmt = self.db.prepare(
+            "SELECT body FROM observations WHERE recording=?1 AND rev<=?2
+             AND (?3 IS NULL OR json_extract(body,'$._source')=?3)
+             AND (?4 IS NULL OR json_extract(body,'$._row')=?4) ORDER BY seq",
+        )?;
+        let mut matches = stmt.query(params![recording, self.seq, source, row])?;
+        while let Some(record) = matches.next()? {
+            let raw = record.get_ref(0)?.as_str()?;
+            ensure!(raw.len() <= MAX_BYTES * 2, "oversized observation");
+            if let Some(found) = select(serde_json::from_str(raw)?)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
     pub fn artifact_rows(
         &self,
         recording: &str,

@@ -181,6 +181,54 @@ impl Scope {
     ) -> Result<Vec<Value>> {
         self.rows_for_view(v, id, only, Some(from))
     }
+
+    fn project_row(&self, id: &str, source: &str, fields: &Value, row: Value) -> Result<Value> {
+        if fields == true {
+            return Ok(row);
+        }
+        let mut visible = json!({"_source":source,"_recording":id,"_row":row["_row"],"_revision":row["_revision"]});
+        if let Some(origin) = row.get("_origin") {
+            visible["_origin"] = json!(digest(&serde_json::to_vec(&(&self.fingerprint, origin))?));
+        }
+        for field in fields.as_array().context("invalid field grant")? {
+            let name = field.as_str().context("invalid field grant")?;
+            if let Some(value) = hunin_analysis::field(&row, name) {
+                visible[name] = value.clone();
+                if let Some(unit) = row["units"].get(name) {
+                    visible["units"][name] = unit.clone();
+                }
+            }
+        }
+        Ok(visible)
+    }
+    pub fn find_observation(
+        scope: Option<&Self>,
+        v: &View,
+        id: &str,
+        row: Option<&str>,
+        matches: impl Fn(&Value) -> bool,
+    ) -> Result<Option<Value>> {
+        if let Some(policy) = scope {
+            policy.item(v, id)?;
+            if !policy.whole_item(id) {
+                let sources = policy.grants["items"][id]["sources"]
+                    .as_object()
+                    .context("item unavailable")?;
+                for (source, fields) in sources {
+                    let found = v.find_observation(id, Some(source), row, |raw| {
+                        let value = policy.project_row(id, source, fields, raw)?;
+                        Ok(matches(&value).then_some(value))
+                    })?;
+                    if found.is_some() {
+                        return Ok(found);
+                    }
+                }
+                return Ok(None);
+            }
+        }
+        v.find_observation(id, None, row, |value| Ok(matches(&value).then_some(value)))
+    }
+
     fn rows_for_view(
         &self,
         v: &View,
@@ -203,25 +251,7 @@ impl Scope {
                 continue;
             }
             for row in read(Some(source))? {
-                if fields == true {
-                    rows.push(row);
-                } else {
-                    let mut visible = json!({"_source":source,"_recording":id,"_row":row["_row"],"_revision":row["_revision"]});
-                    if let Some(origin) = row.get("_origin") {
-                        visible["_origin"] =
-                            json!(digest(&serde_json::to_vec(&(&self.fingerprint, origin))?));
-                    }
-                    for field in fields.as_array().context("invalid field grant")? {
-                        let name = field.as_str().context("invalid field grant")?;
-                        if let Some(value) = hunin_analysis::field(&row, name) {
-                            visible[name] = value.clone();
-                            if let Some(unit) = row["units"].get(name) {
-                                visible["units"][name] = unit.clone();
-                            }
-                        }
-                    }
-                    rows.push(visible)
-                }
+                rows.push(self.project_row(id, source, fields, row)?);
             }
         }
         Ok(rows)
