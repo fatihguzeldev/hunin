@@ -15,6 +15,7 @@ mod delivery;
 mod jobs;
 mod knowledge;
 mod rolling;
+mod rolling_window;
 mod transfer;
 mod workspace;
 pub use catalog::catalog;
@@ -98,9 +99,11 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
                 &args["method"],
             )?,
             "wait" => wait(&db, &args)?,
-            "monitor" => db
-                .monitor(text(&args, "id")?)?
-                .context("no live monitoring data")?,
+            "monitor" => rolling_window::freshness(
+                db.monitor(text(&args, "id")?)?
+                    .context("no live monitoring data")?,
+                hunin_capture::host_monotonic_ns(),
+            ),
             _ => db.read(args["revision"].as_str(), |v| {
                 let mut answer = workspace::browse(v, op, &args, scope.as_ref())?;
                 if answer.get("revision").is_none() && op != "remove_preview" {

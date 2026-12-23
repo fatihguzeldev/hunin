@@ -100,6 +100,8 @@ test('a pending wait leaves rolling controls available for a borrowed process',a
   id = await active.getAttribute('data-id');
   await active.click();
   await page.locator('#live strong').first().waitFor();
+  assert.match(await page.textContent('#live'),/missed intervals/);
+  assert.match(await page.textContent('#live'),/received within polling interval|stale/);
   assert.equal(await page.getByRole('button',{name:'terminate workload'}).count(),0);
   await page.locator('#actions').getByRole('button',{name:'wait'}).click();
   await page.click('#submit');

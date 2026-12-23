@@ -150,9 +150,15 @@ async function refresh(offset,revision) {
           const live = $('live');
           live.replaceChildren(element('p','received ' + time + ' · rolling history ' + metrics.first_ns + ' to ' + metrics.last_ns +
             ' ns · ' + metrics.available_rows + ' rows · ' + metrics.evictions + ' evicted'));
-          for (const [name,row] of Object.entries(metrics.metrics)) {
-            live.append(element('strong', name + ' · ' + row.value + ' ' + row.unit),
-              element('small',row.scope + ' · ' + row.target + ' · observed at ' + row.time_ns + ' ns'));
+          for (const [source,window] of Object.entries(metrics.sources || {})) {
+            live.append(element('small',source + ' · ' + window.state + ' · ' + window.available_rows +
+              ' rows · ' + (window.missed_intervals_in_latest_generation ?? 'unknown') + ' missed intervals'));
+          }
+          if (metrics.omitted_metric_updates) live.append(element('p',metrics.omitted_metric_updates + ' omitted metric updates'));
+          for (const row of Object.values(metrics.metrics)) {
+            const worker = row.worker == null ? '' : ' · ' + row.worker + (row.identity ? ' (' + row.identity + ')' : '');
+            live.append(element('strong', row.source + ' · ' + row.name + worker + ' · ' + row.value + ' ' + row.unit),
+              element('small',row.scope + ' · ' + row.target + ' · observed at ' + row.time_ns + ' ns · ' + row.freshness));
           }
           const raw = element('details');
           raw.append(element('summary','exact live metrics'),element('pre',json(metrics,true)));

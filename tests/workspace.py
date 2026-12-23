@@ -354,6 +354,12 @@ class Workspace(Client):
             time.sleep(0.4)
             live = self.run_op("monitor", id=handle)
             self.assertGreater(live["evictions"], 0)
+            self.assertEqual(live["sources"]["process"]["available_rows"], live["available_rows"])
+            self.assertEqual(live["sources"]["process"]["first_ns"], live["first_ns"])
+            self.assertEqual(live["interval_ns"], 15_000_000)
+            metrics = list(live["metrics"].values())
+            self.assertTrue(metrics)
+            self.assertTrue(all(m["receipt_age_ns"] >= 0 for m in metrics))
             save = self.run_op(
                 "control",
                 id=handle,
@@ -368,7 +374,12 @@ class Workspace(Client):
         finally:
             self.run_op("control", id=handle, request="stop", action="stop")
             self.wait(handle)
-        self.assertGreater(len(self.run_op("query", id=saved["recording"])["rows"]), 0)
+        rows = self.run_op("query", id=saved["recording"])["rows"]
+        self.assertGreater(len(rows), 0)
+        actual = self.run_op("get", id=saved["recording"])["summary"]["selected_sources"]["process"]
+        self.assertEqual(actual["available_rows"], len(rows))
+        self.assertEqual(actual["first_ns"], min(row["time_ns"] for row in rows))
+        self.assertEqual(actual["last_ns"], max(row["time_ns"] for row in rows))
 
 
 class Profiles(Client):

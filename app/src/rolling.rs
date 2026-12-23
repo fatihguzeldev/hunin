@@ -1,6 +1,7 @@
 use super::*;
+use crate::rolling_window::Window;
 use hunin_project::{Change, id};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 struct Entry {
     source: String,
@@ -16,6 +17,9 @@ pub struct Buffer {
     evicted: u64,
     lost_until: Option<u64>,
     metrics: Value,
+    windows: BTreeMap<String, Window>,
+    interval_ns: Option<u64>,
+    omitted_metrics: u64,
 }
 fn bounds(cmd: &Value) -> Result<(u64, u64)> {
     let start = cmd["start_ns"].as_u64().context("missing start_ns")?;
@@ -113,7 +117,42 @@ impl Buffer {
             lost_until: None,
             entries: VecDeque::new(),
             metrics: json!({}),
+            windows: BTreeMap::new(),
+            interval_ns: None,
+            omitted_metrics: 0,
         })
+    }
+    pub fn configure(&mut self, review: &Value) {
+        self.interval_ns = review["interval_ms"]
+            .as_u64()
+            .and_then(|n| n.checked_mul(1_000_000));
+        for source in review["sources"].as_array().into_iter().flatten() {
+            if let Some(id) = source["id"].as_str() {
+                let window = self.windows.entry(id.to_owned()).or_default();
+                window.periodic = source["delivery"] == "periodic";
+                window.state = if source["available"] == true {
+                    "pending"
+                } else {
+                    "unavailable"
+                };
+            }
+        }
+    }
+    pub fn change(&mut self, row: &Value) {
+        if row["status"] != "applied" {
+            return;
+        }
+        if let Some(id) = row["source"].as_str() {
+            self.windows.entry(id.into()).or_default().state = if row["action"] == "remove_source" {
+                "removed"
+            } else {
+                "pending"
+            };
+            self.metrics
+                .as_object_mut()
+                .unwrap()
+                .retain(|_, metric| metric["source"] != id);
+        }
     }
     pub fn push(&mut self, source: &str, mut row: Value) -> Result<()> {
         let time = row["time_ns"]
@@ -127,15 +166,32 @@ impl Buffer {
         while self.used + size > self.max_bytes || self.entries.len() >= self.max_rows {
             let old = self.entries.pop_front().context("inconsistent buffer")?;
             self.used -= old.size;
+            self.windows.get_mut(&old.source).unwrap().evict(old.time);
             self.lost_until = Some(self.lost_until.unwrap_or(0).max(old.time));
             self.evicted += 1;
         }
+        let window = self.windows.entry(source.to_owned()).or_default();
+        window.insert(time, &row);
         if row["kind"] == "metric"
             && let Some(name) = row["name"].as_str()
         {
-            let label = format!("{}:{}:{}", source, row["pid"], name);
+            let worker = row.get("worker").or_else(|| row.get("handle"));
+            let label = json!([
+                source,
+                row["source_generation"],
+                row["target"],
+                worker,
+                name
+            ])
+            .to_string();
             if self.metrics.get(&label).is_some() || self.metrics.as_object().unwrap().len() < 256 {
-                self.metrics[label] = json!({"value":row["value"],"unit":row["unit"],"time_ns":time,"scope":row["scope"],"target":row["target"]});
+                self.metrics[label] = json!({
+                    "source":source,"name":name,"worker":worker,"identity":row["identity"],
+                    "value":row["value"],"unit":row["unit"],"time_ns":time,"scope":row["scope"],"target":row["target"],
+                    "periodic":window.periodic,"received_monotonic_ns":hunin_capture::host_monotonic_ns()
+                });
+            } else {
+                self.omitted_metrics += 1;
             }
         }
         self.used += size;
@@ -148,13 +204,19 @@ impl Buffer {
         Ok(())
     }
     pub fn monitor(&self) -> Value {
-        json!({"temporary":true,"available_rows":self.entries.len(),"bytes":self.used,"max_rows":self.max_rows,"max_bytes":self.max_bytes,"evictions":self.evicted,"first_ns":self.entries.iter().map(|r|r.time).min(),"last_ns":self.entries.iter().map(|r|r.time).max(),"metrics":self.metrics})
+        let sources: BTreeMap<_, _> = self
+            .windows
+            .iter()
+            .map(|(k, w)| (k, w.describe()))
+            .collect();
+        json!({"sources":sources,"interval_ns":self.interval_ns,"omitted_metric_updates":self.omitted_metrics,"temporary":true,"available_rows":self.entries.len(),"bytes":self.used,"max_rows":self.max_rows,"max_bytes":self.max_bytes,"evictions":self.evicted,"first_ns":self.windows.values().filter_map(Window::first).min(),"last_ns":self.windows.values().filter_map(Window::last).max(),"metrics":self.metrics})
     }
     pub fn save(&self, c: &Change, owner: &str, cmd: &Value) -> Result<Value> {
         let (start, end) = bounds(cmd)?;
         let target = id();
         let mut item=c.put(json!({"id":target,"kind":"recording","origin":"rolling","session":owner,"status":"active","interval":[start,end],"clock":"session monotonic ns","links":[owner]}))?;
         let mut kept = 0;
+        let mut included = BTreeMap::<&str, Window>::new();
         // The worker freezes membership for the entire transaction. A new
         // observation cannot evict a member during publication.
         for e in self
@@ -170,6 +232,10 @@ impl Buffer {
                 std::slice::from_ref(&e.row),
                 None,
             )?;
+            included
+                .entry(&e.source)
+                .or_default()
+                .insert(e.time, &e.row);
             kept += 1;
         }
         ensure!(kept > 0, "no observations retained in this interval");
@@ -178,9 +244,30 @@ impl Buffer {
         } else {
             "unknown"
         };
+        let actual: BTreeMap<_, _> = included
+            .iter()
+            .map(|(key, w)| (key, w.describe()))
+            .collect();
         item["status"] = json!("partial");
-        item["summary"] = json!({"delivery":"complete","coverage":coverage,"rows":kept,"evictions":self.evicted,"interval":[start,end],"source_plan":c.get(owner)?["plan"]});
+        item["summary"] = json!({"selected_sources":actual,"delivery":"complete","coverage":coverage,"rows":kept,"evictions":self.evicted,"interval":[start,end],"source_plan":c.get(owner)?["plan"]});
         c.put(item)?;
         Ok(json!({"status":"saved","recording":target,"rows":kept,"coverage":coverage}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn monitor_keeps_each_worker_separate() -> Result<()> {
+        let mut buffer = Buffer::new(&json!({}))?;
+        for worker in ["a", "b", "a"] {
+            buffer.push("threads",json!({"kind":"metric","name":"thread_cpu_time","worker":worker,"target":"pid1","time_ns":2,"value":3,"unit":"ns"}))?;
+        }
+        assert_eq!(buffer.monitor()["metrics"].as_object().unwrap().len(), 2);
+        buffer.change(&json!({"status":"applied","action":"remove_source","source":"threads"}));
+        assert_eq!(buffer.monitor()["metrics"], json!({}));
+        assert_eq!(buffer.monitor()["sources"]["threads"]["state"], "removed");
+        Ok(())
     }
 }

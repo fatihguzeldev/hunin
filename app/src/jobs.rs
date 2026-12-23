@@ -69,7 +69,8 @@ pub fn public(input: &Value) -> Value {
 pub fn preview(plan: &Value) -> Result<Value> {
     let mut preview = hunin_capture::preview(plan)?;
     if let Some(spec) = plan.get("rolling") {
-        let buffer = Buffer::new(spec)?;
+        let mut buffer = Buffer::new(spec)?;
+        buffer.configure(&preview);
         ensure!(
             preview["sources"]
                 .as_array()
@@ -373,19 +374,32 @@ impl Worker<'_> {
 
     fn record(&self, recording: &str, plan: &Value, review: &Value) -> Result<Value> {
         let buffer = RefCell::new(plan.get("rolling").map(Buffer::new).transpose()?);
+        if let Some(b) = buffer.borrow_mut().as_mut() {
+            b.configure(review);
+            self.db
+                .borrow()
+                .update_monitor(self.owner, self.secret, &b.monitor())?;
+        }
         hunin_capture::record(
             plan,
             review,
             &mut |source, row| {
                 if source == "@control" {
-                    return self.db.borrow_mut().finalize(|c| {
+                    self.db.borrow_mut().finalize(|c| {
                         c.authorized(self.owner, self.secret)?;
                         let pending = c.control(self.owner)?.context("no pending control")?;
                         for key in ["id", "action", "source"] {
                             ensure!(pending[key] == row[key], "unexpected control response");
                         }
-                        c.settle(self.owner, pending, row)
-                    });
+                        c.settle(self.owner, pending, row.clone())
+                    })?;
+                    if let Some(b) = buffer.borrow_mut().as_mut() {
+                        b.change(&row);
+                        self.db
+                            .borrow()
+                            .update_monitor(self.owner, self.secret, &b.monitor())?;
+                    }
+                    return Ok(());
                 }
                 if let Some(b) = buffer.borrow_mut().as_mut() {
                     b.push(source, row)?;

@@ -123,6 +123,12 @@ impl Source {
         if let Some(generation) = self.offer.get("generation") {
             row["source_generation"] = generation.clone();
         }
+        if self.periodic() {
+            row["sampling_missed_intervals"] = json!(self.missed);
+            if let Some(gap) = self.gaps.last() {
+                row["sampling_last_gap"] = gap.clone();
+            }
+        }
         match emit(&self.id, row) {
             Ok(()) => {
                 self.accepted += 1;
