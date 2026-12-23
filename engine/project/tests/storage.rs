@@ -179,3 +179,22 @@ fn copied_store_and_rolled_back_receipts_cannot_authorize_a_second_launch() -> R
     assert!(db.read(None, |v| v.get("second")).is_err());
     Ok(())
 }
+
+#[test]
+fn quota_exhaustion_preserves_last_monitor_snapshot() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut db = Project::init(root.path(), Some(512 * 1024))?;
+    db.change(|c| {
+        c.reserve("w", "secret")?;
+        c.claim("w", "secret")
+    })?;
+    db.update_monitor("w", "secret", &json!({"rows":1}))?;
+    assert!(
+        db.update_monitor("w", "secret", &json!({"value":"x".repeat(600*1024)}))
+            .is_err()
+    );
+    assert_eq!(db.monitor("w")?, Some(json!({"rows":1})));
+    db.finalize(|c| c.release("w"))?;
+    assert_eq!(db.monitor("w")?, None);
+    Ok(())
+}

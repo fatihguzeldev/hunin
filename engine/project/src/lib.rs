@@ -153,7 +153,7 @@ impl Project {
         let c = begin(&tx, &self.identity)?;
         let answer = f(&c)?;
         if !finalizing {
-            c.check_quota()?;
+            check_quota(&tx)?;
         }
         tx.commit()?;
         Ok(answer)
@@ -206,7 +206,7 @@ impl Project {
             params![request, op, fp, receipt],
         )?;
         if !matches!(op, "control" | "recover" | "remove") {
-            c.check_quota()?;
+            check_quota(&tx)?;
         }
         if matches!(op, "record" | "experiment" | "export") {
             if let Some(dir) = tx.path().and_then(|p| Path::new(p).parent()) {
@@ -261,7 +261,7 @@ impl View<'_> {
     }
 
     pub fn space(&self) -> Result<Value> {
-        let (used,quota):(i64,Option<i64>)=self.db.query_row("SELECT (page_count-freelist_count)*page_size,quota FROM pragma_page_count,pragma_freelist_count,pragma_page_size,identity",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let (used, quota) = usage(self.db)?;
         Ok(
             json!({"used_bytes":used,"quota_bytes":quota,"remaining_bytes":quota.map(|q|q.saturating_sub(used))}),
         )
@@ -344,17 +344,21 @@ impl View<'_> {
     }
 }
 
+fn usage(db: &Connection) -> Result<(i64, Option<i64>)> {
+    let (used,quota):(i64,Option<i64>)=db.query_row("SELECT (page_count-freelist_count)*page_size,quota FROM pragma_page_count,pragma_freelist_count,pragma_page_size,identity",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    Ok((used, quota))
+}
+
+fn check_quota(db: &Connection) -> Result<()> {
+    let (used, quota) = usage(db)?;
+    ensure!(
+        quota.is_none_or(|limit| used <= limit),
+        "project quota exceeded, publication rolled back"
+    );
+    Ok(())
+}
+
 impl Change<'_> {
-    fn check_quota(&self) -> Result<()> {
-        let space = self.space()?;
-        if let Some(limit) = space["quota_bytes"].as_i64() {
-            ensure!(
-                space["used_bytes"].as_i64().context("space unknown")? <= limit,
-                "project quota exceeded, publication rolled back"
-            );
-        }
-        Ok(())
-    }
     pub fn put(&self, mut body: Value) -> Result<Value> {
         let id = key(body["id"].as_str().context("missing id")?)?.to_owned();
         body["project"] = json!(self.project);

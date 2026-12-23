@@ -99,7 +99,7 @@ impl Change<'_> {
         let result = self
             .publish(recording, source, recording, &id(), rows, Some(artifact))
             .and_then(|receipt| {
-                self.check_quota()?;
+                check_quota(self.db)?;
                 Ok(receipt)
             });
         if result.is_err() {

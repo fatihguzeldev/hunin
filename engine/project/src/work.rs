@@ -97,7 +97,10 @@ impl Project {
             .optional()?)
     }
     pub fn update_monitor(&self, owner: &str, secret: &str, metrics: &Value) -> Result<()> {
-        ensure!(self.db.execute("INSERT OR REPLACE INTO monitor SELECT id,? FROM owners WHERE id=? AND authority=? AND started=1",params![metrics,owner,digest(secret.as_bytes())])?==1,"stale owner");
+        let tx = self.db.unchecked_transaction()?;
+        ensure!(tx.execute("INSERT OR REPLACE INTO monitor SELECT id,? FROM owners WHERE id=? AND authority=? AND started=1",params![metrics,owner,digest(secret.as_bytes())])?==1,"stale owner");
+        check_quota(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 }
