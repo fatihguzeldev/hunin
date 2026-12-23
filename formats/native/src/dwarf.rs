@@ -11,13 +11,20 @@ use std::{collections::BTreeMap, sync::Arc};
 
 type Reader = EndianArcSlice<RunTimeEndian>;
 
+struct Load {
+    offset: u64,
+    file_size: u64,
+    address: u64,
+    memory_size: u64,
+}
+
 pub struct Symbols {
     context: LineContext<Reader>,
     pub build: Option<String>,
     pub arch: String,
     pub sha256: String,
     pub(crate) text: Option<(u64, u64)>,
-    executable: Vec<(u64, u64, u64)>,
+    executable: Vec<Load>,
 }
 
 pub fn demangle(name: &str) -> String {
@@ -35,18 +42,31 @@ impl Symbols {
 
     /// Map a file offset only when exactly one executable PT_LOAD covers it.
     pub fn executable_pc(&self, offset: u64) -> Option<u64> {
-        let mut pcs = self
-            .executable
-            .iter()
-            .filter_map(|&(start, size, address)| {
-                address.checked_add(offset.checked_sub(start).filter(|&n| n < size)?)
-            });
-        let pc = pcs.next()?;
-        pcs.next().is_none().then_some(pc)
+        let (start, base) = self.executable_load(offset)?;
+        base.checked_add(offset - start)
     }
 
-    pub(crate) fn has_executable_data(&self) -> bool {
-        self.executable.iter().any(|(_, size, _)| *size != 0)
+    pub fn executable_load(&self, offset: u64) -> Option<(u64, u64)> {
+        let mut matches = self.executable.iter().filter(|s| {
+            offset
+                .checked_sub(s.offset)
+                .is_some_and(|n| n < s.file_size && n < s.memory_size)
+        });
+        let load = matches.next()?;
+        matches
+            .next()
+            .is_none()
+            .then_some((load.offset, load.address))
+    }
+
+    // objcopy may preserve executable segment headers but discard their
+    // contents or change file offsets. Only virtual ranges are comparable.
+    pub(crate) fn matches_load(&self, base: u64, pc: u64) -> bool {
+        let mut loads = self
+            .executable
+            .iter()
+            .filter(|s| pc.checked_sub(s.address).is_some_and(|n| n < s.memory_size));
+        loads.next().is_some_and(|s| s.address == base) && loads.next().is_none()
     }
 
     fn read(bytes: &[u8], format: BinaryFormat) -> Result<Self> {
@@ -77,7 +97,12 @@ impl Symbols {
                     return None;
                 };
                 let (start, size) = segment.file_range();
-                (p_flags & object::elf::PF_X != 0).then_some((start, size, segment.address()))
+                (p_flags & object::elf::PF_X != 0).then_some(Load {
+                    offset: start,
+                    file_size: size,
+                    address: segment.address(),
+                    memory_size: segment.size(),
+                })
             })
             .collect();
         let endian = if object.is_little_endian() {
@@ -107,11 +132,16 @@ impl Symbols {
     }
 
     pub fn lookup(&self, address: u64) -> Result<Option<Value>> {
+        let unit = self.context.find_dwarf_and_unit(address).skip_all_loads();
         let mut frames = self.context.find_frames(address).skip_all_loads()?;
         let mut chain = Vec::new();
         let mut remaining = 64usize << 10;
         while let Some(frame) = frames.next()? {
             ensure!(chain.len() < 128, "DWARF inline chain too deep");
+            let die = frame
+                .dw_die_offset
+                .and_then(|v| v.to_debug_info_offset(&unit?.unit.header))
+                .map(|o| o.0);
             let raw = frame.function.as_ref().map(|n| n.raw_name()).transpose()?;
             let file = frame.location.as_ref().and_then(|l| l.file);
             remaining = remaining
@@ -132,7 +162,7 @@ impl Symbols {
                 .and_then(|l| l.column)
                 .filter(|&n| n != 0);
             chain.push(
-                json!({"name":name,"reported_name":raw,"file":file,"line":line,"column":column}),
+                json!({"name":name,"reported_name":raw,"file":file,"line":line,"column":column,"die":die}),
             );
         }
         chain.reverse();
@@ -142,7 +172,7 @@ impl Symbols {
         Ok(Some(
             json!({"name":inner["name"],"reported_name":inner["reported_name"],"file":inner["file"],
             "line":inner["line"],"column":inner["column"],"inline_chain":chain,
-            "debug_sha256":self.sha256,"virtual_address":address,"build":self.build,"arch":self.arch,
+            "debug_die":inner["die"],"debug_sha256":self.sha256,"virtual_address":address,"build":self.build,"arch":self.arch,
             "resolution":"DWARF"}),
         ))
     }

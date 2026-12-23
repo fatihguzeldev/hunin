@@ -329,7 +329,8 @@ impl Image {
             .iter()
             .find(|m| (m.start..m.end).contains(&pc))?;
         let offset = map.offset.checked_add(pc.checked_sub(map.start)?)?;
-        let relative = object.executable_pc(offset)?;
+        let (load_offset, load_address) = object.executable_load(offset)?;
+        let relative = load_address.checked_add(offset - load_offset)?;
         if base.is_some_and(|b| pc.checked_sub(b) != Some(relative)) {
             return None;
         }
@@ -339,6 +340,7 @@ impl Image {
         frame["arch"] = json!(object.arch);
         frame["build"] = json!(object.build);
         frame["mapping"] = json!(map.start);
+        frame["load_segment"] = json!({"address":load_address,"offset":load_offset});
         frame["mapping_end"] = json!(map.end);
         frame["mapping_offset"] = json!(map.offset);
         frame["file_offset"] = json!(offset);

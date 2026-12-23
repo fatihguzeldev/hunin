@@ -66,9 +66,13 @@ fn location(frame: &Value, file: &Symbols) -> Option<u64> {
         let offset = pc
             .checked_sub(map.as_u64()?)?
             .checked_add(frame["mapping_offset"].as_u64()?)?;
+        let segment = &frame["load_segment"];
+        let start = segment["address"].as_u64()?;
+        let delta = offset.checked_sub(segment["offset"].as_u64()?)?;
         if pc >= frame["mapping_end"].as_u64()?
             || frame["file_offset"] != offset
-            || (file.has_executable_data() && file.executable_pc(offset) != Some(relative))
+            || start.checked_add(delta)? != relative
+            || !file.matches_load(start, relative)
         {
             return None;
         }
