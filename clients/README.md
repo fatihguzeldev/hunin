@@ -61,6 +61,8 @@ use **all operations** for the complete catalog. review the selected project, ar
 
 **inspect a file** leaves the project unchanged. the table shows one page. changing a filter or continuing to the next page checks the file digest. **review import** keeps the entire file and every decoded observation without saving a selection.
 
+open a frame or a calculation to follow its **file observation** links. each link opens a draft for the corresponding ordinal in this file. **read field bytes** on a timeline mark opens the same draft for that mark. the read checks both file contents and interpretation.
+
 **save with original** keeps the verified file, including observations outside the selection, and pins the filtered result across all pages. **save selected rows only** keeps the matching inputs, their original positions, the query and result. exporting the original or decoding it again requires the caller’s file. if an omitted report, stack dictionary or other dependency prevents replay, the temporary view explains why that option is unavailable. confirm the project, size and scope before writing.
 
 in the CLI or MCP, repeat `inspect` with its `cursor` and the same query to continue a temporary read. pass `sha256` to change filters on the same file. for an oversized observation use `op` of `references`, then `read_inspection` with its `_index` as `index`, both `sha256` and `decoded` from the page, and a JSON pointer. an empty pointer reads the decoded observation. `offset` and `limit` count bytes of JSON before base64 encoding. for `save_inspection`, supply the unchanged `inspection` object, `path`, destination `project` from `status`, a fresh `request` and explicit `retention` of `original` or `selected`. the receipt identifies both the saved selection and its recording. changed input requires a fresh inspection. retry the same request after a lost reply.
@@ -86,6 +88,8 @@ hunin changes '{"from":"EARLIER_REVISION","revision":"LATER_REVISION","limit":50
 ```
 
 use **related work** for incoming and outgoing citations. editing a title or note keeps the cited versions. to change a citation, include a `versions` object mapping linked ids to their exact item versions. inspect the current and proposed edits on a conflict before resubmitting with the latest `expected_version` and a fresh request. the original judgment stays available through **history**. a separate **dispute** appears beside dependent conclusions. resolve it by revising the disagreement with a reason, state `resolved` and a `resolution` array of reviewed linked ids.
+
+on a related item, **open cited version** follows the citation in its original direction. **open related item** shows that item at the revision of the list. **check historical relevance** uses the opened revision, including only corrections known then. use **check latest relevance** to compare the same requirements against later changes.
 
 `changes` returns publications after `from` through the selected revision, including late observations with their original acquisition times. to continue, repeat the arguments with the returned `cursor`. `related` supports the same paging. delegated readers see only authorized evidence. a relevance check considers the named use and declared dependencies. undisclosed evidence or unresolved problems limit what the check can establish.
 
