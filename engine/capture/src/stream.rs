@@ -506,6 +506,15 @@ impl Source {
                 return;
             }
         }
+        // CUPTI can deliver configuration events before acquiring the requested
+        // counters. Keep an optional helper's data provisional until it arms.
+        if !finalizing
+            && self.gpu.is_some()
+            && self.optional()
+            && self.offer.get("ready_ns").is_none()
+        {
+            return;
+        }
         if self.remaining == 0 && !finalizing {
             return;
         }
@@ -619,7 +628,7 @@ impl Source {
         {
             self.reject(error);
         }
-        if self.gpu.as_ref().is_some_and(|gpu| !gpu.complete()) {
+        if self.enabled && self.gpu.as_ref().is_some_and(|gpu| !gpu.complete()) {
             self.reject("missing GPU pass summary");
         }
         if self.enabled
@@ -809,6 +818,34 @@ mod tests {
                 .is_err()
         );
         assert_eq!(heap.offer["node_heap_inventory"]["v8"], "12");
+    }
+    #[test]
+    fn optional_gpu_preparation_is_provisional_until_armed() {
+        let offer = json!({"available":true,"required":false,"id":"cuda.events",
+            "gpu":{"passes":1,"metric_groups":[[]]}});
+        for armed in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut gpu = Source::start(&offer, dir.path()).unwrap();
+            std::fs::write(
+                dir.path().join("cuda.jsonl"),
+                b"{\"pid\":9,\"kind\":\"event\",\"name\":\"cupti_version\",\"pass\":0}\n",
+            )
+            .unwrap();
+            gpu.drain(9, "p", 1, false, &mut |_, _| panic!());
+            if armed {
+                gpu.ready(2);
+                gpu.drain(9, "p", 3, false, &mut |_, _| Ok(()));
+                assert_eq!(gpu.accepted, 1);
+            } else {
+                gpu.decline("another CUPTI subscriber is active");
+                gpu.drain(9, "p", 3, true, &mut |_, _| panic!());
+                let result = gpu.finish(dir.path(), 9, true, 4, &mut |_, _| panic!());
+                assert_eq!(result["status"], "unavailable");
+                assert_eq!(result["reason"], "another CUPTI subscriber is active");
+                assert_eq!(result["observations"], 0);
+                assert_eq!(result["rejected"], 0);
+            }
+        }
     }
     #[test]
     fn gpu_requires_every_pass_and_preserves_the_original_stream() {
