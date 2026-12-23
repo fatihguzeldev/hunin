@@ -42,7 +42,7 @@ run the clients separately. `gui` prints a private loopback link and serves unti
 
 ## data and authority
 
-use a private directory on a local filesystem. `project.sqlite` holds evidence, history and request receipts. `dispatch.sqlite` guards against repeating an effect after rollback of the project database. keep both files. this guard cannot detect a rollback of the entire machine. copied stores lack live authority. export a closed recording and restore it into another project to transfer evidence. restoring a recording does not grant control over its original target.
+use a private directory on a local filesystem. `project.sqlite` holds evidence, history and request receipts. `dispatch.sqlite` guards against repeating an effect after rollback of the project database. keep both files. new projects verify both file identities when reopened for writing. older journals verify only the project file at open. restoring both files in place can bypass this guard. copied stores lack live authority. export a closed recording and restore it into another project to transfer evidence. restoring a recording does not grant control over its original target.
 
 `space` reports in-use and reusable pages, original payloads, the current filesystem sample and pending owners. the project quota covers in-use project pages. cleanup and final status writes can exceed it. working files, journals and outputs written by external programs need additional space. portable json bundles are limited to 64 MiB. a retained original can also be exported separately.
 
