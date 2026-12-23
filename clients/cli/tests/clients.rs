@@ -247,7 +247,7 @@ fn delegated_tools_and_continuations_track_access_changes() {
             .unwrap()
             .lines()
             .collect::<Vec<_>>(),
-        ["read", "related", "relevance"]
+        ["read", "related", "reevaluate", "relevance"]
     );
     let mut child = command(project)
         .env("HUNIN_SCOPE_FILE", &policy)
@@ -295,6 +295,13 @@ fn delegated_tools_and_continuations_track_access_changes() {
     let row = &narrowed["structuredContent"]["rows"][0];
     assert_eq!(row["value"], u64::MAX);
     assert!(row.get("note").is_none());
+    let forbidden = rpc(
+        6,
+        "tools/call",
+        json!({"name":"reevaluate","arguments":{"id":receipt["id"]}}),
+    );
+    assert_eq!(forbidden["isError"], true);
+    assert!(!forbidden.to_string().contains("xxxxxxxx"));
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }
