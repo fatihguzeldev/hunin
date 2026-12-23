@@ -8,6 +8,7 @@ import sys
 import time
 import unittest
 from unittest.mock import patch
+from xml.parsers import expat
 import zipfile
 
 from workspace import Client
@@ -259,7 +260,72 @@ class Instruments(Client):
                     limit=1,
                 )
                 self.assertTrue(result["rows"], table)
+            if os.getenv("HUNIN_STRESS_IO"):
+                self.transfer_system(report)
         return rows
+
+    def transfer_system(self, report):
+        def count(recording, artifact):
+            # An aggregate with one citation per system call can exceed
+            # the page budget. Check the full population of a paged query.
+            result = self.run_op(
+                "query", id=recording, artifact=artifact, query={"op": "rows"}, limit=1
+            )
+            self.assertEqual(result["result"]["included"], result["result"]["total_rows"])
+            return result["result"]["total_rows"]
+
+        largest = max(
+            (a for a in report["originals"] if a["format"] == "instruments-xml"),
+            key=lambda a: a["delivery"]["rows"],
+        )
+        rows = count(report["id"], largest["id"])
+        self.assertEqual(rows, largest["delivery"]["rows"])
+        path = self.root / "system.hunin"
+        saved = self.run_op("export", id=report["id"], path=str(path), request="system")
+        self.assertEqual(saved["status"], "complete", saved)
+        self.assertEqual(saved["encoding"], "hunin.recording/3-stream")
+        self.assertGreater(saved["size"], 64 << 20)
+        print(
+            f"system transfer {saved['size']} bytes, {len(report['originals'])} originals, "
+            f"{largest['tables']} {rows} rows",
+            flush=True,
+        )
+        with path.open("rb") as data:
+            digest = hashlib.sha256()
+            for block in iter(lambda: data.read(1 << 20), b""):
+                digest.update(block)
+        self.assertEqual(saved["sha256"], digest.hexdigest())
+        self.project = self.root / "copy"
+        self.run_op("init")
+        restored = self.run_op("restore", request="restore", path=str(path), sha256=saved["sha256"])
+        path.unlink()
+        item = self.run_op("get", id=restored["id"])
+        copies = {a["historical"]["artifact"]: a for a in item["originals"]}
+        self.assertEqual(len(copies), len(report["originals"]))
+        for original in report["originals"]:
+            local = copies[original["id"]]
+            for field in ("sha256", "size", "format", "source"):
+                self.assertEqual(local[field], original[field])
+            if "delivery" in original:
+                self.assertEqual(local["projected_rows"], original["delivery"]["rows"])
+        copied = copies[largest["id"]]
+        self.assertEqual(rows, count(item["id"], copied["id"]))
+        raw = self.root / "reopened.xml"
+        self.run_op("export", id=item["id"], artifact=copied["id"], path=str(raw), request="raw")
+        self.assertEqual(hashlib.sha256(raw.read_bytes()).hexdigest(), largest["sha256"])
+        # Count native XML rows independently, without using the projection.
+        native = 0
+
+        def row(tag, _):
+            nonlocal native
+            if tag == "row":
+                native += 1
+
+        parser = expat.ParserCreate()
+        parser.StartElementHandler = row
+        with raw.open("rb") as source:
+            parser.ParseFile(source)
+        self.assertEqual(native, rows)
 
     def cpu(self, mode):
         workload = self.root / "work.py"
