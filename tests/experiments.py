@@ -9,7 +9,7 @@ from workspace import Client
 
 
 class Experiments(Client):
-    def measured(self, field, second="ok", first="ok", **bounds):
+    def measured(self, field, second="ok", first="ok", repetitions=1, **bounds):
         sdk = Path(__file__).resolve().parents[1] / "sdk" / "python" / "hunin.py"
         (self.root / "hunin.py").write_bytes(sdk.read_bytes())
         script = self.root / "run.py"
@@ -28,6 +28,9 @@ while (n < iterations if mode == "workload.elapsed_ns" else time.perf_counter_ns
 data = dict(completed_work=n, elapsed_ns=time.perf_counter_ns()-started)
 if mode == "workload.units_per_second":
     data["budget_ns"] = budget
+if variant in ("rate-a", "rate-b"):
+    # Fixed reports exercise the exact arithmetic boundary independently of host speed.
+    data.update(completed_work=5 if variant == "rate-a" else 2, elapsed_ns=3_000_000)
 with open("attempts", "a") as f:
     print(json.dumps(data), file=f)
 if variant == "checksum":
@@ -50,11 +53,13 @@ sys.stdout.buffer.write(b"1777\\n" if checksum == 1777 and variant != "wrong" el
             )
             cases.append(dict(name=name, plan=plan))
         comparison = dict(field=field, required_checks=["stdout"], vary=["argv"], **bounds)
-        method = dict(cases=cases, comparison=dict(a="A", b="B", method=comparison))
+        method = dict(
+            cases=cases, repetitions=repetitions, comparison=dict(a="A", b="B", method=comparison)
+        )
         preview = self.run_op("schedule", method=method)
         self.assertFalse((self.root / "attempts").exists())
         exp = self.run_op("experiment", request="measure", method=method, preview=preview)
-        self.run_op("wait", id=exp["id"], timeout_ms=10000, reject=second != "ok")
+        self.run_op("wait", id=exp["id"], timeout_ms=10000, reject=second not in ("ok", "rate-b"))
         args = dict(
             a=[dict(experiment=exp["id"], case="A")],
             b=[dict(experiment=exp["id"], case="B")],
@@ -73,6 +78,25 @@ sys.stdout.buffer.write(b"1777\\n" if checksum == 1777 and variant != "wrong" el
         self.assertAlmostEqual(result["difference"], rates[1] - rates[0], msg=result)
         self.assertTrue(result["a"]["included"][0]["workload"]["row"])
         self.assertTrue(result["descriptive_only"])
+
+    def test_exact_rate_at_the_paired_tolerance_is_eligible(self):
+        result = self.measured(
+            "workload.units_per_second",
+            first="rate-a",
+            second="rate-b",
+            repetitions=6,
+            budget_ns=2_000_000,
+            pair_by="pair",
+            direction="higher",
+            controls=["mode"],
+            independent=True,
+            confidence=0.95,
+            tolerance=1000,
+        )
+        differences = result["paired"]["differences"]
+        self.assertEqual(differences["interval"]["bounds"], [-1000, -1000])
+        self.assertEqual(differences["threshold"]["within"], 6)
+        self.assertEqual(result["decision"], "within tolerance", result["conditions"])
 
     def test_fixed_work(self):
         result = self.measured("workload.elapsed_ns", completed_work=200)
@@ -99,6 +123,36 @@ sys.stdout.buffer.write(b"1777\\n" if checksum == 1777 and variant != "wrong" el
         self.assertEqual(len((self.root / "attempts").read_text().splitlines()), 1)
         self.assertEqual(result["b"]["counts"]["unstarted"], 1)
         self.assertIn("exactly one", result["a"]["excluded"][0]["row"]["reason"])
+
+    def test_saved_elapsed_projections_retain_completed_work(self):
+        def save(label, work, value, op):
+            record = self.run_op(
+                "contribute",
+                request=label,
+                source="metrics",
+                rows=[{"value": value, "unit": "ms", **work}],
+            )
+            saved = self.run_op(
+                "save",
+                request=f"save-{label}",
+                title=label,
+                id=record["id"],
+                revision=record["revision"],
+                query=dict(op=op),
+            )
+            return [{"selection": saved["id"]}]
+
+        for op in ["value", "distribution"]:
+            method = dict(field="median") if op == "distribution" else {}
+            a = save(op + "-a", {"completed_work": 8}, 100, op)
+            b = save(op + "-b", {"controls": {"completed_work": 4}}, 50, op)
+            c = save(op + "-c", {"controls": {"completed_work": 8}}, 80, op)
+            wrong = self.run_op("compare_saved", a=a, b=b, method=method)
+            self.assertIn("completed_work", wrong["incompatible"])
+            self.assertIsNone(wrong["difference"])
+            self.assertIsNone(wrong["ratio"])
+            right = self.run_op("compare_saved", a=a, b=c, method=method)
+            self.assertEqual(right["difference"], -20)
 
     def test_saved_rates_compare_the_denominator_definition_not_its_total(self):
         def selection(name, count, elapsed, denominator):

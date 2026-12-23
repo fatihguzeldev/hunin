@@ -320,3 +320,77 @@ fn declaration_is_bound_to_both_arms_and_their_actual_check_scope() {
     plan["comparison"]["b"] = json!("A");
     assert!(schedule(&plan).is_err());
 }
+
+#[test]
+fn paired_throughput_tests_counts_and_elapsed_time_before_rounding() {
+    let mut method = json!({"field":"workload.units_per_second","unit":"units/s","budget_ns":1,
+        "pair_by":"pair","planned":true,"independent":true,"confidence":0.95,
+        "tolerance":1,"direction":"higher","controls":["driver"],"required_checks":["stdout"]});
+    let arm = |counts: &[u64], elapsed: u64| {
+        counts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let rate = *c as f64 * 1e9 / elapsed as f64;
+                json!({"unit":"units/s", "pair":i,"driver":"same","passed":true,
+                "checks":[{"name":"stdout","passed":true}],
+                "workload":{"completed_work":c,"elapsed_ns":elapsed,"units_per_second":rate}})
+            })
+            .collect::<Vec<_>>()
+    };
+    let a = arm(&[7; 6], 3_000_000_000);
+    let b = arm(&[4; 6], 3_000_000_000);
+    let report = hunin_experiments::compare_trials(&a, &b, &method).unwrap();
+    assert_eq!(report["decision"], "within tolerance");
+    assert_eq!(
+        report["paired"]["differences"]["interval"]["bounds"],
+        json!([-1., -1.])
+    );
+    method["tolerance"] = json!(1.0_f64.next_down());
+    assert_eq!(
+        hunin_experiments::compare_trials(&a, &b, &method).unwrap()["decision"],
+        "regression"
+    );
+    method["tolerance"] = json!(1);
+    // Deterioration is 10^18/(10^18 - 1), which rounds to exactly 1.
+    let fast = arm(&[500_000_000; 6], 999_999_999);
+    let slow = arm(&[500_000_000; 6], 1_000_000_001);
+    let exact = hunin_experiments::compare_trials(&fast, &slow, &method).unwrap();
+    assert_eq!(exact["decision"], "regression");
+    assert_eq!(exact["paired"]["differences"]["threshold"]["above"], 6);
+    let a9 = arm(&[7; 9], 3_000_000_000);
+    let b9 = arm(&[4, 4, 4, 4, 4, 4, 4, 4, 1], 3_000_000_000);
+    let ninth = hunin_experiments::compare_trials(&a9, &b9, &method).unwrap();
+    assert_eq!(ninth["decision"], "within tolerance");
+    assert_eq!(ninth["deterioration"]["required_pairs"], 8);
+    let mixed = arm(&[4, 4, 4, 4, 4, 4, 4, 1, 1], 3_000_000_000);
+    assert_eq!(
+        hunin_experiments::compare_trials(&a9, &mixed, &method).unwrap()["decision"],
+        "inconclusive"
+    );
+    method["direction"] = json!("lower");
+    let other = arm(&[12; 6], 9_000_000_000);
+    assert_eq!(
+        hunin_experiments::compare_trials(&other, &a, &method).unwrap()["decision"],
+        "within tolerance"
+    );
+    let crossed = arm(&[6, 6, 6, 5, 5, 5], 2_000_000_000);
+    assert_eq!(
+        hunin_experiments::compare_trials(&other, &crossed, &method).unwrap()["decision"],
+        "regression"
+    );
+}
+
+#[test]
+fn nested_completed_amounts_cannot_hide_an_elapsed_work_mismatch() {
+    let a = json!({"value":10,"unit":"ms","controls":{"completed_work":8}});
+    for b in [
+        json!({"value":5,"unit":"ms","controls":{"completed_work":4}}),
+        json!({"value":5,"unit":"ms","completed_work":4,"controls":{"completed_work":8}}),
+        json!({"value":5,"unit":"ms"}),
+    ] {
+        let report = compare(std::slice::from_ref(&a), &[b], &json!({})).unwrap();
+        assert_eq!(report["incompatible"], json!(["completed_work"]));
+        assert!(report["difference"].is_null());
+    }
+}

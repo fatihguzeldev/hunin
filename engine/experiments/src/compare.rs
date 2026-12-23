@@ -1,5 +1,7 @@
 use anyhow::{Context, Result, ensure};
-use hunin_analysis::{deterioration, difference, distribution, field, finite, numeric};
+use hunin_analysis::{
+    completed_work, deterioration, difference, distribution, field, finite, numeric,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -214,9 +216,12 @@ fn conditions(rows: &[&Value], method: &Value) -> Result<Value> {
         let facts = rows
             .iter()
             .map(|v| {
-                field(&v["controls"], key)
-                    .or_else(|| field(v, key))
-                    .unwrap_or(&Value::Null)
+                if key == "completed_work" {
+                    completed_work(v)
+                } else {
+                    field(&v["controls"], key).or_else(|| field(v, key))
+                }
+                .unwrap_or(&Value::Null)
             })
             .collect::<Vec<_>>();
         if facts.is_empty() || facts.iter().any(|v| unknown(v)) {
@@ -250,8 +255,10 @@ fn compatibility(rows: &[&Value], method: &Value) -> Vec<&'static str> {
             Some("ns" | "us" | "µs" | "ms" | "s")
         );
     if elapsed
-        && let Some(work) = rows.iter().find_map(|r| r.get("completed_work"))
-        && (unknown(work) || rows.iter().any(|r| r.get("completed_work") != Some(work)))
+        && let Some(work) = method
+            .get("completed_work")
+            .or_else(|| rows.iter().find_map(|r| completed_work(r)))
+        && (unknown(work) || rows.iter().any(|r| completed_work(r) != Some(work)))
     {
         incompatible.push("completed_work");
     }
@@ -351,10 +358,23 @@ fn paired(a: &Arm, b: &Arm, method: &Value, key: &str, eligible: bool) -> Result
     let mut pairs = vec![];
     let mut differences = vec![];
     let mut blocks = BTreeMap::<String, Vec<Value>>::new();
+    let rates = method["field"] == "workload.units_per_second";
+    let (mut above, mut within) = (0usize, 0usize);
     for (key, ids) in groups {
         let group: Value = serde_json::from_str(&key)?;
         if let ([i], [j]) = (ids[0].as_slice(), ids[1].as_slice()) {
-            let diff = difference(&b.values[*j], &a.values[*i])?;
+            let diff = if rates {
+                let (value, exceeded) =
+                    super::workload::pair(a.members[*i], b.members[*j], method)?;
+                match exceeded {
+                    Some(true) => above += 1,
+                    Some(false) => within += 1,
+                    None => {}
+                }
+                value
+            } else {
+                difference(&b.values[*j], &a.values[*i])?
+            };
             pairs.push(json!({"key":group[1],"block":group[0],"a":i,"b":j,"difference":diff}));
             if block_key.is_some() {
                 blocks
@@ -379,6 +399,15 @@ fn paired(a: &Arm, b: &Arm, method: &Value, key: &str, eligible: bool) -> Result
     let mut summary = distribution(&differences, &pairing)?;
     if let Some(interval) = summary.get_mut("interval") {
         interval["unit_of_independence"] = json!("whole pair");
+    }
+    if rates {
+        summary["arithmetic"] = json!(
+            "exact count and time cross-products, binary64 display without a rounding error bound"
+        );
+        if let Some(tolerance) = method.get("tolerance") {
+            summary["threshold"] = json!({"tolerance":tolerance,"direction":method["direction"],
+                "above":above,"within":within,"unresolved":differences.len()-above-within});
+        }
     }
     Ok(
         json!({"pairs":pairs,"unmatched":unmatched,"differences":summary,"blocks":by_block,"shared_block":dependent}),
@@ -467,11 +496,29 @@ pub fn compare_trials(a: &[Value], b: &[Value], method: &Value) -> Result<Value>
                 "median interval cannot test a different summary"
             );
             if qualified && complete {
-                let verdict = deterioration(
+                let mut verdict = deterioration(
                     &pairing["differences"]["interval"]["bounds"],
                     method["direction"].as_str().context("direction required")?,
                     tol,
                 )?;
+                if let Some(test) = pairing["differences"].get("threshold")
+                    && let Some(k) = pairing["differences"]["interval"]["rank"].as_u64()
+                {
+                    // The kth order statistic exceeds tolerance precisely
+                    // when at least n+1-k pairs do. Test the exact fractions
+                    // on each side before any presentation rounding.
+                    let needed = pairing["differences"]["count"].as_u64().unwrap() + 1 - k;
+                    verdict["decision"] = json!(if test["above"].as_u64().unwrap() >= needed {
+                        "regression"
+                    } else if test["within"].as_u64().unwrap() >= needed {
+                        "within tolerance"
+                    } else {
+                        "inconclusive"
+                    });
+                    verdict["basis"] =
+                        json!("paired counts and elapsed times against decimal tolerance");
+                    verdict["required_pairs"] = json!(needed);
+                }
                 out["decision"] = verdict["decision"].clone();
                 out["deterioration"] = verdict;
                 out["decision_quantity"] = json!("median paired difference");

@@ -82,6 +82,18 @@ fn validate_unit<'a>(
     Ok(seen)
 }
 
+/// A declared count and its control must agree. Preserve a conflict as an
+/// unknown amount so a later projection cannot erase the contradiction.
+pub fn completed_work(row: &Value) -> Option<&Value> {
+    match (
+        row.get("completed_work"),
+        field(row, "controls.completed_work"),
+    ) {
+        (Some(a), Some(b)) if a != b => Some(&Value::Null),
+        (direct, control) => direct.or(control),
+    }
+}
+
 fn reduce(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> Result<Value> {
     let key = spec["field"].as_str().unwrap_or("value");
     let mut result =
@@ -109,6 +121,15 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> Re
     result["missing"] = json!(rows.len() - values.len());
     if !rows.is_empty() && rows.iter().all(|r| field(r, key).is_none()) {
         bail!("unsupported field {key}")
+    }
+    if !matches!(op, "ratio" | "share" | "rate")
+        && let Some(work) = rows.iter().find_map(|row| completed_work(row))
+    {
+        result["completed_work"] = if rows.iter().all(|row| completed_work(row) == Some(work)) {
+            work.clone()
+        } else {
+            Value::Null
+        };
     }
     if let Some(first) = rows.first() {
         for k in [
