@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod access;
 mod catalog;
 mod jobs;
 mod rolling;
@@ -54,6 +55,10 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
             "operation unavailable"
         );
     }
+    let scope = access::Scope::load()?;
+    if scope.is_some() {
+        ensure!(effect == "read", "operation unavailable");
+    }
     if op == "init" {
         ensure!(
             args.get("project").is_none(),
@@ -64,7 +69,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
             Ok(json!({"project":v.project,"revision":v.revision,"status":"created"}))
         });
     }
-    if args.get("project").is_none() {
+    if scope.is_none() && args.get("project").is_none() {
         match op {
             "inspect" => return workspace::inspect(&args),
             "discover" => return Ok(hunin_capture::discover()),
@@ -79,6 +84,9 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
         )
     })?;
     check_identity(&db, &args)?;
+    if let Some(policy) = &scope {
+        policy.check(&db, op)?;
+    }
     if effect == "read" {
         let mut out = match op {
             "discover" => hunin_capture::discover(),
@@ -96,13 +104,19 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
                 .monitor(text(&args, "id")?)?
                 .context("no live monitoring data")?,
             _ => db.read(args["revision"].as_str(), |v| {
-                let mut answer = workspace::browse(v, op, &args)?;
+                let mut answer = workspace::browse(v, op, &args, scope.as_ref())?;
                 if answer.get("revision").is_none() && op != "remove_preview" {
                     answer["revision"] = json!(v.revision);
                 }
                 Ok(answer)
             })?,
         };
+        if let Some(policy) = scope {
+            ensure!(
+                access::Scope::load()?.is_some_and(|p| p.fingerprint == policy.fingerprint),
+                "access policy changed"
+            );
+        }
         out["project"] = json!(db.identity);
         return Ok(out);
     }
@@ -124,4 +138,9 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
             })?
             .0),
     }
+}
+
+/// Host-side client cache invalidation. This is not a bearer credential.
+pub fn client_scope() -> Result<Option<String>> {
+    Ok(access::Scope::load()?.map(|s| s.fingerprint))
 }

@@ -26,13 +26,14 @@ operations! {
 "request","read","recover acceptance and latest status by the original request identity","request","";
 "monitor","read","read current metrics and available rolling bounds without saving a window","id","";
 "inspect","read","decode a local file without retaining it. use sha256 to bind a later import","path format","query limit";
-"import","write","keep verified original bytes and decode as pprof, cpuprofile, chromium-trace, firefox-profiler, json or jsonl","request path format","sha256 title";
+"import","write","keep verified original bytes and decode as pprof, cpuprofile, chromium-trace, firefox-profiler, jfr-json, eventpipe-json, json or jsonl","request path format","sha256 title";
 "contribute","write","publish external rows without launching a producer. omit id to start a new recording","request source rows","id delivery generation close title";
-"query","read","select evidence at a fixed revision. repeat the same query with cursor for another page","id","revision query limit cursor source";
+"query","read","select evidence at a fixed revision. repeat the same query with cursor for another page","id","revision query limit cursor source also";
 "read","read","read a JSON pointer as bounded UTF-8 bytes encoded in base64. specify row to address a raw observation","id pointer","revision offset limit row";
 "original","read","read verified original bytes as base64 at a byte offset","id artifact","offset limit revision";
-"save","write","save selection membership, calculation and references at a pinned recording revision","request id revision query title","source";
+"save","write","save selection membership, calculation and references at a pinned recording revision","request id revision query title","source also dependencies";
 "investigate","write","create or update a question and linked evidence. updates require expected_version","request title","id links notes expected_version entries";
+"relevance","read","check a saved selection against current dependencies for a stated purpose and target","id purpose target current","revision";
 "history","read","read earlier versions of one item","id","revision limit offset";
 "compare","read","evaluate retained values with an explicit comparison method. does not run trials","a b method","";
 "schedule","read","expand a trial method and preview all effects before execution","method","";
@@ -58,12 +59,12 @@ fn property(key: &str) -> Value {
             json!({"type":"object","description":"for execution supply cases [{name,plan}], order, repetitions, budget, optional warmups and checks. for comparisons specify the statistical method"})
         }
         "action" => json!({"enum":["stop","terminate","save"]}),
-        "rows" | "links" | "entries" | "a" | "b" => json!({"type":"array"}),
+        "also" | "rows" | "links" | "entries" | "a" | "b" => json!({"type":"array"}),
         "timeout_ms" | "start_ns" | "end_ns" | "quota_bytes" | "limit" | "offset" => {
             json!({"type":"integer","minimum":0})
         }
         "close" => json!({"type":"boolean"}),
-        "preview" => json!({"type":"object"}),
+        "current" | "dependencies" | "preview" => json!({"type":"object"}),
         "request" => {
             json!({"type":"string","description":"choose a unique id before submission. retry only with identical arguments and the same id"})
         }

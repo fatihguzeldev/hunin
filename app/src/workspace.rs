@@ -1,4 +1,5 @@
 use super::*;
+use crate::access::Scope;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hunin_project::{Change, MAX_BYTES, View, digest, id, key};
 use std::{fs, io::Read};
@@ -166,22 +167,31 @@ pub fn get(v: &View, id: &str) -> Result<Value> {
     Ok(item)
 }
 
-pub fn browse(v: &View, op: &str, args: &Value) -> Result<Value> {
+pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result<Value> {
+    let resolve = |id: &str| match scope {
+        Some(policy) => policy.item(v, id),
+        None => get(v, id),
+    };
     let id = args["id"].as_str().unwrap_or_default();
     match op {
         "status" => {
-            let mut out = json!({"recordings":[],"selections":[],"investigations":[],"experiments":[],"controls":[],"exports":[],"space":v.space()?});
+            let mut out = json!({"recordings":[],"selections":[],"investigations":[],"experiments":[],"controls":[],"exports":[],"space":if scope.is_none(){v.space()?}else{Value::Null}});
             let search = args["search"].as_str().unwrap_or_default().to_lowercase();
             let mut matching = vec![];
             for mut item in v.list()? {
+                if let Some(policy) = scope {
+                    let Ok(filtered) = policy.item(v, text(&item, "id")?) else {
+                        continue;
+                    };
+                    item = filtered;
+                }
                 if item["kind"] == "selection" && v.get(text(&item, "input")?).is_err() {
                     item.as_object_mut().unwrap().remove("result");
                     item["unavailable"] = json!(true);
                 }
                 if !search.is_empty() && !item.to_string().to_lowercase().contains(&search) {
                     if item["kind"] != "recording"
-                        || !v
-                            .rows(text(&item, "id")?, None)?
+                        || !read_rows(v, scope, text(&item, "id")?, None)?
                             .iter()
                             .any(|r| r.to_string().to_lowercase().contains(&search))
                     {
@@ -207,7 +217,21 @@ pub fn browse(v: &View, op: &str, args: &Value) -> Result<Value> {
             out["next_offset"] = p["next_offset"].clone();
             Ok(out)
         }
-        "get" | "wait" => get(v, id),
+        "get" | "wait" => resolve(id),
+        "relevance" => {
+            let item = resolve(id)?;
+            ensure!(item["kind"] == "selection", "select a saved answer");
+            let mut report = hunin_analysis::relevance(
+                &item["dependencies"],
+                &args["current"],
+                scope.is_none(),
+            )?;
+            report["purpose"] = args["purpose"].clone();
+            report["target"] = args["target"].clone();
+            report["basis"] = json!("declared dependencies only");
+            report["view"] = item["view"].clone();
+            Ok(report)
+        }
         "request" => {
             let mut receipt = v.receipt(text(args, "request")?)?;
             if let Some(subject) = receipt["id"].as_str()
@@ -224,12 +248,12 @@ pub fn browse(v: &View, op: &str, args: &Value) -> Result<Value> {
         "remove_preview" => v.impact(id),
         "read" => {
             let item = if let Some(row) = args["row"].as_str() {
-                v.rows(id, None)?
+                read_rows(v, scope, id, None)?
                     .into_iter()
                     .find(|r| r["_row"] == row)
                     .context("row unavailable")?
             } else {
-                get(v, id)?
+                resolve(id)?
             };
             let data = item
                 .pointer(text(args, "pointer")?)
@@ -242,18 +266,42 @@ pub fn browse(v: &View, op: &str, args: &Value) -> Result<Value> {
             page["artifact"] = meta;
             Ok(page)
         }
-        "query" => query(v, args),
+        "query" => query(v, args, scope, false),
         _ => bail!("unknown read"),
     }
 }
 
-fn query(v: &View, args: &Value) -> Result<Value> {
+fn read_rows(
+    v: &View,
+    scope: Option<&Scope>,
+    id: &str,
+    source: Option<&str>,
+) -> Result<Vec<Value>> {
+    match scope {
+        Some(policy) => policy.rows(v, id, source),
+        None => v.rows(id, source),
+    }
+}
+fn members(args: &Value) -> Result<Vec<String>> {
+    let mut ids = vec![text(args, "id")?.to_owned()];
+    for other in args["also"].as_array().into_iter().flatten() {
+        let name = other.as_str().context("expected recording id")?.to_owned();
+        ensure!(
+            ids.len() < 64 && !ids.contains(&name),
+            "too many or duplicate recordings"
+        );
+        ids.push(name);
+    }
+    Ok(ids)
+}
+fn query(v: &View, args: &Value, scope: Option<&Scope>, freeze: bool) -> Result<Value> {
     let recording = text(args, "id")?;
     let mut query = args.get("query").cloned().unwrap_or(json!({}));
     ensure!(query.get("offset").is_none(), "continue with cursor");
     let fingerprint = digest(&serde_json::to_vec(&(
         v.project,
-        recording,
+        members(args)?,
+        scope.map(|s| &s.fingerprint),
         &args["source"],
         &query,
     ))?);
@@ -277,15 +325,31 @@ fn query(v: &View, args: &Value) -> Result<Value> {
     } else {
         v.at(&v.revision)?
     };
-    let item = pinned.get(recording)?;
-    ensure!(item["kind"] == "recording", "query requires a recording");
-    ensure!(
-        item["plan"]["rolling"].is_null(),
-        "save a rolling interval before analysis"
-    );
-    let rows = pinned.rows(recording, args["source"].as_str())?;
-    query["limit"] = json!(limit(args, query["limit"].as_u64().unwrap_or(100), 1000)?);
-    let mut result = hunin_analysis::query(&rows, &query)?;
+    let mut rows = vec![];
+    let mut subjects = vec![];
+    let mut provisional = false;
+    for name in members(args)? {
+        let item = match scope {
+            Some(policy) => policy.item(&pinned, &name)?,
+            None => pinned.get(&name)?,
+        };
+        ensure!(item["kind"] == "recording", "query requires a recording");
+        ensure!(
+            item["plan"]["rolling"].is_null(),
+            "save a rolling interval before analysis"
+        );
+        provisional |= active(&item["status"]) || item["status"] == "restricted";
+        subjects.push(json!({"id":name,"status":item["status"],"summary":item["summary"]}));
+        rows.extend(read_rows(&pinned, scope, &name, args["source"].as_str())?);
+        ensure!(rows.len() <= 500_000, "query work limit exceeded");
+    }
+    let item = &subjects[0];
+    let mut result = if freeze {
+        hunin_analysis::freeze(&rows, &query)?
+    } else {
+        query["limit"] = json!(limit(args, query["limit"].as_u64().unwrap_or(100), 1000)?);
+        hunin_analysis::query(&rows, &query)?
+    };
     let page = result
         .as_object_mut()
         .context("missing result")?
@@ -296,14 +360,15 @@ fn query(v: &View, args: &Value) -> Result<Value> {
             .encode(json!({"revision":pinned.revision,"query":fingerprint,"offset":n}).to_string())
     });
     Ok(
-        json!({"id":recording,"revision":pinned.revision,"rows":page,"result":result,"cursor":next,"status":item["status"],"summary":item["summary"],"provisional":active(&item["status"])}),
+        json!({"id":recording,"revision":pinned.revision,"rows":page,"result":result,"cursor":next,"status":item["status"],"summary":item["summary"],"subjects":subjects,"provisional":provisional}),
     )
 }
 
 pub fn save(c: &Change, args: &Value) -> Result<Value> {
     let v = c.at(text(args, "revision")?)?;
-    let answer = query(&v, args)?;
-    let item=c.put(json!({"id":id(),"kind":"selection","title":args["title"],"links":[args["id"]],"input":args["id"],"source":args["source"],"view":v.revision,"query":args["query"],"method_version":1,"result":answer}))?;
+    let answer = query(&v, args, None, true)?;
+    let dependencies = args.get("dependencies").cloned().unwrap_or(json!({}));
+    let item=c.put(json!({"id":id(),"kind":"selection","title":args["title"],"links":members(args)?,"input":args["id"],"dependencies":dependencies,"source":args["source"],"view":v.revision,"query":args["query"],"method_version":1,"result":answer}))?;
     Ok(json!({"status":"saved","id":item["id"]}))
 }
 

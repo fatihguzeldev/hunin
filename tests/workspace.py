@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target" / "debug" / ("hunin.exe" if os.name == "nt" else "hunin")
@@ -45,6 +46,55 @@ class Client(unittest.TestCase):
 
 
 class Workspace(Client):
+    def test_authority_and_saved_population(self):
+        rows = [{"queue": {"delay": v}, "secret": "do not disclose"} for v in range(103)]
+        r = self.run_op("contribute", request="r", source="producer", rows=rows)
+        record = r["id"]
+        page = self.run_op("query", id=record, limit=1)
+        sel = self.run_op(
+            "save",
+            id=record,
+            title="all",
+            request="s",
+            revision=page["revision"],
+            query={"limit": 1},
+            dependencies={"driver": "a", "check": "passed"},
+        )["id"]
+        preserved = self.run_op("get", id=sel)
+        self.assertEqual(len(preserved["result"]["rows"]), 103)
+        self.assertEqual(len(preserved["result"]["result"]["inputs"]), 103)
+        assessment = dict(
+            id=sel, target="build", purpose="compare", current={"driver": "b", "check": "withdrawn"}
+        )
+        self.assertEqual(self.run_op("relevance", **assessment)["assessment"], "changed")
+        policy = self.root / "access.json"
+
+        def permit(items):
+            policy.write_text(json.dumps({"project": self.identity, "items": items}))
+
+        with patch.dict(os.environ, {"HUNIN_SCOPE_FILE": str(policy)}):
+            permit({record: True, sel: True})
+            self.assertEqual(self.run_op("relevance", **assessment)["assessment"], "inconclusive")
+            earlier = self.run_op("query", id=record, limit=1)
+            permit({record: {"sources": {"producer": ["queue.delay"]}}, sel: True})
+            for name in ("get", "history", "read"):
+                self.run_op(
+                    name, id=sel, reject=True, **({"pointer": "/result"} if name == "read" else {})
+                )
+            self.run_op("query", id=record, cursor=earlier["cursor"], reject=True)
+            self.run_op("remove_preview", id=record, reject=True)
+            self.run_op(
+                "export", id=record, request="denied", path=str(self.root / "denied"), reject=True
+            )
+            self.assertFalse((self.root / "denied").exists())
+            restricted = self.run_op("query", id=record)
+            self.assertNotIn("do not disclose", json.dumps(restricted))
+            self.assertEqual(restricted["rows"][0]["queue.delay"], 0)
+            self.assertEqual(self.run_op("status", search="do not disclose")["total"], 0)
+            permit({})
+            self.assertEqual(self.run_op("status")["total"], 0)
+        self.assertEqual(self.run_op("get", id=sel), preserved)
+
     def test_external_delivery_selection_and_backup(self):
         rows = [{"value": v, "unit": "ns", "event_id": i} for i, v in enumerate([2, 30, 4])]
         r = self.run_op("contribute", request="one", source="api", rows=rows[:2], close=False)
