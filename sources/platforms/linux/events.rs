@@ -52,6 +52,7 @@ fn software() -> impl Iterator<Item = Event> {
         );
         event.native["unit"] = json!(event.unit());
         event.native["user_sampling"] = json!(!event.scheduler());
+        event.native["period_reported"] = json!(event.clock());
         if event.scheduler() {
             event.privilege_filter = "kernel".into();
             event.native["access"] = json!("scheduler event. counting requires explicit kernel or user_kernel. cgroup switches also require CONFIG_CGROUP_PERF");
@@ -372,6 +373,13 @@ fn cache_selector_keeps_operation_and_result_bytes_separate() {
 }
 
 impl Sampling {
+    // Linux perf_swevent_event treats PERF_SAMPLE_PERIOD as an instruction
+    // to overflow on every software occurrence in fixed-period mode.
+    // Software clocks use hrtimers, so they can still report the period.
+    pub(crate) fn omit_period(&self) -> bool {
+        self.event.event_type == SOFTWARE && !self.event.clock()
+    }
+
     // The kernel sample ABI is the same for the software clock and hardware
     // overflow records. A hardware period counts events, never nanoseconds.
     pub(super) fn describe(&self, row: &mut Value) {
@@ -392,6 +400,9 @@ impl Sampling {
         }
         if row["kind"] == "sample" {
             row["name"] = json!(self.event.name);
+            if self.omit_period() {
+                row["period_reported"] = json!(false);
+            }
             row["exact_ip"] = json!(
                 row["perf_misc"]
                     .as_u64()
@@ -462,13 +473,18 @@ fn software_modes_do_not_silently_opt_in_to_privileged_events() {
     assert!(sampling(&json!({"event":"sw_page_faults","period":11,"precise_ip":1})).is_err());
     for name in ["sw_task_clock", "sw_cpu_clock", "sw_page_faults"] {
         let sampler = sampling(&json!({"event":name,"period":19})).unwrap();
-        let mut sample = json!({"kind":"sample","period_ns":20});
+        let mut sample = json!({"kind":"sample"});
+        if name != "sw_page_faults" {
+            sample["period_ns"] = json!(20);
+        }
         let mut summary = json!({"kind":"event","name":"perf_summary","raw_ns":213});
         sampler.describe(&mut sample);
         sampler.describe(&mut summary);
         assert_eq!(sample["name"], name);
         if name == "sw_page_faults" {
-            assert_eq!(sample["period_events"], 20);
+            assert_eq!(sample["period_reported"], false);
+            assert_eq!(sample["requested_period_events"], 19);
+            assert!(sample["period_events"].is_null());
             assert_eq!(summary["raw_count"], 213);
             assert!(sample["period_ns"].is_null());
         } else {

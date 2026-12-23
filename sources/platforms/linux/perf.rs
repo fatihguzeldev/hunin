@@ -50,7 +50,7 @@ impl Task {
             tid,
             birth,
             ring,
-            trace: Trace::default(),
+            trace: Trace::new(sampling),
             can_resolve: true,
         })
     }

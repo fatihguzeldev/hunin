@@ -116,6 +116,8 @@ Linux also exposes [software events](https://man7.org/linux/man-pages/man2/perf_
 
 `sw_cpu_clock` and `sw_task_clock` report [scheduled time](https://github.com/torvalds/linux/blob/v6.10/kernel/events/core.c#L10507-L10626) in ns, including kernel time. the privilege request limits sample context. the clock total cannot isolate user time. clock sample periods use ns. other software events use counts. software sampling requires `precise_ip=0`. a zero alone cannot establish that the kernel emits an architecture-specific event.
 
+for software faults, inspect `requested_period_events`. `period_reported` is false because asking [the kernel](https://github.com/torvalds/linux/blob/v6.10/kernel/events/core.c#L9259-L9270) for a period on every such sample can trigger a sample for every occurrence. the collector leaves that field out of the request to preserve the selected spacing. compare the observed samples, `perf_summary.raw_count` and loss reports directly.
+
 [scheduler counters](https://github.com/torvalds/linux/blob/v6.10/include/linux/perf_event.h#L1372-L1396) require an explicit filter such as `{"name":"sw_context_switches","privilege_filter":"kernel"}` in `linux_events`. the same rule applies to `sw_cpu_migrations` and `sw_cgroup_switches`. these are totals only. the kernel may deny access. the default `linux.perf` mode can still supply switch records where permitted.
 
 ## recording with Instruments

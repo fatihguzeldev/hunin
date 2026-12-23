@@ -1,4 +1,4 @@
-// perf_event_open(2) PERF_RECORD_* for the one sample_type in ring.rs.
+// perf_event_open(2) PERF_RECORD_* for the sample layouts in ring.rs.
 // Non-sample records carry TID, TIME, CPU as a sample_id_all trailer.
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -27,6 +27,7 @@ struct Switch {
 #[derive(Default)]
 pub(super) struct Trace {
     last: Option<Switch>,
+    omit_period: bool,
     pub lost: u64,
     pub samples: u64,
     pub unattributed: u64,
@@ -34,6 +35,13 @@ pub(super) struct Trace {
 }
 
 impl Trace {
+    pub fn new(sampling: Option<&super::Sampling>) -> Self {
+        Self {
+            omit_period: sampling.is_some_and(super::Sampling::omit_period),
+            ..Self::default()
+        }
+    }
+
     pub fn interrupt(&mut self) -> Option<u64> {
         self.last.take().map(|s| s.stamp)
     }
@@ -82,8 +90,9 @@ impl Trace {
         );
         let body = &bytes[8..size];
         *bytes = &bytes[size..];
+        let frames = if self.omit_period { 40 } else { 48 };
         let fields = if kind == SAMPLE {
-            ensure!(body.len() >= 48, "short perf sample");
+            ensure!(body.len() >= frames, "short perf sample");
             &body[8..32]
         } else {
             &body[body.len() - 24..]
@@ -100,7 +109,7 @@ impl Trace {
         let cpu = u32::from_ne_bytes(fields[16..20].try_into()?);
         if kind == SAMPLE {
             ensure!(
-                number(body, 40) == ((body.len() - 48) / 8) as u64,
+                number(body, frames - 8) == ((body.len() - frames) / 8) as u64,
                 "invalid perf callchain length"
             );
         }
@@ -110,14 +119,14 @@ impl Trace {
             // unrelated records already delivered in this same ring read.
             SAMPLE if misc & 7 != 2 || number(body, 0) == 0 => {
                 self.unattributed += 1;
-                json!({"kind":"event","name":"perf_unattributed","period_ns":number(body,32),
+                json!({"kind":"event","name":"perf_unattributed",
                     "gap":if misc & 7 != 2 {"sample outside user mode"} else {"missing user instruction pointer"}})
             }
             SAMPLE => {
                 let ip = number(body, 0);
-                let count = number(body, 40);
+                let count = number(body, frames - 8);
                 let mut stack = Vec::new();
-                for frame in body[48..].chunks_exact(8) {
+                for frame in body[frames..].chunks_exact(8) {
                     let pc = number(frame, 0);
                     if pc == (-512i64) as u64 {
                         // PERF_CONTEXT_USER
@@ -140,7 +149,7 @@ impl Trace {
                     .collect();
                 self.samples += 1;
                 json!({"kind":"sample","name":"task_clock","unit":"count","value":1,
-                    "resolution":"unresolved","period_ns":number(body,32),"ip":format!("0x{ip:x}"),"stack":stack,
+                    "resolution":"unresolved","ip":format!("0x{ip:x}"),"stack":stack,
                     "callchain_entries":count,"truncated":truncated})
             }
             COMM if body.len() >= 40 => {
@@ -179,6 +188,9 @@ impl Trace {
             }
             _ => bail!("unsupported or malformed perf record {kind}"),
         };
+        if kind == SAMPLE && !self.omit_period {
+            row["period_ns"] = json!(number(body, 32));
+        }
         if kind != SAMPLE && row.get("gap").is_some() {
             row["lost"] = json!(true);
             if kind != SWITCH {
@@ -213,6 +225,24 @@ mod tests {
 
     fn read(trace: &mut Trace, bytes: &[u8]) -> Value {
         trace.next(&mut &*bytes, 41, 42, 100).unwrap()
+    }
+
+    #[test]
+    fn fixed_software_period_does_not_consume_the_callchain_length() {
+        let sampling =
+            crate::platforms::events::sampling(&json!({"event":"sw_page_faults_min","period":16}))
+                .unwrap();
+        let mut trace = Trace::new(Some(&sampling));
+        let data = record(SAMPLE, 2, &[0x32, TASK, 127, 5, 2, 0x32, 0x11]);
+        let mut sample = read(&mut trace, &data);
+        sampling.describe(&mut sample);
+        assert_eq!(sample["requested_period_events"], 16);
+        assert_eq!(sample["period_reported"], false);
+        assert!(sample["period_events"].is_null() && sample["period_ns"].is_null());
+        assert_eq!(sample["stack"][0]["address"], "0x11");
+        assert_eq!(sample["callchain_entries"], 2);
+        let bad = record(SAMPLE, 2, &[0x32, TASK, 129, 5, 1]);
+        assert!(trace.next(&mut &bad[..], 41, 42, 100).is_err());
     }
 
     #[test]

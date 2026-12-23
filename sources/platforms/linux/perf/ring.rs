@@ -49,7 +49,10 @@ impl Ring {
             attr[1] = 1;
             attr[2] = period;
         }
-        attr[3] = 1 | 2 | 4 | 32 | 128 | 256; // IP, TID, TIME, CALLCHAIN, CPU, PERIOD
+        attr[3] = 1 | 2 | 4 | 32 | 128; // IP, TID, TIME, CALLCHAIN, CPU
+        if !sampling.is_some_and(super::Sampling::omit_period) {
+            attr[3] |= 256; // PERF_SAMPLE_PERIOD
+        }
         attr[4] = 3 | FORMAT_LOST; // time_enabled, time_running
         attr[5] |= DISABLED | USER_ONLY | SAMPLE_ID_ALL | USE_CLOCKID | CONTEXT_SWITCH | COMM_EXEC;
         attr[11] = (libc::CLOCK_MONOTONIC as u64) << 32;

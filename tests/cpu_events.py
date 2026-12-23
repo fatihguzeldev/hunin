@@ -2,6 +2,7 @@
 
 import errno
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -12,6 +13,96 @@ from workspace import ROOT, Client
 
 @unittest.skipUnless(sys.platform in ("darwin", "linux"), "requires libproc or perf_event_open")
 class Hardware(Client):
+    @unittest.skipUnless(sys.platform == "linux", "Linux perf software events")
+    def test_software_event_inventory_and_minor_fault_reader(self):
+        profile = self.run_op("discover", source="hardware")["host"]["profile_sources"]
+        events = profile["software_events"]
+        listed = {e["native"]["event"]: e["selector"] for e in events}
+        listed.update({e["event"]: e["selector"] for e in profile["software_omitted"]})
+        header = Path("/usr/include/linux/perf_event.h").read_text()
+        for name, selector in re.findall(r"\b(PERF_COUNT_SW_\w+)\s*=\s*(\d+)", header):
+            self.assertEqual(listed.get(name), int(selector), name)
+        self.assertEqual(len(listed), 12)
+        faults = ["sw_page_faults_min", "sw_page_faults_maj", "sw_page_faults"]
+        exe = self.root / "faults"
+        subprocess.run(
+            [
+                "cc",
+                "-Wall",
+                "-Werror",
+                "-O2",
+                str(ROOT / "tests/fixtures/perf_faults.c"),
+                "-o",
+                str(exe),
+            ],
+            check=True,
+        )
+        plan = dict(
+            argv=[str(exe)],
+            sources=[
+                "process",
+                dict(id="hardware", optional=True),
+                dict(id="linux.perf", optional=True),
+            ],
+            interval_ms=30,
+            linux_events=[
+                *[dict(name=name, group="faults") for name in faults],
+                "sw_task_clock",
+                "sw_cpu_clock",
+                dict(name="sw_context_switches", privilege_filter="kernel"),
+            ],
+            linux_sample=dict(event="sw_page_faults_min", period=16),
+        )
+        self.run_op("preview", plan=dict(plan, linux_events=["sw_context_switches"]), reject=True)
+        review = self.run_op("preview", plan=plan)
+        selected = review["sources"][1]["events"]
+        self.assertTrue(all(e["event_type"] == 1 for e in selected))
+        self.assertEqual(selected[-1]["privilege_filter"], "kernel")
+        rid = self.run_op("record", request="faults", plan=plan, preview=review)["id"]
+        summary = self.wait(rid)["summary"]
+        self.assertEqual(summary["execution"]["exit_code"], 0, summary["execution"])
+        pages, checksum, rusage, error, reference = map(int, summary["execution"]["stdout"].split())
+        self.assertEqual(checksum, sum((i % 251) + 1 for i in range(pages)))
+        self.assertGreater(rusage, 0)
+        rows = self.run_op("query", id=rid, source="hardware", limit=1000)["rows"]
+        self.assertEqual({r.get("event", r["name"]) for r in rows}, {e["name"] for e in selected})
+        measured = [r for r in rows if r["name"] == "sw_page_faults_min"]
+        samples = self.run_op("query", id=rid, source="linux.perf", limit=1000)["rows"]
+        for row in rows:
+            if row["name"] == "counter_unavailable":
+                self.assertTrue(row["reason"])
+                self.assertNotIn("value", row)
+        if error and not measured:
+            self.assertTrue(any(r["name"] == "counter_unavailable" for r in rows))
+            self.assertTrue(summary["sources"][2]["reason"])
+            return
+        self.assertTrue(measured, summary["sources"])
+        for clock in ("sw_task_clock", "sw_cpu_clock"):
+            totals = [r for r in rows if r["name"] == clock]
+            self.assertTrue(totals)
+            self.assertEqual(totals[-1]["unit"], "ns")
+            self.assertEqual(totals[-1]["raw_ns"], totals[-1]["value"])
+        last = measured[-1]
+        self.assertEqual(last["unit"], "count")
+        self.assertEqual(last["group_values"]["sw_page_faults_min"], last["value"])
+        # Both enclosing counters can see a few setup faults beyond the mmap writes.
+        if not error and reference:
+            self.assertLessEqual(abs(rusage - reference), 8)
+            self.assertGreaterEqual(last["value"], reference)
+        user = [s for s in samples if s["kind"] == "sample"]
+        if reference >= 32 and not summary["sources"][2]["reason"]:
+            self.assertTrue(user)
+        for total in (s for s in samples if s["name"] == "perf_summary" and "raw_count" in s):
+            # PERF_SAMPLE_PERIOD can force software events to overflow on
+            # every occurrence. Keep the requested 16-event spacing.
+            self.assertLessEqual(total["samples"], total["raw_count"] // 16 + 1)
+        for row in user:
+            self.assertEqual(row["name"], "sw_page_faults_min")
+            self.assertEqual(row["requested_period_events"], 16)
+            self.assertFalse(row["period_reported"])
+            self.assertNotIn("period_events", row)
+            self.assertNotIn("period_ns", row)
+
     @unittest.skipUnless(sys.platform == "linux", "Linux PMU definitions")
     def test_native_event_inventory_and_missing_pmu(self):
         offer = self.run_op("discover", source="hardware")
