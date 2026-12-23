@@ -237,8 +237,13 @@ pub fn record_with_lifecycle(
         reviewed["admissible"] == true && actual["admissible"] == true,
         "required source unavailable"
     );
+    let mut approved = reviewed.clone();
+    if let Some(fields) = approved.as_object_mut() {
+        fields.remove("rolling");
+        fields.remove("project");
+    }
     ensure!(
-        reviewed["binding"] == actual["binding"],
+        crate::honors_preview(&approved, &actual),
         "target, plan or input changed before dispatch"
     );
     let deadline = Duration::from_millis(actual["preparation_ms"].as_u64().unwrap());
@@ -261,21 +266,14 @@ pub fn record_with_lifecycle(
     #[cfg(target_os = "linux")]
     let (mut hardware, mut sampling) = (None, None);
     #[cfg(target_os = "linux")]
-    for (index, source) in sources.iter_mut().enumerate().filter(|(_, s)| s.enabled) {
+    for (index, source) in sources.iter().enumerate().filter(|(_, s)| s.enabled) {
         let offer = &actual["sources"][index];
         let key = match source.id.as_str() {
             "hardware" => "events",
             "linux.perf" if offer.get("sampling").is_some() => "sampling",
             _ => continue,
         };
-        if reviewed["sources"][index][key] != offer[key] {
-            ensure!(
-                offer["required"] == false,
-                "counter definition changed before dispatch"
-            );
-            source.reject("optional counter definition changed before dispatch");
-            source.enabled = false;
-        } else if key == "events" {
+        if key == "events" {
             hardware = Some(serde_json::from_value(offer[key].clone())?);
         } else {
             sampling = Some(serde_json::from_value(offer[key].clone())?);

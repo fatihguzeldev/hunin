@@ -89,6 +89,18 @@ fn millis(plan: &Value, key: &str, default: u64) -> Result<u64> {
         None => Ok(default),
     }
 }
+fn bind_helper(offer: &mut Value, binding: &mut Value, name: &str, path: &Path) -> Result<()> {
+    match file_binding(path) {
+        Ok(file) => binding[name] = file,
+        Err(error) if error.is::<std::io::Error>() => {
+            offer["available"] = json!(false);
+            offer["reason"] = json!(format!("{name} unavailable: {error:#}"));
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
 pub fn preview(plan: &Value) -> Result<Value> {
     for key in plan.as_object().context("expected plan")?.keys() {
         ensure!(
@@ -264,12 +276,16 @@ pub fn preview(plan: &Value) -> Result<Value> {
     let mut seen = BTreeSet::new();
     let defaults = json!(["process"]);
     let mut admission = sources::Admission::default();
-    for request in plan
+    let requests = plan
         .get("sources")
         .unwrap_or(&defaults)
         .as_array()
-        .context("sources must be an array")?
-    {
+        .context("sources must be an array")?;
+    // Optional launch helpers cannot claim an exclusive hook ahead of a
+    // required one. Preserve the caller's ordering in the public inventory.
+    let mut ordered: Vec<_> = requests.iter().enumerate().collect();
+    ordered.sort_by_key(|(_, r)| r["optional"] == true);
+    for (index, request) in ordered {
         let id = request
             .as_str()
             .or_else(|| request["id"].as_str())
@@ -289,23 +305,32 @@ pub fn preview(plan: &Value) -> Result<Value> {
             None => true,
         };
         let mut offer = json!({"id":id});
-        let reason = if let Some(p) = sources::provider(id) {
+        let mut reason = if let Some(p) = sources::provider(id) {
             offer = p.describe();
             admission.check(&p, mode, plan, &binding, &args, &cwd)
         } else {
             Some("unimplemented source")
         };
-        if reason.is_none()
-            && let Some(spec) = sources::conversion(id, plan, &cwd)?
-        {
-            binding["conversion"] = spec.clone();
-            offer["conversion"] = spec;
+        if reason.is_none() {
+            match sources::conversion(id, plan, &cwd) {
+                Ok(Some(spec)) => {
+                    binding["conversion"] = spec.clone();
+                    offer["conversion"] = spec;
+                }
+                Err(error) if error.is::<std::io::Error>() => {
+                    reason = Some("converter or converter input unavailable");
+                }
+                Err(error) => return Err(error),
+                Ok(None) => {}
+            }
         }
         offer["available"] = json!(reason.is_none());
         offer["required"] = json!(required);
         offer["reason"] = json!(reason);
-        offers.push(offer);
+        offers.push((index, offer));
     }
+    offers.sort_by_key(|&(index, _)| index);
+    let mut offers: Vec<_> = offers.into_iter().map(|(_, offer)| offer).collect();
     ensure!(
         plan["checks"].get("sdk").is_none()
             || offers
@@ -364,7 +389,12 @@ pub fn preview(plan: &Value) -> Result<Value> {
     if let Some(path) = plan.get("xdebug") {
         let extension = Path::new(path.as_str().context("expected absolute Xdebug path")?);
         ensure!(extension.is_absolute(), "Xdebug extension must be absolute");
-        binding["xdebug"] = file_binding(extension)?;
+        if let Some(offer) = offers
+            .iter_mut()
+            .find(|o| o["id"] == "php.calls" && o["available"] == true)
+        {
+            bind_helper(offer, &mut binding, "xdebug", extension)?;
+        }
     }
     ensure!(
         plan.get("etw_scope").is_none()
@@ -445,7 +475,12 @@ pub fn preview(plan: &Value) -> Result<Value> {
             source["instruments"] = settings.clone();
             #[cfg(target_os = "macos")]
             if source["available"] == true {
-                binding["xctrace"] = file_binding(&platforms::instruments::executable())?;
+                bind_helper(
+                    source,
+                    &mut binding,
+                    "xctrace",
+                    &platforms::instruments::executable(),
+                )?;
             }
         }
         settings

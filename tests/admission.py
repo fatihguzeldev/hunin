@@ -60,6 +60,75 @@ class Discovery(Client):
 
 @unittest.skipIf(os.name == "nt", "posix shell control")
 class Admission(Client):
+    def test_withdraw_extension_after_review(self):
+        # The shell fixture also records the untouched argv. With HUNIN_XDEBUG
+        # run the same contract against the actual PHP CLI and extension.
+        extension = self.root / "reviewed.so"
+        script = self.root / "work.php"
+        ran = self.root / "ran"
+        if os.environ.get("HUNIN_XDEBUG"):
+            from pathlib import Path
+            program = "php"
+            extension.write_bytes(Path(os.environ["HUNIN_XDEBUG"]).read_bytes())
+            script.write_text(
+                "<?php file_put_contents('ran', $argv[1], FILE_APPEND); usleep(130000);"
+            )
+        else:
+            program = str(self.root / "php")
+            (self.root / "php").write_text('#!/bin/sh\nexec /bin/sh "$@"\n')
+            (self.root / "php").chmod(0o700)
+            extension.write_bytes(b"reviewed")
+            script.write_text('printf "%s" "$1" >> ran\nsleep .13\n')
+        required = dict(
+            mode="prepared", cwd=str(self.root), argv=[program, str(script), "A"],
+            function="work", xdebug=str(extension), sources=["process", "php.calls"],
+        )
+        optional = dict(required, sources=["process", dict(id="php.calls", optional=True)])
+        method = dict(cases=[dict(name="first", plan=optional),
+                             dict(name="second", plan=dict(optional, argv=[program, str(script), "B"]))])
+        both = self.run_op("preview", plan=required)
+        one = self.run_op("preview", plan=optional)
+        scheduled = self.run_op("schedule", method=method)
+        self.assertTrue(both["admissible"])
+        self.assertTrue(one["sources"][1]["available"])
+        extension.unlink()
+        self.run_op("record", request="both", plan=required, preview=both, reject=True)
+        missing = self.run_op("preview", plan=optional)
+        extension.write_bytes(b"replaced")
+        self.run_op("record", request="replacement", plan=optional, preview=one, reject=True)
+        self.run_op("record", request="expansion", plan=optional, preview=missing, reject=True)
+        extension.unlink()
+        self.run_op("record", request="changed", plan=dict(optional, interval_ms=10),
+                    preview=one, reject=True)
+        self.run_op("experiment", request="other", method=method,
+                    preview=dict(scheduled, project="wrong"), reject=True)
+        self.assertFalse(ran.exists())
+        owner = self.run_op("record", request="one", plan=optional, preview=one)["id"]
+        result = self.wait(owner)
+        self.assertEqual(result["status"], "complete", result.get("summary"))
+        process, lost = result["summary"]["sources"]
+        self.assertEqual(process["status"], "complete")
+        self.assertGreater(process["observations"], 0)
+        self.assertEqual(lost["id"], "php.calls")
+        self.assertEqual(lost["status"], "unavailable")
+        self.assertIn("xdebug", lost["reason"])
+        self.assertEqual(ran.read_text(), "A")
+        owner = self.run_op("experiment", request="pair", method=method, preview=scheduled)["id"]
+        result = self.wait(owner)
+        self.assertEqual(result["status"], "complete", result.get("summary"))
+        self.assertEqual(ran.read_text(), "AAB")
+
+    def test_required_helper_keeps_the_hook_in_either_order(self):
+        path = self.root / "script.py"
+        path.write_text("pass")
+        offers = ["python.wall", dict(id="python.cprofile", optional=True)]
+        for sequence in (offers, offers[::-1]):
+            plan = dict(mode="prepared", argv=[sys.executable, str(path)], sources=sequence)
+            review = self.run_op("preview", plan=plan)
+            self.assertTrue(review["admissible"])
+            self.assertEqual([s["available"] for s in review["sources"]],
+                             [s == "python.wall" for s in sequence])
+
     def start(self, label, allow_failure=False):
         self.script = self.root / "work"
         self.script.write_text('echo "$1" >> ran\nsleep .45\n')

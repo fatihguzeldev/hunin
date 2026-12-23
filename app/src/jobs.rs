@@ -198,7 +198,7 @@ pub fn submit(db: &mut Project, dir: &Path, op: &str, args: &Value) -> Result<Va
         let mut visible=public(&reviewed);
         visible["project"]=json!(c.project);
         if let Some(expect)=args.get("preview"){
-            ensure!(expect==&visible,"reviewed inputs or selected project changed");
+            ensure!(experiment::honors_review(expect,&visible,experiment),"reviewed inputs or selected project changed");
         }
         let kind=if experiment{"experiment"}else{"recording"};
         c.reserve(&owner,&secret)?;
