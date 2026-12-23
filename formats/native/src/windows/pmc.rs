@@ -83,7 +83,7 @@ pub(super) fn project(
             continue;
         };
         let mut row = json!({"kind":"windows.etw.pmc","name":"CSwitch counters","scope":"logical_processor",
-            "mode":"counting","switch_record":i,"record_index":index,"raw_counts":values,
+            "mode":"counting","switch_record":i,"record_index":index,"counter":["CSwitch",switch["cpu"]],"raw_counts":values,
             "reported_width":64,"scaled":false,"quantity":"cumulative","unit":"count"});
         for key in [
             "cpu",

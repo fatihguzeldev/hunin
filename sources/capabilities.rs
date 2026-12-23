@@ -66,9 +66,9 @@ impl Provider {
             ),
             "linux.sockets" => (
                 "*",
-                "network socket tcp udp descriptor queue",
+                "network socket tcp udp descriptor queue retransmission latency transport",
                 "interval_ms",
-                "procfs point observations of socket state and queue gauges",
+                "procfs socket state, queue gauges and kernel TCP_INFO transport counters",
             ),
             "linux.io" => (
                 "*",

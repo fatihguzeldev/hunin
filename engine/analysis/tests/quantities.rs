@@ -379,3 +379,21 @@ fn exact_identity_matches_an_object_or_array_as_one_value() {
     let alternatives = query(&rows, &json!({"where":{"context":[1,2]}})).unwrap();
     assert_eq!(alternatives["rows"], json!([rows[2]]));
 }
+
+#[test]
+fn socket_counters_never_cross_a_cookie_or_namespace_change() {
+    let sample = json!({"name":"socket_queue","scope":"socket","time_ns":1,
+        "socket_cookie":21,"network_namespace":"net:[1]",
+        "tcp_info":{"cumulative":{"tcpi_bytes_received":10}},
+        "units":{"tcp_info":{"cumulative":{"tcpi_bytes_received":"bytes"}}}});
+    let mut rows = [sample.clone(), sample];
+    rows[1]["time_ns"] = json!(2);
+    rows[1]["tcp_info"]["cumulative"]["tcpi_bytes_received"] = json!(17);
+    let spec = json!({"op":"rate","field":"tcp_info.cumulative.tcpi_bytes_received","counter":{"continuous":true,"extended":true}});
+    assert_eq!(row(&rows, spec.clone())["change"], 7);
+    rows[1]["socket_cookie"] = json!(22);
+    assert!(query(&rows, &spec).is_err());
+    rows[1]["socket_cookie"] = json!(21);
+    rows[1]["network_namespace"] = json!("net:[2]");
+    assert!(query(&rows, &spec).is_err());
+}

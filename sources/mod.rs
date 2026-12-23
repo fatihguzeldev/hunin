@@ -137,7 +137,7 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         Provider{
             id:"linux.sockets",output:Process,modes:MODES,hold:false,
             scope:"TCP and UDP endpoints and queue gauges matched to the selected leader's descriptors",
-            setup:"Reads up to 256 descriptors and 4 MiB per procfs network namespace table. Retains numeric local and peer addresses and ports. No payloads. Can miss short connections, descriptor reuse and sockets from other namespaces."
+            setup:"Reads up to 256 descriptors and 4 MiB per procfs network namespace table. Queries TCP_INFO over local netlink for matched established connections. Retains numeric local and peer addresses and ports. No payloads. Can miss short connections, descriptor reuse and sockets from other namespaces."
         },
         #[cfg(target_os="linux")]
         Provider{

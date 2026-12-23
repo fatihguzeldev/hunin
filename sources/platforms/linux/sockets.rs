@@ -1,6 +1,7 @@
 // /proc/PID/net covers a namespace. Never project a table entry before
 // matching its inode to a socket in the selected leader's descriptor table.
 use super::*;
+mod diag;
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read},
@@ -172,7 +173,36 @@ pub(crate) fn rows(root: &Instance) -> Result<Vec<Value>> {
     }
     let mut rows = Vec::new();
     let mut unresolved = 0;
+    let same_net = fs::read_link("/proc/self/ns/net").is_ok_and(|observer| observer == namespace);
+    let mut missing_info = 0;
     for (number, mut socket) in sockets {
+        if !socket.ambiguous
+            && let Some(row) = socket.observation.as_mut()
+            && row["protocol"] == "tcp"
+            && row["state"] == "established"
+        {
+            let info = if same_net {
+                diag::read(row, number)
+            } else {
+                Err(anyhow::anyhow!(
+                    "different or unknown observer network namespace"
+                ))
+            };
+            match info {
+                Ok(mut data) => {
+                    if let Some(cookie) = data.as_object_mut().unwrap().remove("socket_cookie") {
+                        row["socket_cookie"] = cookie;
+                    }
+                    row["units"]["tcp_info"] =
+                        data.as_object_mut().unwrap().remove("units").unwrap();
+                    row["tcp_info"] = data;
+                }
+                Err(e) => {
+                    missing_info += 1;
+                    row["tcp_info_unavailable"] = json!(e.to_string());
+                }
+            }
+        }
         let checked = socket.fds.len();
         socket
             .fds
@@ -204,15 +234,16 @@ pub(crate) fn rows(root: &Instance) -> Result<Vec<Value>> {
         first.image_id == last.image_id && first.image == last.image,
         "image changed during socket read"
     );
-    let incomplete = skipped != 0 || truncated || !unavailable.is_empty();
+    let incomplete = skipped != 0 || truncated || !unavailable.is_empty() || missing_info != 0;
     rows.push(json!({"kind":"event","name":if incomplete {"sockets_incomplete"}else{"socket_snapshot"},
         "quantity":"gauge","units":{"matched_sockets":"sockets","unresolved_descriptors":"descriptors",
             "changed_or_unreadable_descriptors":"descriptors"},
         "scope":"leader_thread","network_namespace":namespace,"matched_sockets":rows.len(),
         "unresolved_descriptors":unresolved,"changed_or_unreadable_descriptors":skipped,
         "descriptor_limit_exceeded":truncated,"unavailable_tables":unavailable,
-        "reason":incomplete.then_some("descriptor or network table coverage incomplete"),
-        "limits":"Point observations only. Other protocols, unbound sockets and other namespaces may be unresolved. Lifetime, transfer totals, latency and wire traffic unknown."}));
+        "tcp_info_unavailable":missing_info,
+        "reason":incomplete.then_some("descriptor, network table or TCP_INFO coverage incomplete"),
+        "limits":"Point observations only. Other protocols, unbound sockets and other namespaces may be unresolved. Application attribution, continuous lifetime and wire traffic unknown."}));
     Ok(rows)
 }
 

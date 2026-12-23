@@ -72,6 +72,7 @@ fn socket_gauges_exclude_unowned_peers_and_keep_descriptor_aliases_together() {
     child.kill().unwrap();
     child.wait().unwrap();
     let mut tcp = None;
+    let mut cookie = None;
     for (rows, bytes, has_udp) in [
         (&queued, payload.len(), true),
         (&drained, 0, false),
@@ -108,6 +109,22 @@ fn socket_gauges_exclude_unowned_peers_and_keep_descriptor_aliases_together() {
                 assert_eq!(row["remote_port"], sender.local_addr().unwrap().port());
                 assert_eq!(row["state"], "established");
                 assert_eq!(row["rx_sequence_bytes"], bytes);
+                if let Some(info) = row.get("tcp_info") {
+                    assert!(info["gauge"]["tcpi_rtt"].is_u64());
+                    assert_eq!(row["units"]["tcp_info"]["gauge"]["tcpi_rtt"], "us");
+                    assert!(info["cumulative"]["tcpi_total_retrans"].is_u64());
+                    assert_eq!(
+                        &row["socket_cookie"],
+                        cookie.get_or_insert_with(|| row["socket_cookie"].clone())
+                    );
+                    if let Some(received) = info["cumulative"]["tcpi_bytes_received"].as_u64() {
+                        let delivered = payload.len() + if bytes == 17 { 17 } else { 0 };
+                        assert_eq!(received, delivered as u64);
+                    }
+                } else {
+                    assert!(row["tcp_info_unavailable"].is_string());
+                    assert!(rows.iter().any(|r| r["name"] == "sockets_incomplete"));
+                }
                 assert_eq!(
                     &row["inode"],
                     tcp.get_or_insert_with(|| row["inode"].clone())
@@ -121,6 +138,7 @@ fn socket_gauges_exclude_unowned_peers_and_keep_descriptor_aliases_together() {
             }
         }
     }
+    eprintln!("TCP_INFO cookie on reused local connection: {cookie:?}");
 }
 
 #[test]
