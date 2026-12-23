@@ -29,6 +29,8 @@ pub(crate) fn refuse_before_release(command: &str, emit: &mut Emit) -> Result<()
 #[derive(Default)]
 pub(crate) struct Snapshots {
     pub counters: Counters,
+    #[cfg(target_os = "macos")]
+    pub unwind: Option<platforms::unwind::Unwind>,
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "aarch64", target_arch = "x86_64")
@@ -49,6 +51,12 @@ impl Snapshots {
                 any(target_arch = "aarch64", target_arch = "x86_64")
             ))]
             "linux.unwind" => self.unwind.read(root),
+            #[cfg(target_os = "macos")]
+            "macos.unwind" => self
+                .unwind
+                .as_mut()
+                .context("unarmed stack helper")?
+                .read(root),
             #[cfg(target_os = "macos")]
             "macos.sockets" => platforms::sockets::rows(root),
             #[cfg(target_os = "macos")]

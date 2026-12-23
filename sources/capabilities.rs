@@ -94,6 +94,12 @@ impl Provider {
                 "interval_ms inputs",
                 "observed change only, not a load timestamp",
             ),
+            "macos.unwind" => (
+                "c cpp rust",
+                "wall stack sample worker unwind code",
+                "interval_ms inputs",
+                "thread wall samples with acquisition bounds and temporary thread stops",
+            ),
             "linux.unwind" => (
                 "*",
                 "wall stack sample worker unwind code",

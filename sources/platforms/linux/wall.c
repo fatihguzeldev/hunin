@@ -12,7 +12,7 @@
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
-#include "arm.h"
+#include "../arm.h"
 
 // One process timer targets the initial thread only. Reserve SIGRTMIN+7
 // throughout the run. The handler only snapshots numeric machine state.

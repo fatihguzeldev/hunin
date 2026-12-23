@@ -309,6 +309,21 @@ pub fn record_with_lifecycle(
     } else {
         Some(launch_command(plan, &actual, dir, &sources, page.as_ref())?)
     };
+    #[cfg(target_os = "macos")]
+    let (command, mac_unwind) = {
+        let mut command = command;
+        let mut unwind = None;
+        if let Some(cmd) = &mut command
+            && sources.iter().any(|s| s.enabled && s.id == "macos.unwind")
+        {
+            unwind = Some(platforms::unwind::Unwind::prepare(
+                cmd,
+                &actual["binding"],
+                plan["inputs"].as_array().map_or(0, Vec::len),
+            )?);
+        }
+        (command, unwind)
+    };
     let mut pending_stop = || -> Result<Option<Value>> {
         while let Some(cmd) = control()? {
             if matches!(cmd.as_str(), "stop" | "terminate") {
@@ -479,6 +494,10 @@ pub fn record_with_lifecycle(
     let mut next = Duration::ZERO;
     let mut previous_tick = None;
     let mut snapshots = crate::changes::Snapshots::default();
+    #[cfg(target_os = "macos")]
+    {
+        snapshots.unwind = mac_unwind;
+    }
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "aarch64", target_arch = "x86_64")
@@ -578,6 +597,9 @@ pub fn record_with_lifecycle(
                     .iter_mut()
                     .filter(|s| s.enabled && s.periodic() && s.id != "process")
                 {
+                    if !released && source.id == "macos.unwind" {
+                        continue;
+                    }
                     let before = ns(start);
                     let readings = snapshots.read(&source.id, root);
                     let at = ns(start);

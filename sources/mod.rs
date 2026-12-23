@@ -42,6 +42,9 @@ impl Provider {
             "chromium.page" => {
                 "explicit same-user loopback DevTools access to the selected page and loader, including permission to enable the debugger and V8 CPU profiler"
             }
+            "macos.unwind" => {
+                "link the selected executable with the helper. It temporarily pauses its own threads and copies limited stack memory into an inherited private channel"
+            }
             "linux.unwind" => {
                 "permitted same-user ptrace and process_vm_readv access. Pauses selected threads. Access checked only during recording"
             }
@@ -61,8 +64,8 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
-            | "macos.sockets" | "macos.vm" | "linux.host" | "linux.io" | "linux.perf"
-            | "linux.unwind" | "linux.sockets" | "linux.images" | "linux.cgroup"
+            | "macos.unwind" | "macos.sockets" | "macos.vm" | "linux.host" | "linux.io"
+            | "linux.perf" | "linux.unwind" | "linux.sockets" | "linux.images" | "linux.cgroup"
             | "windows.images" | "windows.sockets" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
@@ -162,6 +165,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         },
         #[cfg(target_os="macos")]
         Provider{
+            id:"macos.unwind",output:Process,modes:PREPARED,hold:true,
+            scope:"wall stack samples of selected program threads except the linked observer",
+            setup:"Link the macos-unwind SDK object into a native thin Mach-O executable. Temporary thread suspensions, 64 threads, 64 KiB per stack, 128 frames. Private ephemeral memory. Explicitly include libraries and matching dSYM DWARF files in inputs. Samples do not count CPU or calls."
+        },
+        #[cfg(target_os="macos")]
+        Provider{
             id:"macos.sockets",output:Process,modes:MODES,hold:false,
             scope:"root process TCP and UDP descriptors, endpoints, socket states and queue gauges",
             setup:"libproc reads numeric addresses and ports. Up to 2048 descriptors and 256 sockets per tick. Aliases may share queues. Misses activity between reads. No payload."
@@ -213,6 +222,6 @@ pub(crate) fn provider(id: &str) -> Option<Provider> {
 }
 pub(crate) fn inventory() -> Value {
     json!({"sources":registered().map(|p|p.candidate()).collect::<Vec<_>>(),"gpu":gpu::inventory(),
-        "unimplemented":["full provider enumeration","wakeup attribution outside selected native traces","general DWARF unwind","full device counters","task attribution across all managed runtimes","general browser context attachment","symbolization of every dynamically loaded image"],
+        "unimplemented":["full provider enumeration","wakeup attribution outside selected native traces","unwinding unverified images or arbitrary JIT code","full device counters","task attribution across all managed runtimes","general browser context attachment","symbolization of every dynamically loaded image"],
         "platform_checks":"actual per-target access is checked at binding"})
 }

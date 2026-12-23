@@ -120,7 +120,7 @@ pub fn python_clock() -> Option<u64> {
 pub(crate) mod observer;
 
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "macos"),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 pub(crate) mod walk;

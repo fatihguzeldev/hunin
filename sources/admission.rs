@@ -128,7 +128,11 @@ impl Admission {
         {
             return Some("conflicting profiler or profile arguments");
         }
-        if !matches!(provider.output, Output::Process)
+        #[cfg(target_os = "macos")]
+        if id == "macos.unwind" && !crate::platforms::unwind::linked(&binding["program"]) {
+            return Some("requires native thin Mach-O linked with the macos-unwind SDK helper");
+        }
+        if (id == "macos.unwind" || !matches!(provider.output, Output::Process))
             && !matches!(
                 id,
                 "sdk"

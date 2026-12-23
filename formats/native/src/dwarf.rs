@@ -25,6 +25,10 @@ pub fn demangle(name: &str) -> String {
 }
 
 impl Symbols {
+    pub fn macho(bytes: &[u8]) -> Result<Self> {
+        Self::read(bytes, BinaryFormat::MachO)
+    }
+
     pub fn elf(bytes: &[u8]) -> Result<Self> {
         Self::read(bytes, BinaryFormat::Elf)
     }
@@ -182,7 +186,7 @@ fn debug_files(bindings: &Value) -> (BTreeMap<String, Symbols>, Vec<Value>) {
             available = available
                 .checked_sub(bytes.len())
                 .context("dSYM size limit")?;
-            let symbols = Symbols::read(&bytes, BinaryFormat::MachO)?;
+            let symbols = Symbols::macho(&bytes)?;
             ensure!(
                 input["sha256"] == symbols.sha256,
                 "dSYM changed after preparation"

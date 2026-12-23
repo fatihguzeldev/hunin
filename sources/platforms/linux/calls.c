@@ -20,7 +20,7 @@ static unsigned long events, dropped, active;
 static int finished;
 static int owner;
 
-#include "arm.h"
+#include "../arm.h"
 
 static HOOK void write_name(const char *s) {
     if (!s) { fputs("null", sink); return; }

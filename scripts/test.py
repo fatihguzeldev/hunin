@@ -78,8 +78,8 @@ def main():
         "instruments",
         "gpu",
     }:
-        if args.suite == "native-unwind" and sys.platform != "linux":
-            parser.error("native-unwind requires Linux")
+        if args.suite == "native-unwind" and sys.platform not in ("linux", "darwin"):
+            parser.error("native-unwind requires Linux or macOS")
         if args.suite == "instruments" and sys.platform != "darwin":
             parser.error("Instruments requires macOS")
         if (

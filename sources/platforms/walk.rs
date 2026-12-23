@@ -57,6 +57,8 @@ impl Walker {
         let sections = ExplicitModuleSectionInfo {
             base_svma: svma,
             text_svma: span(".text"),
+            #[cfg(target_os = "macos")]
+            text: data(".text"),
             stubs_svma: span("__stubs"),
             stub_helper_svma: span("__stub_helper"),
             got_svma: span(".got"),
