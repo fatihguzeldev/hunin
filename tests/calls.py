@@ -321,6 +321,105 @@ echo "1777\\n";
         self.assertFalse(rows[0]["complete"] or rows[0]["monitor_active_at_close"])
 
     @unittest.skipUnless(os.getenv("HUNIN_XDEBUG"), "Xdebug required")
+    def test_monitor_clear_loses_coverage(self):
+        rows = self.trace(
+            """<?php
+function work() {}
+work();
+xdebug_get_monitored_functions(true);
+echo "1777\\n";
+""",
+            "php.calls",
+            "partial",
+            xdebug=os.environ["HUNIN_XDEBUG"],
+        )
+        self.assertEqual(rows[0]["value"], 0)
+        self.assertTrue(rows[0]["monitor_active_at_close"])
+        self.assertFalse(rows[0]["complete"])
+        self.assertEqual(rows[0]["monitor_markers"], 1)
+
+    @unittest.skipUnless(os.getenv("HUNIN_XDEBUG"), "Xdebug required")
+    def test_monitor_replacement_cannot_supply_other_counts(self):
+        rows = self.trace(
+            """<?php
+function other() {}
+function work() {}
+work();
+xdebug_stop_function_monitor();
+xdebug_start_function_monitor(['other']);
+other();
+other();
+echo "1777\\n";
+""",
+            "php.calls",
+            "partial",
+            xdebug=os.environ["HUNIN_XDEBUG"],
+        )
+        self.assertFalse(rows[0]["complete"])
+        self.assertEqual(rows[0]["unexpected_entries"], 2)
+        self.assertEqual([r["function"] for r in rows[0]["calls"]], ["work"])
+
+    @unittest.skipUnless(os.getenv("HUNIN_XDEBUG"), "Xdebug required")
+    def test_monitor_shutdown_is_a_partial_interval(self):
+        rows = self.trace(
+            """<?php
+function work() {}
+work();
+echo "1777\\n";
+exit(0);
+""",
+            "php.calls",
+            "partial",
+            xdebug=os.environ["HUNIN_XDEBUG"],
+        )
+        self.assertEqual(rows[0]["value"], 1)
+        self.assertFalse(rows[0]["script_returned"] or rows[0]["complete"])
+        self.assertEqual(rows[0]["monitor_markers"], 2)
+
+    @unittest.skipUnless(os.getenv("HUNIN_XDEBUG"), "Xdebug required")
+    def test_monitor_time_and_allocator_bound_the_workload(self):
+        rows = self.trace(
+            """<?php
+function other() {}
+function work($i) { if ($i > 0) work($i-1); }
+$begin = hrtime(true);
+$before = memory_get_usage(false);
+$payload = str_repeat('z',1048576);
+other();
+work(3);
+usleep(30000);
+$after = memory_get_usage(false);
+$end = hrtime(true);
+file_put_contents('bounds',json_encode([$begin,$end,$before,$after]));
+echo "1777\\n";
+""",
+            "php.calls",
+            xdebug=os.environ["HUNIN_XDEBUG"],
+        )
+        row = rows[0]
+        self.assertEqual(row["value"], 4)
+        self.assertEqual(row["monitor_markers"], 2)
+        self.assertTrue(row["script_returned"] and row["complete"])
+        self.assertEqual([e["function"] for e in row["calls"]], ["work"] * 4)
+        self.assertEqual([e["lineno"] for e in row["calls"]], [8, 3, 3, 3])
+        begin, end, before, after = json.loads((self.root / "bounds").read_text())
+        self.assertLessEqual(row["start_source_ns"], begin)
+        self.assertLessEqual(end, row["end_source_ns"])
+        self.assertEqual(
+            row["elapsed_ns"], row["end_source_ns"] - row["start_source_ns"]
+        )
+        self.assertGreaterEqual(end - begin, 30000000)
+        self.assertEqual(row["units"]["elapsed_ns"], "ns")
+        self.assertGreaterEqual(after - before, 1048576)
+        self.assertLessEqual(after, row["allocator_process_peak"])
+        for field, expected in (
+            ("allocator_before", before),
+            ("allocator_after", after),
+        ):
+            self.assertEqual(row["units"][field], "bytes")
+            self.assertLess(abs(row[field] - expected), 256 * 1024)
+
+    @unittest.skipUnless(os.getenv("HUNIN_XDEBUG"), "Xdebug required")
     def test_monitor_zero_and_units(self):
         rows = self.trace(
             """<?php echo "1777\\n";""", "php.calls", xdebug=os.environ["HUNIN_XDEBUG"]
