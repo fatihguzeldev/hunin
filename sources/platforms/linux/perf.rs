@@ -131,6 +131,14 @@ impl Perf {
             }
             if let Some(gap) = row["gap"].as_str() {
                 source.reject(gap);
+                // A malformed record or unusable sample lacks a stack. A
+                // final scheduling gap alone cannot prove any sample fell
+                // in the unscheduled interval.
+                if row["name"] == "perf_summary" {
+                    row["loss_unknown"] = json!(true);
+                } else {
+                    row["lost"] = json!(true);
+                }
             }
             if let Some(pending) = pending {
                 source.enqueue(pending, row, at);

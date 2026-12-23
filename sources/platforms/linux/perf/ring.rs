@@ -155,16 +155,12 @@ fn wrapped_ring_is_drained_once_and_overruns_are_refused() {
     assert!(ring.take().is_err());
 }
 
-#[test]
-fn switch_batches_preserve_native_timestamps_and_account_for_a_failed_commit() {
+#[cfg(test)]
+fn test_ring(pid: u32, dir: &std::path::Path) -> (super::Perf, super::Source, File, super::Task) {
     use super::{Perf, Source, Task, Trace, sample};
     use serde_json::json;
-    use std::os::unix::fs::FileExt;
-    let pid = std::process::id();
     let root = sample(pid).unwrap().instance;
-    let dir = tempfile::tempdir().unwrap();
-    let mut source =
-        Source::start(&json!({"id":"linux.perf","available":true}), dir.path()).unwrap();
+    let mut source = Source::start(&json!({"id":"linux.perf","available":true}), dir).unwrap();
     let perf = Perf::arm(
         std::slice::from_mut(&mut source),
         Some(&root),
@@ -176,6 +172,22 @@ fn switch_batches_preserve_native_timestamps_and_account_for_a_failed_commit() {
     let file = tempfile::tempfile().unwrap();
     let ring = Ring::map(file.try_clone().unwrap(), false).unwrap();
     file.set_len((ring.page + ring.capacity) as u64).unwrap();
+    let task = Task {
+        tid: pid,
+        birth: 1,
+        ring,
+        trace: Trace::default(),
+        can_resolve: true,
+    };
+    (perf, source, file, task)
+}
+
+#[test]
+fn switch_batches_preserve_native_timestamps_and_account_for_a_failed_commit() {
+    use std::os::unix::fs::FileExt;
+    let pid = std::process::id();
+    let dir = tempfile::tempdir().unwrap();
+    let (perf, mut source, file, mut task) = test_ring(pid, dir.path());
     let mut bytes = Vec::new();
     for index in 0..130u64 {
         bytes.extend(14u32.to_ne_bytes()); // PERF_RECORD_SWITCH
@@ -186,16 +198,9 @@ fn switch_batches_preserve_native_timestamps_and_account_for_a_failed_commit() {
         bytes.extend((index + 100).to_ne_bytes());
         bytes.extend(0u64.to_ne_bytes());
     }
-    file.write_all_at(&bytes, ring.page as u64).unwrap();
+    file.write_all_at(&bytes, task.ring.page as u64).unwrap();
     file.write_all_at(&(bytes.len() as u64).to_ne_bytes(), 1024)
         .unwrap();
-    let mut task = Task {
-        tid: pid,
-        birth: 1,
-        ring,
-        trace: Trace::default(),
-        can_resolve: true,
-    };
     let mut sizes = vec![];
     perf.observe(
         &mut task,
@@ -218,4 +223,51 @@ fn switch_batches_preserve_native_timestamps_and_account_for_a_failed_commit() {
     assert_eq!(result["observations"], 2);
     assert_eq!(result["rejected"], 128);
     assert_eq!(result["status"], "partial");
+}
+
+#[test]
+fn stack_loss_differs_from_unknown_scheduling_coverage() {
+    use std::os::unix::fs::FileExt;
+    let pid = std::process::id();
+    let dir = tempfile::tempdir().unwrap();
+    let (perf, mut source, file, mut task) = test_ring(pid, dir.path());
+    let mut bytes = Vec::new();
+    bytes.extend(9u32.to_ne_bytes()); // PERF_RECORD_SAMPLE
+    bytes.extend(2u16.to_ne_bytes()); // user, but no usable IP
+    bytes.extend(56u16.to_ne_bytes());
+    bytes.extend(0u64.to_ne_bytes());
+    bytes.extend(pid.to_ne_bytes());
+    bytes.extend(pid.to_ne_bytes());
+    bytes.extend(120u64.to_ne_bytes());
+    bytes.extend(0u64.to_ne_bytes());
+    bytes.extend(500u64.to_ne_bytes());
+    bytes.extend(0u64.to_ne_bytes());
+    bytes.push(0); // partial next header
+    file.write_all_at(&bytes, task.ring.page as u64).unwrap();
+    file.write_all_at(&(bytes.len() as u64).to_ne_bytes(), 1024)
+        .unwrap();
+    // The same file supplies the final (raw, enabled, running) read.
+    file.write_all_at(&100u64.to_ne_bytes(), 8).unwrap();
+    file.write_all_at(&75u64.to_ne_bytes(), 16).unwrap();
+    let mut rows = Vec::new();
+    perf.observe(
+        &mut task,
+        true,
+        &mut source,
+        500,
+        &mut None,
+        &mut |_, row| {
+            rows.push(row);
+            Ok(())
+        },
+    );
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["name"], "perf_unattributed");
+    assert_eq!(rows[0]["lost"], true);
+    assert_eq!(rows[1]["name"], "perf_gap");
+    assert_eq!(rows[1]["lost"], true);
+    assert_eq!(rows[2]["name"], "perf_summary");
+    assert_eq!(rows[2]["running_ns"], 75);
+    assert_eq!(rows[2]["loss_unknown"], true);
+    assert!(rows[2]["lost"].is_null());
 }
