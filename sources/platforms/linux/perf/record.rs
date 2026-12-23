@@ -170,17 +170,19 @@ impl Trace {
                     "change_ns":number(body,16)})
             }
             SWITCH if body.len() == 24 => self.switch(misc, cpu, stamp)?,
+            // This ID names the kernel counter across many reports. The
+            // project reserves event_id for one producer occurrence.
             LOST if body.len() == 40 => {
                 let lost = number(body, 8);
                 self.lost = self.lost.checked_add(lost).context("perf loss overflow")?;
-                json!({"kind":"event","name":"perf_lost","gap":"lost records","count":lost,"event_id":number(body,0)})
+                json!({"kind":"event","name":"perf_lost","gap":"lost records","count":lost,"kernel_event_id":number(body,0)})
             }
             LOST_SAMPLES if body.len() == 32 => {
                 json!({"kind":"event","name":"perf_lost_samples","gap":"potentially lost samples","count":number(body,0)})
             }
             THROTTLE | UNTHROTTLE if body.len() == 48 => {
                 let mut value = json!({"kind":"event","name":if kind==THROTTLE {"perf_throttle"} else {"perf_unthrottle"},
-                    "event_id":number(body,8),"stream_id":number(body,16),"change_ns":number(body,0)});
+                    "kernel_event_id":number(body,8),"stream_id":number(body,16),"change_ns":number(body,0)});
                 if kind == THROTTLE {
                     value["gap"] = json!("perf throttled")
                 }
@@ -344,6 +346,27 @@ mod tests {
         assert_eq!(skipped["uncertain_after_ns"], 73);
         assert!(skipped["off_cpu_ns"].is_null());
         assert!(switch(OUT, 212, 5)["scheduled_ns"].is_null());
+    }
+
+    #[test]
+    fn repeated_reports_from_one_kernel_counter_are_distinct_occurrences() {
+        let mut trace = Trace::default();
+        for stamp in [150, 200] {
+            let lost = record(LOST, 0, &[70, 3, TASK, stamp, 2]);
+            let row = read(&mut trace, &lost);
+            assert_eq!(row["kernel_event_id"], 70);
+            assert_eq!(row["source_ns"], stamp);
+            assert!(row.get("event_id").is_none());
+            for kind in [THROTTLE, UNTHROTTLE] {
+                let change = record(kind, 0, &[stamp + 1, 70, 71, TASK, stamp + 2, 2]);
+                let row = read(&mut trace, &change);
+                assert_eq!(row["kernel_event_id"], 70);
+                assert_eq!(row["stream_id"], 71);
+                assert_eq!(row["source_ns"], stamp + 2);
+                assert!(row.get("event_id").is_none());
+            }
+        }
+        assert_eq!(trace.lost, 6);
     }
 
     #[test]
