@@ -156,18 +156,17 @@ impl Source {
         self.failed += 1;
         self.reason.get_or_insert_with(|| error.to_string());
     }
-    pub fn sampling_tick(&mut self, current: u64, period: u64) {
+    pub fn sampling_tick(&mut self, scheduled: u64, current: u64, period: u64) {
         let previous = self.offer["last_sampling_tick_ns"]
             .as_u64()
-            .or_else(|| self.offer["joined_ns"].as_u64());
+            .or_else(|| self.offer["joined_ns"].as_u64())
+            .unwrap_or(scheduled);
         if self.offer["first_sampling_tick_ns"].is_null() {
             self.offer["first_sampling_tick_ns"] = json!(current);
         }
         self.offer["last_sampling_tick_ns"] = json!(current);
         self.offer["sampling_period_ns"] = json!(period);
-        if let Some(previous) = previous {
-            self.gap(previous, current, period);
-        }
+        self.gap(previous, current, period);
     }
     pub fn close_sampling(&mut self, alive: u64, stop: u64) {
         if !self.enabled && self.offer["removed_ns"].is_null() {
@@ -888,7 +887,7 @@ mod tests {
         let mut periodic = source(dir.path());
         periodic.offer["delivery"] = json!("periodic");
         for n in 0..=300 {
-            periodic.sampling_tick(2 * n, 1);
+            periodic.sampling_tick(2 * n, 2 * n, 1);
         }
         assert_eq!(periodic.gaps.len(), 256);
         assert_eq!(periodic.omitted_gaps, 44);
@@ -904,8 +903,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut periodic = source(dir.path());
         periodic.offer["joined_ns"] = json!(400);
-        periodic.sampling_tick(450, 50);
-        periodic.sampling_tick(500, 50);
+        periodic.sampling_tick(450, 450, 50);
+        periodic.sampling_tick(500, 500, 50);
         periodic.close_sampling(650, 1100);
         assert_eq!(periodic.missed, 2);
         assert_eq!(periodic.gaps[0]["before_ns"], 650);
@@ -914,9 +913,15 @@ mod tests {
             true
         );
 
+        let delayed_dir = tempfile::tempdir().unwrap();
+        let mut delayed = source(delayed_dir.path());
+        delayed.sampling_tick(300, 450, 50);
+        assert_eq!(delayed.missed, 2);
+        assert_eq!(delayed.gaps[0]["after_ns"], 300);
+
         let removed_dir = tempfile::tempdir().unwrap();
         let mut removed = source(removed_dir.path());
-        removed.sampling_tick(450, 50);
+        removed.sampling_tick(450, 450, 50);
         removed.remove(480);
         removed.close_sampling(650, 1100);
         assert_eq!(removed.missed, 0);

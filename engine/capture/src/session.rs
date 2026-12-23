@@ -657,7 +657,7 @@ pub fn record_with_batches(
         if start.elapsed() >= next {
             let tick = ns(start);
             if let Some(source) = sources.iter_mut().find(|s| s.id == "process" && s.enabled) {
-                source.sampling_tick(tick, period.as_nanos() as u64);
+                source.sampling_tick(tick, tick, period.as_nanos() as u64);
                 if plan["descendants"] == true {
                     follow(&mut instances, source);
                 }
@@ -741,7 +741,7 @@ pub fn record_with_batches(
                         continue;
                     }
                     let before = ns(start);
-                    source.sampling_tick(before, period.as_nanos() as u64);
+                    source.sampling_tick(tick, before, period.as_nanos() as u64);
                     let readings = snapshots.read(&source.id, root);
                     let at = ns(start);
                     match readings {
