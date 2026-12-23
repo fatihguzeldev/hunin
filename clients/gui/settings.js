@@ -191,7 +191,9 @@ function linuxCounters(parent,profiles,plan,change,selected) {
   const pmus = Object.keys(devices).filter(name => devices[name].selectable);
   const names = element('datalist');
   names.id = 'linux-counter-names';
-  const identifiers = new Set(profiles.events.map(e => e.name));
+  const software = profiles.software_events ?? [];
+  const all = [...profiles.events,...software];
+  const identifiers = new Set(all.map(e => e.name));
   for (const pmu of pmus) {
     for (const name of Object.keys(devices[pmu].events)) {
       if (!/\.(unit|scale)$/.test(name)) identifiers.add(name);
@@ -238,7 +240,7 @@ function linuxCounters(parent,profiles,plan,change,selected) {
 
   if (selected.has('hardware')) {
     const group = element('fieldset');
-    group.append(element('legend','Linux hardware events'),
+    group.append(element('legend','Linux perf counters'),
       element('small','leave all unchecked for the default counters. choosing events replaces the defaults.'));
     const list = element('div');
     const save = () => change('linux_events',entries.length ? entries : undefined);
@@ -276,7 +278,11 @@ function linuxCounters(parent,profiles,plan,change,selected) {
         list.append(row);
       });
     }
-    for (const {name} of profiles.events) {
+    for (const entry of all) {
+      const {name} = entry;
+      if (entry === software[0]) {
+        group.append(element('h4','Software counters'),element('small','clocks include kernel time. switch and migration counters require a kernel or user_kernel filter.'));
+      }
       const label = element('label');
       const box = element('input');
       box.type = 'checkbox';
@@ -303,21 +309,22 @@ function linuxCounters(parent,profiles,plan,change,selected) {
     const hardware = element('input');
     hardware.type = 'checkbox';
     hardware.checked = plan.linux_sample != null;
-    toggle.append(hardware,' sample a hardware event');
+    toggle.append(hardware,' sample a selected perf event');
     const details = element('div');
-    parent.append(toggle,element('small','default samples use the software task clock. hardware overflow samples can compete with counting groups.'),details);
+    parent.append(toggle,element('small','default samples use the software task clock. hardware overflow samples can compete with counting groups. software clocks and faults require precise_ip 0. scheduler events support counting only.'),details);
     function render() {
       details.replaceChildren();
       if (!hardware.checked) return;
       const sample = {...(plan.linux_sample ?? {event:'cycles',period:1000000})};
       const save = () => change('linux_sample',sample);
       eventFields(details,sample.event,event => {sample.event = event; save();});
-      const period = control(details,'events per sample',sample.period,value => {
+      const period = control(details,'sampling period',sample.period,value => {
         if (/^\d+$/.test(value)) sample.period = BigInt(value);
         else delete sample.period;
         save();
       });
       Object.assign(period,{required:true,inputMode:'numeric',pattern:'[0-9]*[1-9][0-9]*'});
+      details.append(element('small','use ns for sw_cpu_clock or sw_task_clock and event counts for all other selectors.'));
       const precision = control(details,'precise_ip',null,value => {sample.precise_ip = Number(value); save();},'select');
       for (let i=0; i<=3; i++) precision.append(new Option(String(i),String(i)));
       precision.value = String(sample.precise_ip ?? 0);

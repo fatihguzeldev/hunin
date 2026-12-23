@@ -330,6 +330,7 @@ test('counter controls preserve PMU group, overflow sampling and explicit GPU re
     const response = await route.fetch();
     const data = await response.json();
     const profile_sources = {events:[{name:'cycles'},{name:'instructions'}],
+      software_events:[{name:'sw_page_faults_min'},{name:'sw_cpu_migrations'}],
       pmus:{devices:{cpu_core:{selectable:true,events:{retired:'event=0xc0'}}}}};
     data.host = {...data.host,os:'linux',profile_sources};
     const hardware = data.sources.find(s => s.id === 'hardware');
@@ -368,10 +369,18 @@ test('counter controls preserve PMU group, overflow sampling and explicit GPU re
     {name:'retired',group:'pair',pmu:'cpu_core',cpu:0,privilege_filter:'user_kernel',terms:{umask:16}}
   ]);
   await setting('linux.perf').selectOption('optional');
-  await setting('sample a hardware event').check();
-  await setting('events per sample').fill('25000');
+  await setting('sample a selected perf event').check();
+  await setting('sampling period').fill('25000');
   await setting('precise_ip').selectOption('2');
   assert.deepEqual((await draft()).plan.linux_sample,{event:'cycles',period:25000,precise_ip:2});
+  await setting('sw_cpu_migrations').check();
+  await setting('privilege filter').last().selectOption('kernel');
+  assert.deepEqual((await draft()).plan.linux_events[2],{name:'sw_cpu_migrations',privilege_filter:'kernel'});
+  await setting('sw_cpu_migrations').uncheck();
+  await setting('event name').last().fill('sw_page_faults_min');
+  await setting('sampling period').fill('16');
+  await setting('precise_ip').selectOption('0');
+  assert.deepEqual((await draft()).plan.linux_sample,{event:{name:'sw_page_faults_min'},period:16,precise_ip:0});
   await setting('linux.perf').selectOption('off');
   assert.equal((await draft()).plan.linux_sample,undefined);
   assert.equal((await draft()).plan.linux_events.length,2);
