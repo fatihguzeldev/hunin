@@ -151,6 +151,7 @@ impl Page {
             fs::write(dir.join("instrument.cjs"), include_bytes!("instrument.cjs"))?;
         }
         let mut scripts = vec![];
+        let mut map_budget = 4 << 20;
         for (key, route) in [
             ("browser_script", "probe.js"),
             ("browser_worker", "worker.js"),
@@ -166,8 +167,11 @@ impl Page {
                 None
             };
             let url = format!("http://{}{prefix}{route}", socket.local_addr()?);
-            let metadata = json!({"url":url, "source":std::str::from_utf8(&bytes)?,
+            let mut metadata = json!({"url":url, "source":std::str::from_utf8(&bytes)?,
                 "sha256":script["sha256"],"javascript_file":script["path"]});
+            if binding["prepared_page"] == true {
+                super::script::prepared(&mut metadata, &binding["browser_maps"], &mut map_budget);
+            }
             scripts.push(Script {
                 route,
                 bytes,

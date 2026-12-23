@@ -274,8 +274,22 @@ pub(crate) fn bind(
             }
         }
         binding["prepared_page"] = json!(mode == "prepared");
+        if mode == "prepared" {
+            // Only explicitly supplied inputs are eligible. The remaining
+            // binding entries include files inferred from command arguments.
+            let declared = plan["inputs"].as_array().map_or(0, Vec::len);
+            let maps = binding["inputs"]
+                .as_array()
+                .context("missing browser inputs")?
+                .iter()
+                .take(declared)
+                .filter(|input| input["path"].as_str().is_some_and(|p| p.ends_with(".map")))
+                .collect::<Vec<_>>();
+            ensure!(maps.len() <= 64, "at most 64 declared browser maps");
+            binding["browser_maps"] = json!(maps);
+        }
         binding["page_effect"] = json!(if mode == "prepared" {
-            "serve only bound assets at index.html, probe.js, frame.html and worker.js on a private loopback origin. Retain approved source bytes and inline maps with native profiles. Synchronous SDK delivery can delay work. Without sdk, hunin.js provides a no-op observe function."
+            "serve only bound assets at index.html, probe.js, frame.html and worker.js on a private loopback origin. Retain approved source bytes and inline or declared sibling maps with native profiles. External maps stay off the server. Synchronous SDK delivery can delay work. Without sdk, hunin.js provides a no-op observe function."
         } else {
             "navigate the fresh automation document to the unmodified bound files at a private loopback origin. No SDK or script instrumentation. Read text and buffered performance entries after load."
         });

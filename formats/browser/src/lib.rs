@@ -269,7 +269,10 @@ pub fn bind_script(rows: &mut Vec<Value>, script: &Value) -> Result<()> {
         "authority":"isolated server URL and approved script bytes", "script":script,
         "frames":frames.len()});
     if let Err(error) = hunin_cpuprofile::bind_script(script, &mut frames, &mut status, 32 << 20) {
-        status["reason"] = json!(error.to_string());
+        status["reason"] = script
+            .get("mapping_reason")
+            .cloned()
+            .unwrap_or_else(|| json!(error.to_string()));
     }
     rows.push(status);
     Ok(())

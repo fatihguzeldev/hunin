@@ -1,12 +1,15 @@
-"""Compare isolated native browser markers to an independent HTTP/1.1 peer."""
+"""Check isolated browser activity against an HTTP peer and compiler outputs."""
 
 from collections import Counter
 import gzip
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import secrets
+import shutil
+import subprocess
 from threading import Event, Thread
 import unittest
 
@@ -48,6 +51,48 @@ while (performance.now() < ready) {}
 
 
 class Network(Client):
+    @unittest.skipUnless(shutil.which("tsc"), "requires tsc")
+    def test_declared_sibling_maps(self):
+        for source, language, key in (
+            ("chromium.trace", "browser-typescript", "HUNIN_CHROMIUM"),
+            ("firefox.profile", "firefox-typescript", "HUNIN_FIREFOX"),
+        ):
+            with self.subTest(source=source):
+                guide = self.run_op("sdk", language=language)
+                guide["files"]["probe.ts"] = (
+                    "interface Counter { value:number }\n"
+                    "function measured():void {const until=performance.now()+400;"
+                    "while(performance.now()<until){}}\nmeasured();\n" + guide["files"]["probe.ts"]
+                )
+                for name, content in guide["files"].items():
+                    (self.root / name).write_text(content)
+                build = guide["build"]
+                build[build.index("--inlineSourceMap")] = "--sourceMap"
+                subprocess.run(build, cwd=self.root, check=True, timeout=30, capture_output=True)
+                plan = guide["plan"]
+                self.assertIn("--headless", plan["argv"])
+                plan["argv"][0] = str(Path(os.environ[key]).resolve(strict=True))
+                if source == "firefox.profile":
+                    plan["argv"][-2] = str(self.root / "probe.png")
+                plan.update(cwd=str(self.root), inputs=["probe.js.map"], duration_ms=25000)
+                review = self.run_op("preview", plan=plan)
+                self.assertTrue(review["admissible"], review["sources"])
+                handle = self.run_op(
+                    "record", request="map-" + language, plan=plan, preview=review
+                )["id"]
+                item = self.run_op("wait", id=handle, timeout_ms=25000)
+                self.assertEqual(item["status"], "complete", item.get("summary", {}).get("sources"))
+                sample = self.run_op(
+                    "query", id=handle, source=source, query={"anywhere": "measured"}, limit=1
+                )["rows"][0]
+                frame = next(f for f in sample["stack"] if f.get("name") == "measured")
+                self.assertEqual(frame["original"]["file"], "probe.ts")
+                self.assertEqual(frame["original"]["lineNumber"], 1)
+                for field, name in (("build", "probe.js"), ("mapping", "probe.js.map")):
+                    self.assertEqual(
+                        frame[field], hashlib.sha256((self.root / name).read_bytes()).hexdigest()
+                    )
+
     def capture(self, source, binary, flags):
         prefix = "/" + secrets.token_hex(16) + "/"
         done = Event()
