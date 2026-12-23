@@ -146,8 +146,12 @@ setTimeout(() => fs.appendFileSync('witness', JSON.stringify({
             # Expose an unrelated real profiler only on this subprocess search path.
             tools = self.root / "tools"
             tools.mkdir()
-            (tools / "sample").symlink_to("/usr/bin/sample")
             with patch.dict(os.environ, PATH=str(tools)):
+                prior = self.run_op("discover")["sources"]
+                self.assertIsNone(shutil.which("sample"))
+                (tools / "sample").symlink_to("/usr/bin/sample")
+                self.assertIsNotNone(shutil.which("sample"))
+                self.assertEqual(self.run_op("discover")["sources"], prior)
                 self.assertEqual(self.discover(new_id), history)
         self.assertNotIn(extra, {f["name"] for f in self.discover(old_id)["inventory"]["fields"]})
 

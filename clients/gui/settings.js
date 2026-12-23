@@ -8,6 +8,7 @@ export function removeSettings(id,change) {
     'metal.compute':['gpu','metal_set'], 'cuda.events':['gpu'], 'macos.instruments':['instruments','instruments_tables'],
     'chromium.page':['browser_context'], 'hotspot.jfr':['jfr_events','jfr_tool'],
     'bun.cpu':['bun_scripts'],
+    'node.memory':['node_heap_fields'],
     'coreclr.eventpipe':['eventpipe_providers','eventpipe_tool']
   };
   for (const key of Object.hasOwn(keys,id) ? keys[id] : []) change(key,undefined);
@@ -407,8 +408,58 @@ function etw(parent,profiles,plan,change,schema) {
   parent.append(group);
 }
 
-export function settings(parent,inventory,selected,plan,change,schema,catalog) {
+function nodeHeap(parent,plan,change,schema,discover) {
+  parent.append(element('h3','main isolate heap statistics'));
+  const names = () => fields.value.split('\n').map(v => v.trim()).filter(Boolean);
+  const fields = control(parent,'one V8 heap field per line',plan.node_heap_fields?.join('\n'),update,'textarea');
+  fields.rows = 3;
+  fields.placeholder = 'leave empty for all statistics and the used_heap_size gauge';
+  function update() {
+    const values = names();
+    const valid = new RegExp(schema.items.pattern);
+    fields.setCustomValidity(new Set(values).size !== values.length ? 'duplicate field' :
+      values.length > schema.maxItems || values.some(name => !valid.test(name)) ?
+        'enter up to ' + schema.maxItems + ' native field names' : '');
+    change('node_heap_fields',values.length ? values : undefined);
+  }
+  parent.append(element('small','availability is checked on the target before work. GC and sampled live allocation events remain enabled.'));
+  const history = element('div');
+  const id = control(parent,'previous Node memory recording',null,() => {
+    history.replaceChildren();
+    load.disabled = !id.value.trim();
+  });
+  const load = button('list observed heap fields',async () => {
+    const recording = id.value.trim();
+    load.disabled = true;
+    try {
+      const host = await discover({source:'node.memory',node_heap_recording:recording});
+      if (!id.isConnected || recording !== id.value.trim()) return;
+      const observed = host.sources[0].heap_fields.observed;
+      const {node,v8,fields:available} = observed.inventory;
+      history.replaceChildren(element('small',node + ' · V8 ' + v8 + ' · ' + observed.scope),
+        element('small','program SHA-256 · ' + observed.program.sha256));
+      const add = control(history,'add an observed field',null,name => {
+        if (name && !names().includes(name)) {
+          fields.value = [...names(),name].join('\n');
+          update();
+        }
+        add.value = '';
+      },'select');
+      add.append(new Option('choose a field',''));
+      for (const {name,unit,window} of available) add.append(new Option(name + ' · ' + unit + ' · ' + window,name));
+    } catch (error) {
+      if (recording === id.value.trim()) history.textContent = error.message;
+    } finally {
+      load.disabled = !id.value.trim();
+    }
+  });
+  load.disabled = true;
+  parent.append(load,history);
+}
+
+export function settings(parent,inventory,selected,plan,change,schema,catalog,discover) {
   parent.replaceChildren();
+  if (selected.has('node.memory')) nodeHeap(parent,plan,change,schema.node_heap_fields,discover);
   if (selected.has('chromium.page')) chromium(parent,plan,change,schema);
   if (['chromium.page','node.cpu','deno.cpu','bun.cpu'].some(id => selected.has(id))) {
     scripts(parent,plan,change);

@@ -173,6 +173,14 @@ deno and bun workers need explicit instrumentation. import `profileWorker` from 
 
 in the node, deno or bun sdk, wrap a callback with `runTask(name, callback)` to preserve its task across asynchronous calls. to identify a specific handoff, call `handoff()` inside the task and pass the returned string with the application's message. the receiver uses `runTask(name, callback, transfer)`. query `relations` for the application-reported send and receive links. [the javascript controls](../tests/javascript.py) include an unrelated callback in the same worker.
 
+### V8 heap statistics
+
+`node.memory` reports the field dictionary for [`v8.getHeapStatistics()`](https://nodejs.org/api/v8.html#v8getheapstatistics) from the main isolate. run `discover` with `{"source":"node.memory","node_heap_recording":"<id>"}` to read the names, units and windows from a previous direct Node launch in this project. the response includes the reviewed executable digest and observed Node and V8 versions. a launcher wrapper cannot establish that binding. historical fields do not guarantee access on another launch.
+
+the default keeps the complete native statistics object on each `used_heap_size` gauge. to select specific readings, set `"node_heap_fields":["used_heap_size","total_allocated_bytes"]` in the plan. the latter counts bytes allocated since isolate creation on builds that expose it. summing successive readings double counts allocations. fields are checked before work. a missing required field prevents release. marking `node.memory` optional permits the entire helper to withdraw. GC events and sampled live allocations remain part of the source when enabled.
+
+run `python3 tests/node_memory.py -v` to check the active Node build. set `HUNIN_NODE_HEAP_BUILDS` to two executable paths separated by the platform path separator for the additional check. the first build must lack `total_allocated_bytes` and the second must expose it. the macOS control also adds `sample` to a private executable search path and checks that the source inventory stays unchanged.
+
 ### application signals
 
 use `event` for a named event and `mark` for a point in time. distinguish an `increment`, running `total`, point `gauge` and individual `value`. give each number a unit. a `check` reports an application value. set `checks.sdk` to the expected values and check stdout or stderr separately.

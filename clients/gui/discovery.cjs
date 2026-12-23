@@ -223,6 +223,39 @@ test('Chromium attachment needs explicit IDs and a matching process',async t => 
   assert.ok(!requests.some(r => r.operation === 'record'));
 });
 
+test('historical Node heap fields require an explicit selection in the draft',async t => {
+  const {page,draft,choose,requests} = await workspace(t);
+  await page.route('**/api',async route => {
+    const {operation,input} = route.request().postDataJSON();
+    if (operation !== 'discover' || !input.node_heap_recording) return route.continue();
+    assert.equal(input.source,'node.memory');
+    assert.equal(input.node_heap_recording,'older');
+    assert.ok(input.project);
+    const inventory = {node:'v25.9.0',v8:'14',fields:[
+      {name:'total_allocated_bytes',unit:'bytes',window:'since isolate creation'}]};
+    const observed = {inventory,scope:'historical only',program:{sha256:'a'.repeat(64)}};
+    await route.fulfill({json:{sources:[{heap_fields:{observed}}]}});
+  });
+  await page.getByRole('button',{name:'plan a recording'}).click();
+  await page.getByLabel('target mode').selectOption('prepared');
+  await choose();
+  await page.getByLabel('node.memory',{exact:true}).selectOption('required');
+  await page.getByLabel('previous Node memory recording').fill('older');
+  await page.getByRole('button',{name:'list observed heap fields'}).click();
+  const add = page.getByLabel('add an observed field');
+  await add.waitFor();
+  assert.match(await page.locator('.source-settings').innerText(),/historical only/);
+  assert.equal((await draft()).plan.node_heap_fields,undefined);
+  await add.selectOption('total_allocated_bytes');
+  assert.deepEqual((await draft()).plan.node_heap_fields,['total_allocated_bytes']);
+  const names = page.getByLabel('one V8 heap field per line');
+  await names.fill('size\nsize');
+  assert.equal(await names.evaluate(e => e.checkValidity()),false);
+  await page.getByRole('button',{name:'remove node.memory'}).click();
+  assert.equal((await draft()).plan.node_heap_fields,undefined);
+  assert.ok(!requests.some(r => r.operation === 'record'));
+});
+
 test('JFR event controls retain nanoseconds and show converter effects before dispatch',async t => {
   const {dir,page,draft,choose,requests} = await workspace(t);
   // Only a plan is reviewed. Both paths are local sentinels with no dependency on a JDK.

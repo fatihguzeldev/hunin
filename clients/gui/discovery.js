@@ -59,6 +59,7 @@ function sources(inventory,control) {
       element('small','observations · ' + source.observations.join(', ')));
     if (source.plan_fields.length) more.append(element('small','plan fields · ' + source.plan_fields.join(', ')));
     if (source.defaults) more.append(element('small','defaults'),element('pre',json(source.defaults,true)));
+    if (source.heap_fields) more.append(element('pre',json(source.heap_fields,true)));
     if (source.choices) more.append(element('pre',json(source.choices,true)));
     item.append(more);
     list.append(item);
@@ -132,7 +133,7 @@ export function sourceChooser(parent,plan,mode,change,discover,schema) {
       const entry = plan.sources?.find(item => identifier(item) === picker.name);
       picker.value = entry ? (entry.optional ? 'optional' : 'required') : 'off';
     }
-    settings(options,inventory,new Set((plan.sources ?? []).map(identifier)),plan,change,schema,catalog);
+    settings(options,inventory,new Set((plan.sources ?? []).map(identifier)),plan,change,schema,catalog,discover);
   }
   function role(source) {
     const picker = element('select');
