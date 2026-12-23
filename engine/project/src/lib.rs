@@ -265,6 +265,13 @@ impl View<'_> {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn dependents(&self, id: &str) -> Result<Vec<String>> {
+        let mut q = self.db.prepare(
+            "SELECT DISTINCT l.id FROM links l WHERE l.ref=? AND l.rev=(SELECT max(rev) FROM history WHERE id=l.id AND rev<=?) ORDER BY l.id")?;
+        Ok(q.query_map(params![id, self.seq], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn impact(&self, id: &str) -> Result<Value> {
         let item = self.get(id)?;
         ensure!(
