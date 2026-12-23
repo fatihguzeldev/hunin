@@ -109,6 +109,24 @@ pub(crate) fn example(language: &str) -> Option<Value> {
     }
     Some(bundle)
 }
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn metal_devices() -> Option<Vec<Value>> {
+    unsafe extern "C" {
+        fn hunin_metal_devices(out: *mut u8, capacity: usize) -> usize;
+    }
+    let mut buffer = vec![0; 256 * 1024];
+    // The shim copies the serialized array only if it fits this buffer.
+    let n = unsafe { hunin_metal_devices(buffer.as_mut_ptr(), buffer.len()) };
+    let mut devices: Vec<Value> = serde_json::from_slice(buffer.get(..n)?).ok()?;
+    devices.sort_by_key(|device| device["registry_id"].as_u64());
+    Some(devices)
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn metal_devices() -> Option<Vec<Value>> {
+    None
+}
+
 pub(super) fn inventory() -> Value {
     let nvidia = std::fs::read_dir("/proc/driver/nvidia/gpus")
         .ok()
@@ -117,7 +135,10 @@ pub(super) fn inventory() -> Value {
                 .map(|e| e.file_name().to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
         });
-    json!({"metal":{"host_candidate":unavailable("metal.compute").is_none(),"source":"metal.compute","device_access":"tested only at explicit preparation","counters":"stage sets are listed on each successful command"},
+    json!({"metal":{"host_candidate":unavailable("metal.compute").is_none(),"source":"metal.compute",
+            "devices":metal_devices(),"provider":"MTLCopyAllDevices","apple_family_id_range_checked":[1,11],
+            "device_access":"observer visibility only. target device selection and counter access are checked during explicit preparation.",
+            "counters":"one native set per pass at stage boundaries. null devices means inventory unavailable."},
         "cuda":{"linux_pci_devices":nvidia,"source":"cuda.events","device_access":"unknown until preparation",
             "profiler":"CUPTI 12.9 activity and user range APIs","inventory":"sdk cuda includes a host-only chip metric catalog and pass planner",
             "activities":["driver","runtime","external correlation","concurrent kernel","copy","memory","CUDA event","synchronization","managed copy if available"],

@@ -271,6 +271,8 @@ the network projection omits urls, headers and bodies. protect the original file
 
 ### gpu controls
 
+`discover` lists the devices, Apple family IDs, counter sets and sampling points visible to Metal on this host. the preview's `observer_devices` lists the advertised stage sets for each requested pass in order. a null result means unknown. preparation verifies the target's access on its selected device by allocating sample buffers before release.
+
 run the bundle build in a private directory. the returned plan binds the source files and compiled executable. `baseline`, `strided` and `arithmetic` are optional first arguments. they change memory locality and arithmetic work independently. the probes check every element. the expected first word on stdout is 1777 for baseline and strided. update the plan's stdout check to 2134454577 for arithmetic on Metal. on CUDA the arithmetic output is 1204694065 after five kernel calls with 64 generator steps each.
 
 on Metal, `mixed` follows two overlapping draws with compute in the same command buffer. `small` halves the second draw's scissor width. both check all 4096 pixels and three compute outputs. each queue waits for its own command buffer. timestamp interpolation assumes a linear relation between paired clock readings, with unbounded drift. stage measurements stay with their encoder. to inspect extra instruments counters add `macos.instruments` and `"instruments":"metal"`. the `metal-xml` reader keeps accelerator observations at device scope even if only one process was selected. the public stage sets may expose only timestamps.

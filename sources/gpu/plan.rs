@@ -2,6 +2,28 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+fn stage_sets(device: &Value, groups: &[Value]) -> Value {
+    let available = device["available_counter_sets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|set| set["name"].as_str())
+        .collect::<BTreeSet<_>>();
+    let stage = device["stage_sampling"].as_bool();
+    let supported = groups
+        .iter()
+        .map(|group| match stage {
+            Some(true) if device["counter_sets_reported"] == true => {
+                Some(available.contains(group[0].as_str().unwrap()))
+            }
+            Some(false) => Some(false),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    json!({"device":device["device"],"registry_id":device["registry_id"],
+        "stage_sampling":stage,"advertised_by_pass":supported,"counter_sets":available})
+}
+
 pub(crate) fn plan(plan: &Value, seen: &BTreeSet<&str>) -> Result<Value> {
     let metal = seen.contains("metal.compute");
     let cuda = seen.contains("cuda.events");
@@ -86,10 +108,17 @@ pub(crate) fn plan(plan: &Value, seen: &BTreeSet<&str>) -> Result<Value> {
         "GPU configuration exceeds 16 KiB"
     );
     let count = groups.len();
+    let visible = metal.then(super::metal_devices).flatten().map(|devices| {
+        devices
+            .iter()
+            .map(|device| stage_sets(device, groups))
+            .collect::<Vec<_>>()
+    });
     Ok(json!({
         "source":source,"passes":count,"max_passes":limit,"replay":count>1,"metric_groups":passes,
         "scope":"one prepared program, one measurement, each group executes its range once in the specified order",
-        "preflight":if metal {"validate all counter sets and allocate stage buffers before release"} else {"CUPTI must schedule each requested group in one pass before release. Split incompatible groups explicitly. An empty group requests only activity and CUDA events."},
+        "observer_devices":visible,
+        "preflight":if metal {"observer visibility does not establish target access. validate all counter sets and allocate stage buffers on the selected device before release"} else {"CUPTI must schedule each requested group in one pass before release. Split incompatible groups explicitly. An empty group requests only activity and CUDA events."},
         "effects":"the target restores inputs and checks outputs on each pass. synchronization may serialize work. caches and clocks are not reset. writes the source stream and retained original. no automatic retries.",
         "additional_executions":count-1,"independent_trials_added":0,
         "exclusive_access":if cuda && groups[0] != json!([]) {"CUPTI range profiler, acquired on the selected device context during preparation"} else {"none requested"}
@@ -99,6 +128,28 @@ pub(crate) fn plan(plan: &Value, seen: &BTreeSet<&str>) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn observer_distinguishes_missing_sets_from_unreported_sets_and_stage_denial() {
+        let groups = [json!(["timestamp"]), json!(["statistic"])];
+        let mut gpu = json!({"stage_sampling":true,"counter_sets_reported":true,
+            "available_counter_sets":[{"name":"timestamp"}]});
+        assert_eq!(
+            stage_sets(&gpu, &groups)["advertised_by_pass"],
+            json!([true, false])
+        );
+        gpu["counter_sets_reported"] = json!(false);
+        gpu["available_counter_sets"] = json!([]);
+        assert_eq!(
+            stage_sets(&gpu, &groups)["advertised_by_pass"],
+            json!([null, null])
+        );
+        gpu["stage_sampling"] = json!(false);
+        assert_eq!(
+            stage_sets(&gpu, &groups)["advertised_by_pass"],
+            json!([false, false])
+        );
+    }
+
     #[test]
     fn only_explicit_bounded_groups_enable_replay() {
         let sources = BTreeSet::from(["cuda.events"]);

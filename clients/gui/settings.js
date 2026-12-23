@@ -298,13 +298,37 @@ function linuxCounters(parent,profiles,plan,change,selected) {
   }
 }
 
-function gpuSettings(parent,plan,change,metal,limit) {
+function gpuSettings(parent,plan,change,metal,inventory) {
+  const limit = inventory?.replay?.limit ?? 32;
   const gpu = {...plan.gpu};
   const groups = gpu.passes?.map(pass => pass.join(', ')).join('\n') ?? plan.metal_set;
   parent.append(element('h3',metal ? 'Metal counter passes' : 'CUDA counter passes'));
   const text = control(parent,metal ? 'one Metal set per line' : 'one CUDA group per line',groups,update,'textarea');
   text.rows = 3;
   text.placeholder = metal ? 'timestamp' : 'comma-separated native metrics';
+  if (metal) {
+    const sets = new Set();
+    for (const device of inventory?.metal?.devices ?? []) {
+      const title = device.device + ' · registry ' + device.registry_id;
+      const names = device.available_counter_sets.map(set => {
+        if (device.stage_sampling) sets.add(set.name);
+        return set.name + ' (' + set.counters.join(', ') + ')';
+      });
+      parent.append(element('small',title + (device.stage_sampling ? '' : ' · no stage sampling') +
+        ' · ' + (names.join(' · ') || 'no counter sets reported')));
+    }
+    if (sets.size) {
+      const add = control(parent,'append a Metal pass',null,name => {
+        if (!name) return;
+        text.value = [text.value.trim(),name].filter(Boolean).join('\n');
+        add.value = '';
+        update();
+      },'select');
+      add.append(new Option('choose a set',''));
+      for (const name of sets) add.append(new Option(name,name));
+    }
+    parent.append(element('small','visible devices describe this host. the target checks access to each set before starting work.'));
+  }
   const maximum = control(parent,'maximum GPU passes',gpu.max_passes ?? 1,update);
   Object.assign(maximum,{type:'number',min:1,max:limit,required:true});
   const label = element('label');
@@ -438,6 +462,6 @@ export function settings(parent,inventory,selected,plan,change,schema,catalog) {
   if (selected.has('cuda.events') && selected.has('metal.compute')) {
     parent.append(element('small','choose one GPU profiler per prepared launch.','warning'));
   } else if (selected.has('cuda.events') || selected.has('metal.compute')) {
-    gpuSettings(parent,plan,change,selected.has('metal.compute'),inventory.gpu?.replay?.limit ?? 32);
+    gpuSettings(parent,plan,change,selected.has('metal.compute'),inventory.gpu);
   }
 }

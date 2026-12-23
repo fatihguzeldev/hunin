@@ -35,11 +35,17 @@ class GPU(Client):
 
     @unittest.skipUnless(sys.platform == "darwin", "Apple Silicon required")
     def test_metal(self):
+        observer = self.run_op("discover", mode="prepared")["gpu"]["metal"]
+        devices = {d["registry_id"]: d for d in observer["devices"]}
         plan = self.build("metal")
         plan["argv"].append("mixed")
         plan["gpu"] = dict(passes=[["timestamp"], ["timestamp"]], max_passes=2)
         self.run_op("preview", reject=True, plan=plan)
         plan["gpu"]["allow_replay"] = True
+        preview = self.run_op("preview", plan=plan)["effects"]["gpu"]
+        advertised = {d["registry_id"]: d for d in preview["observer_devices"]}
+        self.assertEqual(advertised.keys(), devices.keys())
+        self.assertEqual(preview["additional_executions"], 1)
         rid = self.record(plan, "mixed")
         report = self.query(rid, "metal.compute")
         membership = report["result"]["pass_membership"]
@@ -64,6 +70,11 @@ class GPU(Client):
         path = self.root / "retained.jsonl"
         self.run_op("export", id=rid, artifact=original["id"], path=str(path), request="export")
         native = [json.loads(line) for line in path.read_text().splitlines()]
+        selected = next(r for r in native if r["name"] == "Metal device" and r["selected"])
+        key = selected["registry_id"]
+        for field in ("device", "unified_memory", "stage_sampling", "available_counter_sets"):
+            self.assertEqual(selected[field], devices[key][field])
+        self.assertEqual(advertised[key]["advertised_by_pass"], [True, True])
         self.assertEqual([r["pass"] for r in native if r["name"] == "gpu_pass_end"], [0, 1])
         (self.root / "probe").unlink()
         self.assertEqual(self.query(rid, "metal.compute", revision=report["revision"]), report)

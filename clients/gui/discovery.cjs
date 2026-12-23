@@ -293,7 +293,13 @@ test('counter controls preserve PMU group, overflow sampling and explicit GPU re
       pmus:{devices:{cpu_core:{selectable:true,events:{retired:'event=0xc0'}}}}};
     data.host = {...data.host,os:'linux',profile_sources};
     const hardware = data.sources.find(s => s.id === 'hardware');
-    data.sources = ['hardware','linux.perf','cuda.events'].map(id => ({...hardware,id}));
+    data.sources = ['hardware','linux.perf','cuda.events','metal.compute'].map(id => ({...hardware,id}));
+    data.gpu = {metal:{devices:[
+      {device:'test device',registry_id:23,stage_sampling:true,available_counter_sets:[
+        {name:'timestamp',counters:['GPUTimestamp']},{name:'statistic',counters:['VertexInvocations']}]},
+      {device:'draw only',registry_id:21,stage_sampling:false,available_counter_sets:[
+        {name:'other',counters:['Count']}]}
+    ]}};
     data.alternatives = [];
     await route.fulfill({response,json:data});
   });
@@ -337,6 +343,15 @@ test('counter controls preserve PMU group, overflow sampling and explicit GPU re
     passes:[['sm__cycles_active.sum','dram__bytes.sum'],['l1tex__t_bytes.sum']]});
   await setting('cuda.events').selectOption('off');
   assert.equal((await draft()).plan.gpu,undefined);
+  await setting('metal.compute').selectOption('required');
+  const add = page.locator('#fields').getByLabel('append a Metal pass');
+  assert.deepEqual(await add.locator('option').allTextContents(),['choose a set','timestamp','statistic']);
+  assert.match(await page.locator('#fields').innerText(),/test device · registry 23 · timestamp \(GPUTimestamp\)/);
+  await add.selectOption('statistic');
+  assert.deepEqual((await draft()).plan.gpu,{allow_replay:false,max_passes:1,passes:[['statistic']]});
+  await add.selectOption('timestamp');
+  assert.equal(await setting('one Metal set per line').evaluate(e => e.checkValidity()),false);
+  assert.deepEqual((await draft()).plan.gpu.passes,[['statistic'],['timestamp']]);
   assert.ok(!requests.some(r => r.operation === 'record'));
 });
 
