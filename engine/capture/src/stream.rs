@@ -509,9 +509,9 @@ mod tests {
     fn gpu_requires_every_pass_and_preserves_the_original_stream() {
         for (passes, expected) in [(1, "complete"), (2, "partial")] {
             let dir = tempfile::tempdir().unwrap();
-            let offer = json!({"available":true,"id":"cuda.events","gpu":{"passes":passes}});
+            let offer = json!({"available":true,"id":"cuda.events","gpu":{"passes":passes,"metric_groups":vec![json!([]);passes]}});
             let mut gpu = Source::start(&offer, dir.path()).unwrap();
-            let bytes = b"{\"pid\":9,\"kind\":\"gpu.activity\",\"name\":\"copy\",\"pass\":0}\n{\"pid\":9,\"kind\":\"event\",\"name\":\"gpu_pass_end\",\"pass\":0,\"complete\":true}\n";
+            let bytes = b"{\"pid\":9,\"kind\":\"value\",\"name\":\"cuda_interval\",\"unit\":\"ms\",\"value\":1,\"pass\":0}\n{\"pid\":9,\"kind\":\"event\",\"name\":\"gpu_pass_end\",\"pass\":0,\"complete\":true,\"checks\":{\"all_elements\":true}}\n";
             std::fs::write(dir.path().join("cuda.jsonl"), bytes).unwrap();
             gpu.drain(9, "p", 10, true, &mut |_, _| Ok(()));
             std::fs::write(dir.path().join("cuda.jsonl"), b"replacement").unwrap();

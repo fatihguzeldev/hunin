@@ -1,93 +1,268 @@
-// A single stream and a single kernel. CUDA events bound a stream interval,
-// including any scheduling delay. They cannot establish active cycles.
 #include <cuda_runtime.h>
+#include "trace.hpp"
 #include <chrono>
-#include <cstdio>
-#include <cstdlib>
-#include <fstream>
-#include <string>
+#include <memory>
 #include <thread>
-#ifdef _WIN32
-#include <process.h>
-#define getpid _getpid
-#else
-#include <unistd.h>
-#endif
 
-#define CHECK(x) do { cudaError_t e = (x); if (e != cudaSuccess) { \
-    std::fprintf(stderr, "%s: %s\n", #x, cudaGetErrorString(e)); return 1; } } while (0)
+#define CHECK(call) do { cudaError_t result = (call); if (result != cudaSuccess) \
+    throw std::runtime_error(std::string(#call) + ": " + cudaGetErrorString(result)); } while (0)
 
-__global__ void add(int *value) {
-    if (threadIdx.x == 0) *value += 777;
+constexpr int threads = 128, blocks = 128, count = threads * blocks, bytes = count * sizeof(unsigned);
+
+__global__ void add(unsigned* values, unsigned stride, unsigned rounds) {
+    unsigned i = (blockIdx.x * blockDim.x + threadIdx.x) * stride % count;
+    unsigned value = values[i] + 155;
+    for (unsigned step = 0; step < rounds; ++step) value = value * 1664525u + 1013904223u;
+    values[i] = value;
 }
 
-int main() {
-    const char *path = std::getenv("HUNIN_STREAM");
-    int device, driver, activeBlocks;
-    cudaDeviceProp prop;
-    cudaFuncAttributes attrs;
-    cudaStream_t stream;
-    cudaEvent_t start, end;
-    CHECK(cudaGetDevice(&device));
-    CHECK(cudaGetDeviceProperties(&prop, device));
-    CHECK(cudaDriverGetVersion(&driver));
-    CHECK(cudaFuncGetAttributes(&attrs, add));
-    CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&activeBlocks, add, 128, 0));
-    CHECK(cudaStreamCreate(&stream));
-    CHECK(cudaEventCreate(&start));
-    CHECK(cudaEventCreate(&end));
-    int *buffer;
-    CHECK(cudaMalloc(&buffer, sizeof(int)));
-    int value = 1000;
-    CHECK(cudaMemcpy(buffer, &value, sizeof(value), cudaMemcpyHostToDevice));
-    if (path) {
-        const char *readyPath = std::getenv("HUNIN_READY");
-        const char *gatePath = std::getenv("HUNIN_GO");
-        const char *limit = std::getenv("HUNIN_PREPARATION_MS");
-        if (!readyPath || !gatePath || !limit || std::ifstream(readyPath) || std::ifstream(gatePath))
-            return 1;
-        const long ms = std::strtol(limit, nullptr, 10);
-        if (ms <= 0 || ms > 86400000) return 1;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-        std::ofstream ready(readyPath);
-        ready << driver;
-        ready.close();
-        if (!ready) return 1;
-        for (;;) {
-            if (std::chrono::steady_clock::now() >= deadline || !std::ifstream(readyPath)) return 1;
-            std::ifstream gate(gatePath);
-            std::string message;
-            if (gate >> message && message == "release") break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+static void ready(int driver) {
+    const char* signal = std::getenv("HUNIN_READY");
+    const char* gate = std::getenv("HUNIN_GO");
+    const char* limit = std::getenv("HUNIN_PREPARATION_MS");
+    if (!signal || !gate || !limit || std::ifstream(signal) || std::ifstream(gate))
+        throw std::runtime_error("missing or stale gate");
+    long ms = std::strtol(limit,nullptr,10);
+    if (ms <= 0 || ms > 86400000) throw std::runtime_error("invalid preparation deadline");
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    std::ofstream file(signal);
+    file << driver;
+    file.close();
+    if (!file) throw std::runtime_error("cannot signal preparation");
+    while (std::chrono::steady_clock::now() < deadline && std::ifstream(signal)) {
+        std::ifstream input(gate);
+        std::string message;
+        if (input >> message && message == "release") return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    throw std::runtime_error("preparation expired");
+}
+
+struct RangeSession {
+    bool initialized = false;
+    CUpti_RangeProfiler_Object* profiler = nullptr;
+    std::vector<uint8_t> available;
+    std::vector<std::unique_ptr<MetricGroup>> groups;
+
+    void prepare(CUcontext context, int device, const char* selection) {
+        if (!selection || !*selection) return;
+        PARAM(start, Profiler_Initialize);
+        CUPTI(cuptiProfilerInitialize(&start));
+        initialized = true;
+        PARAM(chip, Device_GetChipName);
+        chip.deviceIndex = device;
+        CUPTI(cuptiDeviceGetChipName(&chip));
+        PARAM(image, Profiler_GetCounterAvailability);
+        image.ctx = context;
+        CUPTI(cuptiProfilerGetCounterAvailability(&image));
+        available.resize(image.counterAvailabilityImageSize);
+        image.pCounterAvailabilityImage = available.data();
+        CUPTI(cuptiProfilerGetCounterAvailability(&image));
+        for (auto& names : split(selection,';')) {
+            auto group = std::make_unique<MetricGroup>(chip.pChipName,available.data());
+            auto n = group->schedule(names);
+            trace::write("\"kind\":\"event\",\"name\":\"counter_schedule\",\"chip\":" + quote(chip.pChipName)
+                + ",\"metrics\":" + quote(names.c_str()) + ",\"required_passes\":" + std::to_string(n));
+            if (n != 1) throw std::runtime_error("requested group needs " + std::to_string(n)
+                + " passes, split into single-pass subsets and explicitly authorize replay");
+            groups.push_back(std::move(group));
+        }
+        PARAM(enable, RangeProfiler_Enable);
+        enable.ctx = context;
+        CUPTI(cuptiRangeProfilerEnable(&enable));
+        profiler = enable.pRangeProfilerObject;
+        for (auto& group : groups) group->prepare(profiler);
+        groups.front()->configure();
+    }
+
+    ~RangeSession() {
+        if (profiler) {
+            PARAM(stop, RangeProfiler_Disable);
+            stop.pRangeProfilerObject = profiler;
+            cuptiRangeProfilerDisable(&stop);
+        }
+        groups.clear();
+        if (initialized) {
+            PARAM(done, Profiler_DeInitialize);
+            cuptiProfilerDeInitialize(&done);
         }
     }
-    CHECK(cudaEventRecord(start, stream));
-    add<<<1,128,0,stream>>>(buffer);
-    CHECK(cudaGetLastError());
-    CHECK(cudaEventRecord(end, stream));
-    CHECK(cudaEventSynchronize(end));
-    float elapsed;
-    CHECK(cudaEventElapsedTime(&elapsed, start, end));
-    CHECK(cudaMemcpy(&value, buffer, sizeof(value), cudaMemcpyDeviceToHost));
-    std::printf("%d\n", value);
-    if (path) {
-        std::ofstream out(path, std::ios::app);
-        out << "{\"kind\":\"value\",\"name\":\"cuda_interval\",\"unit\":\"ms\",\"scope\":\"stream\","
-            << "\"pid\":" << getpid() << ",\"device\":" << device << ",\"driver\":" << driver
-            << ",\"value\":" << elapsed << ",\"stream\":1,\"operation\":\"dispatch-1\",\"kernel\":\"add\""
-            << ",\"registers_per_thread\":" << attrs.numRegs
-            << ",\"static_shared_bytes\":" << attrs.sharedSizeBytes
-            << ",\"theoretical_blocks_per_sm\":" << activeBlocks
-            << ",\"threads_per_block\":128,\"max_threads_per_sm\":" << prop.maxThreadsPerMultiProcessor
-            << ",\"warp_size\":" << prop.warpSize << ",\"sm_count\":" << prop.multiProcessorCount
-            << ",\"pci_domain\":" << prop.pciDomainID << ",\"pci_bus\":" << prop.pciBusID
-            << ",\"pci_device\":" << prop.pciDeviceID << "}\n";
-        out << "{\"kind\":\"event\",\"name\":\"gpu_pass_end\",\"pass\":0,\"complete\":true,\"pid\":" << getpid() << "}\n";
-        out.close();
-        if (!out) return 1;
+};
+
+static void run(unsigned stride, unsigned rounds) {
+    const char* path = std::getenv("HUNIN_STREAM");
+    if (path) trace::open(path);
+    int device, driver, runtime, devices;
+    CHECK(cudaGetDeviceCount(&devices));
+    CHECK(cudaGetDevice(&device));
+    CHECK(cudaDriverGetVersion(&driver));
+    CHECK(cudaRuntimeGetVersion(&runtime));
+    cudaDeviceProp prop{};
+    for (int i = 0; i < devices; ++i) {
+        cudaDeviceProp item{};
+        CHECK(cudaGetDeviceProperties(&item,i));
+        if (i == device) prop = item;
+        std::ostringstream row;
+        row << "\"kind\":\"gpu.activity\",\"name\":\"CUDA device\",\"scope\":\"visible device\""
+            << ",\"device\":" << i << ",\"device_name\":" << quote(item.name)
+            << ",\"uuid\":\"" << hexBytes(reinterpret_cast<const uint8_t*>(item.uuid.bytes),16)
+            << "\",\"compute_capability\":[" << item.major << ',' << item.minor << "],\"sm_count\":" << item.multiProcessorCount
+            << ",\"warp_size\":" << item.warpSize << ",\"max_threads_per_sm\":" << item.maxThreadsPerMultiProcessor
+            << ",\"registers_per_sm\":" << item.regsPerMultiprocessor << ",\"shared_bytes_per_sm\":" << item.sharedMemPerMultiprocessor
+            << ",\"pci_domain\":" << item.pciDomainID << ",\"pci_bus\":" << item.pciBusID
+            << ",\"pci_device\":" << item.pciDeviceID << ",\"driver\":" << driver << ",\"runtime\":" << runtime;
+        trace::write(row.str());
     }
-    CHECK(cudaFree(buffer));
+    CHECK(cudaSetDevice(device));
+    cudaFuncAttributes attrs{};
+    int activeBlocks;
+    CHECK(cudaFuncGetAttributes(&attrs,add));
+    CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&activeBlocks,add,threads,0));
+    cudaStream_t stream, peer;
+    CHECK(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
+    CHECK(cudaStreamCreateWithFlags(&peer,cudaStreamNonBlocking));
+    cudaEvent_t start, end, peerDone;
+    CHECK(cudaEventCreate(&start));
+    CHECK(cudaEventCreate(&end));
+    CHECK(cudaEventCreate(&peerDone));
+    CUcontext ctx = nullptr;
+    if (cuCtxGetCurrent(&ctx) != CUDA_SUCCESS || !ctx) throw std::runtime_error("no CUDA context");
+    uint32_t context = 0, streamId = 0, peerId = 0;
+    if (path) {
+        CUPTI(cuptiGetContextId(ctx,&context));
+        CUPTI(cuptiGetStreamIdEx(ctx,stream,0,&streamId));
+        CUPTI(cuptiGetStreamIdEx(ctx,peer,0,&peerId));
+    }
+    RangeSession session;
+    if (path) {
+        session.prepare(ctx,device,std::getenv("HUNIN_GPU_PASSES"));
+        ready(driver);
+    }
+    const size_t passes = session.groups.empty() ? 1 : session.groups.size();
+    for (size_t p = 0; p < passes; ++p) {
+        auto metrics = session.groups.empty() ? nullptr : session.groups[p].get();
+        if (metrics && p) metrics->configure();
+        std::vector<unsigned> input(count), output(count), other(count);
+        for (unsigned i = 0; i < count; ++i) input[i] = 1002 + i;
+        unsigned *buffer, *second;
+        CHECK(cudaMalloc(&buffer,bytes));
+        CHECK(cudaMalloc(&second,bytes));
+        CHECK(cudaMemcpy(buffer,input.data(),bytes,cudaMemcpyHostToDevice));
+        CHECK(cudaMemcpy(second,input.data(),bytes,cudaMemcpyHostToDevice));
+        cudaGraph_t graph;
+        cudaGraphNode_t a,b;
+        cudaGraphExec_t exec;
+        CHECK(cudaGraphCreate(&graph,0));
+        cudaKernelNodeParams params{};
+        void* args[] = {&buffer,&stride,&rounds};
+        params.func = reinterpret_cast<void*>(add);
+        params.gridDim = dim3(blocks);
+        params.blockDim = dim3(threads);
+        params.kernelParams = args;
+        CHECK(cudaGraphAddKernelNode(&a,graph,nullptr,0,&params));
+        CHECK(cudaGraphAddKernelNode(&b,graph,&a,1,&params));
+        CHECK(cudaGraphInstantiate(&exec,graph,0));
+        uint64_t firstId = 0, secondId = 0;
+        uint32_t graphId = 0, execId = 0;
+        if (path) {
+            CUPTI(cuptiGetGraphNodeId(a,&firstId));
+            CUPTI(cuptiGetGraphNodeId(b,&secondId));
+            CUPTI(cuptiGetGraphId(graph,&graphId));
+            CUPTI(cuptiGetGraphExecId(exec,&execId));
+        }
+        std::ostringstream state;
+        state << "\"device\":" << device << ",\"context\":" << context
+              << ",\"grid\":[" << blocks << ",1,1],\"block\":[" << threads << ",1,1]"
+              << ",\"workload_state\":{\"input\":\"uint32[16384] = index + 1002\",\"stride\":" << stride
+              << ",\"rounds\":" << rounds << ",\"graph_nodes\":2,\"graph_launches\":2,\"direct_launches\":2,"
+              << "\"state\":\"fresh allocations initialized from host, caches uncontrolled\"}";
+        auto submit = [&](unsigned op, cudaStream_t queue, uint32_t id, unsigned* values) {
+            auto token = p * 4 + op;
+            std::ostringstream row;
+            row << "\"kind\":\"gpu.activity\",\"name\":\"application submission\",\"role\":\"application\",\"operation_id\":"
+                << token << ",\"stream\":" << id << "," << state.str();
+            if (!values)
+                row << ",\"scope\":\"graph\",\"graph\":" << graphId << ",\"graph_exec\":" << execId
+                    << ",\"graph_launch\":" << token << ",\"nodes\":[" << firstId << "," << secondId
+                    << "],\"dependencies\":[[" << firstId << "," << secondId << "]]";
+            else row << ",\"scope\":\"kernel\",\"kernel\":\"add\"";
+            if (path) CUPTI(cuptiActivityPushExternalCorrelationId(CUPTI_EXTERNAL_CORRELATION_KIND_CUSTOM0,token));
+            if (!values) CHECK(cudaGraphLaunch(exec,queue));
+            else {
+                add<<<blocks,threads,0,queue>>>(values,stride,rounds);
+                CHECK(cudaGetLastError());
+            }
+            if (path) {
+                uint64_t actual;
+                CUPTI(cuptiActivityPopExternalCorrelationId(CUPTI_EXTERNAL_CORRELATION_KIND_CUSTOM0,&actual));
+                if (actual != token) throw std::runtime_error("unmatched CUPTI submission");
+                trace::write(row.str());
+            }
+        };
+        const char* range = "checked-graph-and-direct";
+        if (metrics) metrics->begin(range);
+        CHECK(cudaEventRecord(start,stream));
+        submit(1,stream,streamId,nullptr);
+        submit(2,peer,peerId,second);
+        CHECK(cudaEventRecord(peerDone,peer));
+        submit(3,stream,streamId,nullptr);
+        submit(4,stream,streamId,buffer);
+        CHECK(cudaStreamWaitEvent(stream,peerDone,0));
+        CHECK(cudaEventRecord(end,stream));
+        CHECK(cudaEventSynchronize(end));
+        if (metrics) metrics->end();
+        float elapsed;
+        CHECK(cudaEventElapsedTime(&elapsed,start,end));
+        CHECK(cudaMemcpy(output.data(),buffer,bytes,cudaMemcpyDeviceToHost));
+        CHECK(cudaMemcpy(other.data(),second,bytes,cudaMemcpyDeviceToHost));
+        CHECK(cudaGraphExecDestroy(exec));
+        CHECK(cudaGraphDestroy(graph));
+        CHECK(cudaFree(buffer));
+        CHECK(cudaFree(second));
+        bool valid = true;
+        for (unsigned i = 0; i < count; ++i) {
+            unsigned expected = input[i];
+            for (unsigned j = 0; j < 5; ++j) {
+                expected += 155;
+                for (unsigned r = 0; r < rounds; ++r) expected = 1664525u * expected + 1013904223u;
+                if (!j && other[i] != expected) valid = false;
+            }
+            if (output[i] != expected) valid = false;
+        }
+        std::string checks = std::string("\"checks\":{\"all_elements\":") + (valid ? "true" : "false")
+            + ",\"first\":" + std::to_string(output[0]) + "}";
+        std::ostringstream interval;
+        interval << "\"kind\":\"value\",\"name\":\"cuda_interval\",\"unit\":\"ms\",\"scope\":\"stream\","
+                 << state.str() << "," << checks << ",\"driver\":" << driver
+                 << ",\"value\":" << std::setprecision(9) << elapsed << ",\"stream\":" << streamId
+                 << ",\"operation\":\"graphs, direct dispatch and peer wait\",\"kernel\":\"add\""
+                 << ",\"registers_per_thread\":" << attrs.numRegs << ",\"static_shared_bytes\":" << attrs.sharedSizeBytes
+                 << ",\"theoretical_blocks_per_sm\":" << activeBlocks << ",\"threads_per_block\":" << threads
+                 << ",\"max_threads_per_sm\":" << prop.maxThreadsPerMultiProcessor
+                 << ",\"warp_size\":" << prop.warpSize << ",\"sm_count\":" << prop.multiProcessorCount;
+        trace::write(interval.str());
+        if (metrics) metrics->report(range,[&](const std::string& row) {
+            trace::write(row + "," + state.str() + "," + checks + ",\"requested_access\":\"6 dispatches of 16384 uint32 reads and writes\",\"requested_bytes\":" + std::to_string(12 * bytes));
+        });
+        if (!valid) throw std::runtime_error("CUDA result mismatch");
+        if (path) trace::finish(p + 1 == passes, checks);
+        if (p + 1 == passes) std::cout << output[0] << '\n';
+    }
     CHECK(cudaEventDestroy(start));
     CHECK(cudaEventDestroy(end));
+    CHECK(cudaEventDestroy(peerDone));
+    CHECK(cudaStreamDestroy(peer));
     CHECK(cudaStreamDestroy(stream));
+}
+
+int main(int argc, char** argv) {
+    try {
+        std::string mode = argc > 1 ? argv[1] : "baseline";
+        if (mode != "baseline" && mode != "strided" && mode != "arithmetic")
+            throw std::runtime_error("expected baseline, strided or arithmetic");
+        run(mode == "strided" ? 17 : 1, mode == "arithmetic" ? 64 : 0);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
 }

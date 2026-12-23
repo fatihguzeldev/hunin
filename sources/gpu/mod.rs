@@ -12,15 +12,15 @@ pub(super) fn providers() -> [Provider; 2] {
             id: "metal.compute",
             output: Stream("metal.jsonl"),
             scope: "Metal command buffer and compute, render or blit encoder",
-            setup: "link HuninMetal.swift. each operation uses one synchronous command buffer, two paired CPU and GPU timestamp reads and two counter samples per stage. select metal_set by native name. no replay.",
+            setup: "link HuninMetal.swift. each operation uses one synchronous command buffer, two paired CPU and GPU timestamp reads and two counter samples per stage. select metal_set or authorize bounded replay with gpu.passes.",
             modes: PREPARED,
             hold: true,
         },
         Provider {
             id: "cuda.events",
             output: Stream("cuda.jsonl"),
-            scope: "CUDA stream interval and kernel launch constraints",
-            setup: "Instrument the target as in the CUDA probe. CUDA runtime events add synchronization. Theoretical block limit only. No replay.",
+            scope: "CUDA context, stream, graph, API, kernel, memory, sync and CUPTI user range",
+            setup: "build the CUDA 12.9 probe with CUPTI. activity tracing preserves concurrent launches. request native metrics as gpu.passes. each group needs a single-pass CUPTI schedule and counter access before work. range synchronization and tracing can change timing.",
             modes: PREPARED,
             hold: true,
         },
@@ -74,14 +74,40 @@ pub(crate) fn example(language: &str) -> Option<Value> {
         ),
         "cuda" => (
             "cuda.events",
-            json!({"probe.cu":include_str!("cuda/probe.cu")}),
-            json!(["nvcc", "probe.cu", "-o", "probe"]),
+            json!({"probe.cu":include_str!("cuda/probe.cu"),"catalog.cpp":include_str!("cuda/catalog.cpp"),
+                "trace.hpp":include_str!("cuda/trace.hpp"),"metrics.hpp":include_str!("cuda/metrics.hpp")}),
+            json!([
+                "nvcc",
+                "-std=c++17",
+                "-arch=native",
+                "probe.cu",
+                "-lcuda",
+                "-lcupti",
+                "-o",
+                "probe"
+            ]),
         ),
         _ => return None,
     };
-    Some(json!({"language":language,"version":1,"build":build,
+    let mut bundle = json!({"language":language,"version":2,"build":build,
         "plan":{"mode":"prepared","argv":["./probe"],"sources":["process",source],"inputs":files.as_object()?.keys().collect::<Vec<_>>(),"checks":{"stdout":if cfg!(windows){"1777\r\n"}else{"1777\n"},"exit_code":0}},
-        "files":files,"instructions":"Build the files in a clean directory with the vendor toolchain. Run the plan there. Inspect the command or stream values and verify output 1777. Samples serialize work and do not measure achieved occupancy."}))
+        "files":files,"instructions":"build in a clean directory using the vendor toolchain, then run the plan there. check the output and each gpu_pass_end. counter access and scheduling are checked during preparation."});
+    if language == "cuda" {
+        bundle["catalog_build"] = json!([
+            "nvcc",
+            "-std=c++17",
+            "catalog.cpp",
+            "-lcupti",
+            "-o",
+            "catalog"
+        ]);
+        bundle["catalog_usage"] = json!(
+            "CUDA 12.9 with CUPTI include and library paths. catalog lists chips. catalog CHIP lists base names and suffixes. catalog CHIP a,b c reports pass counts for two groups. chip-only calculations do not establish device access."
+        );
+        bundle["plan"]["preparation_ms"] = json!(30000);
+        bundle["example_counters"] = json!({"passes":[["sm__warps_active.avg.pct_of_peak_sustained_active","dram__bytes.sum"]]});
+    }
+    Some(bundle)
 }
 pub(super) fn inventory() -> Value {
     let nvidia = std::fs::read_dir("/proc/driver/nvidia/gpus")
@@ -92,5 +118,10 @@ pub(super) fn inventory() -> Value {
                 .collect::<Vec<_>>()
         });
     json!({"metal":{"host_candidate":unavailable("metal.compute").is_none(),"source":"metal.compute","device_access":"tested only at explicit preparation","counters":"stage sets are listed on each successful command"},
-        "cuda":{"linux_pci_devices":nvidia,"source":"cuda.events","device_access":"unknown"},"replay":false,"unimplemented":["achieved occupancy","range replay","managed GPU traces","cross-queue wait attribution"]})
+        "cuda":{"linux_pci_devices":nvidia,"source":"cuda.events","device_access":"unknown until preparation",
+            "profiler":"CUPTI 12.9 activity and user range APIs","inventory":"sdk cuda includes a host-only chip metric catalog and pass planner",
+            "activities":["driver","runtime","external correlation","concurrent kernel","copy","memory","CUDA event","synchronization","managed copy if available"],
+            "counter_scope":"one explicit user range per pass, no implicit retries","verification":"live device and privilege checks required"},
+        "replay":{"default":false,"plan":"gpu.passes, gpu.max_passes and gpu.allow_replay", "limit":32},
+        "limitations":["no attach","no automatic replay","no per-draw tile attribution","no inferred dependency cost"]})
 }

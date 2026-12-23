@@ -59,7 +59,8 @@ func run() throws {
             sourceSize: MTLSize(width: 64, height: 64, depth: 1), to: destination, destinationOffset: 0,
             destinationBytesPerRow: 64 * 4, destinationBytesPerImage: 64 * 64 * 4)
     }
-    guard destination.contents().load(as: UInt32.self) == 0xff0000ff else {
+    let image = UnsafeBufferPointer(start: destination.contents().assumingMemoryBound(to: UInt32.self), count: 64 * 64)
+    guard image.allSatisfy({ $0 == 0xff0000ff }), result.pointee == 1777 else {
         throw CaptureError.failed("unexpected rendered bytes")
     }
     try capture.finish()

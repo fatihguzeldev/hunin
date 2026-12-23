@@ -91,7 +91,7 @@ final class HuninMetal {
     }
 
     func finish() throws {
-        try session.write(["kind":"event","name":"gpu_pass_end","pass":0,"complete":true,
+        try session.write(["kind":"event","name":"gpu_pass_end","pass":0,"complete":true,"checks":["all_elements":true],
                            "pid":ProcessInfo.processInfo.processIdentifier])
     }
 
@@ -211,7 +211,7 @@ final class HuninMetal {
         var thread: UInt64 = 0
         guard pthread_threadid_np(nil, &thread) == 0 else { throw CaptureError.failed("thread identity") }
         var event: [String: Any] = [
-            "kind": "value", "name": "gpu_execution", "unit": "s", "scope": "command_buffer",
+            "kind": "value", "pass": 0, "name": "gpu_execution", "unit": "s", "scope": "command_buffer",
             "value": command.gpuEndTime - command.gpuStartTime,
             "pid": ProcessInfo.processInfo.processIdentifier, "operation": operation,
             "device": device.name, "registry_id": device.registryID, "queue": queue.label ?? "",
