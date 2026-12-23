@@ -269,6 +269,7 @@ test('JFR event controls retain nanoseconds and show converter effects before di
   await choose();
   await page.getByLabel('hotspot.jfr',{exact:true}).selectOption('required');
   await page.getByLabel('JFR converter path').fill(tool);
+  await page.getByLabel('retain native field definitions').selectOption('yes');
   const form = page.locator('.source-settings');
   assert.ok((await form.locator('datalist option').evaluateAll(options => options.map(item => item.value))).includes('jdk.FileRead'));
   await form.getByRole('button',{name:'add event'}).click();
@@ -284,12 +285,18 @@ test('JFR event controls retain nanoseconds and show converter effects before di
   const exact = '9007199254740993';
   await form.getByLabel('period in ns').last().fill(exact);
   assert.match(await page.inputValue('#arguments'),new RegExp(exact));
+  await form.getByLabel('events to export').selectOption('recorded');
+  assert.equal((await draft()).plan.jfr_events,'recorded');
+  assert.equal((await draft()).plan.jfr_metadata,true);
+  assert.equal(await form.getByLabel('event name').count(),0);
+  await form.getByLabel('events to export').selectOption('selected');
   assert.deepEqual((await draft()).plan.jfr_events[0],{name:'jdk.FileRead',threshold_ns:0,stackTrace:false});
   await page.click('#submit');
   await page.getByRole('button',{name:'review recording'}).waitFor();
   const result = JSON.parse(await page.textContent('#raw'));
   const converter = result.sources[0].conversion;
   assert.equal(converter.format,'jfr-json');
+  assert.deepEqual(converter.metadata.args,['metadata','input.jfr']);
   assert.ok((await page.textContent('#summary')).includes(converter.effect));
   assert.ok((await page.textContent('#summary')).includes('custom.Timer#period=' + exact + 'ns'));
   assert.match(converter.startup_settings,/jdk.FileRead#threshold=0ns,jdk.FileRead#stackTrace=false/);

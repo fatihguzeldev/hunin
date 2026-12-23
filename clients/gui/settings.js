@@ -6,7 +6,7 @@ export function removeSettings(id,change) {
     hardware:['linux_events'], 'linux.perf':['linux_sample'],
     'windows.etw':['etw_scope','etw_io','etw_pmcs'],
     'metal.compute':['gpu','metal_set'], 'cuda.events':['gpu'], 'macos.instruments':['instruments','instruments_tables'],
-    'chromium.page':['browser_context'], 'hotspot.jfr':['jfr_events','jfr_tool'],
+    'chromium.page':['browser_context'], 'hotspot.jfr':['jfr_events','jfr_tool','jfr_metadata'],
     'bun.cpu':['bun_scripts'],
     'node.memory':['node_heap_fields'],
     'coreclr.eventpipe':['eventpipe_providers','eventpipe_tool']
@@ -114,23 +114,46 @@ function managed(parent,plan,change,candidate,schema) {
     ['EventPipe','eventpipe_providers','eventpipe_tool','provider'];
   const defaults = candidate.defaults?.[key] ?? [];
   const max = schema[key].maxItems ?? 64;
-  const entries = [...(plan[key] ?? [])];
+  let recorded = jfr && plan[key] === 'recorded';
+  let metadata = jfr && plan.jfr_metadata === true;
+  const entries = recorded ? [] : [...(plan[key] ?? [])];
   parent.append(element('h3',name + ' settings'),
     element('small',jfr ? 'explicit events change startup settings and the export filter. use exact names from your JFR configuration.' :
       'explicit providers replace the defaults. use a hexadecimal keyword mask and a level from 1 to 5.'));
   const toolPath = control(parent,name + ' converter path',plan[tool],value => change(tool,value || undefined));
   parent.append(element('small','leave empty for the native recording only. custom settings require a converter, which runs after exit.'));
   const list = element('div');
+  if (jfr) {
+    const scope = control(parent,'events to export',null,value => {
+      recorded = value === 'recorded';
+      save();
+      render();
+    },'select');
+    scope.append(new Option('defaults or selected events','selected'),
+      new Option('all recorded events · unchanged startup template','recorded'));
+    scope.value = recorded ? 'recorded' : 'selected';
+    const definitions = control(parent,'retain native field definitions',null,value => {
+      metadata = value === 'yes';
+      change('jfr_metadata',metadata || undefined);
+      toolPath.required = metadata || recorded || entries.length > 0;
+    },'select');
+    definitions.append(new Option('no','no'),new Option('yes · also run jfr metadata after exit','yes'));
+    definitions.value = metadata ? 'yes' : 'no';
+  }
   const choices = element('datalist');
   choices.id = key;
   for (const entry of defaults) choices.append(new Option('',jfr ? entry : entry.name));
   function save() {
-    change(key,entries.length ? entries : undefined);
+    change(key,recorded ? 'recorded' : entries.length ? entries : undefined);
   }
   function render() {
     list.replaceChildren();
-    toolPath.required = entries.length > 0;
-    add.disabled = entries.length >= max;
+    toolPath.required = metadata || recorded || entries.length > 0;
+    add.disabled = recorded || entries.length >= max;
+    if (recorded) {
+      list.append(element('small','the full export can exceed the 64 MiB conversion limit. the original has its own retention limit.'));
+      return;
+    }
     entries.forEach((entry,index) => {
       const event = typeof entry === 'string' ? {name:entry} : {...entry};
       const group = element('div',null,'managed-entry');
