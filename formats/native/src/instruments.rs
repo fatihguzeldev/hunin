@@ -43,6 +43,21 @@ impl<'a> Table<'a> {
             .map(|c| self.resolve(c))
             .transpose()
     }
+    fn thread(&mut self, n: Element<'a>) -> Result<Value> {
+        let mut thread = json!({});
+        if let Some(tid) = self.child(n, "tid")? {
+            thread["worker"] = json!(number(tid)?);
+        }
+        if let Some(process) = self.child(n, "process")?
+            && let Some(pid) = self.child(process, "pid")?
+        {
+            thread["pid"] = json!(number(pid)?);
+        }
+        if let Some(id) = n.attribute("id") {
+            thread["dictionary"] = json!(id);
+        }
+        Ok(thread)
+    }
     fn stack(&mut self, n: Element<'a>) -> Result<Value> {
         let mut frames = vec![];
         for f in n.children().filter(|v| v.has_tag_name("frame")) {
@@ -94,6 +109,51 @@ fn number(node: Element<'_>) -> Result<u64> {
         .text()
         .context("missing numeric Instruments field")?
         .parse()?)
+}
+
+fn measure(row: &mut Value, key: &str, value: u64, unit: &str) {
+    row[key] = json!(value);
+    row["units"][key] = json!(unit);
+}
+
+// The scheduling table supplies the duration and the other thread, if known.
+// Never extend an interval to the next event or interpret a wakeup as ownership.
+fn schedule(row: &mut Value, peers: Vec<(&str, Value)>) {
+    if let Some(ns) = row["duration_ns"].as_u64() {
+        let field = match row["state"].as_str() {
+            Some("Running") => Some("running_ns"),
+            Some("Runnable") => Some("runnable_ns"),
+            Some("Blocked") => Some("blocked_ns"),
+            Some("Interrupted") => Some("interrupted_ns"),
+            _ => None,
+        };
+        if let Some(field) = field {
+            measure(row, field, ns, "ns");
+        }
+    }
+    if peers.is_empty() || !row["worker"].is_u64() {
+        return;
+    }
+    let subject = json!({"worker":row["worker"],"pid":row["thread_pid"],"dictionary":row["dictionary"]["thread"]});
+    let mut links = vec![];
+    for (key, peer) in peers {
+        if !peer["worker"].is_u64() {
+            continue;
+        }
+        let (relation, from, to) = match key {
+            "made-runnable-by-thread" => ("made_runnable", &peer, &subject),
+            "preempted-by-thread" => ("preempted", &peer, &subject),
+            "yielded-to-thread" => ("yielded_to", &subject, &peer),
+            _ => continue,
+        };
+        links.push(
+            json!({"type":relation,"from":from,"to":to,"authority":"instruments.thread-state",
+            "field":key,"identity_scope":"export dictionary"}),
+        );
+    }
+    if !links.is_empty() {
+        row["links"] = Value::Array(links);
+    }
 }
 
 // Never assign a semantic event name by guessing the index of a PMU
@@ -190,6 +250,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
         {
             let mut row = json!({"kind":"instruments.event","name":name,"schema":name,"clock":"instruments.run","record":i});
             let mut cells = r.children().filter(Node::is_element);
+            let mut peers = vec![];
             for key in &cols {
                 let cell = cells.next().context("missing Instruments column")?;
                 let n = table.resolve(cell)?;
@@ -231,20 +292,67 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
                         row["scope"] = json!("core");
                         row["counter_mapping"] = json!("template-specific, unassigned slots");
                     }
-                    "core" if *key == "core-index" => {
+                    "core"
+                        if *key == "core-index"
+                            || matches!(
+                                (name, *key),
+                                ("thread-state", "core") | ("context-switch", "cpu")
+                            ) =>
+                    {
                         row["core_index"] = json!(number(n)?);
                         row["core_label"] = json!(n.attribute("fmt"));
                     }
                     "thread" if *key == "thread" => {
-                        if let Some(process) = table.child(n, "process")?
-                            && let Some(pid) = table.child(process, "pid")?
-                        {
-                            row["thread_pid"] = json!(number(pid)?);
+                        let thread = table.thread(n)?;
+                        if let Some(pid) = thread.get("pid") {
+                            row["thread_pid"] = pid.clone();
                         }
-                        if let Some(t) = table.child(n, "tid")? {
-                            row["worker"] = json!(number(t)?);
+                        if let Some(tid) = thread.get("worker") {
+                            row["worker"] = tid.clone();
                         }
                     }
+                    "thread"
+                        if name == "thread-state"
+                            && matches!(
+                                *key,
+                                "made-runnable-by-thread"
+                                    | "preempted-by-thread"
+                                    | "yielded-to-thread"
+                            ) =>
+                    {
+                        peers.push((*key, table.thread(n)?));
+                    }
+                    "thread-state" if name == "thread-state" && *key == "state" => {
+                        row["state"] = json!(n.text())
+                    }
+                    "sched-event" if name == "context-switch" && *key == "event" => {
+                        row["transition"] = json!(n.text())
+                    }
+                    "sched-priority"
+                        if matches!(name, "thread-state" | "context-switch")
+                            && *key == "priority" =>
+                    {
+                        if let Some(priority) = n.text().and_then(|s| s.parse::<i64>().ok()) {
+                            row["priority"] = json!(priority);
+                        }
+                    }
+                    "narrative" if name == "context-switch" && *key == "note" => {
+                        if let Some(addr) = table.child(n, "address")? {
+                            row["note_address"] = json!(addr.text());
+                        }
+                    }
+                    "duration-on-core" if name == "syscall" && *key == "cputime" => {
+                        measure(&mut row, "on_core_ns", number(n)?, "ns")
+                    }
+                    "duration-waiting" if name == "syscall" && *key == "waittime" => {
+                        measure(&mut row, "waiting_ns", number(n)?, "ns")
+                    }
+                    "size-in-bytes" if name == "FsSyscall" => match *key {
+                        "lwrites" => measure(&mut row, "logical_write_bytes", number(n)?, "bytes"),
+                        "lreads" => measure(&mut row, "logical_read_bytes", number(n)?, "bytes"),
+                        "bytes" => measure(&mut row, "other_filesystem_bytes", number(n)?, "bytes"),
+                        _ => {}
+                    },
                     "pid" if *key == "pid" => row["pid"] = json!(number(n)?),
                     "process" if *key == "process" => {
                         if let Some(p) = table.child(n, "pid")? {
@@ -302,6 +410,12 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
             }
             ensure!(cells.next().is_none(), "extra Instruments column");
             match name {
+                "thread-state" => schedule(&mut row, peers),
+                "context-switch"
+                    if row["transition"] == "Wait" && row["note_address"].is_string() =>
+                {
+                    row["wait_event_address"] = row["note_address"].take();
+                }
                 "MetricTableForThread" => thread_metric(&mut row)?,
                 "CountingModeSamples" if row["native"]["weight"].is_string() => {
                     row["value"] = json!(row["native"]["weight"].as_str().unwrap().parse::<u64>()?);
@@ -345,6 +459,32 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
     }
     ensure!(!rows.is_empty(), "no exported observations");
     Ok(rows)
+}
+
+#[test]
+fn wakeup_needs_a_reported_peer_and_does_not_imply_an_owner() {
+    let xml = br#"<trace-query-result><node><schema name="thread-state">
+        <col><mnemonic>state</mnemonic></col><col><mnemonic>duration</mnemonic></col>
+        <col><mnemonic>thread</mnemonic></col><col><mnemonic>made-runnable-by-thread</mnemonic></col>
+        <col><mnemonic>yielded-to-thread</mnemonic></col></schema>
+        <row><thread-state>Runnable</thread-state><duration>42</duration>
+          <thread id="a"><tid>11</tid><process><pid>3</pid></process></thread>
+          <thread id="b"><tid>22</tid><process><pid>4</pid></process></thread><sentinel/></row>
+        <row><thread-state>Blocked</thread-state><duration>17</duration>
+          <thread ref="a"/><sentinel/><sentinel/></row>
+        <row><thread-state>Running</thread-state><sentinel/>
+          <thread ref="a"/><sentinel/><thread ref="b"/></row>
+        </node></trace-query-result>"#;
+    let rows = decode(xml).unwrap();
+    assert_eq!(rows[0]["runnable_ns"], 42);
+    assert_eq!(rows[0]["links"][0]["from"]["worker"], 22);
+    assert_eq!(rows[0]["links"][0]["to"]["pid"], 3);
+    assert!(rows[0].get("owner").is_none());
+    assert_eq!(rows[1]["blocked_ns"], 17);
+    assert!(rows[1].get("links").is_none());
+    assert!(rows[2].get("running_ns").is_none());
+    assert_eq!(rows[2]["links"][0]["type"], "yielded_to");
+    assert_eq!(rows[2]["links"][0]["to"]["worker"], 22);
 }
 
 #[test]

@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest.mock import patch
 from xml.parsers import expat
+from xml.etree import ElementTree
 import zipfile
 
 from workspace import Client
@@ -283,9 +284,60 @@ class Instruments(Client):
                     limit=1,
                 )
                 self.assertTrue(result["rows"], table)
+            self.check_scheduler(rid, table_id("thread-state"))
+            logical = self.run_op(
+                "query", id=rid, artifact=table_id("FsSyscall"),
+                query={
+                    "op": "total", "field": "logical_write_bytes",
+                    "where": {"logical_write_bytes": {"gt": 0}, "native.path": "tmp"},
+                },
+            )["rows"][0]
+            self.assertEqual(logical["unit"], "bytes")
+            self.assertEqual(logical["total"], 4 * (4096 if os.getenv("HUNIN_STRESS_IO") else 15))
             if os.getenv("HUNIN_STRESS_IO"):
                 self.transfer_system(report)
         return rows
+
+    def check_scheduler(self, rid, artifact):
+        path = self.root / "thread-state.xml"
+        self.run_op("export", id=rid, artifact=artifact, path=str(path), request="scheduler")
+        xml = ElementTree.parse(path)
+        refs = {node.get("id"): node for node in xml.iter() if node.get("id")}
+
+        def deref(node):
+            return refs.get(node.get("ref"), node)
+
+        columns = [node.text for node in xml.findall("./node/schema/col/mnemonic")]
+        expected = []
+        running = 0
+        for row in xml.findall("./node/row"):
+            cells = dict(zip(columns, map(deref, row), strict=True))
+            if cells["state"].text == "Running":
+                running += int(cells["duration"].text)
+            waker = cells["made-runnable-by-thread"]
+            if waker.tag == "thread":
+                expected.append(
+                    (int(deref(waker.find("tid")).text), int(deref(cells["thread"].find("tid")).text))
+                )
+        total = self.run_op(
+            "query", id=rid, artifact=artifact,
+            query={"op": "total", "field": "running_ns", "where": {"state": "Running"}},
+        )["rows"][0]
+        self.assertGreater(running, 0)
+        self.assertEqual((total["total"], total["unit"]), (running, "ns"))
+        self.assertTrue(expected)
+        query = dict(id=rid, artifact=artifact, query={"op": "relations"}, limit=1000)
+        actual = []
+        while True:
+            page = self.run_op("query", **query)
+            for row in page["rows"]:
+                link = row["link"]
+                if link["type"] == "made_runnable":
+                    actual.append((link["from"]["worker"], link["to"]["worker"]))
+            if not page.get("cursor"):
+                break
+            query["cursor"] = page["cursor"]
+        self.assertCountEqual(expected, actual)
 
     def transfer_system(self, report):
         def count(recording, artifact):
