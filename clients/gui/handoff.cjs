@@ -409,3 +409,37 @@ test('reevaluation pins a fresh answer and keeps its historical predecessor', as
   assert.equal((await agent.read('get',{id:prior.id})).result.rows[0].value,1);
   assert.equal((await agent.read('reevaluate',{id:saved.id})).answer.rows[0].value,12);
 });
+
+test('retained debug file can be selected, checked and reopened',{skip:process.platform !== 'darwin'},async t => {
+  const {cli,dir,start,cleanup} = project();
+  t.after(cleanup);
+  const run = (exe,...args) => execFileSync(exe,args,{cwd:dir,encoding:'utf8'});
+  writeFileSync(join(dir,'unit.c'),'int named_frame(int x) {return x+1;}\n');
+  run('cc','-g','-dynamiclib','unit.c','-o','unit');
+  const pc = run('nm','unit').match(/^([0-9a-fA-F]+) T _named_frame$/m)[1];
+  const uuid = run('dwarfdump','--uuid','unit').match(/UUID: (\S+)/)[1];
+  const symbols = cli('import',{request:'debug',title:'unit debug',format:'macho-debug',
+    path:join(dir,'unit.dSYM/Contents/Resources/DWARF/unit')});
+  const path = join(dir,'sample.txt');
+  writeFileSync(path,'Report Version: 7\nCall graph:\n    2 Thread_1\n    + 2 ???  (in unit)  [0x' + pc +
+    ']\nBinary Images:\n  0x0 - 0x100000 unit <' + uuid + '> /tmp/unit\n');
+  const capture = cli('import',{request:'input',format:'macos-sample',path});
+  const prior = cli('save',{request:'choose',title:'original',id:capture.id,revision:capture.revision,query:{op:'ranking'}});
+  const {page,close} = await gui(start);
+  try {
+    await page.locator('nav button[data-id="' + prior.id + '"]').click();
+    await page.getByRole('button',{name:'change calculation'}).click();
+    const select = page.getByLabel('retained debug file');
+    await select.selectOption({index:1});
+    const input = JSON.parse(await page.inputValue('#arguments'));
+    assert.deepEqual(input.query.symbols,{recording:symbols.id,artifact:symbols.original.id});
+    await page.click('#submit');
+    await page.locator('#summary').getByText(/1 of 1 matching frames resolved/).waitFor();
+    await page.getByRole('button',{name:'symbol details'}).click();
+    assert.equal(JSON.parse(await page.textContent('#evidence')).sha256,symbols.original.sha256);
+    await page.getByRole('button',{name:'open debug file'}).click();
+    await page.locator('#title').getByText(/unit debug/).waitFor();
+  } finally {
+    await close();
+  }
+});

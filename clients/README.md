@@ -67,6 +67,10 @@ in the CLI or MCP, repeat `inspect` with its `cursor` and the same query to cont
 
 use `reevaluate` with the saved selection `id` in the CLI or MCP. an optional `query` replaces the whole calculation. this read returns `answer`, `changes` and the resolved input. to store it, call `save_reevaluation` with that same selection id, revision, query if supplied, a title and a new request. record any current `dependencies` explicitly.
 
+to add symbols later, import the matching debug file with format `elf-debug`, `macho-debug` (the individual Mach-O file inside the dSYM) or `pdb`. open **change calculation** on a saved selection and choose **retained debug file**. in the CLI or MCP, add `"symbols":{"recording":"IMPORT_ID","artifact":"ORIGINAL_ID"}` to the query, using `id` and `original.id` from the import receipt. the project must grant full access to the selected recordings and the debug input. the lookup reads only the retained bytes. it uses recorded image identities and mappings, never a matching filename. a frame with several possible addresses stays unresolved. the summary reports matches before filtering. open a frame to compare its `prior_frame` and resolved location. saving this answer retains a link to both inputs. it leaves the captured evidence and previous answer intact.
+
+use the complete `frame` from a ranking when requesting callers or callees. a name can match multiple builds, overloads or inline instances. a name filter such as `anywhere` selects all matches while retaining separate costs.
+
 start a **new investigation** with a question. use **add linked knowledge** on a selection or a saved comparison to record a finding. a finding without a linked recording, selection, experiment or comparison is labeled a hypothesis. link a decision to its premises and record its limitations in the notes. an author name is a supplied label.
 
 ```sh

@@ -78,6 +78,33 @@ export function editorFields(name,input,latest,discover,schema) {
     data[key] = value;
     args.value = json(data,true);
   }
+  if (name === 'reevaluate' && input.query) {
+    const files = (latest?.recordings ?? []).filter(r => r.summary?.original?.interpretation === 'complete' &&
+      ['macho-debug','elf-debug','pdb'].includes(r.summary.original.format));
+    if (files.length || input.query.symbols) {
+      const select = labelled(fields,'retained debug file',element('select'));
+      select.append(new Option('captured frames',''));
+      for (const recording of files) {
+        const {id,format,sha256} = recording.summary.original;
+        select.append(new Option([recording.title || format,sha256.slice(0,12),recording.id].join(' · '),
+          json({recording:recording.id,artifact:id})));
+      }
+      const symbols = input.query.symbols;
+      if (symbols) {
+        const existing = [...select.options].find(o => o.value &&
+          parse(o.value).artifact === symbols.artifact && parse(o.value).recording === symbols.recording);
+        if (!existing) select.append(new Option('previous input · ' + symbols.recording,json(symbols)));
+        select.value = existing?.value ?? json(symbols);
+      }
+      select.onchange = () => {
+        const query = parse(args.value).query;
+        if (select.value) query.symbols = parse(select.value);
+        else delete query.symbols;
+        update('query',query);
+      };
+      fields.append(element('small','only matching frames change. import another debug file to make it available here.'));
+    }
+  }
   if (name === 'save_inspection' && input.inspection) {
     const {members,outside,size,format} = input.inspection;
     fields.append(element('p',input.path + ' · ' + format + ' · ' + members + ' inputs across all pages · ' +

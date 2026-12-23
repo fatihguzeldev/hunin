@@ -526,6 +526,15 @@ function renderQuery(input,response) {
   for (const key of ['reason','population','untimed','measure','unit','total','included','excluded','indeterminate','filtered_weight','unresolved','lost','truncated_weight','exact','coverage','value']) {
     if (key in result) summary.append(element('strong',key + ' ' + json(result[key])));
   }
+  if (result.symbolization) {
+    const info = result.symbolization;
+    const count = info.method === 'PDB' ? info.resolved_offsets + ' distinct offsets resolved' :
+      info.resolved + ' of ' + info.matched + ' matching frames resolved';
+    summary.append(element('h3',info.method + ' · ' + info.build),
+      element('p',count + ' before filters · ' + info.basis),
+      button('open debug file',() => openItem(info.input.recording,response.revision)),
+      button('symbol details',() => evidence(info)));
+  }
   if (response.changes) {
     const {inputs,output,frame_mappings,method_changed,source_outcomes_changed,previous_view} = response.changes;
     summary.append(element('h3','changes since ' + short(previous_view)),
