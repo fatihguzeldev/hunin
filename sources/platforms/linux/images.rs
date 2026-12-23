@@ -213,17 +213,61 @@ fn main_mappings(pid: u32, dev: u64, inode: u64) -> Result<Vec<Mapping>> {
     Ok(result)
 }
 
+// A .debug link inside an ELF file cannot authorize opening another path.
+// Match both the user's reviewed bytes and the binary's own GNU build ID.
+fn separate_debug(image: &dwarf::Symbols, inputs: &[Value]) -> Result<Option<dwarf::Symbols>> {
+    let mut available = 32u64 << 20;
+    let mut selected: Option<dwarf::Symbols> = None;
+    let mut requested = false;
+    for input in inputs {
+        let Some(path) = input["path"].as_str().filter(|p| p.ends_with(".debug")) else {
+            continue;
+        };
+        requested = true;
+        ensure!(
+            input["bytes"].as_u64().is_some_and(|n| n <= available),
+            "ELF debug byte limit"
+        );
+        let (bytes, truncated) = crate::stream::original(path.as_ref(), available)?;
+        ensure!(
+            !truncated && input["sha256"] == format!("{:x}", Sha256::digest(&bytes)),
+            "ELF debug file changed"
+        );
+        available -= bytes.len() as u64;
+        let debug = dwarf::Symbols::elf(&bytes)?;
+        if debug.arch != image.arch || image.build.is_none() || image.build != debug.build {
+            continue;
+        }
+        ensure!(
+            selected.as_ref().is_none_or(|s| s.sha256 == debug.sha256),
+            "conflicting ELF debug files"
+        );
+        selected = Some(debug);
+    }
+    ensure!(
+        !requested || selected.is_some(),
+        "no ELF debug file matches build ID and architecture"
+    );
+    Ok(selected)
+}
+
 #[derive(Default)]
 pub(crate) struct MainSymbols {
     image: Option<String>,
     id: Option<String>,
     mapped: Vec<Mapping>,
     object: Option<dwarf::Symbols>,
+    debug: Option<dwarf::Symbols>,
+    debug_issue: Option<String>,
     functions: Vec<(u64, u64, String)>,
 }
 
 impl MainSymbols {
-    pub fn bind(&mut self, root: &Instance) -> Result<()> {
+    pub fn unavailable(&mut self, error: anyhow::Error) {
+        self.debug_issue = Some(error.to_string());
+    }
+
+    pub fn bind(&mut self, root: &Instance, inputs: &[Value]) -> Result<()> {
         let pid = root.pid;
         let id = root
             .image_id
@@ -251,6 +295,10 @@ impl MainSymbols {
             functions.sort_unstable();
             functions.dedup();
         }
+        let (debug, debug_issue) = match separate_debug(&object, inputs) {
+            Ok(files) => (files, None),
+            Err(e) => (None, Some(e.to_string())),
+        };
         let after = sample(pid)?.instance;
         root.verify(&after)?;
         ensure!(
@@ -262,6 +310,8 @@ impl MainSymbols {
             id: after.image_id,
             mapped,
             object: Some(object),
+            debug,
+            debug_issue,
             functions,
         };
         Ok(())
@@ -311,7 +361,10 @@ impl MainSymbols {
                 frame["resolution"] = json!("ELF symbol");
             }
         }
-        match object.lookup(relative) {
+        if let Some(issue) = &self.debug_issue {
+            frame["debug_input_issue"] = json!(issue);
+        }
+        match self.debug.as_ref().unwrap_or(object).lookup(relative) {
             Ok(Some(fields)) => dwarf::apply(frame, fields),
             Err(e) => frame["debug_error"] = json!(e.to_string()),
             _ => {}
@@ -327,7 +380,50 @@ impl MainSymbols {
         Some(())
     }
 
+    // Recheck after copying a perf batch. An exited or changed image
+    // cannot vouch for frames that the collector had not yet drained.
+    pub fn current(&self, root: &Instance) -> bool {
+        if self.object.is_none() {
+            return false;
+        }
+        let Ok(after) = sample(root.pid) else {
+            return false;
+        };
+        let Ok(meta) = fs::metadata(format!("/proc/{}/exe", root.pid)) else {
+            return false;
+        };
+        self.id == after.instance.image_id
+            && root.verify(&after.instance).is_ok()
+            && self.id.as_deref() == Some(&format!("{}:{}", meta.dev(), meta.ino()))
+            && main_mappings(root.pid, meta.dev(), meta.ino()).is_ok_and(|m| m == self.mapped)
+    }
+
+    pub fn sampled(&self, row: &mut Value) {
+        let Some(stack) = row.get_mut("stack").and_then(Value::as_array_mut) else {
+            return;
+        };
+        let mut resolved = 0;
+        for (index, frame) in stack.iter_mut().rev().enumerate() {
+            if let Some(pc) = frame["address"]
+                .as_str()
+                .and_then(|s| s.strip_prefix("0x"))
+                .and_then(|s| u64::from_str_radix(s, 16).ok())
+                .and_then(|pc| pc.checked_sub((index != 0) as u64))
+                && self.resolve(frame, pc, None).is_some()
+            {
+                resolved += 1;
+            }
+        }
+        if resolved > 0 {
+            row["resolution"] = json!("main image matched at mapping snapshots");
+            row["mapped_frames"] = json!(resolved);
+        }
+    }
+
     pub fn instrumented(&self, row: &mut Value) {
+        if let Some(reason) = &self.debug_issue {
+            row["debug_input_issue"] = json!(reason);
+        }
         if let Some(stack) = row.get_mut("stack").and_then(Value::as_array_mut) {
             for frame in stack {
                 if let Some(pc) = frame["address"]
@@ -369,7 +465,7 @@ impl MainSymbols {
         Ok(
             json!({"kind":"sample","name":"wall","unit":"count","value":1,
             "pid":args[0],"worker":args[0],"scope":"initial_thread","source_ns":args[1],
-            "load_bias":args[2],"truncated":args[3]!=0,"stack":stack}),
+            "load_bias":args[2],"truncated":args[3]!=0,"stack":stack,"debug_input_issue":self.debug_issue}),
         )
     }
 }

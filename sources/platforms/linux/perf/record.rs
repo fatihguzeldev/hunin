@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
 const LOST: u32 = 2;
+const COMM: u32 = 3;
 const THROTTLE: u32 = 5;
 const UNTHROTTLE: u32 = 6;
 const SAMPLE: u32 = 9;
@@ -128,7 +129,16 @@ impl Trace {
                 self.samples += 1;
                 json!({"kind":"sample","name":"task_clock","unit":"count","value":1,
                     "resolution":"unresolved","period_ns":number(body,32),"ip":format!("0x{ip:x}"),"stack":stack,
-                    "callchain_entries":count,"collector_truncated":truncated})
+                    "callchain_entries":count,"truncated":truncated})
+            }
+            COMM if body.len() >= 40 => {
+                ensure!(
+                    u32::from_ne_bytes(body[..4].try_into()?) == pid
+                        && u32::from_ne_bytes(body[4..8].try_into()?) == tid,
+                    "unexpected perf comm target"
+                );
+                let exec = misc & (1 << 13) != 0;
+                json!({"kind":"event","name":if exec {"perf_exec"} else {"comm_changed"},"exec":exec})
             }
             SWITCH if body.len() == 24 => self.switch(misc, cpu, stamp)?,
             LOST if body.len() == 40 => {
@@ -149,6 +159,9 @@ impl Trace {
             }
             _ => bail!("unsupported or malformed perf record {kind}"),
         };
+        if row.get("gap").is_some() {
+            row["lost"] = json!(true);
+        }
         if kind != SWITCH && row.get("gap").is_some() {
             row["uncertain_after_ns"] = json!(self.interrupt());
         }
@@ -217,6 +230,16 @@ mod tests {
         assert_eq!(row["stack"].as_array().unwrap().len(), 3);
         assert!(row["stack"][0]["name"].is_null());
         assert_eq!(trace.samples, 1);
+    }
+
+    #[test]
+    fn exec_and_rename_are_distinct_without_exposing_command_text() {
+        let mut trace = Trace::default();
+        let fields = [TASK, 0x70726f62, TASK, 180, 2];
+        let exec = read(&mut trace, &record(COMM, 1 << 13, &fields));
+        assert_eq!(exec["exec"], true);
+        let rename = read(&mut trace, &record(COMM, 0, &fields));
+        assert_eq!(rename["exec"], false);
     }
 
     #[test]

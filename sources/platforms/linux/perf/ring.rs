@@ -14,6 +14,7 @@ const DISABLED: u64 = 1;
 const USER_ONLY: u64 = (1 << 5) | (1 << 6) | (1 << 21); // exclude_kernel, hv, callchain_kernel
 const SAMPLE_ID_ALL: u64 = 1 << 18;
 const USE_CLOCKID: u64 = 1 << 25;
+const COMM_EXEC: u64 = (1 << 9) | (1 << 24); // COMM and COMM_EXEC
 const CONTEXT_SWITCH: u64 = 1 << 26;
 
 pub(super) struct Ring {
@@ -44,7 +45,7 @@ impl Ring {
         attr[2] = period;
         attr[3] = 1 | 2 | 4 | 32 | 128 | 256; // IP, TID, TIME, CALLCHAIN, CPU, PERIOD
         attr[4] = 3 | FORMAT_LOST; // time_enabled, time_running
-        attr[5] = DISABLED | USER_ONLY | SAMPLE_ID_ALL | USE_CLOCKID | CONTEXT_SWITCH;
+        attr[5] = DISABLED | USER_ONLY | SAMPLE_ID_ALL | USE_CLOCKID | CONTEXT_SWITCH | COMM_EXEC;
         attr[11] = (libc::CLOCK_MONOTONIC as u64) << 32;
         let tid = i32::try_from(tid)?;
         loop {

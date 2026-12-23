@@ -15,6 +15,7 @@ CONTROLS = {
     "page": "browser_page_sdk",
     "linux-cgroup": "cgroup_totals_belong_to_the_group",
     "linux-calls": "instrumented_recursive_calls",
+    "linux-debug": "separate_debug_file_follows_the_build_not_the_path",
     "linux-perf": "linux_perf_busy_and_sleeping_worker",
     "linux-wall": "sampled_rust_stacks_are_bound_to_the_running_elf",
     "safari": "safari_page_sdk",

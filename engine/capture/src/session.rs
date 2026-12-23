@@ -382,15 +382,26 @@ pub fn record_with_lifecycle(
         );
     }
     #[cfg(target_os = "linux")]
-    if let Some(source) = sources
-        .iter_mut()
-        .find(|s| s.enabled && matches!(s.id.as_str(), "linux.wall" | "linux.calls"))
-        && let Err(e) = instances
-            .get(&pid)
-            .context("missing target lifetime")
-            .and_then(|root| source.symbols.bind(root))
     {
-        source.reject(e);
+        let use_maps = sources.iter().any(|s| s.enabled && s.id == "linux.images");
+        let count = plan["inputs"].as_array().map_or(0, Vec::len);
+        let inputs = actual["binding"]["inputs"]
+            .as_array()
+            .and_then(|s| s.get(..count))
+            .unwrap_or_default();
+        for source in sources.iter_mut().filter(|s| {
+            s.enabled
+                && (matches!(s.id.as_str(), "linux.wall" | "linux.calls")
+                    || (s.id == "linux.perf" && use_maps))
+        }) {
+            if let Err(e) = instances
+                .get(&pid)
+                .context("missing target lifetime")
+                .and_then(|root| source.symbols.bind(root, inputs))
+            {
+                source.symbols.unavailable(e);
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     let mut perf = platforms::perf::Perf::arm(

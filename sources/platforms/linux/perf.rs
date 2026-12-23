@@ -17,6 +17,7 @@ struct Task {
     birth: u64,
     ring: Ring,
     trace: Trace,
+    can_resolve: bool,
 }
 
 pub(crate) struct Perf {
@@ -42,14 +43,19 @@ impl Task {
             birth,
             ring,
             trace: Trace::default(),
+            can_resolve: true,
         })
     }
 
-    fn read(&mut self, pid: u32, origin: u64, mut publish: impl FnMut(Value)) -> Result<()> {
+    fn read(&mut self, pid: u32, origin: u64, mut publish: impl FnMut(Value, bool)) -> Result<()> {
         let bytes = self.ring.take()?;
         let mut records = bytes.as_slice();
         while !records.is_empty() {
-            publish(self.trace.next(&mut records, pid, self.tid, origin)?);
+            let row = self.trace.next(&mut records, pid, self.tid, origin)?;
+            if row["exec"] == true || row["lost"] == true {
+                self.can_resolve = false;
+            }
+            publish(row, self.can_resolve);
         }
         Ok(())
     }
@@ -99,7 +105,17 @@ impl Perf {
             }
             source.publish(row, at, emit);
         };
-        if let Err(e) = task.read(self.root.pid, self.clock.0, |row| publish(source, row)) {
+        let mut current = None;
+        if let Err(e) = task.read(self.root.pid, self.clock.0, |mut row, allowed| {
+            if allowed
+                && row["kind"] == "sample"
+                && *current.get_or_insert_with(|| source.symbols.current(&self.root))
+            {
+                source.symbols.sampled(&mut row);
+            }
+            publish(source, row);
+        }) {
+            task.can_resolve = false;
             publish(
                 source,
                 json!({"kind":"event","name":"perf_gap","gap":e.to_string(),"time_ns":at,"uncertain_after_ns":task.trace.interrupt()}),

@@ -667,3 +667,76 @@ fn cgroup_totals_belong_to_the_group() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires cc and objcopy on Linux"]
+fn separate_debug_file_follows_the_build_not_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = sdk("linux-calls").unwrap();
+    for (name, data) in bundle["files"].as_object().unwrap() {
+        fs::write(dir.path().join(name), data.as_str().unwrap()).unwrap();
+    }
+    let compile = |output: &str| {
+        assert!(
+            Command::new("cc")
+                .args([
+                    "-g",
+                    "-rdynamic",
+                    "-Wl,--build-id",
+                    "-finstrument-functions",
+                    "calls.c",
+                    "probe.c",
+                    "-ldl",
+                    "-o",
+                    output
+                ])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("objcopy")
+                .args(["--only-keep-debug", output, "probe.debug"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    compile("probe");
+    assert!(
+        Command::new("objcopy")
+            .args(["--strip-debug", "probe"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut plan = bundle["plan"].clone();
+    plan["cwd"] = json!(dir.path());
+    plan["inputs"] = json!(["probe.debug"]);
+    let capture = || {
+        let (out, rows) = run(&plan);
+        assert_eq!(out["execution"]["stdout"], "1777\n", "{out}");
+        rows.iter()
+            .filter_map(|(_, r)| r["stack"].as_array()?.last())
+            .find(|f| f["name"] == "recurse")
+            .unwrap()
+            .clone()
+    };
+    let frame = capture();
+    assert!(frame["line"].is_u64(), "{frame}");
+    assert_ne!(frame["debug_sha256"], frame["image_sha256"]);
+    let replacement = bundle["files"]["probe.c"]
+        .as_str()
+        .unwrap()
+        .replace("1770", "1980");
+    fs::write(dir.path().join("probe.c"), replacement).unwrap();
+    compile("replacement");
+    let unmatched = capture();
+    assert!(unmatched["line"].is_null(), "{unmatched}");
+    assert!(unmatched["debug_input_issue"].is_string());
+    assert_eq!(unmatched["image_sha256"], frame["image_sha256"]);
+}
