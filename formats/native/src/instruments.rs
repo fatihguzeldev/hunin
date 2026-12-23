@@ -116,6 +116,36 @@ fn measure(row: &mut Value, key: &str, value: u64, unit: &str) {
     row["units"][key] = json!(unit);
 }
 
+// Instruments sometimes reports more on-core time than the call lasted.
+// Preserve each measurement. A missing component is unknown, even when
+// the other one alone already exceeds the duration.
+fn syscall_time(row: &mut Value) {
+    let on_core = row["on_core_ns"].as_u64();
+    let waiting = row["waiting_ns"].as_u64();
+    let reported: u128 = [on_core, waiting]
+        .into_iter()
+        .flatten()
+        .map(u128::from)
+        .sum();
+    let status = match row["duration_ns"].as_u64().map(u128::from) {
+        Some(duration) if reported > duration => {
+            row["syscall_timing_warning"] = json!(
+                "reported times exceed the call duration. do not use them to divide the interval"
+            );
+            "exceeds duration"
+        }
+        Some(duration) if on_core.is_some() && waiting.is_some() => {
+            if reported == duration {
+                "matches duration"
+            } else {
+                "below duration"
+            }
+        }
+        _ => "incomplete",
+    };
+    row["syscall_timing"] = json!(status);
+}
+
 // The scheduling table supplies the duration and the other thread, if known.
 // Never extend an interval to the next event or interpret a wakeup as ownership.
 fn schedule(row: &mut Value, peers: Vec<(&str, Value)>) {
@@ -411,6 +441,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
             ensure!(cells.next().is_none(), "extra Instruments column");
             match name {
                 "thread-state" => schedule(&mut row, peers),
+                "syscall" => syscall_time(&mut row),
                 "context-switch"
                     if row["transition"] == "Wait" && row["note_address"].is_string() =>
                 {
@@ -459,6 +490,63 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
     }
     ensure!(!rows.is_empty(), "no exported observations");
     Ok(rows)
+}
+
+#[test]
+fn syscall_component_conflicts_preserve_reported_values_and_interval() {
+    let xml = br#"<trace-query-result><node><schema name="syscall">
+      <col><mnemonic>start</mnemonic></col><col><mnemonic>duration</mnemonic></col>
+      <col><mnemonic>cputime</mnemonic></col><col><mnemonic>waittime</mnemonic></col>
+      <col><mnemonic>call</mnemonic></col></schema>
+      <row><start-time>10</start-time><duration>6708</duration>
+        <duration-on-core fmt="1.00 ms">1002083</duration-on-core><sentinel/><syscall>BSC_open</syscall></row>
+      <row><start-time>20</start-time><duration>8</duration>
+        <duration-on-core>7</duration-on-core><duration-waiting>2</duration-waiting><sentinel/></row>
+      <row><start-time>30</start-time><duration>8</duration>
+        <duration-on-core>8</duration-on-core><duration-waiting>0</duration-waiting><sentinel/></row>
+      <row><start-time>40</start-time><duration>8</duration>
+        <duration-on-core>8</duration-on-core><sentinel/><sentinel/></row>
+      <row><start-time>50</start-time><duration>8</duration>
+        <duration-on-core>5</duration-on-core><duration-waiting>1</duration-waiting><sentinel/></row>
+      </node></trace-query-result>"#;
+    let rows = decode(xml).unwrap();
+    assert_eq!(rows[0]["native"]["call"], "BSC_open");
+    assert_eq!(rows[0]["formatted"]["cputime"], "1.00 ms");
+    assert_eq!(rows[0]["native"]["cputime"], "1002083");
+    assert_eq!(rows[0]["units"]["on_core_ns"], "ns");
+    assert_eq!(rows[0]["end_ns"], 6718);
+    assert!(rows[0].get("waiting_ns").is_none());
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["on_core_ns"].as_u64().unwrap())
+            .sum::<u64>(),
+        1002111
+    );
+    assert_eq!(rows[0]["syscall_timing"], "exceeds duration");
+    assert_eq!(rows[1]["syscall_timing"], "exceeds duration");
+    assert!(
+        rows[..2]
+            .iter()
+            .all(|r| r["syscall_timing_warning"].is_string())
+    );
+    assert_eq!(rows[2]["syscall_timing"], "matches duration");
+    assert_eq!(rows[3]["syscall_timing"], "incomplete");
+    assert_eq!(rows[4]["syscall_timing"], "below duration");
+    assert!(
+        rows[2..]
+            .iter()
+            .all(|r| r.get("syscall_timing_warning").is_none())
+    );
+}
+
+#[test]
+fn syscall_component_check_needs_a_duration_and_cannot_wrap() {
+    let mut row = json!({"on_core_ns":u64::MAX,"waiting_ns":1});
+    syscall_time(&mut row);
+    assert_eq!(row["syscall_timing"], "incomplete");
+    row["duration_ns"] = json!(u64::MAX);
+    syscall_time(&mut row);
+    assert_eq!(row["syscall_timing"], "exceeds duration");
 }
 
 #[test]
