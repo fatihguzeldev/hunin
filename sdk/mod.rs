@@ -146,6 +146,8 @@ pub fn sdk(language: &str) -> Result<Value> {
             json!([
                 if language == "pypy" {
                     "pypy3"
+                } else if cfg!(windows) {
+                    "python"
                 } else {
                     "python3"
                 },
@@ -184,11 +186,27 @@ pub fn sdk(language: &str) -> Result<Value> {
         ),
         "c" | "cpp" | "c++" => {
             let mut bundle = files!("c", "hunin.h", "probe.c");
-            let build = if language == "c" {
-                json!(["cc", "-g", "probe.c", "-o", executable])
+            let (compiler, source) = if language == "c" {
+                ("cc", "probe.c")
             } else {
                 bundle["probe.cpp"] = bundle.as_object_mut().unwrap().remove("probe.c").unwrap();
-                json!(["c++", "-g", "probe.cpp", "-o", executable])
+                ("c++", "probe.cpp")
+            };
+            let build = if cfg!(all(windows, target_env = "msvc")) {
+                json!([
+                    "cl.exe",
+                    "/nologo",
+                    "/Od",
+                    "/Zi",
+                    "/Feprobe.exe",
+                    source,
+                    "/link",
+                    "/INCREMENTAL:NO",
+                    "/DEBUG",
+                    "/PDB:probe.pdb"
+                ])
+            } else {
+                json!([compiler, "-g", source, "-o", executable])
             };
             (bundle, build, json!([command]))
         }
