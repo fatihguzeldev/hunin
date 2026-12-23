@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 fn profile() -> Value {
-    json!({"format":"hunin-eventpipe-v1","traceevent":"4.0.0","runtime":"10.0.15","frequency":10000000,"origin_qpc":50,"events_lost":0,"source_binding":{"matched_pdb":true},"warnings":[],"future_header":{"retained":true},"frames":[{"id":1,"address":u64::MAX,"function":"Preview.Resize","module":"preview.dll","module_pdb":null,"token":100663297,"il_offset":12,"source_file":"Preview.cs","source_line":8,"source_mapping":"matched portable-pdb il sequence point","future_frame":42}],"stacks":[{"id":0,"frame":1,"caller":null}],"events":[{"id":7,"provider":"Microsoft-DotNETCore-SampleProfiler","name":"Thread/Sample","provider_guid":"00000000-0000-0000-0000-000000000001","event_id":1,"version":0,"activity":"00000000-0000-0000-0000-000000000000","related_activity":"00000000-0000-0000-0000-000000000000","process":42,"thread":43,"time_qpc":51,"time_ns":100,"uncertainty_ns":100,"stack":0,"payload":{"counter":u64::MAX},"future_event":"retained"}]})
+    json!({"format":"hunin-eventpipe-v1","traceevent":"4.0.0","runtime":"10.0.15","frequency":10000000,"origin_qpc":50,"events_lost":0,"source_binding":{"matched_pdb":true,"inputs":[{"id":"pdb1"}]},"warnings":[],"future_header":{"retained":true},"frames":[{"id":1,"address":u64::MAX,"function":"Preview.Resize","module":"preview.dll","module_pdb":"pdb1","module_pdb_age":1,"token":100663297,"il_offset":12,"source_file":"Preview.cs","source_line":8,"source_mapping":"matched portable-pdb il sequence point","future_frame":42}],"stacks":[{"id":0,"frame":1,"caller":null}],"events":[{"id":7,"provider":"Microsoft-DotNETCore-SampleProfiler","name":"Thread/Sample","provider_guid":"00000000-0000-0000-0000-000000000001","event_id":1,"version":0,"activity":"00000000-0000-0000-0000-000000000000","related_activity":"00000000-0000-0000-0000-000000000000","process":42,"process_index":1,"thread":43,"time_qpc":51,"time_ns":100,"uncertainty_ns":100,"stack":0,"payload":{"counter":u64::MAX},"future_event":"retained"}]})
 }
 use hunin_managed_formats::{eventpipe, jfr};
 
@@ -22,9 +22,25 @@ fn eventpipe_counts_occurrences_not_type_ids() {
     assert_eq!(rows[2]["stack"][0]["file"], "Preview.cs");
     assert_eq!(rows[2]["stack"][0]["name"], "Preview.Resize");
     assert_eq!(rows.last().unwrap()["lost"], true);
-    data["source_binding"]["matched_pdb"] = json!(false);
-    let rows = eventpipe(&serde_json::to_vec(&data).unwrap()).unwrap();
-    assert!(rows[2]["stack"][0].get("file").is_none());
+    for (path, replacement) in [
+        ("/source_binding/matched_pdb", json!(false)),
+        ("/source_binding/inputs", Value::Null),
+        (
+            "/source_binding/inputs",
+            json!([{"id":"pdb1"},{"id":"pdb1"}]),
+        ),
+        ("/frames/0/module_pdb", Value::Null),
+        ("/frames/0/module_pdb_age", json!(2)),
+        ("/frames/0/il_offset", json!(-1)),
+        ("/frames/0/token", json!(0x0600_0000)),
+        ("/frames/0/token", json!(0x0400_0001)),
+    ] {
+        let mut bad = data.clone();
+        *bad.pointer_mut(path).unwrap() = replacement;
+        let rows = eventpipe(&serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(rows[2]["stack"][0].get("file").is_none());
+        assert_eq!(rows[0]["native"]["source_file"], "Preview.cs");
+    }
 }
 
 #[test]
@@ -156,6 +172,11 @@ fn code_versions_follow_load_and_unload_not_address_or_method_name() {
             .collect::<Vec<_>>()
     };
     assert_eq!(json!(versions(&data)), json!([1, null, 6, null, null]));
+    for index in [json!(9), Value::Null] {
+        let mut unrelated = data.clone();
+        unrelated["events"][2]["process_index"] = index;
+        assert!(versions(&unrelated)[0].is_null());
+    }
     data["events_lost"] = json!(1);
     assert!(versions(&data).iter().all(Value::is_null));
     data["events_lost"] = json!(0);
@@ -188,6 +209,8 @@ fn only_unbroken_gc_suspension_boundaries_can_measure_a_pause() {
         ("/events/0/payload/Reason", json!(0)),
         ("/events/1/name", json!("GC/Start")),
         ("/events/1/process", json!(13)),
+        ("/events/1/process_index", json!(999)),
+        ("/events/1/process_index", Value::Null),
         ("/events/1/payload/ClrInstanceID", json!(33)),
         ("/events_lost", json!(2)),
         ("/events/2/name", json!("GC/SuspendEEStart")),

@@ -1,18 +1,14 @@
 //! TPL task ids are local to a process. The same thread can execute nested
 //! tasks, and a wait names its target, not the task executing on the thread.
+use super::{Process, process};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-type Process = (u64, u64); // OS id, recording-local ETLX index
 type Worker = (Process, u64, u64);
 type Task = (Process, u64);
 
 fn positive(value: &Value) -> Option<u64> {
     value.as_u64().filter(|&id| id != 0)
-}
-
-fn process(e: &Value) -> Option<Process> {
-    Some((positive(&e["process"])?, e["process_index"].as_u64()?))
 }
 
 fn worker(e: &Value) -> Option<Worker> {

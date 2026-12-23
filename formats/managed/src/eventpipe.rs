@@ -5,6 +5,36 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+type Process = (u64, u64); // OS id, recording-local ETLX index
+
+fn process(event: &Value) -> Option<Process> {
+    Some((
+        event["process"].as_u64().filter(|&pid| pid > 0)?,
+        event["process_index"].as_u64()?,
+    ))
+}
+
+fn bound_location(frame: &Value, binding: &Value) -> bool {
+    // Older exports may report a profile-wide match. That is insufficient
+    // to attribute a particular frame to a particular module.
+    let Some(pdb) = frame["module_pdb"]
+        .as_str()
+        .filter(|s| !s.is_empty() && *s != "00000000-0000-0000-0000-000000000000")
+    else {
+        return false;
+    };
+    binding["matched_pdb"] == true
+        && frame["source_mapping"] == "matched portable-pdb il sequence point"
+        && frame["module_pdb_age"] == 1
+        && frame["il_offset"]
+            .as_u64()
+            .is_some_and(|n| n <= i32::MAX as u64)
+        && matches!(frame["token"].as_u64(), Some(0x0600_0001..=0x06ff_ffff))
+        && binding["inputs"].as_array().is_some_and(|list| {
+            list.len() <= 64 && list.iter().filter(|p| p["id"] == pdb).count() == 1
+        })
+}
+
 fn id(row: &Value) -> Result<u64> {
     row["id"].as_u64().context("missing EventPipe index")
 }
@@ -77,22 +107,7 @@ pub fn eventpipe(bytes: &[u8]) -> Result<Vec<Value>> {
                     && frame["source_line"].as_u64().is_some_and(|n| n > 0),
                 "invalid EventPipe source location"
             );
-            let binding = &data["source_binding"];
-            let supported = binding.get("inputs").is_none_or(|values| {
-                frame["module_pdb_age"] == 1
-                    && frame["il_offset"].is_u64()
-                    && frame["module_pdb"].is_string()
-                    && values.as_array().is_some_and(|list| {
-                        list.iter()
-                            .filter(|p| p["id"] == frame["module_pdb"])
-                            .count()
-                            == 1
-                    })
-            });
-            if binding["matched_pdb"] == true
-                && supported
-                && frame["source_mapping"] == "matched portable-pdb il sequence point"
-            {
+            if bound_location(frame, &data["source_binding"]) {
                 projected["file"] = frame["source_file"].clone();
                 projected["line"] = frame["source_line"].clone();
                 projected["column"] = frame["source_column"].clone();
@@ -173,6 +188,10 @@ pub fn eventpipe(bytes: &[u8]) -> Result<Vec<Value>> {
         {
             row["kind"] = json!("eventpipe.sample");
             row["sample_type"] = event["payload"]["Type"].clone();
+            ensure!(
+                event["truncated"].is_null() || event["truncated"].is_boolean(),
+                "invalid EventPipe truncation status"
+            );
             row["truncated"] = event["truncated"].clone();
             row["stack"] = Value::Array(stack);
             row["unit"] = json!("count");
@@ -186,14 +205,14 @@ pub fn eventpipe(bytes: &[u8]) -> Result<Vec<Value>> {
     for key in ["events", "frames", "stacks"] {
         data.as_object_mut().unwrap().remove(key);
     }
-    out.push(json!({"kind":"eventpipe.recording","decoder":"eventpipe-json-v3","native":data,"lost":lost>0,
+    out.push(json!({"kind":"eventpipe.recording","decoder":"eventpipe-json-v4","native":data,"lost":lost>0,
         "samples":"thread snapshots include waiting threads. no scheduled CPU time",
         "stack_truncation":"unknown unless the recording reports it",
         "lifetime_matching":ordered,
         "task_scope":"recording-local ETLX process and thread indices, task ids within a process",
         "execution_task_scope":"snapshot inside matched TPL execution boundaries on this worker, includes waits",
         "task_durations":"elapsed time between unique reported boundaries, subject to clock uncertainty",
-        "generation":"method load event index, where live module, PDB, token and address agree",
+        "generation":"method load event index, where ETLX process, live module, PDB, token and address agree",
         "pause_scope":"execution engine suspended for GC until restart begins"}))?;
     Ok(out.rows)
 }

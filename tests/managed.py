@@ -538,6 +538,37 @@ class Virtual {
         self.assertTrue(
             any(f.get("file", "").endswith("Program.cs") and "generation" in f for f in frames)
         )
+        # Follow the second converter's own dictionary. The replacement PDB
+        # must not alter native addresses, stack order, or module identity.
+        native = {e["id"]: e for e in alternate["events"]}
+        stacks = {s["id"]: s for s in alternate["stacks"]}
+        addresses = {f["id"]: f for f in alternate["frames"]}
+        for row in source:
+            event = native[row["event_id"]]
+            cursor = event["stack"]
+            stack = []
+            while cursor is not None:
+                entry = stacks[cursor]
+                stack.append(addresses[entry["frame"]])
+                cursor = entry["caller"]
+            self.assertEqual(row["worker"], event["thread"])
+            self.assertEqual(row["sample_type"], event["payload"].get("Type"))
+            self.assertEqual(row["unit"], "count")
+            self.assertNotIn("cpu_ns", row)
+            self.assertIsNone(row["truncated"])
+            self.assertEqual(len(row["stack"]), len(stack))
+            for frame, original in zip(row["stack"], reversed(stack)):
+                for key in ("address", "module", "module_pdb", "token", "il_offset"):
+                    self.assertEqual(frame[key], original[key])
+                if "generation" in frame:
+                    load = native[frame["generation"]]
+                    self.assertIn(load["name"], ("Method/LoadVerbose", "Method/Load"))
+                    self.assertEqual(load["process_index"], event["process_index"])
+                    self.assertLess(load["time_qpc"], event["time_qpc"])
+                    method = load["payload"]
+                    self.assertEqual(frame["token"], method["MethodToken"])
+                    delta = frame["address"] - method["MethodStartAddress"]
+                    self.assertTrue(0 <= delta < method["MethodSize"])
         maker, submit, child, resume = map(int, (self.root / "tasks.log").read_text().split())
         self.assertEqual(len({maker, submit, child, resume}), 4)
         launch = self.query(name="TaskScheduled/Send", task=child)[0]
@@ -550,7 +581,6 @@ class Virtual {
         self.assertEqual(run["scheduling_worker"], launch["worker"])
         self.assertEqual(end["task_start_event"], run["event_id"])
         self.assertFalse(end["exceptional"])
-        native = {e["id"]: e for e in alternate["events"]}
         for row in (launch, run, end):
             raw_event = native[row["event_id"]]
             self.assertEqual(row["native"]["payload"], raw_event["payload"])
