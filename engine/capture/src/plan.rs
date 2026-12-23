@@ -520,8 +520,14 @@ pub fn preview(plan: &Value) -> Result<Value> {
             }
         }
     }
-    let passes = gpu["passes"].as_u64().unwrap_or(1);
     limits::instrumentation(plan, &mut offers)?;
+    // Preserve requested groups on a declined offer. Only an enabled GPU
+    // helper receives a pass schedule or consumes extra execution budget.
+    let gpu = offers
+        .iter()
+        .find(|s| s["available"] == true && s["id"] == gpu["source"])
+        .map_or(Value::Null, |_| gpu);
+    let passes = gpu["passes"].as_u64().unwrap_or(1);
     let admissible = offers
         .iter()
         .all(|s| s["required"] == false || s["available"] == true);

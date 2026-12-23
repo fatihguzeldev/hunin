@@ -63,6 +63,23 @@ class Discovery(Client):
 
 @unittest.skipIf(os.name == "nt", "posix shell control")
 class Admission(Client):
+    def test_omitted_profiler_preserves_request_without_scheduling_replay(self):
+        plan = dict(
+            argv=["/bin/sh", "-c", 'test -z "$HUNIN_GPU_PASSES" && sleep .1 && echo once'],
+            mode="prepared", max_instrumentation=0,
+            sources=["process", dict(id="metal.compute", optional=True)],
+            gpu=dict(allow_replay=True, max_passes=2, passes=[["timestamp"]] * 2),
+            checks=dict(exit_code=0, stdout="once\n"),
+        )
+        review = self.run_op("preview", plan=plan)
+        self.assertTrue(review["admissible"])
+        self.assertEqual(review["sources"][1]["gpu"]["passes"], 2)
+        self.assertEqual(review["effects"]["passes"], 1)
+        self.assertIsNone(review["effects"]["gpu"])
+        self.assertFalse(review["sources"][1]["available"])
+        report = self.wait(self.run_op("record", plan=plan, request="single", preview=review)["id"])
+        self.assertEqual(report["status"], "complete", report)
+
     @unittest.skipUnless(shutil.which("node"), "Node runtime required")
     def test_launch_instrumentation_limit_keeps_required_pairs_and_never_replays(self):
         # A wrapper observes dispatch, and the workload observes entry after preloads.
