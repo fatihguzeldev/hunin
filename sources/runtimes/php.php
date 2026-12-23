@@ -50,7 +50,9 @@ try {
             $huninEvents[] = $huninEvent;
         }
     }
-    xdebug_stop_function_monitor();
+    if ($huninVerified) {
+        xdebug_stop_function_monitor();
+    }
     $huninReport = [
         'name' => $huninName, 'kind' => 'total', 'unit' => 'calls', 'pid' => getmypid(),
         'value' => count($huninEvents), 'calls' => $huninEvents,

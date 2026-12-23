@@ -13,7 +13,7 @@ depths = Hash.new(0)
 limit = 8192
 trace = TracePoint.new(:call, :return, :c_call, :c_return, :raise, :thread_begin,
                        :thread_end, :fiber_switch) do |event|
-  next if Process.pid != root
+  next if Process.pid != root || event.path == __FILE__
 
   worker = Thread.current.object_id
   fiber = Fiber.current.object_id
@@ -52,9 +52,12 @@ end
 complete = false
 begin
   start = clock.call
-  trace.enable { load script }
+  # On CRuby 4 block-form enable defaults to the calling thread only.
+  trace.enable
+  load script
   complete = true
 ensure
+  trace.disable
   finish = clock.call
   if Process.pid == root
     sites = counts.map do |(kind, file, line, thread, fiber), n|

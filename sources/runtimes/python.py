@@ -127,6 +127,18 @@ if not name:
     sampler.start()
 begin = time.monotonic_ns()
 if name:
+    # Probe the actual interpreter, as builtins are not necessarily native.
+    native_sum = False
+
+    def probe(frame, event, arg):
+        global native_sum
+        if event == "c_call" and arg is sum:
+            native_sum = True
+
+    sys.setprofile(probe)
+    sum(())
+    sys.setprofile(None)
+    begin = time.monotonic_ns()
     threading.setprofile(count)
     sys.setprofile(count)
     active = True
@@ -148,6 +160,9 @@ finally:
             with lock:
                 emit(
                     kind="total",
+                    interpreter=sys.implementation.name,
+                    builtin_sum_c_call=native_sum,
+                    scope="profile events on main and new threading workers",
                     name=name,
                     value=sum(locations.values()),
                     unit="calls",
