@@ -21,6 +21,21 @@ static uint64_t ns(clockid_t clock) {
 }
 
 #ifdef __linux__
+static void peak_rss(FILE *out, pid_t pid, const char *key) {
+    char path[64], line[512];
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    FILE *status = fopen(path, "r");
+    if (!status) return;
+    unsigned long long kib;
+    while (fgets(line, sizeof(line), status)) {
+        if (sscanf(line, "VmHWM: %llu kB", &kib) == 1) {
+            fprintf(out, ",\"%s\":%llu", key, kib * 1024);
+            break;
+        }
+    }
+    fclose(status);
+}
+
 static void worker_snapshot(FILE *out, pid_t worker) {
     // The launched program is a direct child of the capture worker.
     char path[64], line[4096];
@@ -39,15 +54,7 @@ static void worker_snapshot(FILE *out, pid_t worker) {
         }
         fclose(stat);
     }
-    snprintf(path, sizeof(path), "/proc/%d/status", worker);
-    FILE *status = fopen(path, "r");
-    if (status) {
-        unsigned long long kib;
-        while (fgets(line, sizeof(line), status))
-            if (sscanf(line, "VmHWM: %llu kB", &kib) == 1)
-                fprintf(out, ",\"worker_peak_rss_bytes\":%llu", kib * 1024);
-        fclose(status);
-    }
+    peak_rss(out, worker, "worker_peak_rss_bytes");
 }
 #endif
 
@@ -116,6 +123,9 @@ int main(int argc, char **argv) {
     if (observed && getppid() == worker_pid)
         fprintf(out, ",\"worker_pid\":%d", worker_pid);
 #ifdef __linux__
+    // ru_maxrss may include the launcher image before exec. Also report
+    // the kernel's approximate peak for this executable's own address space.
+    peak_rss(out, getpid(), "application_image_peak_rss_bytes");
     if (observed && getppid() == worker_pid) worker_snapshot(out, worker_pid);
 #endif
 #ifdef __APPLE__

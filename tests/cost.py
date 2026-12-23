@@ -19,6 +19,7 @@ from collections import Counter
 from contextlib import closing, nullcontext
 from pathlib import Path
 
+from cost_process import observe_pid
 from matrix import cli
 from workspace import BIN
 
@@ -45,6 +46,26 @@ def await_file(path):
     deadline = time.monotonic() + 20
     while not path.exists():
         require(time.monotonic() < deadline, f"timeout waiting for {path.name}")
+        time.sleep(0.01)
+
+
+def file_digest(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(256 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def observe_worker(root, owner, period_ms=40):
+    deadline = time.monotonic() + 3
+    while True:
+        item = cli(root, "get", id=owner)
+        pid = (item.get("worker") or {}).get("pid")
+        if item["status"] == "active" and pid:
+            return observe_pid(pid, period_ms)
+        if item["status"] not in ("active", "accepted") or time.monotonic() >= deadline:
+            return observe_pid(None, period_ms)
         time.sleep(0.01)
 
 
@@ -185,7 +206,7 @@ def verify(folder):
     os.environ["HUNIN_PERMISSIONS"] = "read"
     require(
         not report["binary_changed"]
-        and report["hunin_sha256"] == hashlib.sha256(BIN.read_bytes()).hexdigest(),
+        and report["hunin_sha256"] == file_digest(BIN),
         "wrong Hunin binary",
     )
     attempts = report["results"]
@@ -400,7 +421,7 @@ def main():
     require(platform.system() in ("Darwin", "Linux"), "macOS or Linux required")
     results = []
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    build = hashlib.sha256(BIN.read_bytes()).hexdigest()
+    build = file_digest(BIN)
     if args.retain:
         args.retain.mkdir(mode=0o700)
     with nullcontext(args.retain) if args.retain else tempfile.TemporaryDirectory() as temp:
@@ -447,9 +468,9 @@ def main():
             "machine": platform.machine(),
             "logical_cpus": os.cpu_count(),
             "hunin_sha256": build,
-            "binary_changed": build != hashlib.sha256(BIN.read_bytes()).hexdigest(),
-            "workload_sha256": hashlib.sha256(WORK.read_bytes()).hexdigest(),
-            "executable_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+            "binary_changed": build != file_digest(BIN),
+            "workload_sha256": file_digest(WORK),
+            "executable_sha256": file_digest(binary),
             "compiler": subprocess.check_output(["cc", "--version"], text=True).splitlines()[0],
             "inventory": {
                 "host": inventory.get("host"),
@@ -461,7 +482,7 @@ def main():
                 "stdin_tty": os.isatty(0),
                 "container_marker": Path("/.dockerenv").exists(),
             },
-            "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "runner_sha256": file_digest(Path(__file__)),
             "rounds": args.rounds,
             "interval_ms": INTERVAL_MS,
             "rolling_limits": BUFFER,
@@ -469,6 +490,7 @@ def main():
             "notes": [
                 "Uncontrolled host contention. Raw per-round differences from direct execution, no speed inference.",
                 "Same cc -O2 sum of squares loop with 8 MiB touched outside the timed loop and held until completion. Wall and process CPU exclude startup and output. Peak RSS is getrusage at output.",
+                "Linux application_peak_rss_bytes can include pre-exec launch memory. Use application_image_peak_rss_bytes for the current image's approximate peak (procfs VmHWM) when available.",
                 "Empty uses Hunin launch without collectors. Shared worker costs are not assigned to a source.",
                 "Worker snapshot at workload output excludes later drain, cleanup, and any detached helpers. macOS uses proc_pid_rusage CPU and lifetime peak physical footprint. Linux uses leader-group procfs user/system ticks and approximate VmHWM peak RSS. Missing fields mean unavailable.",
                 "Platform mode keeps a verified 1024-byte UDP datagram queued on loopback in every run. Socket setup and verification fall outside the loop.",

@@ -4,7 +4,10 @@ import json
 import hashlib
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -68,6 +71,28 @@ class Report(unittest.TestCase):
                     cost.verify(self.root)
             self.assertEqual(os.environ["HUNIN_PERMISSIONS"], "read")
             read.assert_not_called()
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "host process counters required")
+    def test_cost_witness_keeps_worker_and_child_measurements_separate(self):
+        import cost
+
+        with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE) as child:
+            try:
+                with cost.observe_pid(os.getpid(), period_ms=10) as usage:
+                    time.sleep(0.15)
+            finally:
+                child.communicate(b"\n", timeout=5)
+        self.assertNotIn("error", usage)
+        records = {r["pid"]: r for r in usage["processes"]}
+        parent = records[os.getpid()]
+        self.assertIsNone(parent["parent"])
+        if not parent.get("child_list_unavailable"):
+            self.assertEqual(records[child.pid]["parent"], os.getpid())
+        self.assertGreater(parent["start"], 0)
+        self.assertGreater(parent["samples"], 1)
+        peak = "peak_rss_bytes" if sys.platform == "linux" else "peak_footprint_bytes"
+        self.assertGreater(parent[peak], 0)
+        self.assertGreaterEqual(parent["cpu_ns"], 0)
 
     def test_bracket_uses_read_intervals_and_entire_clock_uncertainty(self):
         anchor = dict(host_ns=100, session_lower_ns=0, session_upper_ns=5, clock="CLOCK_MONOTONIC")
