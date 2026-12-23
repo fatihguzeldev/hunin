@@ -309,10 +309,11 @@ pub fn record_with_lifecycle(
     }
     let identity = cleanup::directory(dir)?;
     let expected = cleanup::outputs(&sources);
-    lifecycle(Lifecycle::Dispatch(
-        json!({"directory":dir,"directory_identity":identity,"mode":actual["mode"],
-        "exit_outputs":expected,"state":"dispatching"}),
-    ))?;
+    let work = json!({"directory":dir,"directory_identity":identity,"mode":actual["mode"],
+        "exit_outputs":expected,"state":"dispatching"});
+    #[cfg(target_os = "macos")]
+    let (work, trace_staging) = platforms::instruments::Staging::prepare(&mut sources, work)?;
+    lifecycle(Lifecycle::Dispatch(work))?;
     ensure!(
         preparation.elapsed() < deadline,
         "dispatch journal exceeded preparation deadline"
@@ -425,8 +426,12 @@ pub fn record_with_lifecycle(
         }
     }
     #[cfg(target_os = "macos")]
-    let mut instruments =
-        platforms::instruments::Instruments::arm(&mut sources, instances.get(&pid), &actual);
+    let mut instruments = platforms::instruments::Instruments::arm(
+        &mut sources,
+        instances.get(&pid),
+        &actual,
+        trace_staging,
+    );
     let mut released = !gated;
     let mut released_ns = if released { Some(0) } else { None };
     let mut version = None;
@@ -718,9 +723,7 @@ pub fn record_with_lifecycle(
         etw.close(&mut sources, duration_ns, emit);
     }
     #[cfg(target_os = "macos")]
-    if let Some(tool) = instruments {
-        tool.close(&mut sources, duration_ns, emit);
-    }
+    let trace_cleanup = instruments.and_then(|tool| tool.close(&mut sources, start, emit));
     drop(receiver);
     for source in &mut sources {
         source.drain(pid, &target, ns(start), true, emit);
@@ -733,6 +736,10 @@ pub fn record_with_lifecycle(
     }
     let mut execution = json!({"pid":pid,"target":target,"mode":actual["mode"],"started":true,"exited":exited,"exit_code":end.and_then(|s|s.code()),"signal":signal(end),"duration_ns":duration_ns,
         "duration_scope":"observation start through stop or observed exit","released":released,"released_ns":released_ns,"runtime":version,"stop_reason":reason,"cleanup_error":cleanup});
+    #[cfg(target_os = "macos")]
+    if let Some(cleanup) = trace_cleanup {
+        execution["instruments_cleanup"] = cleanup;
+    }
     execution["clock_anchor"] = json!(anchor.map(|(stamp, bound)| json!({
         "clock":match std::env::consts::OS {
             "macos"=>"mach_absolute_time", "linux"=>"CLOCK_MONOTONIC",

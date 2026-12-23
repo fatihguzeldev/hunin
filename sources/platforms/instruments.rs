@@ -1,15 +1,18 @@
 //! xctrace is the owned observer. Its target may be a borrowed process.
 use super::{Instance, sample};
 use crate::{
+    cleanup::directory,
     plan::file_binding,
     stream::{Emit, Source, original},
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     ffi::CString,
     fs::File,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -105,6 +108,7 @@ impl Tool {
         let log = File::options()
             .create(true)
             .append(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(dir.join("tool.log"))?;
         Ok(Self(
             c.stdin(Stdio::null())
@@ -142,11 +146,105 @@ impl Drop for Tool {
     }
 }
 
+// Keep observer files separate from launch inputs and exit-only profiles.
+// Journal the location before spawning either the target or the observer.
+pub(crate) struct Staging {
+    dir: TempDir,
+    identity: Value,
+}
+impl Staging {
+    fn create() -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("hunin-xc-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let identity = directory(dir.path())?;
+        Ok(Self { dir, identity })
+    }
+    fn directory(&self) -> Result<&Path> {
+        ensure!(
+            directory(self.dir.path())? == self.identity,
+            "Instruments directory changed"
+        );
+        Ok(self.dir.path())
+    }
+    pub fn prepare(sources: &mut [Source], mut work: Value) -> Result<(Value, Option<Self>)> {
+        let Some(source) = sources
+            .iter_mut()
+            .find(|s| s.enabled && s.id == "macos.instruments")
+        else {
+            return Ok((work, None));
+        };
+        match Self::create() {
+            Ok(staging) => {
+                work["instruments"] =
+                    json!({"directory":staging.dir.path(),"directory_identity":staging.identity});
+                Ok((work, Some(staging)))
+            }
+            Err(error) => {
+                source.reject(&error);
+                if source.failed_required() {
+                    return Err(error);
+                }
+                source.enabled = false;
+                Ok((work, None))
+            }
+        }
+    }
+}
+impl Drop for Staging {
+    fn drop(&mut self) {
+        // Before arming, even a preparation error must leave a path
+        // replacement alone. Once armed, only publication permits cleanup.
+        if self.directory().is_err() {
+            self.dir.disable_cleanup(true);
+        }
+    }
+}
+
+fn staged_bytes(path: &Path) -> Result<u64> {
+    let mut remaining = 32_768usize;
+    let mut dirs = vec![path.to_path_buf()];
+    let mut bytes = 0u64;
+    while let Some(dir) = dirs.pop() {
+        for item in dir.read_dir()? {
+            remaining = remaining.checked_sub(1).context("trace file count limit")?;
+            let entry = item?;
+            let meta = entry.metadata()?; // Does not follow symbolic links.
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            } else if meta.is_file() {
+                bytes = bytes
+                    .checked_add(meta.len())
+                    .context("trace size overflow")?;
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+#[test]
+fn cancelled_preparation_leaves_a_replaced_directory_alone() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = tempfile::tempdir_in(root.path())?;
+    let path = dir.path().to_path_buf();
+    let staging = Staging {
+        identity: directory(&path)?,
+        dir,
+    };
+    std::fs::rename(&path, root.path().join("old"))?;
+    std::fs::create_dir(&path)?;
+    std::fs::write(path.join("sentinel"), b"retained")?;
+    drop(staging);
+    assert_eq!(std::fs::read(path.join("sentinel"))?, b"retained");
+    Ok(())
+}
+
 pub(crate) struct Instruments {
     index: usize,
     tool: Tool,
     signal: Notification,
-    dir: TempDir,
+    staging: Staging,
     instance: Instance,
     mode: String,
     binding: Value,
@@ -159,11 +257,12 @@ impl Instruments {
         sources: &mut [Source],
         instance: Option<&Instance>,
         actual: &Value,
+        staging: Option<Staging>,
     ) -> Option<Self> {
         let index = sources
             .iter()
             .position(|s| s.enabled && s.id == "macos.instruments")?;
-        match Self::start(index, instance, actual) {
+        match Self::start(index, instance, actual, staging?) {
             Ok(tool) => Some(tool),
             Err(e) => {
                 sources[index].reject(e);
@@ -171,7 +270,12 @@ impl Instruments {
             }
         }
     }
-    fn start(index: usize, instance: Option<&Instance>, actual: &Value) -> Result<Self> {
+    fn start(
+        index: usize,
+        instance: Option<&Instance>,
+        actual: &Value,
+        mut staging: Staging,
+    ) -> Result<Self> {
         let instance = instance
             .context("missing Instruments target lifetime")?
             .clone();
@@ -180,11 +284,10 @@ impl Instruments {
             .context("missing Instruments mode")?
             .to_owned();
         let binding = &actual["binding"]["xctrace"];
-        let dir = tempfile::Builder::new().prefix("hunin-xc-").tempdir()?;
         let name = format!(
             "org.hunin.trace.{}.{}",
             std::process::id(),
-            dir.path().file_name().unwrap().to_string_lossy()
+            staging.dir.path().file_name().unwrap().to_string_lossy()
         );
         let signal = Notification::register(&name)?;
         let mut cmd = Tool::command(binding)?;
@@ -221,12 +324,13 @@ impl Instruments {
             cmd.args(["--instrument", instrument]);
         }
         instance.verify(&sample(instance.pid)?.instance)?;
-        let tool = Tool::run(cmd, dir.path())?;
+        let tool = Tool::run(cmd, staging.directory()?)?;
+        staging.dir.disable_cleanup(true);
         Ok(Self {
             index,
             tool,
             signal,
-            dir,
+            staging,
             instance,
             mode,
             binding: binding.clone(),
@@ -287,37 +391,49 @@ impl Instruments {
         } else {
             cmd.arg("--toc");
         }
-        Tool::run(cmd, self.dir.path())?.wait(deadline)?;
-        let (bytes, large) = original(&self.dir.path().join(output), 64 << 20)?;
+        Tool::run(cmd, self.staging.directory()?)?.wait(deadline)?;
+        let (bytes, large) = original(&self.staging.directory()?.join(output), 64 << 20)?;
         ensure!(!large, "Instruments XML exceeds 64 MiB");
         Ok(bytes)
     }
     fn archive(
         &self,
         source: &mut Source,
-        at: u64,
+        start: Instant,
+        emit: &mut Emit,
+        deadline: Instant,
+        report: &mut Value,
+    ) -> Result<()> {
+        ensure!(Instant::now() < deadline, "Instruments archive deadline");
+        let mut zip = Command::new("/usr/bin/ditto");
+        zip.args(["-c", "-k", "--keepParent", "run.trace", "run.zip"]);
+        Tool::run(zip, self.staging.directory()?)?.wait(deadline)?;
+        let (raw, large) = original(&self.staging.directory()?.join("run.zip"), 64 << 20)?;
+        ensure!(
+            !large && !raw.is_empty(),
+            "empty Instruments archive or exceeds 64 MiB"
+        );
+        let row = json!({"artifact":{"format":"instruments-trace-zip","base64":STANDARD.encode(&raw),"raw_only":true}});
+        if let Err(error) = source.try_publish(row, start.elapsed().as_nanos() as u64, emit) {
+            report["archive"] = json!({"file":"run.zip","format":"instruments-trace-zip","size":raw.len(),"sha256":format!("{:x}",Sha256::digest(&raw))});
+            return Err(error);
+        }
+        Ok(())
+    }
+    fn save(
+        &self,
+        source: &mut Source,
+        start: Instant,
         emit: &mut Emit,
         deadline: Instant,
     ) -> Result<()> {
-        let mut zip = Command::new("/usr/bin/ditto");
-        zip.args(["-c", "-k", "--keepParent", "run.trace", "run.zip"]);
-        Tool::run(zip, self.dir.path())?.wait(deadline)?;
-        let (raw, large) = original(&self.dir.path().join("run.zip"), 64 << 20)?;
-        ensure!(!large, "Instruments bundle exceeds 64 MiB");
-        source.publish(json!({"artifact":{"format":"instruments-trace-zip","base64":STANDARD.encode(raw),"raw_only":true}}),at,emit);
-        Ok(())
-    }
-    fn save(&self, source: &mut Source, at: u64, emit: &mut Emit, deadline: Instant) -> Result<()> {
-        if let Err(err) = self.archive(source, at, emit, deadline) {
-            source.reject(format!("Instruments bundle retention failed: {err}"));
-        }
         // A pid in a TOC cannot establish the lifetime that was attached.
         // Keep the original but do not project it onto an unverified target.
         if !self.ready {
             return Ok(());
         }
         let toc = self.export(None, "toc.xml", deadline)?;
-        source.publish(json!({"artifact":{"format":"instruments-toc","base64":STANDARD.encode(&toc),"raw_only":true}}),at,emit);
+        source.publish(json!({"artifact":{"format":"instruments-toc","base64":STANDARD.encode(&toc),"raw_only":true}}),start.elapsed().as_nanos() as u64,emit);
         let doc = roxmltree::Document::parse(std::str::from_utf8(&toc)?)?;
         let runs = doc
             .root_element()
@@ -355,7 +471,7 @@ impl Instruments {
                     return;
                 }
             };
-            source.publish(json!({"artifact":{"format":format,"base64":STANDARD.encode(data),"bindings":bindings}}),at,emit);
+            source.publish(json!({"artifact":{"format":format,"base64":STANDARD.encode(data),"bindings":bindings}}),start.elapsed().as_nanos() as u64,emit);
         };
         if self.mode == "metal" {
             publish(
@@ -428,7 +544,12 @@ impl Instruments {
         }
         Ok(())
     }
-    pub fn close(mut self, sources: &mut [Source], at: u64, emit: &mut Emit) {
+    pub fn close(
+        mut self,
+        sources: &mut [Source],
+        start: Instant,
+        emit: &mut Emit,
+    ) -> Option<Value> {
         let deadline = Instant::now() + Duration::from_secs(90);
         let source = &mut sources[self.index];
         if !self.ready {
@@ -442,10 +563,39 @@ impl Instruments {
         if let Err(e) = self.tool.wait(deadline) {
             source.reject(e);
         }
-        if self.tool.0.try_wait().ok().flatten().is_some()
-            && let Err(e) = self.save(source, at, emit, deadline)
-        {
-            source.reject(e);
+        let mut report = json!({"status":"unconfirmed","directory":self.staging.dir.path(),"directory_identity":self.staging.identity});
+        if !matches!(self.tool.0.try_wait(), Ok(Some(_))) {
+            report["reason"] = json!("Instruments exit unconfirmed");
+            return Some(report);
         }
+        let archive = self.archive(source, start, emit, deadline, &mut report);
+        if let Err(error) = &archive {
+            source.reject(format!("Instruments bundle retention failed: {error}"));
+        }
+        if let Err(error) = self.save(source, start, emit, deadline) {
+            source.reject(error);
+        }
+        let dir = match self.staging.directory() {
+            Ok(dir) => dir,
+            Err(error) => {
+                report["reason"] = json!(error.to_string());
+                return Some(report);
+            }
+        };
+        match archive {
+            Ok(()) => match std::fs::remove_dir_all(dir) {
+                Ok(()) => return None,
+                Err(error) => report["reason"] = json!(error.to_string()),
+            },
+            Err(error) => {
+                report["status"] = json!("retained");
+                report["reason"] = json!(error.to_string());
+            }
+        }
+        match staged_bytes(dir) {
+            Ok(size) => report["size"] = json!(size),
+            Err(error) => report["size_error"] = json!(error.to_string()),
+        }
+        Some(report)
     }
 }

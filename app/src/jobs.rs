@@ -266,6 +266,7 @@ pub fn worker() -> Result<()> {
                 "stale cleanup authority"
             );
             item["cleanup"] = report;
+            recovery::observer_cleanup(&mut item);
             c.put(item)?;
             Ok(())
         })?;

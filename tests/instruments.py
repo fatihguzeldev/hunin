@@ -1,7 +1,9 @@
 """Opt-in live Xcode tests. Profile only these throwaway workloads."""
 
-import subprocess
+import hashlib
 import os
+from pathlib import Path
+import subprocess
 import sys
 import time
 import unittest
@@ -30,13 +32,18 @@ if args[1] != "record":
 signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
 trace = Path(args[args.index("--output") + 1])
 trace.mkdir()
-(trace / "original").write_bytes(b"owned trace")
+(trace / "original").write_bytes(os.urandom(2 << 20) if mode == "quota" else b"owned trace")
 if mode == "replace":
     new = exe.with_suffix(".next")
     new.write_text("#!/bin/sh\\ntouch '" + str(exe.parent / "replaced") + "'\\n")
     new.chmod(0o700)
     os.replace(new, exe)
-if mode != "unready":
+if mode == "moved":
+    staged = Path.cwd()
+    staged.rename(staged.with_suffix(".old"))
+    staged.mkdir()
+    (staged / "unrelated").touch()
+if mode not in ("unready", "quota", "moved"):
     name = args[args.index("--notify-tracing-started") + 1]
     assert ctypes.CDLL(None).notify_post(name.encode()) == 0
 signal.pause()
@@ -59,8 +66,13 @@ signal.pause()
         self.assertIsNone(child.poll())
         self.assertFalse((binary.parent / "exported").exists())
         self.assertFalse((binary.parent / "replaced").exists())
+        if mode in ("quota", "moved"):
+            self.assertEqual(item["summary"]["sources"][0]["status"], "failed")
+            self.assertFalse(item["originals"])
+            return item
         self.assertEqual(item["summary"]["sources"][0]["status"], "partial")
         self.assertEqual([a["format"] for a in item["originals"]], ["instruments-trace-zip"])
+        self.assertFalse(Path(item["work"]["instruments"]["directory"]).exists())
         return item
 
     def test_unverified_target_has_no_projections(self):
@@ -70,6 +82,45 @@ signal.pause()
     def test_replaced_tool_cannot_export(self):
         item = self.simulated_tool("replace")
         self.assertIn("changed since preview", item["summary"]["sources"][0]["reason"])
+
+    def test_replaced_directory_is_untouched(self):
+        item = self.simulated_tool("moved")
+        trace = item["cleanup"]["instruments"]
+        self.assertEqual(trace["status"], "unconfirmed")
+        self.assertIn("directory changed", trace["reason"])
+        directory = Path(trace["directory"])
+        self.assertEqual([p.name for p in directory.iterdir()], ["unrelated"])
+        self.assertEqual(
+            (directory.with_suffix(".old") / "run.trace/original").read_bytes(), b"owned trace"
+        )
+
+    def test_unpublished_archive_is_recoverable(self):
+        self.run_op("quota", request="limit", quota_bytes=1 << 20)
+        item = self.simulated_tool("quota")
+        self.assertEqual(item["cleanup"]["status"], "retained")
+        info = item["cleanup"]["instruments"]
+        self.assertEqual(
+            info["directory_identity"], item["work"]["instruments"]["directory_identity"]
+        )
+        directory = Path(info["directory"])
+        self.assertEqual(directory.parent.resolve(), self.root.resolve())
+        self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+        total = sum(p.stat().st_size for p in directory.rglob("*") if p.is_file())
+        self.assertEqual(info["size"], total)
+        self.assertEqual(self.run_op("space")["cleanup"]["last_reported_instruments_bytes"], total)
+        self.run_op("quota", request="more", quota_bytes=16 << 20)
+        archive = info["archive"]
+        path = directory / archive["file"]
+        with zipfile.ZipFile(path) as bundle:
+            self.assertEqual(
+                bundle.read("run.trace/original"), (directory / "run.trace/original").read_bytes()
+            )
+        self.assertEqual(archive["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+        args = dict(path=str(path), late_for=item["id"], format=archive["format"], request="keep")
+        self.run_op("import", reject=True, sha256="0" * 64, **args)
+        saved = self.run_op("import", sha256=archive["sha256"], **args)
+        self.assertEqual(saved["original"]["sha256"], archive["sha256"])
+        self.assertEqual(self.run_op("get", id=item["id"])["version"], item["version"])
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Xcode instruments required")
@@ -153,6 +204,9 @@ class Instruments(Client):
             artifact=table_id(
                 "gpu-counter-value" if mode == "metal" else "time-profile"
             ),
+            # Metal exports several unordered tables in a single original.
+            # Select the counter table before requesting the first page.
+            query={"where": {"table": "gpu-counter-value"}} if mode == "metal" else {},
             limit=500,
         )["rows"]
         if mode == "counters":

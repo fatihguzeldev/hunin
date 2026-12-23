@@ -134,7 +134,12 @@ impl Source {
             self.reason.get_or_insert_with(|| "sampling gap".into());
         }
     }
-    pub fn publish(&mut self, mut row: Value, at: u64, emit: &mut Emit) {
+    pub fn publish(&mut self, row: Value, at: u64, emit: &mut Emit) {
+        if let Err(error) = self.try_publish(row, at, emit) {
+            self.reject(error);
+        }
+    }
+    pub fn try_publish(&mut self, mut row: Value, at: u64, emit: &mut Emit) -> Result<()> {
         if let Some(generation) = self.offer.get("generation") {
             row["source_generation"] = generation.clone();
         }
@@ -144,14 +149,11 @@ impl Source {
                 row["sampling_last_gap"] = gap.clone();
             }
         }
-        match emit(&self.id, row) {
-            Ok(()) => {
-                self.accepted += 1;
-                self.first.get_or_insert(at);
-                self.last = Some(at);
-            }
-            Err(e) => self.reject(e),
-        }
+        emit(&self.id, row)?;
+        self.accepted += 1;
+        self.first.get_or_insert(at);
+        self.last = Some(at);
+        Ok(())
     }
     fn event(
         &mut self,

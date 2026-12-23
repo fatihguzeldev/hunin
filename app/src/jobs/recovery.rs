@@ -74,6 +74,9 @@ fn interrupted(c: &Change, item: &mut Value, dispatched: bool) -> Result<()> {
     } else {
         json!({"status":"not dispatched"})
     };
+    if dispatched {
+        observer_cleanup(item);
+    }
     Ok(())
 }
 
@@ -148,18 +151,58 @@ pub fn recover(dir: &Path, c: &Change, owner: &str) -> Result<Value> {
     Ok(result)
 }
 
+// The trace directory belongs to the observer. A later exit notification
+// for the launched process can only settle that process's own staging.
+pub(super) fn observer_cleanup(item: &mut Value) {
+    if let Some(trace) = item["summary"]["execution"]
+        .get("instruments_cleanup")
+        .cloned()
+    {
+        if item["cleanup"]["status"] == "released" {
+            item["cleanup"]["status"] = trace["status"].clone();
+        }
+        item["cleanup"]["instruments"] = trace;
+    } else if item["status"] == "uncertain"
+        && let Some(mut trace) = item["work"].get("instruments").cloned()
+    {
+        trace["status"] = json!("unconfirmed");
+        trace["reason"] = json!("observer and trace staging may remain");
+        item["cleanup"]["instruments"] = trace;
+    }
+}
+
 pub(super) fn close(item: &mut Value, summary: Value) {
     item["status"] = summary["status"].clone();
+    item["summary"] = summary;
     if item["kind"] == "recording" {
-        let execution = &summary["execution"];
+        let execution = &item["summary"]["execution"];
         item["cleanup"] = if let Some(path) = execution.get("pending_cleanup") {
             json!({"status":"pending","directory":path,"reason":"awaiting owned child exit"})
-        } else if !execution["cleanup_error"].is_null() || summary["status"] == "uncertain" {
+        } else if !execution["cleanup_error"].is_null() || item["status"] == "uncertain" {
             json!({"status":"unconfirmed","directory":item["work"]["directory"],"reason":execution["cleanup_error"]})
         } else {
             json!({"status":"released"})
         };
+        observer_cleanup(item);
     }
     item["work"]["state"] = json!("closed");
-    item["summary"] = summary;
+}
+
+#[test]
+fn trace_retention_survives_pending_target_cleanup() {
+    let mut item = json!({"kind":"recording","work":{"instruments":{"directory":"observer"}}});
+    let trace = json!({"status":"retained","directory":"observer","size":42});
+    close(
+        &mut item,
+        json!({"status":"stopped","execution":{"pending_cleanup":"target","instruments_cleanup":trace}}),
+    );
+    assert_eq!(item["cleanup"]["status"], "pending");
+    assert_eq!(item["cleanup"]["instruments"], trace);
+    item["cleanup"] = json!({"status":"released","directory":"target"});
+    observer_cleanup(&mut item);
+    assert_eq!(item["cleanup"]["status"], "retained");
+    assert_eq!(item["cleanup"]["instruments"], trace);
+    close(&mut item, json!({"status":"uncertain"}));
+    assert_eq!(item["cleanup"]["instruments"]["status"], "unconfirmed");
+    assert_eq!(item["cleanup"]["instruments"]["directory"], "observer");
 }

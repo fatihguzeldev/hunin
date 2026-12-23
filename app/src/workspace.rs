@@ -96,15 +96,18 @@ pub fn import(c: &Change, args: &Value) -> Result<Value> {
             .context("late_for must identify a closed recording")?;
         let prior = c.get(owner)?;
         let sha = text(args, "sha256")?;
+        let matches =
+            |f: &Value| f["format"] == format && f["size"] == bytes.len() && f["sha256"] == sha;
+        let cleanup = &prior["cleanup"];
+        let late_profile = cleanup["status"] == "retained"
+            && cleanup["late_files"]
+                .as_array()
+                .is_some_and(|files| files.iter().any(matches));
+        let trace = &cleanup["instruments"];
         ensure!(
             prior["kind"] == "recording"
                 && !active(&prior["status"])
-                && prior["cleanup"]["status"] == "retained"
-                && prior["cleanup"]["late_files"]
-                    .as_array()
-                    .is_some_and(|files| files.iter().any(|f| f["format"] == format
-                        && f["size"] == bytes.len()
-                        && f["sha256"] == sha)),
+                && (late_profile || trace["status"] == "retained" && matches(&trace["archive"])),
             "late profile does not match retained evidence"
         );
         draft["links"] = json!([owner]);
