@@ -242,7 +242,7 @@ document.documentElement.appendChild(frame);
     )
 
 
-def exercise_browser(cli, root, mode, prepared):
+def exercise_browser(cli, root, mode, prepared, *, request=None):
     base, argv, output, expected, service, variant = prepared
     profile = base["sources"][-1] if mode in ("combined", "prepared") else None
     safari = service is not None
@@ -261,7 +261,7 @@ def exercise_browser(cli, root, mode, prepared):
             )
         ):
             raise RuntimeError("unexpected application image")
-        handle = cli(root, "record", request=mode, preview=preview, plan=plan)["id"]
+        handle = cli(root, "record", request=request or mode, preview=preview, plan=plan)["id"]
         item = cli(root, "wait", id=handle, timeout_ms=40000)
 
     item = preview = handle = None
@@ -305,6 +305,7 @@ def exercise_browser(cli, root, mode, prepared):
         for name in ("cpu_time", "resident_memory")
     }
     evidence = dict(
+        recording=handle,
         support="unknown",
         counts=counts,
         application_output=agrees,

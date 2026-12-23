@@ -17,6 +17,7 @@ import tempfile
 import time
 
 from workspace import BIN
+from repeated import compare_reopened
 from browser_matrix import prepare_browser, exercise_browser
 
 HOSTS = ("Linux", "Darwin", "Windows")
@@ -158,10 +159,12 @@ def prepare(root, runtime, variant):
             + files["probe.rs"].replace("let checksum", "measured(); let checksum")
         )
     elif runtime == "ruby":
-        files["probe.rb"] = "def measured; sleep(0.45); end\nmeasured\n" + files["probe.rb"]
+        files["probe.rb"] = "def measured; sleep(0.45); end\n" + files["probe.rb"].replace(
+            "checksum =", "measured\nchecksum ="
+        )
     elif runtime == "php":
         files["probe.php"] = files["probe.php"].replace(
-            "<?php", "<?php\nfunction measured(){usleep(450000);} measured();"
+            "$checksum =", "function measured(){usleep(450000);} measured();\n$checksum ="
         )
     elif runtime == "java":
         files["Probe.java"] = (
@@ -174,8 +177,7 @@ def prepare(root, runtime, variant):
         )
     elif runtime == "csharp":
         files["Probe.cs"] = (
-            "Fixture.Measured();\n"
-            + files["Probe.cs"]
+            files["Probe.cs"].replace("int checksum", "Fixture.Measured();\nint checksum")
             + """
 static class Fixture {
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -305,7 +307,7 @@ def profile_evidence(root, handle, profile, execution):
     return evidence
 
 
-def exercise(root, runtime, mode, base):
+def exercise(root, runtime, mode, base, *, request=None):
     plan = dict(base)
     plan["sources"] = ["process"]
     process = None
@@ -383,7 +385,7 @@ def exercise(root, runtime, mode, base):
         review = cli(root, "preview", plan=plan)
         if not review["admissible"]:
             return {"support": "blocked", "sources": review["sources"]}
-        handle = cli(root, "record", plan=plan, request=mode, preview=review)["id"]
+        handle = cli(root, "record", plan=plan, request=request or mode, preview=review)["id"]
         item = cli(root, "wait", id=handle, timeout_ms=30000)
         if process and process.poll() is not None:
             raise ValueError("target did not survive detach")
@@ -416,6 +418,7 @@ def exercise(root, runtime, mode, base):
         and item["status"] == ("stopped" if process else "complete")
     )
     result = {
+        "recording": handle,
         "support": "unknown",
         "smoke": passed,
         "counts": counts,
@@ -457,7 +460,38 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", nargs="+", choices=RUNTIMES, default=[])
     parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
+    parser.add_argument(
+        "--repeat",
+        action="store_true",
+        help="repeat each combined recording and compare saved operation durations",
+    )
+    parser.add_argument(
+        "--journal", type=Path, help="append each attempted mode to a new JSON Lines file"
+    )
     args = parser.parse_args()
+    if args.repeat and "combined" not in args.modes:
+        parser.error("--repeat requires combined mode")
+    if args.journal:
+        args.journal.touch(mode=0o600, exist_ok=False)
+    binary = hashlib.sha256(BIN.read_bytes()).hexdigest() if args.run else None
+
+    def journal(row, variant):
+        if args.journal:
+            with args.journal.open("a", encoding="utf8") as f:
+                print(
+                    json.dumps(
+                        {
+                            "binary": binary,
+                            "host": row["host"],
+                            "runtime": row["runtime"],
+                            "mode": row["mode"],
+                            "variant": variant,
+                            "result": row["variants"][variant],
+                        }
+                    ),
+                    file=f,
+                )
+
     rows = list(inventory())
     host = platform.system()
     for runtime in dict.fromkeys(args.run):
@@ -486,6 +520,7 @@ def main():
                 except Exception as error:
                     for row in selected:
                         row["variants"][variant] = {"support": "blocked", "reason": str(error)}
+                        journal(row, variant)
                     print(runtime, variant, "blocked", error, file=sys.stderr)
                     continue
                 for row in selected:
@@ -497,10 +532,24 @@ def main():
                         )
                     except Exception as error:
                         evidence = {"support": "failed verification", "reason": str(error)}
+                    if args.repeat and row["mode"] == "combined" and evidence.get("recording"):
+                        try:
+                            repeat = (
+                                exercise_browser(cli, root, "combined", base, request="repeat")
+                                if browser
+                                else exercise(root, runtime, "combined", base, request="repeat")
+                            )
+                            evidence["repeat"] = repeat
+                            evidence["comparison"] = compare_reopened(cli, root, evidence, repeat)
+                            evidence["smoke"] &= bool(repeat.get("smoke"))
+                        except Exception as error:
+                            evidence["smoke"] = False
+                            evidence["repeat_error"] = str(error)
                     evidence["configuration"] = metadata
                     if evidence.get("smoke") is False:
                         evidence["support"] = "failed verification"
                     row["variants"][variant] = evidence
+                    journal(row, variant)
                     print(
                         runtime,
                         variant,
@@ -520,7 +569,7 @@ def main():
     print(
         json.dumps(
             {
-                "binary": hashlib.sha256(BIN.read_bytes()).hexdigest() if args.run else None,
+                "binary": binary,
                 "os": platform.platform(),
                 "arch": platform.machine(),
                 "host": host,
