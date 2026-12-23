@@ -133,7 +133,7 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         #[cfg(target_os="macos")]
         Provider{
             id:"macos.instruments",output:Observer("instruments-xml"),modes:MODES,hold:false,
-            scope:"Xcode time samples, optional thread and I/O events, or Metal accelerator activity",
+            scope:"Xcode time samples, CPU counters, thread, virtual memory and I/O events, or Metal accelerator activity",
             setup:"Attaches xctrace after binding. May miss startup. 60 s cap. Keeps the trace bundle and XML. Includes system and device metadata, process arguments, paths and other users of shared resources. Requires Xcode profiling access. Can perturb CPU, scheduling and GPU execution."
         },
         #[cfg(windows)]

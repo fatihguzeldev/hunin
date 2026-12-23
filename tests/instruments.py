@@ -93,6 +93,42 @@ class Instruments(Client):
             ),
             limit=500,
         )["rows"]
+        if mode == "counters":
+            raw = self.run_op(
+                "query",
+                id=rid,
+                source="macos.instruments",
+                artifact=table_id("kdebug-counters-with-time-sample"),
+                limit=100,
+            )["rows"]
+            self.assertTrue(
+                any(
+                    r.get("counter_values")
+                    and r.get("core_index") is not None
+                    and r.get("worker")
+                    and r.get("thread_pid") == report["summary"]["execution"]["pid"]
+                    for r in raw
+                )
+            )
+            named = self.run_op(
+                "query",
+                id=rid,
+                artifact=table_id("MetricTableForThread"),
+                query={"op": "rows", "where": {"kind": "instruments.metric"}},
+                limit=500,
+            )["rows"]
+            self.assertTrue(
+                any(
+                    r["name"] == "cycle" and r["value"] > 0 and r["unit"] == "cycles"
+                    for r in named
+                )
+            )
+            self.assertTrue(
+                any(
+                    r["unit"] == "fraction" and r["native"].get("metric-display-name")
+                    for r in named
+                )
+            )
         if mode == "system":
             for table in ("context-switch", "thread-state", "syscall"):
                 result = self.run_op(
@@ -139,6 +175,9 @@ print(1777)
                 for r in rows
             )
         )
+
+    def test_counters(self):
+        self.cpu("counters")
 
     def test_time(self):
         self.cpu("time")

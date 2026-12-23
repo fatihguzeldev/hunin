@@ -350,7 +350,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
             Some(v) => v.as_str().context("expected Instruments mode")?,
         };
         ensure!(
-            matches!(mode, "time" | "system" | "metal"),
+            matches!(mode, "time" | "system" | "metal" | "counters"),
             "unknown Instruments mode"
         );
         ensure!(
@@ -359,7 +359,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 .is_some_and(|a| !a.is_empty()),
             "Instruments retains raw command lines"
         );
-        let settings = json!({"mode":mode,"limit_ms":60000,"shared_activity":mode!="time","original":"trace bundle and exported XML"});
+        let settings = json!({"mode":mode,"template": if mode == "counters" {"CPU Counters"} else {"Time Profiler"},"limit_ms":60000,"shared_activity":mode!="time","original":"trace bundle and exported XML"});
         for source in offers.iter_mut().filter(|s| s["id"] == "macos.instruments") {
             source["instruments"] = settings.clone();
             #[cfg(target_os = "macos")]

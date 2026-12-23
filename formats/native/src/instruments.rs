@@ -56,6 +56,12 @@ impl<'a> Table<'a> {
                 frame["load_address"] = json!(b.attribute("load-addr"));
                 frame["arch"] = json!(b.attribute("arch"));
             }
+            if let Some(source) = self.child(f, "source")? {
+                frame["line"] = json!(source.attribute("line").and_then(|n| n.parse::<u64>().ok()));
+                if let Some(path) = self.child(source, "path")? {
+                    frame["file"] = json!(path.text());
+                }
+            }
             ensure!(frames.len() < 4096, "stack depth limit");
             frames.push(frame);
         }
@@ -88,6 +94,39 @@ fn number(node: Element<'_>) -> Result<u64> {
         .text()
         .context("missing numeric Instruments field")?
         .parse()?)
+}
+
+// Never assign a semantic event name by guessing the index of a PMU
+// register. The template separately exports its own named derived measures.
+fn thread_metric(row: &mut Value) -> Result<()> {
+    let native = &row["native"];
+    let name = native["metric-name"]
+        .as_str()
+        .context("missing CPU metric name")?;
+    let (value, unit, quantity) = match name {
+        "cycle" => {
+            let Some(sum) = native["sum"].as_str() else {
+                return Ok(());
+            };
+            (json!(sum.parse::<u64>()?), "cycles", "interval total")
+        }
+        "delivery" | "discarded" | "processing" | "useful" => {
+            let Some(avg) = native["average"].as_str() else {
+                return Ok(());
+            };
+            let n = avg.parse::<f64>()?;
+            ensure!(n.is_finite(), "nonfinite CPU metric");
+            (json!(n), "fraction", "interval average")
+        }
+        _ => return Ok(()),
+    };
+    row["name"] = json!(name);
+    row["kind"] = json!("instruments.metric");
+    row["scope"] = json!("thread");
+    row["value"] = value;
+    row["unit"] = json!(unit);
+    row["quantity"] = json!(quantity);
+    Ok(())
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
@@ -176,7 +215,32 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
                         row["unit"] = json!("ns");
                         row["definition"] = json!("nominal sampling weight, not CPU duration");
                     }
+                    "pmc-events" if *key == "counters-array" => {
+                        let counters = n
+                            .text()
+                            .context("missing counter values")?
+                            .split_whitespace()
+                            .map(str::parse::<u64>)
+                            .take(257)
+                            .collect::<Result<Vec<_>, _>>()?;
+                        ensure!(
+                            !counters.is_empty() && counters.len() <= 256,
+                            "invalid counter vector"
+                        );
+                        row["counter_values"] = json!(counters);
+                        row["scope"] = json!("core");
+                        row["counter_mapping"] = json!("template-specific, unassigned slots");
+                    }
+                    "core" if *key == "core-index" => {
+                        row["core_index"] = json!(number(n)?);
+                        row["core_label"] = json!(n.attribute("fmt"));
+                    }
                     "thread" if *key == "thread" => {
+                        if let Some(process) = table.child(n, "process")?
+                            && let Some(pid) = table.child(process, "pid")?
+                        {
+                            row["thread_pid"] = json!(number(pid)?);
+                        }
                         if let Some(t) = table.child(n, "tid")? {
                             row["worker"] = json!(number(t)?);
                         }
@@ -237,6 +301,21 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
                 }
             }
             ensure!(cells.next().is_none(), "extra Instruments column");
+            match name {
+                "MetricTableForThread" => thread_metric(&mut row)?,
+                "CountingModeSamples" if row["native"]["weight"].is_string() => {
+                    row["value"] = json!(row["native"]["weight"].as_str().unwrap().parse::<u64>()?);
+                    row["unit"] = json!("ns");
+                    row["definition"] = json!("nominal sampling weight for a CPU Counters remark");
+                }
+                "virtual-memory" => {
+                    if let Some(size) = row["native"]["size"].as_str() {
+                        row["size_bytes"] = json!(size.parse::<u64>()?);
+                        row["units"]["size_bytes"] = json!("bytes");
+                    }
+                }
+                _ => {}
+            }
             ensure!(
                 name != "time-profile" || row["value"].is_u64() && row["start_ns"].is_u64(),
                 "incomplete time sample"

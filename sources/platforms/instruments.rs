@@ -172,7 +172,10 @@ impl Instruments {
         );
         let signal = Notification::register(&name)?;
         let mut cmd = Command::new(&path);
-        cmd.args(["record", "--template", "Time Profiler", "--attach"])
+        let template = actual["effects"]["instruments"]["template"]
+            .as_str()
+            .context("missing Instruments template")?;
+        cmd.args(["record", "--template", template, "--attach"])
             .arg(instance.pid.to_string())
             .args([
                 "--output",
@@ -191,6 +194,7 @@ impl Instruments {
             ],
             "system" => &[
                 "Thread Activity",
+                "Virtual Memory Trace",
                 "System Call Trace",
                 "Filesystem Activity",
                 "Network Connections",
@@ -336,11 +340,36 @@ impl Instruments {
                 "time.xml",
                 "instruments-xml",
             );
+            if self.mode == "counters" {
+                ensure!(
+                    tables.contains(&"kdebug-counters-with-time-sample"),
+                    "CPU counter sampling table unavailable"
+                );
+                for table in [
+                    "kdebug-counters-with-time-sample",
+                    "kdebug-counters-with-kdebug-sample",
+                    "CounterMetricByThread",
+                    "CounterMetricByCore",
+                    "CounterMetricAggregatedForProcess",
+                    "MetricAggregationForProcess",
+                    "MetricTableForThread",
+                    "CountingModeSamples",
+                ] {
+                    if tables.contains(&table) {
+                        publish(
+                            &format!("//table[@schema='{table}']"),
+                            &format!("{table}.xml"),
+                            "instruments-xml",
+                        );
+                    }
+                }
+            }
             if self.mode == "system" {
                 let mut count = 0;
                 for (i, schema) in tables.iter().enumerate() {
                     if [
                         "thread-state",
+                        "virtual-memory",
                         "ThreadActivity",
                         "FsSyscall",
                         "NetworkConnectionStats",
