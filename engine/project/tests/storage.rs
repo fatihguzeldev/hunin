@@ -143,3 +143,28 @@ fn history_and_indirect_users_are_part_of_removal_approval() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn copied_store_and_rolled_back_receipts_cannot_authorize_a_second_launch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("project.sqlite");
+    let mut db = Project::init(root.path(), None)?;
+    let old = fs::read(&path)?;
+    let args = json!({"request":"dispatch"});
+    db.submit("record", &args, |_| Ok(json!({"id":"original"})))?;
+    drop(db);
+    let duplicate = tempfile::tempdir()?;
+    for name in ["project.sqlite", "dispatch.sqlite"] {
+        fs::copy(root.path().join(name), duplicate.path().join(name))?;
+    }
+    assert!(Project::open(duplicate.path(), false).is_ok());
+    assert!(Project::open(duplicate.path(), true).is_err());
+    fs::write(&path, old)?;
+    let mut db = Project::open(root.path(), true)?;
+    assert!(
+        db.submit("record", &args, |c| c.put(json!({"id":"second"})))
+            .is_err()
+    );
+    assert!(db.read(None, |v| v.get("second")).is_err());
+    Ok(())
+}

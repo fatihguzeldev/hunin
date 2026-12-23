@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::Path, time::Duration};
 use uuid::Uuid;
 
+mod authority;
+use authority::Authority;
 mod evidence;
 pub use evidence::MAX_BYTES;
 mod work;
@@ -25,6 +27,7 @@ pub fn key(s: &str) -> Result<&str> {
 }
 
 pub struct Project {
+    authority: Option<Authority>,
     db: Connection,
     pub identity: String,
 }
@@ -80,13 +83,14 @@ impl Project {
             .create_new(true)
             .open(&path)
             .context("project already exists or cannot create it")?;
-        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mut db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let identity = id();
         let tx = db.transaction()?;
         tx.execute_batch(include_str!("schema.sql"))?;
         tx.execute("INSERT INTO identity VALUES(?,?)", params![identity, quota])?;
         tx.execute("INSERT INTO revisions(token) VALUES(?)", [id()])?;
         tx.commit()?;
+        Authority::open(&path, &identity, true)?;
         Self::open(dir, true)
     }
 
@@ -101,16 +105,23 @@ impl Project {
         } else {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
-        let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        let db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(version == 3, "unsupported project format {version}");
-        let identity = db.query_row("SELECT project FROM identity", [], |r| r.get(0))?;
+        let identity: String = db.query_row("SELECT project FROM identity", [], |r| r.get(0))?;
         if write {
             db.execute_batch("PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;")?;
         }
-        Ok(Self { db, identity })
+        let authority = write
+            .then(|| Authority::open(&path, &identity, false))
+            .transpose()?;
+        Ok(Self {
+            db,
+            identity,
+            authority,
+        })
     }
 
     pub fn read<T>(&self, token: Option<&str>, f: impl FnOnce(&View) -> Result<T>) -> Result<T> {
@@ -132,6 +143,8 @@ impl Project {
         self.write(true, f)
     }
     fn write<T>(&mut self, finalizing: bool, f: impl FnOnce(&Change) -> Result<T>) -> Result<T> {
+        let authority = self.authority.as_ref().context("read-only project")?;
+        authority.check(&self.identity)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -155,6 +168,8 @@ impl Project {
             .as_str()
             .context("missing request identity")?)?;
         let fp = digest(&serde_json::to_vec(args)?);
+        let authority = self.authority.as_ref().context("read-only project")?;
+        authority.check(&self.identity)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -190,6 +205,9 @@ impl Project {
         )?;
         if !matches!(op, "control" | "recover" | "remove") {
             c.check_quota()?;
+        }
+        if matches!(op, "record" | "experiment" | "export") {
+            authority.fence(request, &c.revision)?;
         }
         tx.commit()?;
         Ok((receipt, true))
