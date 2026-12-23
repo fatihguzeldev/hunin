@@ -1,0 +1,167 @@
+"""Passive reads, interrupted observers and profiles arriving after closure."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+from workspace import BIN, Client
+
+
+class Ownership(Client):
+    def setUp(self):
+        super().setUp()
+        private = patch.dict(os.environ, {key: str(self.root) for key in ("TMPDIR", "TMP", "TEMP")})
+        private.start()
+        self.addCleanup(private.stop)
+
+    def until(self, subject, ready):
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            item = self.run_op("get", id=subject)
+            if ready(item):
+                return item
+            time.sleep(0.02)
+        self.fail(str(item)[:1500])
+
+    def test_exit_profile_requires_explicit_late_import(self):
+        # Exercise the file protocol with an intentionally undecodable profile.
+        code = """import os,time
+from pathlib import Path
+Path(os.environ["HUNIN_READY"]).write_text("fixture")
+end = time.monotonic() + 5
+while not Path(os.environ["HUNIN_GO"]).exists():
+    if time.monotonic()>end: raise TimeoutError()
+    time.sleep(.01)
+Path("started").touch()
+while not Path("finish").exists():
+    if time.monotonic()>end: raise TimeoutError()
+    time.sleep(.01)
+Path(os.environ["HUNIN_PPROF"]).write_bytes(b"late output")
+"""
+        plan = dict(
+            mode="prepared",
+            argv=[sys.executable, "-c", code],
+            cwd=str(self.root),
+            sources=["go.cpu"],
+        )
+        rid = self.run_op("record", request="file", plan=plan)["id"]
+        try:
+            self.until(rid, lambda _: (self.root / "started").exists())
+            self.run_op("control", id=rid, request="stop", action="stop")
+            first = self.wait(rid)
+            self.assertEqual(first["cleanup"]["status"], "pending")
+            self.assertEqual(first["summary"]["sources"][0]["status"], "partial")
+            self.run_op("remove_preview", reject=True, id=rid)
+            self.run_op("recover", reject=True, request="early", id=rid)
+        finally:
+            (self.root / "finish").touch()
+        item = self.until(rid, lambda i: i["cleanup"]["status"] != "pending")
+        self.assertEqual(item["cleanup"]["status"], "retained")
+        self.assertEqual(first["summary"], item["summary"])
+        self.assertEqual(item["originals"], [])
+        held = self.run_op("get", id=rid, revision=first["version"])
+        self.assertEqual(held["cleanup"]["status"], "pending")
+        folder = Path(item["cleanup"]["directory"])
+        self.assertEqual(folder.resolve().parent, self.root.resolve())
+        (late,) = item["cleanup"]["late_files"]
+        native = folder / late["file"]
+        self.assertEqual(native.read_bytes(), b"late output")
+        sha = hashlib.sha256(native.read_bytes()).hexdigest()
+        self.assertEqual(late["sha256"], sha)
+        args = dict(path=str(native), late_for=rid, format="pprof", request="late")
+        self.run_op("import", reject=True, **args)
+        self.run_op("import", reject=True, sha256="0" * 64, **args)
+        self.run_op("import", reject=True, sha256=sha, **dict(args, format="json"))
+        saved = self.run_op("import", sha256=sha, **args)
+        self.assertEqual(saved["status"], "partial")
+        self.assertEqual(self.run_op("get", id=saved["id"])["links"], [rid])
+        self.assertEqual(self.run_op("get", id=rid)["version"], item["version"])
+        copy = self.root / "copy.bin"
+        self.run_op(
+            "export",
+            id=saved["id"],
+            request="copy",
+            path=str(copy),
+            artifact=saved["original"]["id"],
+        )
+        self.assertEqual(copy.read_bytes(), native.read_bytes())
+        bundle = self.root / "bundle.json"
+        self.run_op("export", id=saved["id"], request="pack", path=str(bundle))
+        data = json.loads(bundle.read_bytes())
+        data["originals"][0]["metadata"]["sha256"] = "0" * 64
+        bundle.write_text(json.dumps(data))
+        self.run_op("restore", request="restore", path=str(bundle), reject=True)
+
+    @unittest.skipUnless(
+        os.name == "posix" and shutil.which("ps"), "requires process status and signals"
+    )
+    def test_recovery_is_local_to_the_lost_observer(self):
+        target = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
+        self.addCleanup(target.wait, timeout=3)
+        self.addCleanup(target.terminate)
+        plan = dict(
+            mode="attach", pid=target.pid, sources=["process"], interval_ms=25, duration_ms=8000
+        )
+        args = dict(request="one", plan=plan)
+        first = self.run_op("record", **args)
+        rid = first["id"]
+        other = self.run_op("record", request="two", plan=plan)["id"]
+        for subject in (rid, other):
+            self.until(
+                subject,
+                lambda i: (
+                    i.get("work", {}).get("state") == "observing"
+                    and self.run_op("query", id=subject, limit=1)["rows"]
+                ),
+            )
+        item = self.run_op("get", id=rid)
+        lock = self.project / (rid + ".lock")
+        backup = lock.with_suffix(".held")
+        lock.rename(backup)
+        try:
+            lock.touch()
+            self.assertIn(
+                "lock replaced", self.run_op("recover", id=rid, request="race", reject=True)
+            )
+        finally:
+            backup.replace(lock)
+        worker = item["worker"]["pid"]
+        command = subprocess.check_output(
+            ["ps", "-p", str(worker), "-o", "command="], text=True
+        ).strip()
+        self.assertTrue(command.endswith(" __worker"), command)
+        self.assertTrue(Path(command.removesuffix(" __worker")).samefile(BIN))
+        os.kill(worker, signal.SIGSTOP)
+        try:
+            control = self.run_op("control", request="stop", action="stop", id=rid)["id"]
+        finally:
+            os.kill(worker, signal.SIGKILL)
+        self.assertEqual(self.run_op("get", id=rid)["status"], "active")
+        self.assertEqual(self.run_op("get", id=control)["status"], "pending")
+        self.assertEqual(first, self.run_op("record", **args))
+        rows = self.run_op("query", id=rid, limit=1000)["rows"]
+        self.assertTrue(rows)
+        recovered = self.run_op("recover", id=rid, request="settle", expected_exit=3)
+        self.assertEqual(recovered["status"], "uncertain")
+        item = self.run_op("get", id=rid, expected_exit=3)
+        (source,) = item["summary"]["sources"]
+        self.assertEqual(source["confirmed"]["rows"], len(rows))
+        self.assertEqual(source["status"], "interrupted")
+        self.assertEqual(self.run_op("get", id=control, expected_exit=3)["status"], "unconfirmed")
+        self.assertEqual(self.run_op("get", id=other)["status"], "active")
+        self.assertEqual(first, self.run_op("record", **args))
+        self.run_op("control", request="detach", action="stop", id=other)
+        self.assertEqual(self.wait(other)["status"], "stopped")
+        self.assertIsNone(target.poll())
+
+
+if __name__ == "__main__":
+    unittest.main()

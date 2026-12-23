@@ -76,7 +76,32 @@ pub fn import(c: &Change, args: &Value) -> Result<Value> {
     let bytes = file(args)?;
     let recording = id();
     let format = text(args, "format")?;
-    let mut data=c.put(json!({"kind":"recording","id":recording,"title":args["title"],"status":"active","origin":"import","format":format}))?;
+    let mut draft = json!({"kind":"recording","id":recording,"title":args["title"],"status":"active","origin":"import","format":format});
+    if let Some(owner) = args.get("late_for") {
+        let owner = owner
+            .as_str()
+            .context("late_for must identify a closed recording")?;
+        let prior = c.get(owner)?;
+        let sha = text(args, "sha256")?;
+        ensure!(
+            prior["kind"] == "recording"
+                && !active(&prior["status"])
+                && prior["cleanup"]["status"] == "retained"
+                && prior["cleanup"]["late_files"]
+                    .as_array()
+                    .is_some_and(|files| files.iter().any(|f| f["format"] == format
+                        && f["size"] == bytes.len()
+                        && f["sha256"] == sha)),
+            "late profile does not match retained evidence"
+        );
+        draft["links"] = json!([owner]);
+        draft["versions"] = json!({(owner):prior["version"]});
+        draft["late_for"] = json!(owner);
+        draft["scope"] = json!(
+            "separate late output, may include work after original observation. no completion inference"
+        );
+    }
+    let mut data = c.put(draft)?;
     let original = artifact(c, &recording, "import", format, &bytes, None)?;
     data["status"] = json!(if original["interpretation"] == "complete" {
         "complete"

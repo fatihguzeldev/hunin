@@ -86,6 +86,7 @@ def main():
         run(sys.executable, "tests/workspace.py", "Workspace", "-v")
         run(sys.executable, "tests/delivery.py", "-v")
         run(sys.executable, "tests/managed.py", "Retained", "-v")
+        run(sys.executable, "tests/ownership.py", "-v")
         run(sys.executable, "tests/knowledge.py", "-v")
         run(sys.executable, "tests/admission.py", "-v")
         run(sys.executable, "tests/experiments.py", "-v")
