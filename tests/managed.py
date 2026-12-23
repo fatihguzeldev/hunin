@@ -1,8 +1,11 @@
-"""Opt-in JFR and EventPipe checks against independently reopened native recordings."""
+"""Check managed profiles against independently reopened native recordings."""
 
+import cProfile
 import json
+import marshal
 import os
 from pathlib import Path
+import pstats
 import subprocess
 import unittest
 
@@ -84,7 +87,7 @@ class Retained(Client):
 
     def portable(self, fmt, data):
         location = self.root / (fmt + ".json")
-        location.write_text(json.dumps(data))
+        location.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
         item = self.run_op("import", path=str(location), format=fmt, request="keep")
         self.assertEqual(item["status"], "complete", item)
         location.unlink()
@@ -95,6 +98,56 @@ class Retained(Client):
         restored = self.run_op("restore", path=str(copy), request="restore")
         copy.unlink()
         return restored["id"]
+
+    def test_cprofile_keeps_recursion_without_assigning_a_thread_or_an_order(self):
+        def nested(n):
+            return nested(n - 1) if n else len("x")
+
+        def workload():
+            return nested(3) + nested(1)
+
+        profiler = cProfile.Profile()
+        self.assertEqual(profiler.runcall(workload), 2)
+        path = self.root / "aggregate.prof"
+        profiler.dump_stats(str(path))
+        stats = pstats.Stats(str(path)).stats
+        raw = path.read_bytes()
+        path.unlink()
+        rid = self.portable("cprofile", raw)
+        rows = self.run_op("query", id=rid, query={"where": {"name": "nested"}})["rows"]
+        self.assertEqual(len(rows), 3)
+        key = next(key for key in stats if key[2] == "nested")
+        primitive, calls, direct, inclusive, edges = stats[key]
+        self.assertEqual((primitive, calls), (2, 6))
+        for row in rows:
+            self.assertNotIn("worker", row)
+            self.assertNotIn("time_ns", row)
+            self.assertNotIn("stack", row)
+            self.assertEqual(row["units"]["self_seconds"], "s")
+            actual = (row["value"], row["primitive_calls"], row["self_seconds"], row["inclusive_seconds"])
+            if row["kind"] == "cprofile.function":
+                self.assertEqual(actual, (calls, primitive, direct, inclusive))
+            else:
+                caller = row["caller"]
+                self.assertEqual(actual, edges[caller["file"], caller["line"], caller["name"]])
+                self.assertEqual(row["links"][0]["to"], row["function"])
+        for query in ({"where": {"worker": 1}}, {"interval": [0, 1]}, {"op": "total"}):
+            self.run_op("query", reject=True, id=rid, query=query)
+
+    def test_cprofile_rejects_generic_objects_invalid_references_and_truncated_input(self):
+        name = ("test.py", 41, "λ")
+        valid = marshal.dumps({name: (1, 2**38, 1.25, 1.5, {})})
+        path = self.root / "synthetic.prof"
+        path.write_bytes(valid)
+        args = dict(format="cprofile", path=str(path))
+        self.assertEqual(self.run_op("inspect", **args)["result"]["rows"][0]["value"], 2**38)
+        for invalid in (
+            valid[:-1], valid + b"0", marshal.dumps({name: (2, 1, 0.0, 0.0, {})}),
+            marshal.dumps({name: (1, 1, float("inf"), 0.0, {})}),
+            b"{r\0\0\0\0", b"{(\xff\xff\xff\x7f", b"{c",
+        ):
+            path.write_bytes(invalid)
+            self.run_op("inspect", reject=True, **args)
 
     def test_managed_sample_count_keeps_worker_and_clock(self):
         events = [

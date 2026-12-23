@@ -2,6 +2,8 @@
 //! No profiler, executable, environment lookup or target access is required.
 mod configuration;
 pub use configuration::configuration;
+mod cprofile;
+pub use cprofile::cprofile;
 mod eventpipe;
 mod jfr;
 pub use eventpipe::eventpipe;

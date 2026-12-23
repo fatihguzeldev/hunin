@@ -29,7 +29,7 @@ operations! {
 "request","read","recover acceptance and latest status by the original request identity","request","";
 "monitor","read","read current metrics and available rolling bounds without saving a window","id","";
 "inspect","read","decode a local file without retaining it. use sha256 to bind a later import","path format","query limit";
-"import","write","keep verified original bytes and decode as pprof, cpuprofile, chromium-trace, firefox-profiler, jfr-json, jfr-configuration, instruments-toc, eventpipe-json, macos-sample, instruments-xml, metal-xml, windows-etl (on Windows), ncu-csv, nsys-csv, json or jsonl. late_for requires the digest and format of a retained late file. it creates separate evidence without running a converter","request path format","sha256 title late_for";
+"import","write","keep verified original bytes and decode as pprof, cpuprofile, cprofile, chromium-trace, firefox-profiler, jfr-json, jfr-configuration, instruments-toc, eventpipe-json, macos-sample, instruments-xml, metal-xml, windows-etl (on Windows), ncu-csv, nsys-csv, json or jsonl. late_for requires the digest and format of a retained late file. it creates separate evidence without running a converter","request path format","sha256 title late_for";
 "contribute","write","publish external rows without launching a producer. omit id to start a new recording","request source rows","id delivery generation close title sequence completion loss late_for";
 "query","read","select evidence at a fixed revision. repeat the same query with cursor for another page","id","revision query limit cursor source artifact also";
 "read","read","read a JSON pointer as bounded UTF-8 bytes encoded in base64. specify row to address a raw observation","id pointer","revision offset limit row";
