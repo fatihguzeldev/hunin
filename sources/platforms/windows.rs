@@ -267,3 +267,5 @@ pub(crate) use etw::Etw;
 mod tcp;
 pub(crate) use tcp::owns as owns_tcp;
 pub(crate) mod sockets;
+
+pub(crate) mod vm;

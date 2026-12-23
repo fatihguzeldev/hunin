@@ -614,8 +614,10 @@ pub fn record_with_lifecycle(
                         }
                         Ok(rows) => {
                             for mut row in rows {
-                                if matches!(source.id.as_str(), "linux.host" | "macos.vm")
-                                    && row["scope"] == "system"
+                                if matches!(
+                                    source.id.as_str(),
+                                    "linux.host" | "macos.vm" | "linux.vm" | "windows.vm"
+                                ) && row["scope"] == "system"
                                 {
                                     row["target"] = row["host_id"].clone();
                                 } else if source.id == "linux.cgroup" {

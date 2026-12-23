@@ -187,3 +187,5 @@ pub(super) fn native_units() -> Value {
         "native.io_fields.rchar":"bytes","native.io_fields.wchar":"bytes","native.io_fields.syscr":"count","native.io_fields.syscw":"count",
         "native.leader_scheduler.runqueue_wait_ns":"ns","native.leader_scheduler.runtime_ns":"ns","native.leader_scheduler.timeslices":"count"})
 }
+
+pub(crate) mod vm;

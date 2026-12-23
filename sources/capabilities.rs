@@ -130,6 +130,18 @@ impl Provider {
                 "interval_ms",
                 "process descriptor and queue snapshots in bytes",
             ),
+            "linux.vm" => (
+                "*",
+                "memory process virtual resident_memory shared peak fault mapping host pressure swap proportional",
+                "interval_ms",
+                "byte gauges, fault counts, stall percentages and cumulative microseconds",
+            ),
+            "windows.vm" => (
+                "*",
+                "memory process virtual resident_memory shared commit peak fault mapping host pressure",
+                "interval_ms",
+                "process bytes, page faults, system pages, physical load percentage",
+            ),
             "macos.vm" => (
                 "*",
                 "memory process virtual resident_memory footprint peak fault mapping host pressure swap",

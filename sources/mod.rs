@@ -64,9 +64,9 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
-            | "macos.unwind" | "macos.sockets" | "macos.vm" | "linux.host" | "linux.io"
+            | "macos.unwind" | "macos.sockets" | "macos.vm" | "linux.host" | "linux.vm" | "linux.io"
             | "linux.perf" | "linux.unwind" | "linux.sockets" | "linux.images" | "linux.cgroup"
-            | "windows.images" | "windows.sockets" | "windows.etw" => Ok(()),
+            | "windows.images" | "windows.sockets" | "windows.vm" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -147,6 +147,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         },
         #[cfg(target_os="linux")]
         Provider{
+            id:"linux.vm",output:Process,modes:MODES,hold:false,
+            scope:"root process mapping sizes, RSS, PSS, private and shared residency, swap, faults and high water marks. separate system memory and stall pressure",
+            setup:"Reads procfs status, smaps_rollup, maps, meminfo and pressure/memory. Up to 1024 virtual ranges and 4 MiB of maps input per tick. Retains addresses and permission flags. A page table walk can perturb work."
+        },
+        #[cfg(target_os="linux")]
+        Provider{
             id:"linux.host",output:Process,modes:MODES,hold:false,
             scope:"visible host CPU counters, frequency policies, root process resource and namespace limits",
             setup:"Reads /proc/stat, procfs process status and limits, and visible cpufreq policies. Host CPU totals include unrelated work. Quotas require linux.cgroup."
@@ -186,6 +192,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"macos.instruments",output:Observer("instruments-xml"),modes:MODES,hold:false,
             scope:"Xcode time samples, CPU counters, thread, virtual memory and I/O events, or Metal accelerator activity",
             setup:"Attaches xctrace after binding. May miss startup. 60 s cap. Keeps the trace bundle and XML. Includes system and device metadata, process arguments, paths and other users of shared resources. Requires Xcode profiling access. Can perturb CPU, scheduling and GPU execution."
+        },
+        #[cfg(windows)]
+        Provider{
+            id:"windows.vm",output:Process,modes:MODES,hold:false,
+            scope:"root process working set, private and shared commit, virtual address ranges, peaks and page faults. separate system memory and commit limits",
+            setup:"VirtualQueryEx requires process query access. Up to 2048 virtual ranges per tick, including addresses and protection flags. Does not read memory contents. Peak counters can predate recording."
         },
         #[cfg(windows)]
         Provider{
