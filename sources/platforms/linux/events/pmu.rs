@@ -165,6 +165,11 @@ pub(super) fn bind(event: &mut Event, req: &Value, generic: bool) -> Result<()> 
     ensure!(valid_name(name), "invalid PMU name");
     let pmu = descriptor(&Path::new(ROOT).join(name))
         .with_context(|| format!("PMU {name} unavailable"))?;
+    resolve(event, req, generic, &pmu)
+}
+
+fn resolve(event: &mut Event, req: &Value, generic: bool, pmu: &Value) -> Result<()> {
+    let name = pmu["name"].as_str().context("missing PMU name")?;
     ensure!(
         pmu["selectable"] == true,
         "{name} has no supported per-task CPU PMU binding"
@@ -172,6 +177,10 @@ pub(super) fn bind(event: &mut Event, req: &Value, generic: bool) -> Result<()> 
     let id = pmu["event_type"].as_u64().unwrap();
     let alias = pmu["events"][&event.name].as_str();
     if alias.is_some() || req.get("terms").is_some() {
+        ensure!(
+            !generic || alias.is_some(),
+            "raw PMU selectors require a distinct event name"
+        );
         ensure!(
             !event.name.ends_with(".scale") && !event.name.ends_with(".unit"),
             "expected an event name"
@@ -212,4 +221,17 @@ fn alias_and_modifiers_follow_the_kernel_format() {
     ] {
         assert!(encode(&format, Some("event=12"), &fields).is_err());
     }
+}
+
+#[test]
+fn canonical_names_cannot_mask_an_unrelated_raw_selector() {
+    let pmu = json!({"name":"cpu","event_type":4,"selectable":true,
+        "format":{"event":"config:0-7","umask":"config:8-15"},"events":{"cpu_clock":"event=0x3c"}});
+    let mut event = defaults().remove(1);
+    assert!(resolve(&mut event, &json!({"terms":{"event":5}}), true, &pmu).is_err());
+    resolve(&mut event, &json!({}), true, &pmu).unwrap();
+    assert_eq!(event.selector, (4 << 32) | 1);
+    let mut native = Event::new("cpu_clock".into(), 0, 0, Value::Null);
+    resolve(&mut native, &json!({"terms":{"umask":7}}), false, &pmu).unwrap();
+    assert_eq!((native.event_type, native.selector), (4, 0x73c));
 }
