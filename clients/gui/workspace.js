@@ -97,7 +97,7 @@ function navigation(status) {
   let empty = true;
   if (search) nav.append(element('small',status.scope + ' · ' + status.total + ' matches at ' +
     short(status.revision) + ' · ' + status.search_coverage));
-  for (const group of ['recordings','investigations','knowledge','selections','comparisons','methods','experiments','controls','exports']) {
+  for (const group of ['recordings','investigations','knowledge','selections','comparisons','methods','experiments','controls','exports','inspections']) {
     const items = status[group] ?? [];
     if (!items.length) continue;
     empty = false;
@@ -507,6 +507,30 @@ function clear() {
   stack.length = 0;
 }
 
+function browserChoices(item) {
+  const summary = $('summary');
+  const result = item.result;
+  if (!result) {
+    summary.append(element('p',item.reason ?? 'inspection outcome uncertain. this request will not attach again.','warning'));
+    return;
+  }
+  summary.append(element('h3','Chromium · PID ' + result.pid + ' · ' + (result.version.product ?? 'version unknown')),
+    element('p',result.scope),
+    element('p','omitted frames ' + result.omitted_frames + (result.workers_requested ?
+      ' · omitted workers ' + result.omitted_workers + ' · detached workers ' + result.workers_detached :
+      ' · workers not inspected')));
+  for (const {kind,selection,parent_frame} of result.contexts) {
+    const row = element('article');
+    row.append(element('h3',kind + ' · ' + (selection.worker ?? selection.frame ?? selection.target)));
+    if (parent_frame) row.append(element('p','parent frame · ' + parent_frame));
+    row.append(element('pre',json(selection,true)));
+    if (allowed('preview')) row.append(button('prepare ' + kind + ' preview',() => edit('preview',{plan:{
+      mode:'attach',pid:result.pid,lifetime:result.lifetime,duration_ms:1000,sources:['chromium.page'],browser_context:selection
+    }})));
+    $('results').append(row);
+  }
+}
+
 async function openItem(id,revision) {
   const turn = ++browsing;
   const item = await api('get',{id,revision});
@@ -533,7 +557,8 @@ async function openItem(id,revision) {
       }
     }
   }
-  if (item.kind === 'investigation' || item.kind === 'knowledge') {
+  if (item.kind === 'inspection') browserChoices(item);
+  else if (item.kind === 'investigation' || item.kind === 'knowledge') {
     if (item.state) summary.append(element('strong',item.state));
     if (item.author) summary.append(element('p','supplied by ' + item.author + ' · unverified label'));
     if (item.reason) summary.append(element('p','reason · ' + item.reason));
@@ -965,6 +990,12 @@ async function execute(name,input,signal) {
       button('devices',() => evidence(response.gpu)),
       button('running processes',() => table(response.targets.processes,plan ?
         item => plan({mode:'attach',pid:item.pid}) : evidence)));
+    if (allowed('browser_contexts') && response.targets.processes) {
+      actions.append(button('choose a Chromium process',() =>
+        table(response.targets.processes,({pid,lifetime}) => edit('browser_contexts',{pid,lifetime}))));
+    }
+  } else if (name === 'browser_contexts' || (name === 'get' && response.kind === 'inspection')) {
+    browserChoices(response);
   } else if (name === 'preview') {
     $('summary').append(element('h3',response.admissible ? 'available for review' : 'blocked'),
       element('p',response.mode + ' · preparation deadline ' + response.preparation_ms + ' ms · interval ' + response.interval_ms + ' ms'),

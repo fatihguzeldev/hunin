@@ -93,6 +93,25 @@ export function editorFields(name,input,latest,discover,schema) {
     data[key] = value;
     args.value = json(data,true);
   }
+  if (name === 'browser_contexts') {
+    for (const [key,label] of [['pid','browser PID'],['lifetime','process lifetime'],['port','DevTools port'],['page','page target ID'],['loader','expected loader ID (optional)']]) {
+      const rule = schema.properties[key];
+      const box = field(fields,label,input[key] || '',value =>
+        update(key,rule.type === 'integer' ? whole(box,value) : value || undefined));
+      box.required = schema.required.includes(key);
+      if (rule.pattern) {
+        box.pattern = rule.pattern;
+        box.placeholder = '32 uppercase hexadecimal characters';
+      }
+      if (rule.type === 'integer') Object.assign(box,{type:'number',min:rule.minimum,max:rule.maximum});
+      box.spellcheck = false;
+    }
+    const workers = labelled(fields,'include dedicated workers',element('input'));
+    workers.type = 'checkbox';
+    workers.checked = input.workers === true;
+    workers.onchange = () => update('workers',workers.checked);
+    fields.append(element('small','without an expected loader, inspection reads the document currently in the selected page. addresses can appear in temporary protocol messages. only inspect a page you are authorized to access.','warning'));
+  }
   if (name === 'relevance') {
     const record = ['knowledge','investigations','selections','comparisons'].flatMap(k => latest?.[k] ?? [])
       .find(r => r.id === input.id);

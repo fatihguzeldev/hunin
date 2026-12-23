@@ -144,15 +144,7 @@ pub(crate) fn bind(
                 && id("loader"),
             "browser_context needs a port, target and loader (32 uppercase hexadecimal characters each)"
         );
-        let lifetime = context.get("lifetime");
-        ensure!(
-            lifetime.is_none_or(|v| *v == binding["target"]["lifetime"]),
-            "selected Chromium process lifetime changed"
-        );
-        let scope = match context
-            .as_object()
-            .map(|object| object.len() - usize::from(lifetime.is_some()))
-        {
+        let scope = match context.as_object().map(|object| object.len()) {
             Some(3) => "page default world",
             Some(4) if id("worker") && context["worker"] != context["target"] => {
                 "selected dedicated worker"

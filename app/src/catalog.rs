@@ -62,23 +62,20 @@ operations! {
 
 fn browser_context() -> Value {
     let id = json!({"type":"string","pattern":"^[0-9A-F]{32}$"});
-    let selectors = |base: u8| {
-        json!({"oneOf":[
-                {"maxProperties":base},
-                {"required":["frame","frame_loader"],"maxProperties":base+2},
-                {"required":["worker"],"maxProperties":base+1},
-                {"required":["follow_workers"],"maxProperties":base+1}
-        ]})
-    };
     json!({
         "type":"object","required":["port","target","loader"],"additionalProperties":false,
         "description":"Select a Chromium page and top loader. Optionally select one nested frame and its loader, one dedicated worker target, or follow page workers.",
         "properties":{
             "port":{"type":"integer","minimum":1,"maximum":65535},
-            "lifetime":property("lifetime"),"target":id,"loader":id,"frame":id,"frame_loader":id,"worker":id,
+            "target":id,"loader":id,"frame":id,"frame_loader":id,"worker":id,
             "follow_workers":{"type":"boolean"}
         },
-        "if":{"required":["lifetime"]},"then":selectors(4),"else":selectors(3)
+        "oneOf":[
+            {"maxProperties":3},
+            {"required":["frame","frame_loader"],"maxProperties":5},
+            {"required":["worker"],"maxProperties":4},
+            {"required":["follow_workers"],"maxProperties":4}
+        ]
     })
 }
 

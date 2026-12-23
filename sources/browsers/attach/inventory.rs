@@ -119,7 +119,7 @@ impl BrowserInspection {
         let _ = channel.ws.close(None);
         self.owner
             .verify(&platforms::sample(self.owner.pid)?.instance)?;
-        let base = json!({"port":self.port,"target":self.target,"loader":loader,"lifetime":self.owner.lifetime});
+        let base = json!({"port":self.port,"target":self.target,"loader":loader});
         let mut contexts = vec![json!({"kind":"page","selection":base})];
         let omitted_frames = frames(&tree["frameTree"], &base, &mut contexts)?;
         let omitted_workers = workers.active.len().saturating_sub(16);

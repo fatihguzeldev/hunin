@@ -375,10 +375,21 @@ the retained JSONL includes the original counter endpoints or CUPTI images. for 
 
 ### attach to a running chromium document
 
-use this only with an authorized browser already listening for DevTools on IPv4 loopback. get the browser pid and port from the existing owner. use the selected page’s `Target.getTargetInfo` target id and top frame’s `Page.getFrameTree` loader id. use the same target through preview and recording. these values are examples.
+use this only with an authorized browser already listening for DevTools on IPv4 loopback. get the browser pid, port and selected page’s target id from the existing owner. find that pid’s `lifetime` in `discover.targets.processes`. keep the same process lifetime through inspection, preview and recording. these values are examples.
+
+if the document loader or a frame or worker id is unknown, request an active inspection of just that page. this requires execute permission in a writable project. omit `workers` to avoid connecting to workers. supply `loader` to reject a replaced top document before worker inspection.
+
+```sh
+hunin --project .hunin browser_contexts --request page-snapshot-1 \
+  '{"pid":30102,"lifetime":"example","port":9231,"page":"0B33892CDC654CAFB5036DBA80F4C98E","workers":true}'
+```
+
+inspection can perturb debugging. it reads browser and engine versions and the page’s frame tree. when requested, it also temporarily attaches to that page’s dedicated workers without asking them to pause. no script evaluation, profiling or tab enumeration occurs. URLs and titles can pass through the connection and are discarded. inspection uses a two-second connection deadline and a 2 MiB input limit. the project stores up to 48 documents including the top document, 16 workers, and counts of observed omissions and detachments. separate frame targets and short-lived workers can be missed. worker-to-frame relationships remain unknown. repeating the request returns the stored outcome without reconnecting.
+
+copy `result.pid` and `result.lifetime` into an attach plan. choose a `selection` from `result.contexts` for `browser_context`. you can also supply these ids directly from the selected page’s `Target.getTargetInfo` and `Page.getFrameTree`.
 
 ```json
-{"mode":"attach","pid":30102,"duration_ms":5000,"sources":["chromium.page"],
+{"mode":"attach","pid":30102,"lifetime":"example","duration_ms":5000,"sources":["chromium.page"],
  "browser_context":{"port":9231,"target":"0B33892CDC654CAFB5036DBA80F4C98E","loader":"EFD9AE090A641783F50DD809858D64F8"}}
 ```
 

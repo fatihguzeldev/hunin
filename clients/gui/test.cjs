@@ -384,6 +384,7 @@ test('read-only access limits discovery and keeps SDK guidance passive',async t 
   await page.click('#operations');
   const list = await page.locator('#operation option').allTextContents();
   assert.ok(list.every(text => text.endsWith(' · read')));
+  assert.ok(!list.some(text => text.includes('browser_contexts')));
   assert.equal(cli('status').revision,revision);
 });
 

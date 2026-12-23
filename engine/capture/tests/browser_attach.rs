@@ -355,7 +355,7 @@ setTimeout(()=>globalThis.primary=makeWorker(),350);
             .find(|row| row["selection"]["frame"] == nested["id"])
             .unwrap()["selection"];
         assert_eq!(draft["frame_loader"], nested["loaderId"]);
-        assert_eq!(draft["lifetime"], lifetime);
+        assert_eq!(documents["lifetime"], lifetime);
         request["workers"] = json!(true);
         request["loader"] = json!("0".repeat(32));
         assert!(BrowserInspection::prepare(&request).unwrap().run().is_err());
@@ -377,8 +377,9 @@ setTimeout(()=>globalThis.primary=makeWorker(),350);
         }
         request["lifetime"] = json!("stale");
         assert!(BrowserInspection::prepare(&request).is_err());
-        plan["browser_context"]["lifetime"] = json!("stale");
+        plan["lifetime"] = json!("stale");
         assert!(preview(&plan).is_err());
+        plan["lifetime"] = documents["lifetime"].clone();
         plan["duration_ms"] = json!(950);
         plan["browser_context"] = draft.clone();
         let (result, rows) = observe(&plan, || {});

@@ -871,3 +871,84 @@ test('active work has an independent authorized view during search and paging',a
     assert.equal((await restricted.read('status',args)).total,0);
   } finally {await restricted.close();}
 });
+
+test('inspect one authorized Chromium page only on confirmation and reuse the result after shutdown',async t => {
+  const chromium = process.env.HUNIN_CHROMIUM;
+  if (!chromium || !globalThis.WebSocket || process.getuid?.() === 0) {
+    return t.skip('requires a sandboxed HUNIN_CHROMIUM headless fixture and Node WebSocket');
+  }
+  const {spawn} = require('node:child_process');
+  const {pathToFileURL} = require('node:url');
+  const {dir,start,cli,cleanup} = project();
+  const {page,close} = await gui(start);
+  const agent = await mcp(start);
+  const profile = join(dir,'isolated');
+  const file = join(dir,'selected.html');
+  writeFileSync(file,`<iframe src="child.html"></iframe><script>
+    globalThis.worker = new Worker(URL.createObjectURL(new Blob(['onmessage = () => {}'])));
+    </script>`);
+  writeFileSync(join(dir,'child.html'),'private child content');
+  const browser = spawn(chromium,['--headless','--remote-debugging-port=0','--no-first-run',
+    '--disable-extensions','--disable-background-networking','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
+  const exited = once(browser,'exit');
+  t.after(async () => {
+    if (browser.exitCode === null && browser.signalCode === null) browser.kill();
+    await exited;
+    await agent.close();
+    await close();
+    cleanup();
+  });
+  const endpoint = join(profile,'DevToolsActivePort');
+  for (let i=0;i<100 && !existsSync(endpoint) && browser.exitCode === null;i++) await delay(50);
+  const devtools = (...args) => execFileSync(process.execPath,
+    [join(__dirname,'../../tests/cost/page.mjs'),endpoint,...args],{timeout:10000});
+  const selection = JSON.parse(devtools(pathToFileURL(file).href));
+  const operations = [];
+  page.on('request',req => {
+    if (req.url().endsWith('/api')) operations.push(req.postDataJSON());
+  });
+  await page.uncheck('#monitor');
+  await page.getByRole('button',{name:'discover capabilities'}).click();
+  await page.getByRole('button',{name:'choose a Chromium process'}).click();
+  const owner = cli('discover').targets.processes.find(p => p.pid===browser.pid);
+  await page.locator('#results tbody tr').filter({hasText:owner.lifetime})
+    .filter({has:page.getByRole('cell',{name:String(owner.pid),exact:true})})
+    .first().getByRole('button',{name:'inspect'}).click();
+  const fields = page.locator('#fields');
+  const draft = async () => JSON.parse(await page.inputValue('#arguments'));
+  assert.equal((await draft()).pid,browser.pid);
+  await fields.getByLabel('DevTools port').fill(String(selection.port));
+  await fields.getByLabel('page target ID').fill(selection.target);
+  await fields.getByLabel('include dedicated workers').check();
+  assert.equal(operations.some(r => r.operation === 'browser_contexts'),false);
+  assert.deepEqual(cli('status').inspections,[]);
+  await page.getByRole('button',{name:'confirm browser_contexts'}).click();
+  await page.getByRole('button',{name:'prepare worker preview'}).waitFor();
+  const report = JSON.parse(await page.textContent('#raw'));
+  assert.equal(report.status,'complete');
+  assert.equal(report.result.contexts.length,3);
+  assert.doesNotMatch(JSON.stringify(report),/selected\.html|child\.html|private child content|blob:|file:/);
+  await page.getByRole('button',{name:'prepare frame preview'}).click();
+  const plan = (await draft()).plan;
+  assert.deepEqual(plan.browser_context,report.result.contexts[1].selection);
+  assert.equal(plan.browser_context.loader,selection.loader);
+  assert.equal(plan.lifetime,owner.lifetime);
+  assert.equal(await fields.getByLabel('existing process id').isEditable(),false);
+  assert.equal(operations.some(r => r.operation === 'preview'),false);
+  await page.click('#submit');
+  await page.getByRole('button',{name:'review recording'}).waitFor();
+  assert.equal(operations.some(r => r.operation === 'record'),false);
+  assert.equal(browser.exitCode,null);
+  devtools();
+  assert.equal((await exited)[0],0);
+  const [request] = operations.filter(r => r.operation === 'browser_contexts');
+  const retry = request.input;
+  assert.deepEqual(cli('browser_contexts',retry),report);
+  assert.deepEqual(await agent.read('browser_contexts',retry),report);
+  assert.match(await agent.reject('browser_contexts',{...retry,workers:false}),/conflict/);
+  await page.locator('nav button').filter({hasText:'Chromium page'}).click();
+  await page.getByRole('button',{name:'prepare worker preview'}).waitFor();
+  assert.equal(operations.filter(r => r.operation === 'browser_contexts').length,1);
+  assert.equal(cli('request',{request:retry.request}).current_status,'complete');
+  assert.equal(cli('status').inspections.length,1);
+});
