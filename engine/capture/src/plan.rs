@@ -308,12 +308,12 @@ pub fn preview(plan: &Value) -> Result<Value> {
     );
     if let Some(io) = plan.get("etw_io") {
         ensure!(
-            io.is_boolean() && plan["etw_scope"]=="system",
+            io.is_boolean() && plan["etw_scope"] == "system",
             "etw_io requires a boolean and etw_scope=system"
         );
     }
-    if let Some(offer) = offers.iter_mut().find(|o|o["id"]=="windows.etw") {
-        offer["etw_io"]=json!(plan["etw_io"]==true);
+    if let Some(offer) = offers.iter_mut().find(|o| o["id"] == "windows.etw") {
+        offer["etw_io"] = json!(plan["etw_io"] == true);
     }
     ensure!(
         plan["etw_scope"] != "system"

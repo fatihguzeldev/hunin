@@ -285,7 +285,7 @@ pub fn record(
         return Ok(stopped);
     }
     #[cfg(windows)]
-    let mut etw = platforms::Etw::arm(&mut sources, dir)?;
+    let mut etw = platforms::Etw::arm(&mut sources, dir, plan["etw_io"] == true)?;
     #[cfg(windows)]
     if etw.is_some()
         && let Some(stopped) = pending_stop()?

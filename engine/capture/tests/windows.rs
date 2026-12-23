@@ -78,4 +78,9 @@ fn system_wide_tracing_is_never_implicitly_authorized() {
     let offer = preview(&plan).unwrap();
     assert_eq!(offer["sources"][1]["available"], true);
     assert_eq!(offer["sources"][1]["format"], "windows-etl");
+    assert_eq!(offer["sources"][1]["etw_io"], false);
+    plan["etw_io"] = json!(true);
+    assert_eq!(preview(&plan).unwrap()["sources"][1]["etw_io"], true);
+    plan.as_object_mut().unwrap().remove("etw_scope");
+    assert!(preview(&plan).is_err());
 }

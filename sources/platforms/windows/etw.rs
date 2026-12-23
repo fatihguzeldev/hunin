@@ -44,14 +44,14 @@ fn qpc() -> Result<u64> {
 }
 
 impl Etw {
-    pub fn arm(sources: &mut [Source], dir: &Path) -> Result<Option<Self>> {
+    pub fn arm(sources: &mut [Source], dir: &Path, io: bool) -> Result<Option<Self>> {
         let Some(index) = sources
             .iter()
             .position(|s| s.enabled && s.id == "windows.etw")
         else {
             return Ok(None);
         };
-        match Self::start(index, dir) {
+        match Self::start(index, dir, io) {
             Ok(session) => Ok(Some(session)),
             Err(error) => {
                 let source = &mut sources[index];
@@ -65,7 +65,7 @@ impl Etw {
         }
     }
 
-    fn start(index: usize, dir: &Path) -> Result<Self> {
+    fn start(index: usize, dir: &Path, io: bool) -> Result<Self> {
         let id = Uuid::new_v4();
         let name = format!("hunin-{id}");
         let logger: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
@@ -100,6 +100,14 @@ impl Etw {
                 | EVENT_TRACE_FLAG_IMAGE_LOAD
                 | EVENT_TRACE_FLAG_CSWITCH
                 | EVENT_TRACE_FLAG_DISPATCHER;
+            if io {
+                p.EnableFlags |= EVENT_TRACE_FLAG_DISK_IO
+                    | EVENT_TRACE_FLAG_DISK_IO_INIT
+                    | EVENT_TRACE_FLAG_DISK_FILE_IO
+                    | EVENT_TRACE_FLAG_FILE_IO
+                    | EVENT_TRACE_FLAG_FILE_IO_INIT
+                    | EVENT_TRACE_FLAG_NETWORK_TCPIP;
+            }
             p.LoggerNameOffset = base as u32;
             p.LogFileNameOffset = (base + 2048) as u32;
             let tail = storage.as_mut_ptr().cast::<u8>().add(base).cast::<u16>();
@@ -117,7 +125,7 @@ impl Etw {
             path,
             closed: false,
             index,
-            bindings: json!({"session":name,"scope":"system"}),
+            bindings: json!({"session":name,"scope":"system","etw_io":io}),
         };
         let event = CLASSIC_EVENT_ID {
             EventGuid: GUID::from_u128(0xce1dbfb4_137e_4da6_87b0_3f59aa102cbc),
