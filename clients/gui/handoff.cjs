@@ -474,3 +474,33 @@ test('reviewing original removal never expands to deleting the recording',async 
     cleanup();
   }
 });
+
+test('changing a relevance rule retains the question and reviewed target', async () => {
+  const {cli,start,cleanup} = project();
+  const item = cli('knowledge',{category:'context',title:'inputs',request:'new',dependencies:{driver:'r1'}});
+  const {page,close} = await gui(start);
+  try {
+    await page.locator('nav button[data-id="' + item.id + '"]').click();
+    await page.getByRole('button',{name:'check relevance'}).click();
+    await page.getByLabel('purpose',{exact:true}).fill('driver check');
+    await page.getByLabel('target',{exact:true}).fill('production');
+    const args = JSON.parse(await page.inputValue('#arguments'));
+    args.current = {driver:'r2'};
+    await page.fill('#arguments',JSON.stringify(args));
+    await page.click('#submit');
+    await page.locator('#summary').getByText(/driver .*r1.*→.*r2/).waitFor();
+    await page.getByRole('button',{name:'save assessment'}).click();
+    const save = JSON.parse(await page.inputValue('#arguments'));
+    assert.equal(save.versions[item.id],item.revision);
+    assert.equal(save.details.assessment.assessment,'changed');
+    assert.equal(save.details.request.target,'production');
+    await page.getByLabel('title',{exact:true}).fill('changed driver');
+    await page.click('#submit');
+    await page.locator('#title').getByText(/knowledge/).waitFor();
+    const added = cli('request',{request:save.request});
+    assert.equal(cli('get',{id:added.id}).details.assessment.current.driver,'r2');
+  } finally {
+    await close();
+    cleanup();
+  }
+});

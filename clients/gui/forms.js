@@ -78,6 +78,12 @@ export function editorFields(name,input,latest,discover,schema) {
     data[key] = value;
     args.value = json(data,true);
   }
+  if (name === 'relevance') {
+    const record = ['knowledge','investigations','selections','comparisons'].flatMap(k => latest?.[k] ?? [])
+      .find(r => r.id === input.id);
+    if (record?.dependencies) fields.append(element('small','declared dependencies'),element('pre',json(record.dependencies,true)));
+    fields.append(element('small','use locate_code, occurrence, order, transfer_cost, reuse_decision or your own purpose. enter the current facts under current in the JSON input.'));
+  }
   if (name === 'reevaluate' && input.query) {
     const files = (latest?.recordings ?? []).filter(r => r.summary?.original?.interpretation === 'complete' && !r.summary.original.removed_at &&
       ['macho-debug','elf-debug','pdb'].includes(r.summary.original.format));

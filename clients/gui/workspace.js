@@ -735,6 +735,31 @@ async function execute(name,input,signal) {
     actions.append(button('edit comparison',() => edit('compare_saved',input)));
     if (allowed('save_comparison')) actions.append(button('save comparison',() => edit('save_comparison',{...input,revision:response.revision})));
   }
+  if (name === 'relevance') {
+    const summary = $('summary');
+    summary.append(element('h3',response.assessment + ' · ' + response.purpose + ' · ' + response.target),
+      element('p',response.basis + ' at ' + short(response.revision)));
+    if (response.reason) summary.append(element('p',response.reason,'warning'));
+    for (const key of ['missing','blocked','matched']) {
+      if (response[key]?.length) summary.append(element('p',key + ' · ' + response[key].join(', '),
+        key === 'matched' ? '' : 'warning'));
+    }
+    for (const {key,before,after} of response.changed ?? []) {
+      summary.append(element('p',key + ' · ' + json(before) + ' → ' + json(after),'warning'));
+    }
+    for (const issue of response.review.issues) {
+      summary.append(button(issue.issue + ' · ' + short(issue.item?.id ?? issue.id),() => evidence(issue),'warning'));
+    }
+    for (const premise of response.review.premises ?? []) {
+      summary.append(button(premise.facts.assessment + ' · ' + short(premise.id),() => evidence(premise)));
+    }
+    actions.append(button('open cited version',() => openItem(input.id,response.item.version)),
+      button('change requirements',() => edit(name,input)));
+    if (allowed('knowledge')) actions.append(button('save assessment',() => edit('knowledge',{
+      category:'assessment',links:[input.id],versions:{[input.id]:response.item.version},
+      details:{assessment:response,request:input}
+    })));
+  }
   if (name === 'remove_preview' && allowed('remove')) {
     const label = response.artifact ? 'remove original only' : 'remove item';
     $('summary').append(element('h3',label),element('p',response.affected.length + ' dependent items'));

@@ -85,6 +85,20 @@ use **related work** for incoming and outgoing citations. editing a title or not
 
 `changes` returns publications after `from` through the selected revision, including late observations with their original acquisition times. to continue, repeat the arguments with the returned `cursor`. `related` supports the same paging. delegated readers see only authorized evidence. a relevance check considers the named use and declared dependencies. undisclosed evidence or unresolved problems limit what the check can establish.
 
+### check whether a result still applies
+
+`relevance` compares declared facts about a saved result with facts supplied for a new target. **check relevance** opens this operation. select a purpose, identify the target and supply a `current` object. a missing requirement makes the assessment inconclusive. a mismatch shows both values. failed checks, contrary evidence and withdrawn premises prevent endorsement. this operation checks the supplied facts and the linked project evidence. it cannot establish that a participant reported the correct target or covered every dependency.
+
+| purpose | required facts in both the cited dependencies and current input |
+| --- | --- |
+| `locate_code` | module, image_sha256 (the image or script digest), generation, mapping |
+| `occurrence` | operation, caller, input, links, population |
+| `order` | occurrence facts and clock |
+| `transfer_cost` | work, implementation, dependencies, input, environment, device, preparation, clock, mode |
+| `reuse_decision` | constraint, consumer, output and all declared facts |
+
+add requirements with `required`, an array of keys. for a custom purpose it selects the exact keys, defaulting to all declared and current facts. `outside_rule` lists facts excluded from that calculation. a failed validity condition still blocks endorsement. linked premises with their own dependencies are checked separately. supply their current facts by item id in `premises` when they differ from the main target. **save assessment** links the reviewed version and stores the question and answer as a new contribution.
+
 ## remove an original file
 
 **review original removal** targets one retained file. **review removal** on the recording targets the entire recording. in the CLI or MCP, use `remove_preview` with `id` and `artifact` for one file. supply the recording `id`, the unchanged `preview` and a fresh `request` to `remove`. both operations require read and removal access across the full project. review again if the impact changed.
