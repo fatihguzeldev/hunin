@@ -51,7 +51,9 @@ class Client(unittest.TestCase):
 
 class Workspace(Client):
     def test_snapshot_time_bounds(self):
-        plan = dict(pid=os.getpid(), sources=["process", "threads"], duration_ms=300, interval_ms=40)
+        plan = dict(
+            pid=os.getpid(), sources=["process", "threads"], duration_ms=300, interval_ms=40
+        )
         rid = self.run_op("record", request="bounds", plan=plan)["id"]
         report = self.wait(rid)
         for source in plan["sources"]:
@@ -544,6 +546,55 @@ print(checksum)
             self.wait(owner)
         rows = self.run_op("query", id=owner, source="process", limit=1000)["rows"]
         self.assertEqual({row["_generation"] for row in rows}, {owner, added["id"]})
+
+    def test_rolling_snapshot_edges(self):
+        plan = dict(
+            pid=os.getpid(), sources=["process"], interval_ms=40, duration_ms=5000, rolling={}
+        )
+        owner = self.run_op("record", request="edges", plan=plan)["id"]
+        try:
+            deadline = time.monotonic() + 2
+            while True:
+                time.sleep(0.08)
+                try:
+                    live = self.run_op("monitor", id=owner)
+                except AssertionError as error:
+                    if "no live monitoring data" in str(error) and time.monotonic() < deadline:
+                        continue
+                    raise
+                if live.get("available_rows", 0) >= 4:
+                    break
+                self.assertLess(time.monotonic(), deadline, live)
+            start, end = live["first_ns"], live["last_ns"]
+            self.assertLess(start, end)
+            metrics = live["metrics"].values()
+            self.assertEqual(len(metrics), 2)
+            for metric in metrics:
+                bounds = [metric["read_start_ns"], metric["time_ns"]]
+                self.assertEqual(metric["time_bounds"], bounds)
+            save = self.run_op(
+                "control", id=owner, request="save", action="save", start_ns=start, end_ns=end
+            )
+            saved = self.wait(save["id"])["outcome"]
+        finally:
+            self.run_op("control", id=owner, request="stop", action="stop")
+            self.wait(owner)
+        recording = saved["recording"]
+        summary = self.run_op("get", id=recording)["summary"]
+        self.assertEqual(summary["interval"], [start, end])
+        self.assertEqual(summary["delivery"], "complete")
+        self.assertEqual(summary["coverage"], "partial")
+        selected = summary["selected_sources"]["process"]
+        self.assertEqual(selected["evictions_before_save"], 0)
+        self.assertEqual(selected["uncertain_membership"], dict(retained=2, omitted=2))
+        rows = self.run_op("query", id=recording, limit=1000)["rows"]
+        # The live view can refresh between metrics from the same snapshot.
+        at_end = sum(m["time_ns"] == end for m in metrics)
+        self.assertEqual(len(rows), live["available_rows"] - at_end)
+        self.assertTrue(all(start <= row["time_ns"] < end for row in rows))
+        checked = self.run_op("query", id=recording, query=dict(interval=[start, end]))["result"]
+        self.assertEqual(checked["indeterminate"], 2)
+        self.assertEqual(checked["included"], len(rows) - 2)
 
     def test_rolling_borrowed_target(self):
         plan = dict(pid=os.getpid(), interval_ms=15, duration_ms=3000, rolling={"max_rows": 20})

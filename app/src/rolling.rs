@@ -7,6 +7,7 @@ struct Entry {
     source: String,
     row: Value,
     time: u64,
+    bounds: (i128, i128),
     size: usize,
 }
 pub struct Buffer {
@@ -156,6 +157,7 @@ impl Buffer {
         let time = row["time_ns"]
             .as_u64()
             .context("observation has no selectable rolling timestamp")?;
+        let bounds = hunin_analysis::point_bounds(&row)?.context("missing rolling timestamp")?;
         if row.get("event_id").is_none() {
             row["event_id"] = json!(id());
         }
@@ -164,7 +166,10 @@ impl Buffer {
         while self.used + size > self.max_bytes || self.entries.len() >= self.max_rows {
             let old = self.entries.pop_front().context("inconsistent buffer")?;
             self.used -= old.size;
-            self.windows.get_mut(&old.source).unwrap().evict(old.time);
+            self.windows
+                .get_mut(&old.source)
+                .unwrap()
+                .evict(old.time, old.bounds);
             self.evicted += 1;
         }
         let window = self.windows.entry(source.to_owned()).or_default();
@@ -182,11 +187,22 @@ impl Buffer {
             ])
             .to_string();
             if self.metrics.get(&label).is_some() || self.metrics.as_object().unwrap().len() < 256 {
-                self.metrics[label] = json!({
+                let mut metric = json!({
                     "source":source,"name":name,"worker":worker,"identity":row["identity"],
                     "value":row["value"],"unit":row["unit"],"time_ns":time,"scope":row["scope"],"target":row["target"],
                     "periodic":window.periodic,"received_monotonic_ns":hunin_capture::host_monotonic_ns()
                 });
+                for key in [
+                    "time_bounds",
+                    "read_start_ns",
+                    "alignment_uncertainty_ns",
+                    "uncertainty_ns",
+                ] {
+                    if let Some(value) = row.get(key) {
+                        metric[key] = value.clone();
+                    }
+                }
+                self.metrics[label] = metric;
             } else {
                 self.omitted_metrics += 1;
             }
@@ -194,6 +210,7 @@ impl Buffer {
         self.used += size;
         self.entries.push_back(Entry {
             time,
+            bounds,
             source: source.into(),
             row,
             size,
@@ -216,11 +233,11 @@ impl Buffer {
         let mut included = BTreeMap::<&str, Window>::new();
         // The worker freezes membership for the entire transaction. A new
         // observation cannot evict a member during publication.
-        for e in self
-            .entries
-            .iter()
-            .filter(|e| (start..end).contains(&e.time))
-        {
+        for e in &self.entries {
+            let selected = included.entry(&e.source).or_default();
+            if !selected.select(e.time, &e.row, e.bounds, start..end) {
+                continue;
+            }
             c.publish(
                 &target,
                 &e.source,
@@ -229,10 +246,6 @@ impl Buffer {
                 std::slice::from_ref(&e.row),
                 None,
             )?;
-            included
-                .entry(&e.source)
-                .or_default()
-                .insert(e.time, &e.row);
             kept += 1;
         }
         ensure!(kept > 0, "no observations retained in this interval");
@@ -256,7 +269,7 @@ impl Buffer {
             "unknown"
         };
         item["status"] = json!("partial");
-        item["summary"] = json!({"selected_sources":actual,"delivery":"complete","coverage":coverage,"rows":kept,"evictions":self.evicted,"interval":[start,end],"source_plan":c.get(owner)?["plan"]});
+        item["summary"] = json!({"selected_sources":actual,"delivery":"complete","coverage":coverage,"rows":kept,"evictions":self.evicted,"interval":[start,end],"selection":"start_ns <= time_ns < end_ns","source_plan":c.get(owner)?["plan"]});
         c.put(item)?;
         Ok(json!({"status":"saved","recording":target,"rows":kept,"coverage":coverage}))
     }

@@ -99,7 +99,8 @@ pub(crate) fn same_domain(a: &Value, b: &Value) -> bool {
         && (!clock(a).is_null() || a["_source"] == b["_source"])
 }
 
-pub(crate) fn point_bounds(row: &Value) -> Result<Option<(i128, i128)>> {
+/// Inclusive bounds in the row's clock, retaining explicit mapping uncertainty.
+pub fn point_bounds(row: &Value) -> Result<Option<(i128, i128)>> {
     if let Some(t) = row.get("time_bounds") {
         ensure!(
             t.as_array().is_some_and(|v| v.len() == 2),

@@ -1,7 +1,10 @@
 //! A timestamp can name multiple metrics. Delayed arrivals may predate the
 //! oldest element of the delivery queue.
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ops::Range,
+};
 
 #[derive(Default)]
 pub struct Window {
@@ -13,7 +16,9 @@ pub struct Window {
     pub periodic: bool,
     gaps: VecDeque<Value>,
     omitted_gaps: u64,
-    evicted_bounds: Option<(u64, u64)>,
+    evicted_bounds: Option<(i128, i128)>,
+    uncertain_retained: usize,
+    uncertain_omitted: usize,
 }
 
 impl Window {
@@ -35,7 +40,7 @@ impl Window {
         }
         self.state = "observed";
     }
-    pub fn evict(&mut self, time: u64) {
+    pub fn evict(&mut self, time: u64, bounds: (i128, i128)) {
         let n = self.times.get_mut(&time).expect("retained timestamp");
         *n -= 1;
         if *n == 0 {
@@ -43,9 +48,34 @@ impl Window {
         }
         self.count -= 1;
         self.evicted += 1;
-        let range = self.evicted_bounds.get_or_insert((time, time));
-        range.0 = range.0.min(time);
-        range.1 = range.1.max(time);
+        let range = self.evicted_bounds.get_or_insert(bounds);
+        range.0 = range.0.min(bounds.0);
+        range.1 = range.1.max(bounds.1);
+    }
+    // Save only by the requested timestamp. A read straddling an edge
+    // can leave membership uncertain on either side of the saved interval.
+    pub fn select(
+        &mut self,
+        time: u64,
+        row: &Value,
+        (low, high): (i128, i128),
+        interval: Range<u64>,
+    ) -> bool {
+        let keep = interval.contains(&time);
+        if [interval.start, interval.end]
+            .into_iter()
+            .any(|edge| low < i128::from(edge) && high >= i128::from(edge))
+        {
+            if keep {
+                self.uncertain_retained += 1;
+            } else {
+                self.uncertain_omitted += 1;
+            }
+        }
+        if keep {
+            self.insert(time, row);
+        }
+        keep
     }
     pub fn first(&self) -> Option<u64> {
         self.times.keys().next().copied()
@@ -64,12 +94,14 @@ impl Window {
             .collect();
         let overlap = self
             .evicted_bounds
-            .is_some_and(|(low, high)| low < end && high >= start);
+            .is_some_and(|(low, high)| low < i128::from(end) && high >= i128::from(start));
+        let uncertain = selected.uncertain_retained > 0 || selected.uncertain_omitted > 0;
         json!({"state_at_save":self.state, "first_ns":selected.first(),"last_ns":selected.last(),
             "available_rows":selected.count, "evictions_before_save": self.evicted,
             "possible_eviction_overlap":overlap, "sampling_gaps":gaps,
             "omitted_gap_history":self.omitted_gaps,
-            "coverage":if overlap || !gaps.is_empty() {"partial"}else{"unknown"}})
+            "uncertain_membership":{"retained":selected.uncertain_retained,"omitted":selected.uncertain_omitted},
+            "coverage":if overlap || uncertain || !gaps.is_empty() {"partial"}else{"unknown"}})
     }
     pub fn describe(&self) -> Value {
         json!({"state": self.state, "first_ns": self.first(), "last_ns": self.last(),
@@ -104,13 +136,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn evicted_reads_and_uncertain_edges_do_not_expand_saved_membership() {
+        let mut live = Window::default();
+        live.insert(10, &Value::Null);
+        live.evict(10, (7, 10));
+        let mut chosen = Window::default();
+        assert_eq!(live.selection(&chosen, 6, 7)["coverage"], "unknown");
+        assert_eq!(live.selection(&chosen, 7, 8)["coverage"], "partial");
+
+        // A mapped timestamp can lie on either side of its actual occurrence.
+        assert!(!chosen.select(11, &Value::Null, (10, 12), 12..15));
+        assert!(chosen.select(12, &Value::Null, (12, 14), 12..15));
+        assert!(chosen.select(14, &Value::Null, (13, 15), 12..15));
+        assert!(!chosen.select(15, &Value::Null, (15, 16), 12..15));
+        let saved = live.selection(&chosen, 12, 15);
+        assert_eq!(saved["available_rows"], 2);
+        assert_eq!(saved["coverage"], "partial");
+        assert_eq!(
+            saved["uncertain_membership"],
+            json!({"retained":1, "omitted":1})
+        );
+    }
+
+    #[test]
     fn saved_interval_keeps_loss_even_when_the_next_read_falls_outside() {
         let mut live = Window::default();
         live.insert(10,&json!({"sampling_missed_intervals":2,"sampling_last_gap":{"after_ns":4,"before_ns":10}}));
         let empty = Window::default();
         assert_eq!(live.selection(&empty, 5, 9)["coverage"], "partial");
         assert_eq!(live.selection(&empty, 11, 15)["coverage"], "unknown");
-        live.evict(10);
+        live.evict(10, (10, 10));
         let lost = live.selection(&empty, 10, 11);
         assert_eq!(lost["coverage"], "partial");
         assert_eq!(lost["available_rows"], 0);
@@ -122,10 +177,10 @@ mod tests {
         for time in [8, 2, 2, 4] {
             window.insert(time, &Value::Null);
         }
-        window.evict(8);
-        window.evict(2);
+        window.evict(8, (8, 8));
+        window.evict(2, (2, 2));
         assert_eq!((window.first(), window.last()), (Some(2), Some(4)));
-        window.evict(2);
+        window.evict(2, (2, 2));
         assert_eq!(window.first(), Some(4));
         let report =
             json!({"interval_ns":4,"metrics":{"x":{"periodic":true,"received_monotonic_ns":10}}});
