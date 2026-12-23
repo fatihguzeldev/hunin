@@ -29,6 +29,21 @@ on linux, `application_peak_rss_bytes` reports `getrusage` and can include memor
 
 the report records local environment markers. setting `CI=true` alone cannot establish a ci runner result. repeat the control on each deployment and keep its job record. this workload does not establish costs for other collectors, runtimes or hosts.
 
+## runtime controls
+
+use a release build with the interpreters, compilers and runtime helpers on the machine. `--run` selects installed runtimes. without it the command requests all 13 non-browser runtimes for macOS or Linux. use `HUNIN_XDEBUG` and `HUNIN_TRACE_EXPORT` for PHP and CoreCLR and put `jfr` on `PATH` for HotSpot. see the [source requirements](../../sources/README.md).
+
+```sh
+python3 tests/runtime_cost.py --run go node python --retain target/runtime-cost
+python3 tests/runtime_cost.py --verify target/runtime-cost
+```
+
+the default two rounds reverse the order of direct execution, empty capture, process, SDK, both together, each runtime profile alone and with process and SDK. the JavaScript controls include compatible profile groups. `--interval-ms` sets the requested sample period, initially 15 ms. the independent process sampler runs at a nominal 15 ms. the harness stops if it cannot confirm exit. partial recording results and failed attempts remain in `cost.json`. the command and verification fail on partial recordings unless you specify `--allow-partial`. check `partial_recordings`, per-source reasons, rejected deliveries and sampling gaps before interpreting costs.
+
+the program appends its process ID before work and writes the number of iterations, result and elapsed nanoseconds after it. each runtime has a fixed input across its own controls. Ruby sums repeated bytes with a bounded number of TracePoint transitions. the other programs compute the same integer recurrence with runtime-specific counts. compare only matched runs. the SDK example's separate 1777 output checks completion. direct execution includes the same linked code and inactive SDK calls.
+
+`application_ns` is the program's workload timer. `submit_to_closed_ns` includes launch, work, drain and conversion. `submit_to_result_ns` ends at the first query page for recorded runs and at process exit for direct runs. `observer.processes` keeps separate CPU and peak memory samples for the worker, application and any helpers seen. a short helper or final drain can escape a snapshot. `rows_by_source` counts decoded evidence. one file delivery can produce many rows. verification checks attempt order, application logs, input hashes, recording identities, original metadata, summaries and every page with read access.
+
 ## GPU controls
 
 on Apple Silicon, run the following commands with the same build. use `--device cuda` without `--counter timestamp` on a Linux host with CUDA 12.9 and CUPTI. repeat `--counter` there to request several metrics in a single hardware pass.

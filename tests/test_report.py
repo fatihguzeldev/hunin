@@ -73,6 +73,35 @@ class Report(unittest.TestCase):
             read.assert_not_called()
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "host process counters required")
+    def test_runtime_cost_does_not_advance_after_an_unsettled_worker(self):
+        import runtime_cost
+
+        args = ["runtime_cost.py", "--run", "go", "ruby", "--retain", str(self.root / "cost")]
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(runtime_cost, "cli"),
+            patch.object(runtime_cost, "file_digest", return_value="build"),
+            patch.object(runtime_cost, "build", return_value=({}, {}, 7)),
+            patch.object(runtime_cost, "trial", side_effect=TimeoutError("still busy")) as run,
+            patch("builtins.print"),
+            self.assertRaises(SystemExit) as exit_code,
+        ):
+            runtime_cost.main()
+        self.assertEqual(exit_code.exception.code, 1)
+        run.assert_called_once()
+        report = json.loads((self.root / "cost/cost.json").read_text())
+        self.assertEqual(report["requested"], ["go", "ruby"])
+        self.assertEqual(len(report["runs"]), 1)
+        self.assertEqual(report["runs"][0]["error"], "still busy")
+        with (
+            patch.dict(os.environ),
+            patch.object(runtime_cost, "file_digest", return_value="build"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "runtime schedule"):
+                runtime_cost.verify(self.root, report)
+            self.assertEqual(os.environ["HUNIN_PERMISSIONS"], "read")
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "host process counters required")
     def test_cost_witness_keeps_worker_and_child_measurements_separate(self):
         import cost
 
