@@ -374,7 +374,9 @@ dependencies = [
  "csv",
  "regex",
  "serde_json",
+ "tempfile",
  "uuid",
+ "windows-sys",
 ]
 
 [[package]]
