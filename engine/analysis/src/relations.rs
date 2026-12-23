@@ -92,37 +92,72 @@ pub(crate) fn duration(a: &Value, b: &Value) -> Result<Value> {
     Ok(result)
 }
 
-/// Explicit and producer-observed identifiers stay distinguishable. No
-/// causal edges are inferred from co-occurrence or time proximity.
-pub(crate) fn relations(rows: &[&Value], spec: &Value) -> Result<Vec<Value>> {
-    let mut result = vec![];
+fn scope(row: &Value) -> Value {
+    json!({"recording":row["_recording"],"source":row["_source"],"generation":row["_generation"],
+        "artifact":row["_artifact"],"target":row["target"],"pid":row["pid"],"device":row["device"],
+        "context":row["context"],"producer":row["producer"],"pass":row["pass"],"execution":row["execution"],
+        "replay":row["replay"]})
+}
+
+// Two distinct destinations can be intentional fan-out. Only reports claiming
+// the same immutable link id within one producer lifetime can contradict.
+fn claim(scope: &Value, link: &Value) -> Option<String> {
+    let id = link.get("id")?;
+    (id.as_str().is_some_and(|s| !s.is_empty()) || id.is_u64())
+        .then(|| json!([scope, id]).to_string())
+}
+
+pub(crate) fn relations(rows: &[&Value], spec: &Value, result: &mut Value) -> Result<Vec<Value>> {
+    ensure!(
+        spec.get("relation_scope").is_none_or(Value::is_object),
+        "expected a complete relationship scope"
+    );
+    let mut edges = vec![];
     let mut remaining = 32usize * 1024 * 1024;
+    let mut claims = BTreeMap::new();
+    let mut candidates = std::collections::BTreeSet::new();
+    let mut work = spec["max_work"].as_u64().unwrap_or(500_000).min(500_000);
     for row in rows {
-        let mut push = |link: Value| -> Result<()> {
+        let scope = scope(row);
+        if spec.get("relation_scope").is_some_and(|v| v != &scope) {
+            continue;
+        }
+        let mut push = |link: Value, basis: &str| -> Result<()> {
+            work = work
+                .checked_sub(1)
+                .context("relation work limit exceeded, narrow the input")?;
             let from = &link["from"];
             let to = &link["to"];
             ensure!(
-                !from.is_null() && !to.is_null() && link["type"].is_string(),
+                !from.is_null()
+                    && !to.is_null()
+                    && link["type"].as_str().is_some_and(|s| !s.is_empty()),
                 "invalid relation endpoints or type"
             );
+            let identity = claim(&scope, &link);
+            if let Some(id) = identity.as_ref() {
+                let fact = json!([from, to, link["type"]]);
+                remaining = remaining
+                    .checked_sub(id.len() + serde_json::to_vec(&fact)?.len())
+                    .context("relation identity limit exceeded, narrow the query")?;
+                let entry = claims
+                    .entry(id.clone())
+                    .or_insert_with(|| (fact.clone(), false));
+                entry.1 |= entry.0 != fact;
+            }
             if spec.get("from").is_some_and(|v| v != from)
                 || spec.get("to").is_some_and(|v| v != to)
-            {
-                return Ok(());
-            }
-            if let Some(node) = spec.get("node")
-                && node != from
-                && node != to
+                || spec.get("node").is_some_and(|v| v != from && v != to)
             {
                 return Ok(());
             }
             let edge = json!({"link":link,"origin":reference(row),"target":row["target"],
-                "scope":{"recording":row["_recording"],"source":row["_source"],"generation":row["_generation"],"pid":row["pid"],"device":row["device"],
-                  "context":row["context"],"producer":row["producer"],"pass":row["pass"],"execution":row["execution"]}});
+                "scope":scope,"basis":basis});
             remaining = remaining
                 .checked_sub(serde_json::to_vec(&edge)?.len())
                 .context("too many relations, narrow the query")?;
-            result.push(edge);
+            candidates.insert(scope.to_string());
+            edges.push((identity, edge));
             Ok(())
         };
         if let Some(links) = row.get("links") {
@@ -132,7 +167,12 @@ pub(crate) fn relations(rows: &[&Value], spec: &Value) -> Result<Vec<Value>> {
                 if edge.get("authority").is_none() {
                     edge["authority"] = json!("contributed");
                 }
-                push(edge)?;
+                let basis = if edge["authority"] == "derived" {
+                    "reported inference"
+                } else {
+                    "reported link"
+                };
+                push(edge, basis)?;
             }
         }
         for key in [
@@ -158,16 +198,127 @@ pub(crate) fn relations(rows: &[&Value], spec: &Value) -> Result<Vec<Value>> {
             "resource",
             "registry_id",
             "output",
+            "function",
+            "location",
+            "script_id",
+            "code_id",
+            "module_id",
         ] {
-            if let Some(value) = row
-                .get(key)
-                .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()) || integer(v).is_some())
-            {
+            if let Some(value) = row.get(key).filter(|v| {
+                v.as_str().is_some_and(|s| !s.is_empty())
+                    || integer(v).is_some()
+                    || v.as_object().is_some_and(|o| !o.is_empty())
+            }) {
                 push(
                     json!({"from":reference(row),"to":{(key):value},"type":"reported identifier","authority":"observed"}),
+                    "reported identifier",
                 )?;
             }
         }
     }
-    Ok(result)
+    let mut disputed = 0;
+    let edges = edges
+        .into_iter()
+        .map(|(id, mut edge)| {
+            if id.is_some_and(|id| claims[&id].1) {
+                edge["conflicting"] = json!(true);
+                disputed += 1;
+            }
+            edge
+        })
+        .collect::<Vec<_>>();
+    let status = if edges.is_empty() {
+        "no matching link in selected evidence"
+    } else if disputed > 0 {
+        "conflicting reports"
+    } else if candidates.len() > 1
+        && ["from", "to", "node"]
+            .iter()
+            .any(|key| spec.get(*key).is_some())
+    {
+        "multiple candidate scopes"
+    } else {
+        "reported"
+    };
+    result["relations"] = json!({"status":status,"scopes":candidates.len(),"conflicting_reports":disputed,
+        "authority":"link authority describes the producer's report. shared labels alone cannot establish identity"});
+    Ok(edges)
+}
+
+/// Compare one explicit, timed span with the visible evidence in its clock.
+/// This calculation never emits an attribution or transfers resource costs.
+pub(crate) fn overlap(rows: &[&Value], spec: &Value, result: &mut Value) -> Result<Vec<Value>> {
+    let id = spec["anchor"]
+        .as_str()
+        .context("overlap requires a published _row as anchor")?;
+    let mut matches = rows.iter().copied().filter(|row| row["_row"] == id);
+    let anchor = matches.next().context("anchor missing from selection")?;
+    ensure!(matches.next().is_none(), "ambiguous anchor");
+    let (start, end) = time::span(anchor)?.context("anchor needs both endpoints")?;
+    ensure!(
+        start < end
+            && time::point_bounds(anchor)? == Some((start, start))
+            && anchor.get("end_bounds").is_none(),
+        "anchor must be a nonempty span with precise boundaries"
+    );
+    let mut output = vec![];
+    let mut unrelated = 0;
+    let mut unknown = 0;
+    let mut disjoint = 0;
+    let mut definite = 0;
+    let mut possible = 0;
+    for &row in rows {
+        if std::ptr::eq(row, anchor) {
+            continue;
+        }
+        if !time::has_timestamp(row) {
+            unknown += 1;
+            continue;
+        }
+        if !time::same_domain(anchor, row) {
+            unrelated += 1;
+            continue;
+        }
+        if row.get("end_bounds").is_some()
+            || row["kind"] == "span" && row["end"].is_null() && row["end_ns"].is_null()
+        {
+            unknown += 1;
+            continue;
+        }
+        let bounds = time::point_bounds(row)?.context("missing time bounds")?;
+        let status = match time::contains(row, (start, end), false)? {
+            Some(false) => {
+                disjoint += 1;
+                continue;
+            }
+            Some(true) => {
+                definite += 1;
+                "definite"
+            }
+            None if row.get("end").is_none()
+                && row.get("end_ns").is_none()
+                && row["kind"] != "span" =>
+            {
+                possible += 1;
+                "possible"
+            }
+            None => {
+                unknown += 1;
+                continue;
+            }
+        };
+        let mut item = json!({"origin":reference(row),"basis":"temporal overlap","status":status,
+            "bounds":[number(bounds.0)?,number(bounds.1)?]});
+        if let Some((a, b)) = time::span(row)?
+            && a < b
+        {
+            item["intersection"] = json!([number(a.max(start))?, number(b.min(end))?]);
+        }
+        output.push(item);
+    }
+    result["overlap"] = json!({"anchor":reference(anchor),"interval":[number(start)?,number(end)?],
+        "clock":time::clock(anchor),"unit":time::tick_unit(anchor),"definite":definite,
+        "possible":possible,"unknown":unknown,"unrelated":unrelated,"disjoint":disjoint,
+        "basis":"timing alone does not establish attribution"});
+    Ok(output)
 }

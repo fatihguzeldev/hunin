@@ -111,7 +111,8 @@ pub(crate) fn same_domain(a: &Value, b: &Value) -> bool {
         && a["replay"] == b["replay"]
         && a["clock_origin_ns"] == b["clock_origin_ns"]
         && (a["_recording"] == b["_recording"] || shared_generation)
-        && (!domain.is_null() || a["_source"] == b["_source"])
+        && (!domain.is_null()
+            || a["_source"] == b["_source"] && a["_generation"] == b["_generation"])
 }
 
 /// Inclusive bounds in the row's clock, retaining explicit mapping uncertainty.
@@ -170,7 +171,7 @@ pub(crate) fn contains(row: &Value, (l, r): (i128, i128), contained: bool) -> Re
         return Ok(Some(false));
     }
     if let Some((a, b)) = point_bounds(row)?
-        && (a != b || row.get("time_bounds").is_some())
+        && (a != b || tick(row)?.is_none())
     {
         if row.get("end_ns").is_some() || row.get("end").is_some() {
             return Ok(None);

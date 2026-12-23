@@ -568,6 +568,8 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
                     | "group_by"
                     | "groups"
                     | "population"
+                    | "anchor"
+                    | "relation_scope"
                     | "from"
                     | "to"
                     | "node"
@@ -631,6 +633,17 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
         .map(|v| v.as_str().context("invalid operation"))
         .transpose()?
         .unwrap_or("rows");
+    ensure!(
+        op == "relations"
+            || ["from", "to", "node", "relation_scope"]
+                .iter()
+                .all(|k| spec.get(*k).is_none()),
+        "relation filters require op relations"
+    );
+    ensure!(
+        op == "overlap" || spec.get("anchor").is_none(),
+        "anchor requires op overlap"
+    );
     let ratio = matches!(op, "ratio" | "share");
     ensure!(
         spec.get("denominator_counter").is_some() == (ratio && spec.get("counter").is_some()),
@@ -660,7 +673,10 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
         stacks::Definitions::default()
     };
     let selected = select::select(rows, spec, &stacks)?;
-    let raw = matches!(op, "rows" | "timeline" | "fields" | "series" | "references");
+    let raw = matches!(
+        op,
+        "rows" | "timeline" | "fields" | "series" | "references" | "overlap"
+    );
     let population = spec["population"]
         .as_str()
         .unwrap_or(if raw || op == "count" {
@@ -762,7 +778,8 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             "fields" => select::discover(&evidence)?,
             "gpu" => gpu::analyze(&evidence, &mut result)?,
             "operations" => relations::operations(&evidence)?,
-            "relations" => relations::relations(&evidence, spec)?,
+            "relations" => relations::relations(&evidence, spec, &mut result)?,
+            "overlap" => relations::overlap(&evidence, spec, &mut result)?,
 
             "paths" | "ranking" | "callers" | "callees" => {
                 stacks::analyze(&evidence, &selected.rejected, spec, &mut result, &stacks)?
