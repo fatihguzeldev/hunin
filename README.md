@@ -87,6 +87,8 @@ the default suite uses the debug build. opt-in controls run real workloads. `tes
 
 `tests/report.py` keeps attempts in input order and separates alternate environments. `latest_primary_by_host` shows which builds supplied the latest smoke results and how many earlier verification attempts failed. smoke results demonstrate the checks in that configuration. full support also requires source attribution, negative controls, coverage and loss evidence.
 
+for the separate headless browser short-work controls, set `HUNIN_CHROMIUM` and `HUNIN_FIREFOX` to the test executables and put `tsc` on the path. run `python3 tests/js_controls.py --retain "$run_dir/browsers"` and then `python3 tests/js_controls.py --verify "$run_dir/browsers"` with the same hunin binary. capture uses fresh profiles for javascript and typescript in all four modes. verification starts no browsers. it checks the independent loopback request log or the selected browser network-log timestamps against both CPU and resident-memory acquisition windows. the result retains the sample endpoints and combined-mode SDK events. a gap between readings cannot establish the operation’s CPU cost. keep the project private.
+
 the [tests workflow](.github/workflows/tests.yml) runs the workspace checks and a noninteractive python control on linux, macos and windows. `--require-passing` returns a failure after writing the report if any selected smoke check fails or is blocked. a verification pass reopens the projects in the same job. the workflow does not upload the recording directories.
 
 - use `HUNIN_CHROMIUM` and `HUNIN_FIREFOX` for headless browser controls. the separate safari suite uses a visible WebDriver session. it requires prior automation permission and `HUNIN_SAFARI_NODE`.

@@ -18,6 +18,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import browser_between
 from browser_matrix import browser_version
 from workspace import BIN, Client
 
@@ -32,6 +33,7 @@ OUTPUTS = {
 selected = list(OUTPUTS)
 results = []
 examples = []
+retained = None
 
 
 def clock_offset():
@@ -246,7 +248,6 @@ class Controls(Client):
             self.assertEqual(item["status"], "partial")
         else:
             self.assertEqual(item["status"], "stopped" if attached else "complete", outcomes)
-        return execution["clock_anchor"], cpu
 
     def stale_script(self, plan, script):
         review = self.preview(plan)
@@ -441,6 +442,7 @@ if(document.body.textContent===String(after))report('after/'+after);
             cwd=str(self.cwd),
             interval_ms=100,
             duration_ms=24000,
+            preparation_ms=30000,
             browser_worker="worker.js",
             browser_frame="frame.html",
         )
@@ -473,50 +475,45 @@ if(document.body.textContent===String(after))report('after/'+after);
                     except subprocess.TimeoutExpired:
                         child.kill()
 
-    def between(self, run, events, anchor, cpu):
-        self.assertEqual({r["sampling_period_ns"] for r in cpu}, {100_000_000})
-        proof = []
-        times = dict(events)
-        for i in range(10):
-            start = times[f"begin/{i}"]
-            end = times[f"end/{i}/1777"]
-            lower = start - anchor["host_ns"] + anchor["session_lower_ns"]
-            upper = end - anchor["host_ns"] + anchor["session_upper_ns"]
-            for left, right in zip(cpu, cpu[1:]):
-                if left["time_ns"] < lower <= upper < right["read_start_ns"]:
-                    proof.append(
-                        dict(
-                            operation=i,
-                            peer_ns=[start, end],
-                            envelope_ns=[lower, upper],
-                            between_ns=[left["time_ns"], right["read_start_ns"]],
-                        )
-                    )
-        self.assertTrue(proof, "no independently timed operation between samples")
-        run.update(short=proof, anchor=anchor, period_ns=100_000_000)
-        lower, upper = proof[0]["envelope_ns"]
-        rows = self.run_op(
-            "query", id=self.handle, source="process", query={"interval": [lower, upper + 1]}
-        )["rows"]
-        self.assertEqual(rows, [])
+    def between(self, run, events):
+        witness = dict(
+            runtime=self.runtime_id, variant=self.variant, mode=run["mode"], recording=self.handle
+        )
+        if "markers_utc_ns" in run:
+            for key in ("markers_utc_ns", "offset_ns", "rounding_ns"):
+                witness[key] = run[key]
+        else:
+            witness["requests"] = events
+        if retained:
+            path = retained / f"{self.runtime_id}-{self.variant}-{run['mode']}.witness"
+            with path.open("x") as log:
+                json.dump(witness, log)
+        run.update(browser_between.prove(self.run_op, witness))
 
     def attachment(self, base, peer, run):
         with self.independent(self.ordinary(base, peer), peer) as child:
             self.assertEqual(peer["events"][0][0], "early/10")
             plan = dict(
-                mode="attach", pid=child.pid, interval_ms=100, duration_ms=1000, sources=["process"]
+                mode="attach",
+                pid=child.pid,
+                interval_ms=100,
+                duration_ms=1000,
+                preparation_ms=30000,
+                sources=["process"],
             )
             review = self.preview(plan)
             self.start(plan, review)
             peer["resume"].set()
-            anchor, cpu = self.check_result(run, attached=True)
+            self.check_result(run, attached=True)
             self.assertIsNone(child.poll())
             self.assertIn("done", dict(peer["events"]))
             self.assertNotIn("after/1777", dict(peer["events"]))
             peer["finish"].set()
         self.assertEqual(peer["events"][-1][0], "after/1777")
-        self.between(run, peer["events"], anchor, cpu)
+        self.between(run, peer["events"])
         run.update(continued=True, pre_attach=peer["events"][0], after_detach=peer["events"][-1])
+        if retained:
+            return
         peer["started"].clear()
         peer["resume"].clear()
         with self.independent(self.ordinary(base, peer), peer) as replacement:
@@ -550,17 +547,12 @@ if(document.body.textContent===String(after))report('after/'+after);
             offset_ns=[lo, hi],
             rounding_ns=margin,
         )
-        events = []
-        for i in range(expected):
-            events.append((f"begin/{i}", windows[2 * i][1] + lo - margin))
-            events.append((f"end/{i}/1777", windows[2 * i + 1][1] + hi + margin))
-        return events
 
     def browser(self, runtime, variant, record):
         profile = BROWSERS[runtime]
         record["scope"] = "browser root process including shared activity"
         with peer() as state:
-            for short in [True, False]:
+            for short in [True] if retained else [True, False]:
                 base = self.document(runtime, variant, state, short)
                 cases = (
                     [("launch", False), ("prepared", False), ("combined", False), ("attach", False)]
@@ -580,16 +572,18 @@ if(document.body.textContent===String(after))report('after/'+after);
                     state["finish"].set()
                     if mode == "launch":
                         state["resume"].set()
-                        with self.independent(self.ordinary(base, state), state):
-                            pass
-                        independent = [key for key, _ in state["events"]]
-                        state["events"].clear()
-                        state["started"].clear()
+                        if not retained:
+                            with self.independent(self.ordinary(base, state), state):
+                                pass
+                            independent = [key for key, _ in state["events"]]
+                            state["events"].clear()
+                            state["started"].clear()
                         plan = dict(
                             mode="launch",
                             cwd=str(self.cwd),
                             argv=self.ordinary(base, state),
                             interval_ms=100,
+                            preparation_ms=30000,
                             sources=["process"],
                         )
                     else:
@@ -620,32 +614,19 @@ if(document.body.textContent===String(after))report('after/'+after);
                             time.sleep(0.005)
                         self.disrupt(runtime)
                     state["resume"].set()
-                    anchor, cpu = self.check_result(run, profile=profile, disrupted=disrupted)
+                    self.check_result(run, profile=profile, disrupted=disrupted)
                     if mode == "launch":
-                        events = state["events"]
-                        log = [key for key, _ in events]
+                        log = [key for key, _ in state["events"]]
                         self.assertEqual(log.count("start"), 1)
                         self.assertEqual(log[-2:], ["done", "after/1777"])
                         run.update(starts=1, outcome=1777)
-                        self.assertEqual(log, independent)
-                        run["independent_agrees"] = True
+                        if not retained:
+                            self.assertEqual(log, independent)
+                            run["independent_agrees"] = True
                     else:
-                        events = self.marker_events(
-                            runtime, path, before, clock_offset(), run, short
-                        )
+                        self.marker_events(runtime, path, before, clock_offset(), run, short)
                     if short:
-                        self.between(run, events, anchor, cpu)
-                        if mode == "combined":
-                            signals = self.run_op(
-                                "query",
-                                id=self.handle,
-                                source="sdk",
-                                query={"where": {"name": "short"}},
-                            )["rows"]
-                            self.assertEqual(
-                                [(s["operation"], s["value"]) for s in signals],
-                                [(str(i), 1777) for i in range(10)],
-                            )
+                        self.between(run, state["events"])
                     elif not disrupted:
                         sample = self.run_op(
                             "query",
@@ -663,9 +644,13 @@ if(document.body.textContent===String(after))report('after/'+after);
                         }
 
     def test_controls(self):
+        if retained:
+            self.project = retained / "project"
+            self.identity = self.run_op("init")["project"]
         for runtime in selected:
             for variant in ["js", "ts"]:
                 with self.subTest(runtime=runtime, variant=variant):
+                    self.runtime_id, self.variant = runtime, variant
                     self.cwd = self.root / (runtime + "-" + variant)
                     self.cwd.mkdir()
                     self.scratch = self.cwd / "private"
@@ -701,19 +686,46 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", choices=list(OUTPUTS), action="append")
     parser.add_argument("--report", type=Path)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--retain",
+        type=Path,
+        help="run only independent browser short-work controls in a new directory",
+    )
+    action.add_argument(
+        "--verify",
+        type=Path,
+        help="reopen short-work controls read-only without starting a browser",
+    )
     parser.add_argument("-v", action="store_true")
     args = parser.parse_args()
-    selected = args.run or selected
+    if args.verify:
+        if args.run or args.report:
+            parser.error("verification cannot be combined with capture options")
+        browser_between.verify(args.verify, Client(), BIN, BROWSERS)
+        raise SystemExit(0)
+    retained = args.retain
+    selected = args.run or (list(BROWSERS) if retained else selected)
+    if retained:
+        if set(selected) - set(BROWSERS) or len(selected) != len(set(selected)):
+            parser.error("retained controls require distinct browser runtimes")
+        retained.mkdir(mode=0o700, parents=True)
+        retained = retained.resolve()
     report = dict(
         binary=hashlib.sha256(BIN.read_bytes()).hexdigest(),
         started=datetime.now(timezone.utc).isoformat(),
         host=platform.platform(),
+        runtimes=selected,
         cases=results,
         examples=examples,
     )
     result = unittest.TextTestRunner(verbosity=2 if args.v else 1).run(
-        unittest.defaultTestLoader.loadTestsFromTestCase(Controls)
+        Controls("test_controls")
+        if retained
+        else unittest.defaultTestLoader.loadTestsFromTestCase(Controls)
     )
+    if retained:
+        (retained / "short.json").write_text(json.dumps(report, indent=2) + "\n")
     if args.report:
         args.report.write_text(json.dumps(report, indent=2) + "\n")
     raise SystemExit(0 if result.wasSuccessful() else 1)
