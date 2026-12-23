@@ -437,7 +437,7 @@ fn switch_counters_stay_processor_scoped_even_when_a_thread_is_identified() {
     let mut switch = event(THREAD, 36, 8, &[11, 0, 0, 0, 0, 0]);
     switch["pmc_counts"] = json!([90, 20]);
     input.push(switch);
-    input.push(event(THREAD, 36, 4, &[11, 0, 0, 0, 0, 0]));
+    input.push(event(THREAD, 36, 4, &[0, 11, 0, 0, 0, 0]));
     let rows = project(input.clone(), report(), &binding).unwrap();
     assert_eq!(rows[0]["lost"], false);
     assert_eq!(rows[0]["pmc"]["matching_width"], 1);
@@ -460,4 +460,75 @@ fn switch_counters_stay_processor_scoped_even_when_a_thread_is_identified() {
     assert_eq!(rows[0]["pmc"]["invalid"], 1);
     assert_eq!(rows[0]["joined_samples"], 1);
     assert!(rows.last().unwrap().get("requested_sources").is_none());
+}
+
+#[test]
+fn migration_needs_a_matching_lifetime_and_an_observed_switch_out() {
+    let mut rows = fixture();
+    let mut arrival = event(THREAD, 36, 60, &[11, 0, 0, 0, 0, 0]);
+    arrival["cpu"] = json!(2);
+    rows.extend([
+        event(THREAD, 36, 20, &[11, 0, 0, 0, 0, 0]),
+        event(THREAD, 36, 30, &[0, 11, 0, 0, 0, 0]),
+        event(THREAD, 50, 50, &[11, 0]),
+        arrival,
+    ]);
+    let observed = project(rows.clone(), report(), &binding()).unwrap();
+    let last = observed.last().unwrap();
+    assert_eq!(last["migrated"], true);
+    assert_eq!(last["switch_out_cpu"], 1);
+    assert_eq!(last["off_cpu_ns"], 3000);
+    assert_eq!(last["ready_to_run_ns"], 1000);
+    rows.remove(6);
+    let missing = project(rows.clone(), report(), &binding()).unwrap();
+    let last = missing.last().unwrap();
+    assert!(last["scheduling_gap"].is_string());
+    assert!(last.get("off_cpu_ns").is_none() && last.get("ready_to_run_ns").is_none());
+    assert_eq!(missing[0]["scheduling_conflicts"], 1);
+    assert_eq!(missing[0]["joined_samples"], 1);
+    let mut loss = report();
+    loss["events_lost"] = json!(1);
+    let lost = project(rows, loss, &binding()).unwrap();
+    assert!(lost.last().unwrap()["scheduling_gap"].is_string());
+}
+
+#[test]
+fn reused_tcp_ids_require_endpoints_and_an_unambiguous_boundary() {
+    use super::io::TCP;
+    let mut rows = fixture();
+    let packet = |op, t, extra: &[u32]| {
+        event(
+            TCP,
+            op,
+            t,
+            &[
+                &[10, 80, 0x0100007f, 0x0101a8c0, 0x5000bb01][..],
+                extra,
+                &[90, 27, 0],
+            ]
+            .concat(),
+        )
+    };
+    let mut reverse = packet(11, 21, &[]);
+    reverse["destination"] = json!("192.168.1.1");
+    reverse["source_address"] = json!("127.0.0.1");
+    reverse["source_port"] = json!(443);
+    reverse["destination_port"] = json!(80);
+    let mut changed = packet(11, 22, &[]);
+    changed["destination_port"] = json!(4321);
+    rows.extend([
+        packet(12, 20, &[0, 0, 100, 0]),
+        reverse,
+        changed,
+        packet(11, 23, &[]),
+        packet(12, 24, &[0, 0, 100, 0]),
+        packet(12, 24, &[0, 0, 100, 0]),
+        packet(11, 25, &[]),
+    ]);
+    let rows = project(rows, report(), &binding()).unwrap();
+    assert_eq!(rows[7]["connection_record"], 5);
+    assert!(rows[8]["connection_uncertain"].is_string());
+    assert!(rows[9].get("connection_record").is_none());
+    assert!(rows[11]["connection_uncertain"].is_string());
+    assert!(rows[12].get("connection_record").is_none());
 }

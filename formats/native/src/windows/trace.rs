@@ -207,6 +207,9 @@ pub(super) fn ns(qpc: u64, freq: u64) -> Option<u64> {
 struct Scheduler {
     ready: BTreeMap<usize, Option<u64>>,
     running: BTreeMap<u64, (usize, u64)>,
+    assigned: BTreeMap<usize, u64>,
+    stopped: BTreeMap<usize, (u64, u64)>,
+    gaps: u64,
 }
 
 impl Scheduler {
@@ -222,21 +225,58 @@ impl Scheduler {
             return;
         }
         let cpu = n(row, "cpu");
-        if let Some((thread, begin)) = self.running.remove(&cpu)
-            && old.is_some_and(|w| w.thread == thread)
-            && t > begin
-        {
-            row["previous_running_ns"] = json!(ns(t - begin, freq));
-            row["previous_switch_qpc"] = json!(begin);
+        if let Some((thread, begin)) = self.running.remove(&cpu) {
+            self.assigned.remove(&thread);
+            if old.is_some_and(|w| w.thread == thread) && t > begin {
+                row["previous_running_ns"] = json!(ns(t - begin, freq));
+                row["previous_switch_qpc"] = json!(begin);
+            } else {
+                self.ready.remove(&thread);
+                row["scheduling_gap"] =
+                    json!("switch time or outgoing thread conflicts with previous switch");
+                row["uncertain_after_qpc"] = json!(begin);
+            }
+        }
+        if let Some(w) = old {
+            self.ready.remove(&w.thread);
+            if let Some(other) = self.assigned.remove(&w.thread) {
+                self.running.remove(&other);
+                row["scheduling_gap"] =
+                    json!("outgoing thread was last observed on another processor");
+            }
+            self.stopped.insert(w.thread, (cpu, t));
         }
         if let Some(w) = worker {
-            self.running.insert(cpu, (w.thread, t));
-            if let Some(Some(ready)) = self.ready.remove(&w.thread)
-                && t > ready
-            {
-                row["ready_to_run_ns"] = json!(ns(t - ready, freq));
-                row["ready_qpc"] = json!(ready);
+            if let Some(other) = self.assigned.insert(w.thread, cpu) {
+                self.running.remove(&other);
+                self.ready.remove(&w.thread);
+                row["scheduling_gap"] = json!("incoming thread lacks an intervening switch out");
             }
+            self.running.insert(cpu, (w.thread, t));
+            if let Some((last_cpu, left)) = self.stopped.remove(&w.thread)
+                && left < t
+                && row.get("scheduling_gap").is_none()
+            {
+                row["switch_out_cpu"] = json!(last_cpu);
+                row["switch_out_qpc"] = json!(left);
+                row["migrated"] = json!(last_cpu != cpu);
+                row["off_cpu_ns"] = json!(ns(t - left, freq));
+            }
+            if let Some(candidate) = self.ready.remove(&w.thread) {
+                if let Some(ready) = candidate
+                    && t > ready
+                    && row.get("scheduling_gap").is_none()
+                {
+                    row["ready_to_run_ns"] = json!(ns(t - ready, freq));
+                    row["ready_qpc"] = json!(ready);
+                } else {
+                    row["ready_uncertain"] =
+                        json!("ambiguous or tied ready event, or interrupted switch sequence");
+                }
+            }
+        }
+        if row.get("scheduling_gap").is_some() {
+            self.gaps += 1;
         }
     }
 }
@@ -363,7 +403,11 @@ pub(super) fn project(
                     row["old_worker"] =
                         json!(format!("etw:{trace}:{}:{}", n(&row, "old_tid"), w.thread));
                 }
-                scheduler.observe(&mut row, worker, old, freq);
+                if lost {
+                    row["scheduling_gap"] = json!("trace loss or incomplete finalization");
+                } else {
+                    scheduler.observe(&mut row, worker, old, freq);
+                }
             }
         }
         budget = budget
@@ -372,6 +416,10 @@ pub(super) fn project(
         rows[i] = row;
     }
     report["joined_samples"] = json!(joined);
+    report["scheduling_conflicts"] = json!(scheduler.gaps);
+    if scheduler.gaps != 0 {
+        report["lost"] = json!(true);
+    }
     if binding["pdb_inputs"]
         .as_array()
         .is_some_and(|v| !v.is_empty())

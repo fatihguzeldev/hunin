@@ -147,7 +147,28 @@ pub(super) struct Operations {
     disk: BTreeMap<u64, Option<usize>>,
     file: BTreeMap<u64, Option<usize>>,
     files: BTreeMap<u64, usize>,
-    connections: BTreeMap<(u64, u64), usize>,
+    connections: BTreeMap<(u64, u64), (u64, Option<usize>)>,
+}
+
+fn same_connection(open: &Value, event: &Value) -> bool {
+    let endpoints = |src: &str, sport: &str, dst: &str, dport: &str| {
+        open["source_address"] == event[src]
+            && open["source_port"] == event[sport]
+            && open["destination"] == event[dst]
+            && open["destination_port"] == event[dport]
+    };
+    open["family"] == event["family"]
+        && (endpoints(
+            "source_address",
+            "source_port",
+            "destination",
+            "destination_port",
+        ) || endpoints(
+            "destination",
+            "destination_port",
+            "source_address",
+            "source_port",
+        ))
 }
 
 impl Operations {
@@ -165,13 +186,25 @@ impl Operations {
                     row["name"].as_str(),
                     Some("connect" | "accept" | "reconnect")
                 ) {
-                    self.connections.insert(key, i);
-                } else if let Some(&connection) = self.connections.get(&key) {
-                    if rows[connection]["qpc"] != t {
-                        row["connection_record"] = json!(connection)
+                    let tied = self
+                        .connections
+                        .get(&key)
+                        .is_some_and(|(time, _)| *time == t);
+                    self.connections.insert(key, (t, (!tied).then_some(i)));
+                    if tied {
+                        row["connection_uncertain"] = json!("ambiguous connection boundary");
+                    }
+                } else {
+                    if let Some(&(start, Some(connection))) = self.connections.get(&key) {
+                        if !same_connection(&rows[connection], row) {
+                            self.connections.insert(key, (t, None));
+                            row["connection_uncertain"] = json!("connection endpoints changed");
+                        } else if start < t {
+                            row["connection_record"] = json!(connection);
+                        }
                     }
                     if row["name"] == "disconnect" {
-                        self.connections.remove(&key);
+                        self.connections.insert(key, (t, None));
                     }
                 }
             }
