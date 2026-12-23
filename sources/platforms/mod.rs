@@ -67,6 +67,10 @@ impl Sample {
         memory["quantity"] = json!("gauge");
         memory["value"] = json!(self.resident);
         memory["definition"] = json!(RESIDENT);
+        #[cfg(target_os = "linux")]
+        if let Some(tid) = self.native.get("address_space_tid") {
+            memory["address_space_tid"] = tid.clone();
+        }
         [cpu, memory]
     }
 }

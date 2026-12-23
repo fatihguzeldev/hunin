@@ -31,9 +31,12 @@ struct Stat {
 }
 
 fn stat(pid: u32) -> Result<Stat> {
-    stat_path(std::path::Path::new(&format!("/proc/{pid}/stat")))
+    read_stat(std::path::Path::new(&format!("/proc/{pid}/stat")), true)
 }
 fn stat_path(path: &std::path::Path) -> Result<Stat> {
+    read_stat(path, false)
+}
+fn read_stat(path: &std::path::Path, group: bool) -> Result<Stat> {
     let bytes = fs::read(path)?;
     // comm is arbitrary bytes and can contain a closing parenthesis.
     let fields = bytes
@@ -44,7 +47,8 @@ fn stat_path(path: &std::path::Path) -> Result<Stat> {
         .split_ascii_whitespace()
         .collect();
     ensure!(parts.len() > 38, "invalid process stat");
-    if parts[0] == "Z" {
+    let threads = parts[17].parse()?;
+    if parts[0] == "Z" && !(group && threads > 1) {
         return Err(std::io::Error::from_raw_os_error(libc::ESRCH).into());
     }
     // The first remaining token is field 3 of proc_pid_stat(5).
@@ -57,7 +61,7 @@ fn stat_path(path: &std::path::Path) -> Result<Stat> {
         kernel: parts[12].parse()?,
         priority: parts[15].parse()?,
         nice: parts[16].parse()?,
-        threads: parts[17].parse()?,
+        threads,
         birth: parts[19].parse()?,
         vsize: parts[20].parse()?,
         rss: parts[21].parse()?,
@@ -75,12 +79,60 @@ fn schedstat(path: &std::path::Path, scope: &str) -> Option<Value> {
         "timeslices":values.next()??,"scope":scope,"accounting_enabled":"unknown"}),
     )
 }
+// The initial thread can exit before other threads. In that case the
+// thread group still accounts CPU ticks, but its leader no longer exposes
+// the shared address space. Never use the leader's zero RSS as a reading.
+fn address_space(pid: u32, group: &Stat) -> Result<(String, Option<String>, u64, u64, u32)> {
+    fn image(path: &std::path::Path) -> Result<(String, Option<String>)> {
+        let exe = path.join("exe");
+        let name = fs::read_link(&exe)?.to_string_lossy().into_owned();
+        let id = fs::metadata(&exe)
+            .ok()
+            .map(|m| format!("{}:{}", m.dev(), m.ino()));
+        Ok((name, id))
+    }
+    let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+    if group.state != 'Z' && group.vsize != 0 {
+        let (name, id) = image(&proc)?;
+        return Ok((name, id, group.vsize, group.rss, pid));
+    }
+    for entry in fs::read_dir(proc.join("task"))?.take(4096) {
+        let entry = entry?;
+        let tid: u32 = entry.file_name().to_string_lossy().parse()?;
+        if tid == pid {
+            continue;
+        }
+        let task = entry.path();
+        let info = task.join("stat");
+        let Ok(before) = stat_path(&info) else {
+            continue;
+        };
+        if before.vsize == 0 {
+            continue;
+        }
+        let (name, id) = match image(&task) {
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                continue;
+            }
+            other => other?,
+        };
+        if let Ok(after) = stat_path(&info)
+            && after.birth == before.birth
+            && after.vsize != 0
+        {
+            return Ok((name, id, after.vsize, after.rss, tid));
+        }
+    }
+    Err(std::io::Error::from_raw_os_error(libc::ESRCH).into())
+}
+
 pub fn sample(pid: u32) -> Result<Sample> {
     let a = stat(pid)?;
     let path = format!("/proc/{pid}");
-    let image = fs::read_link(format!("{path}/exe"))?
-        .to_string_lossy()
-        .into_owned();
+    let (image, image_id, vsize, resident, address_space_tid) = address_space(pid, &a)?;
     let namespace = fs::read_link("/proc/self/ns/pid")?;
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     let status = fs::read_to_string(format!("{path}/status")).ok();
@@ -112,9 +164,6 @@ pub fn sample(pid: u32) -> Result<Sample> {
             .collect::<serde_json::Map<_, _>>()
     });
     let scheduler = schedstat(path.as_ref(), "thread group leader");
-    let image_id = fs::metadata(format!("{path}/exe"))
-        .ok()
-        .map(|m| format!("{}:{}", m.dev(), m.ino()));
     let b = stat(pid)?;
     ensure!(a.birth == b.birth, "process changed during acquisition");
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
@@ -131,8 +180,10 @@ pub fn sample(pid: u32) -> Result<Sample> {
         },
         user_ns: ns(b.user),
         kernel_ns: ns(b.kernel),
-        resident: b.rss * page as u64,
-        native: json!({"provider":"procfs","ticks_per_second":hz,"user_ticks":b.user,"system_ticks":b.kernel,"page_size":page,"minor_faults":b.minor_faults,"major_faults":b.major_faults,"threads":b.threads,"vsize":b.vsize,"status":status,"io":io,"io_fields":io_fields,"leader_scheduler":scheduler}),
+        resident: resident
+            .checked_mul(page as u64)
+            .context("invalid resident size")?,
+        native: json!({"provider":"procfs","ticks_per_second":hz,"user_ticks":b.user,"system_ticks":b.kernel,"page_size":page,"minor_faults":b.minor_faults,"major_faults":b.major_faults,"threads":b.threads,"vsize":vsize,"address_space_tid":address_space_tid,"leader_state":b.state,"status":status,"io":io,"io_fields":io_fields,"leader_scheduler":scheduler}),
     })
 }
 pub fn parents() -> Result<Vec<(u32, u32)>> {

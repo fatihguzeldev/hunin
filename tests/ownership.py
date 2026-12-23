@@ -18,6 +18,69 @@ from workspace import BIN, Client
 
 
 class Ownership(Client):
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "Linux pthreads")
+    def test_group_memory_and_cpu_survive_initial_thread_exit(self):
+        source = self.root / "group.c"
+        source.write_text("""
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static void *work(void *unused) {
+    usleep(120000);
+    volatile char *mem=malloc(8*1024*1024);
+    for (int i=0;i<8*1024*1024;i+=4096) mem[i]=1;
+    printf("%ld\\n",syscall(SYS_gettid));
+    fflush(stdout);
+    for(int i=0;i<200 && access("finish",F_OK);i++){
+        for (int j=0;j<250000;j++) mem[j%4096]=1;
+        usleep(10000);
+    }
+    free((void *)mem);
+    return NULL;
+}
+int main(void) {
+    pthread_t t;
+    if (pthread_create(&t,NULL,work,NULL)) return 1;
+    usleep(50000);
+    pthread_exit(NULL);
+}
+""")
+        subprocess.run(["cc", "-pthread", str(source), "-o", str(self.root / "group")], check=True)
+        with subprocess.Popen(
+            [str(self.root / "group")], cwd=self.root, stdout=subprocess.PIPE
+        ) as child:
+            try:
+                tid = int(child.stdout.readline())
+                proc = Path("/proc") / str(child.pid)
+                state = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+                self.assertEqual(state[0], "Z")
+                self.assertEqual(int(state[21]), 0)
+                thread = proc / "task" / str(tid) / "stat"
+                resident = int(thread.read_text().rsplit(")", 1)[1].split()[21])
+                self.assertGreater(resident * os.sysconf("SC_PAGE_SIZE"), 7 * 1024 * 1024)
+                plan = dict(pid=child.pid, interval_ms=20, duration_ms=200)
+                review = self.run_op("preview", plan=plan)
+                rid = self.run_op("record", request="live-group", plan=plan, preview=review)["id"]
+                result = self.wait(rid)
+                self.assertIsNone(child.poll())
+                rows = self.run_op("query", id=rid, source="process")["rows"]
+                self.assertEqual(result["summary"]["execution"]["stop_reason"], "duration")
+                self.assertEqual({r["pid"] for r in rows}, {child.pid})
+                cpu = [r for r in rows if r["name"] == "cpu_time"]
+                self.assertGreater(len(cpu), 2)
+                self.assertGreater(cpu[-1]["value"], cpu[0]["value"])
+                for row in rows:
+                    if row["name"] == "resident_memory":
+                        self.assertEqual(row["address_space_tid"], tid)
+                        self.assertGreater(row["value"], 7 * 1024 * 1024)
+            finally:
+                (self.root / "finish").touch()
+                child.wait(timeout=4)
+        self.assertEqual(child.returncode, 0)
+        self.run_op("record", request="after-exit", plan=plan, preview=review, reject=True)
+
     def setUp(self):
         super().setUp()
         private = patch.dict(os.environ, {key: str(self.root) for key in ("TMPDIR", "TMP", "TEMP")})
