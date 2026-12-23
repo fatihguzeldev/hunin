@@ -8,7 +8,7 @@ use super::*;
 use crate::rolling::Buffer;
 use hunin_project::{Change, id};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs::{File, OpenOptions},
     io::Write,
     process::{Command, Stdio},
@@ -430,7 +430,8 @@ impl Worker<'_> {
         deadline: Option<Instant>,
         external: Option<&Value>,
     ) -> Result<Value> {
-        let announced = std::cell::Cell::new(false);
+        let announced = Cell::new(false);
+        let monitor_dirty = Cell::new(false);
         let initial = Instant::now();
         let buffer = RefCell::new(plan.get("rolling").map(Buffer::new).transpose()?);
         if let Some(b) = buffer.borrow_mut().as_mut() {
@@ -473,15 +474,24 @@ impl Worker<'_> {
                 if let Some(b) = buffer.borrow_mut().as_mut() {
                     b.push(source, row)?;
                     b.check_coverage(&mut self.db.borrow_mut(), self.owner, self.secret)?;
-                    self.db
-                        .borrow()
-                        .update_monitor(self.owner, self.secret, &b.monitor())
+                    monitor_dirty.set(true);
+                    Ok(())
                 } else {
                     persist(source, std::slice::from_ref(&row))
                 }
             },
             &mut || {
-                let cmd = self.control(buffer.borrow_mut().as_mut(), Some(recording))?;
+                let mut buffer = buffer.borrow_mut();
+                // Publish the latest window once per poll, before processing
+                // saves. Each row still gets its own eviction and late check.
+                if monitor_dirty.replace(false)
+                    && let Some(b) = buffer.as_ref()
+                {
+                    self.db
+                        .borrow()
+                        .update_monitor(self.owner, self.secret, &b.monitor())?;
+                }
+                let cmd = self.control(buffer.as_mut(), Some(recording))?;
                 if cmd.is_none() && deadline.is_some_and(|d| Instant::now() >= d) {
                     return Ok(Some("stop".into()));
                 }
