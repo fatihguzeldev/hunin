@@ -237,6 +237,8 @@ class Knowledge(Client):
         old = self.contribute("subject", "requirement", "budget", private["id"])
         decision = self.contribute("choice", "decision", "confidential choice", old["id"])
         new = self.edit(old, "revision", "applies to all builds", links=[])
+        self.edit(private, "withdraw", "wrong build", state="withdrawn")
+        self.assertIn("withdrawn", [issue["issue"] for issue in self.review(decision)])
         policy = self.root / "policy.json"
         grants = {old["id"]: True, decision["id"]: True}
         policy.write_text(json.dumps({"project": self.identity, "items": grants}))

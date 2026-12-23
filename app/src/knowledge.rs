@@ -232,16 +232,50 @@ fn related(v: &View, scope: Option<&Scope>, id: &str) -> Result<Vec<Value>> {
 }
 
 fn review(v: &View, item: &Value, scope: Option<&Scope>) -> Result<Value> {
-    let mut pending = vec![item.clone()];
+    let mut pending = vec![(item.clone(), true)];
     let mut seen = BTreeSet::new();
     let mut issues = vec![];
-    while let Some(subject) = pending.pop() {
+    while let Some((subject, current)) = pending.pop() {
         let id = text(&subject, "id")?;
-        if !seen.insert(id.to_owned()) {
+        if !seen.insert((id.to_owned(), text(&subject, "version")?.to_owned())) {
+            continue;
+        }
+        for link in subject["links"].as_array().into_iter().flatten() {
+            let target = link.as_str().context("invalid link")?;
+            match visible(v, scope, target) {
+                Ok(other) => {
+                    let cited = citation(v, &subject, target)?;
+                    if let Some(version) = cited.as_str()
+                        && cited != other["version"]
+                    {
+                        issues.push(json!({"issue":"changed premise","id":id,"version":subject["version"],"cited_version":cited,"item":summary(&other)}));
+                        // A newer premise can drop an earlier citation. It
+                        // still matters to the decision that used it.
+                        if matches!(other["kind"].as_str(), Some("knowledge" | "investigation"))
+                            && let Ok(earlier) = visible(&v.at(version)?, scope, target)
+                        {
+                            pending.push((earlier, false));
+                        }
+                    }
+                    pending.push((other, true));
+                }
+                Err(_) if scope.is_none() => {
+                    issues.push(json!({"issue":"unavailable","id":target}))
+                }
+                Err(_) => bail!("item unavailable"),
+            }
+        }
+        if !current {
             continue;
         }
         if matches!(subject["state"].as_str(), Some("disputed" | "withdrawn")) {
             issues.push(json!({"issue":subject["state"],"item":summary(&subject)}));
+        }
+        if subject["category"] == "hypothesis"
+            || (subject["category"] == "decision"
+                && subject["links"].as_array().is_none_or(Vec::is_empty))
+        {
+            issues.push(json!({"issue":"unverified premise","item":summary(&subject)}));
         }
         if matches!(
             subject["kind"].as_str(),
@@ -267,22 +301,6 @@ fn review(v: &View, item: &Value, scope: Option<&Scope>) -> Result<Value> {
                         && other["state"] != "resolved")
             {
                 issues.push(json!({"issue":other["category"],"id":id,"item":summary(&other)}));
-            }
-        }
-        for link in subject["links"].as_array().into_iter().flatten() {
-            let target = link.as_str().context("invalid link")?;
-            match visible(v, scope, target) {
-                Ok(other) => {
-                    let cited = citation(v, &subject, target)?;
-                    if !cited.is_null() && cited != other["version"] {
-                        issues.push(json!({"issue":"changed premise","id":id,"cited_version":cited,"item":summary(&other)}));
-                    }
-                    pending.push(other);
-                }
-                Err(_) if scope.is_none() => {
-                    issues.push(json!({"issue":"unavailable","id":target}))
-                }
-                Err(_) => bail!("item unavailable"),
             }
         }
     }
@@ -364,7 +382,18 @@ fn changes(v: &View, scope: Option<&Scope>, args: &Value) -> Result<Vec<Value>> 
                 }
                 let mut event = summary(&version);
                 event["revision"] = json!(token);
-                for key in ["links", "versions", "action", "outcome", "cleanup"] {
+                for key in [
+                    "links",
+                    "versions",
+                    "action",
+                    "outcome",
+                    "cleanup",
+                    "admission",
+                    "next",
+                    "trial",
+                    "step",
+                    "warmup",
+                ] {
                     if let Some(value) = version.get(key) {
                         event[key] = value.clone();
                     }
