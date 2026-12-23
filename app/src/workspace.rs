@@ -142,7 +142,7 @@ fn page(args: &Value, mut rows: Vec<Value>) -> Result<Value> {
 pub fn active(status: &Value) -> bool {
     matches!(
         status.as_str(),
-        Some("active" | "accepted" | "pending" | "running")
+        Some("active" | "accepted" | "pending" | "paused" | "running")
     )
 }
 

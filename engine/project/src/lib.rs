@@ -277,7 +277,7 @@ impl View<'_> {
         ensure!(
             !matches!(
                 item["status"].as_str(),
-                Some("active" | "accepted" | "pending" | "running" | "uncertain")
+                Some("active" | "accepted" | "pending" | "paused" | "running" | "uncertain")
             ),
             "active or unsettled work"
         );
@@ -296,7 +296,7 @@ impl View<'_> {
             ensure!(
                 !matches!(
                     body["status"].as_str(),
-                    Some("active" | "accepted" | "pending" | "running" | "uncertain")
+                    Some("active" | "accepted" | "pending" | "paused" | "running" | "uncertain")
                 ),
                 "dependent work remains unsettled"
             );

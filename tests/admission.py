@@ -1,0 +1,86 @@
+"""Admission decisions must match the commands observed outside Hunin."""
+
+import concurrent.futures
+import os
+import sys
+import time
+import unittest
+
+from workspace import Client
+
+
+@unittest.skipIf(os.name == "nt", "posix shell control")
+class Admission(Client):
+    def start(self, label):
+        self.script = self.root / "work"
+        self.script.write_text('echo "$1" >> ran\nsleep .45\n')
+        self.log = self.root / "ran"
+        plan = dict(cwd=str(self.root), sources=["process"], interval_ms=60)
+        shell = "/bin/bash" if sys.platform == "darwin" else "/bin/sh"
+        cases = [dict(name=x, plan=dict(plan, argv=[shell, str(self.script), x])) for x in "AB"]
+        self.owner = self.run_op("experiment", method=dict(cases=cases), request=label)["id"]
+        self.until(lambda item: self.log.exists() and self.log.read_text() == "A\n")
+
+    def until(self, accepted):
+        end = time.monotonic() + 6
+        while time.monotonic() < end:
+            item = self.run_op("get", id=self.owner)
+            if accepted(item):
+                return item
+            time.sleep(0.025)
+        self.fail(str(item))
+
+    def pause(self):
+        self.start("before")
+        self.run_op("control", id=self.owner, action="pause", request="pause", timeout_ms=4000)
+        paused = self.until(lambda item: item["status"] == "paused")
+        self.assertEqual(paused["next"], 1)
+        self.assertEqual(self.log.read_text(), "A\n")
+        return paused["version"]
+
+    def test_resume_uses_original_owner_and_one_position(self):
+        version = self.pause()
+        self.run_op("resume", id=self.owner, expected_version="wrong", request="bad", reject=True)
+        kwargs = dict(id=self.owner, expected_version=version, request="resume")
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            a, b = pool.map(lambda _: self.run_op("resume", **kwargs), range(2))
+        self.assertEqual(a, b)
+        self.run_op("resume", id=self.owner, expected_version=version, request="again", reject=True)
+        self.assertEqual(self.wait(self.owner)["status"], "complete")
+        self.assertEqual(self.log.read_text(), "A\nB\n")
+
+    def test_resume_rechecks_inputs(self):
+        version = self.pause()
+        self.script.write_text("echo invalid >> ran")
+        self.run_op("resume", id=self.owner, expected_version=version, request="resume")
+        self.assertTrue(self.wait(self.owner)["summary"]["unstarted_step"])
+        self.assertEqual(self.log.read_text(), "A\n")
+
+    def test_stop_admission_finishes_only_current(self):
+        self.start("stop")
+        self.run_op("control", id=self.owner, action="stop_admission", request="no-more")
+        item = self.wait(self.owner)
+        self.assertEqual(item["status"], "stopped")
+        self.assertEqual(len(item["links"]), 1)
+        self.assertEqual(self.run_op("get", id=item["links"][0])["status"], "complete")
+        self.assertEqual(self.log.read_text(), "A\n")
+
+    def test_cancel_is_bound_to_an_owned_attempt(self):
+        self.start("cancel")
+        trial = self.run_op("get", id=self.owner)["links"][0]
+        self.run_op(
+            "control",
+            id=self.owner,
+            action="cancel",
+            trial=self.owner,
+            request="wrong",
+            reject=True,
+        )
+        r = self.run_op("control", id=self.owner, action="cancel", trial=trial, request="ok")
+        self.assertEqual(self.wait(r["id"])["status"], "delivered")
+        self.assertEqual(self.wait(self.owner)["status"], "stopped")
+        self.assertEqual(self.log.read_text(), "A\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,7 +20,8 @@ operations! {
 "sdk","read","show the selected instrumentation source and preparation instructions","language","";
 "preview","read","resolve target identity, required sources, limits and effects without executing work","plan","";
 "record","execute","authorize one recording and return its id. reuse the same request after a lost reply","request plan","preview";
-"control","control","add_source or remove_source, stop observation, terminate an owned launch or save a rolling interval [start_ns,end_ns)","request id action","start_ns end_ns source optional";
+"control","control","add_source or remove_source, pause or stop_admission between trials, cancel an owned trial, stop observation, terminate an owned launch or save a rolling interval [start_ns,end_ns)","request id action","start_ns end_ns source optional timeout_ms trial";
+"resume","execute","resume the same paused owner at the next unstarted position","request id expected_version","";
 "get","read","open a recording, selection, experiment, control or investigation by stable identity","id","revision";
 "wait","read","follow a known id for up to timeout_ms without cancelling its work","id","timeout_ms";
 "request","read","recover acceptance and latest status by the original request identity","request","";
@@ -55,7 +56,7 @@ fn property(key: &str) -> Value {
     match key {
         "plan" => {
             json!({"type":"object","description":"mode launch or prepared with argv, or attach with pid. use discover for source ids. rolling accepts max_rows and max_bytes.",
-          "properties":{"mode":{"enum":["launch","prepared","attach"]},"argv":{"type":"array","items":{"type":"string"}},"pid":{"type":"integer"},"sources":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","required":["id"],"properties":{"id":{"type":"string"},"optional":{"type":"boolean"}}}]}},"interval_ms":{"type":"integer"},"duration_ms":{"type":"integer"},"preparation_ms":{"type":"integer"},"checks":{"type":"object"},"env":{"type":"object"},"inputs":{"type":"array"},"cwd":{"type":"string"},"rolling":{"type":"object"}}})
+          "properties":{"mode":{"enum":["launch","prepared","attach"]},"argv":{"type":"array","items":{"type":"string"}},"pid":{"type":"integer"},"sources":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","required":["id"],"properties":{"id":{"type":"string"},"optional":{"type":"boolean"}}}]}},"interval_ms":{"type":"integer"},"duration_ms":{"type":"integer"},"preparation_ms":{"type":"integer"},"checks":{"type":"object"},"env":{"type":"object"},"inputs":{"type":"array"},"browser_page":{"type":"string"},"browser_script":{"type":"string"},"cwd":{"type":"string"},"rolling":{"type":"object"}}})
         }
         "query" => {
             json!({"type":"object","description":"op rows, fields, count, total, distribution, ranking, paths, gpu, operations, relations, weighted_mean or timeline. select field, unit, where, group_by, interval, measure as applicable"})
@@ -63,7 +64,9 @@ fn property(key: &str) -> Value {
         "method" => {
             json!({"type":"object","description":"for execution supply cases [{name,plan}], order, repetitions, budget, optional warmups and checks. for comparisons specify the statistical method"})
         }
-        "action" => json!({"enum":["stop","terminate","save","add_source","remove_source"]}),
+        "action" => {
+            json!({"enum":["stop","terminate","save","add_source","remove_source","pause","stop_admission","cancel"]})
+        }
         "resolution" | "also" | "rows" | "links" | "entries" | "a" | "b" => json!({"type":"array"}),
         "timeout_ms" | "start_ns" | "end_ns" | "quota_bytes" | "limit" | "offset" => {
             json!({"type":"integer","minimum":0})

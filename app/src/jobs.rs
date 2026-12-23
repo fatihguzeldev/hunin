@@ -122,6 +122,26 @@ pub fn recover(dir: &Path, c: &Change, owner: &str) -> Result<Value> {
     Ok(json!({"id":owner,"status":"uncertain"}))
 }
 
+// Only the original live coordinator can consume this request. A restored
+// database, a new client, or a new worker cannot redispatch a position.
+pub fn resume(c: &Change, args: &Value) -> Result<Value> {
+    let owner = text(args, "id")?;
+    let mut item = c.get(owner)?;
+    ensure!(
+        item["kind"] == "experiment"
+            && item["origin"] == "local"
+            && item["status"] == "paused"
+            && item["admission"] == "pause"
+            && item["version"] == args["expected_version"],
+        "no matching paused experiment"
+    );
+    ensure!(c.control(owner)?.is_none(), "pending control");
+    item["admission"] = json!("resume");
+    item["admission_request"] = args["request"].clone();
+    c.put(item)?;
+    Ok(json!({"id":owner,"status":"requested","action":"resume"}))
+}
+
 pub fn submit(db: &mut Project, dir: &Path, op: &str, args: &Value) -> Result<Value> {
     let owner = id();
     let secret = id();
@@ -256,7 +276,7 @@ impl Worker<'_> {
         Ok(())
     }
 
-    fn control(&self, buffer: Option<&Buffer>) -> Result<Option<String>> {
+    fn control(&self, buffer: Option<&Buffer>, recording: Option<&str>) -> Result<Option<String>> {
         let mut db = self.db.borrow_mut();
         let Some(cmd) = db.read(None, |v| {
             v.authorized(self.owner, self.secret)?;
@@ -266,6 +286,18 @@ impl Worker<'_> {
             return Ok(None);
         };
         let action = text(&cmd, "action")?.to_owned();
+        if action == "cancel" {
+            let matches = recording.is_some() && recording == cmd["trial"].as_str();
+            db.finalize(|c| {
+                c.authorized(self.owner, self.secret)?;
+                c.settle(
+                    self.owner,
+                    cmd,
+                    json!({"status":if matches{"delivered"}else{"refused"},"action":action}),
+                )
+            })?;
+            return Ok(matches.then(|| "terminate".to_owned()));
+        }
         if matches!(action.as_str(), "add_source" | "remove_source") {
             return Ok(Some(serde_json::to_string(&cmd)?));
         }
@@ -324,8 +356,55 @@ impl Worker<'_> {
                     self.publish(recording, source, row)
                 }
             },
-            &mut || self.control(buffer.borrow().as_ref()),
+            &mut || self.control(buffer.borrow().as_ref(), Some(recording)),
         )
+    }
+
+    fn await_admission(&self, position: usize) -> Result<bool> {
+        let start = Instant::now();
+        loop {
+            if self.control(None, None)?.is_some() {
+                return Ok(false);
+            }
+            let state = self.db.borrow().read(None, |v| {
+                v.authorized(self.owner, self.secret)?;
+                v.get(self.owner)
+            })?;
+            match state["admission"].as_str() {
+                Some("stop_admission") => return Ok(false),
+                Some("pause" | "resume") => {
+                    let timeout = Duration::from_millis(
+                        state["pause_timeout_ms"]
+                            .as_u64()
+                            .context("missing pause deadline")?,
+                    );
+                    if start.elapsed() >= timeout {
+                        return Ok(false);
+                    }
+                    if state["status"] != "paused" || state["admission"] == "resume" {
+                        self.db.borrow_mut().finalize(|c| {
+                            c.authorized(self.owner, self.secret)?;
+                            let mut item = c.get(self.owner)?;
+                            if item["version"] == state["version"] {
+                                item["next"] = json!(position);
+                                if item["admission"] == "resume" {
+                                    item["admission"] = Value::Null;
+                                    item["status"] = json!("active");
+                                } else {
+                                    item["status"] = json!("paused");
+                                }
+                                c.put(item)?;
+                            }
+                            Ok(())
+                        })?;
+                    } else {
+                        thread::sleep(Duration::from_millis(30));
+                    }
+                }
+                None => return Ok(true),
+                _ => bail!("unrecognized admission state"),
+            }
+        }
     }
 
     fn experiment(&self, schedule: &Value) -> Result<Value> {
@@ -339,25 +418,39 @@ impl Worker<'_> {
             }
             let warmups = trial["warmups"].as_u64().unwrap_or_default();
             for step in 0..=warmups {
-                if self.control(None)?.is_some() {
+                if self.control(None, None)?.is_some() {
                     return Ok(json!({"status":"stopped","history":history,"next":position}));
                 }
                 let recording = id();
                 let plan = &trial["plan"];
                 let reviewed = &trial["preview"];
-                if !preview(plan).is_ok_and(|current| current == *reviewed) {
-                    return Ok(
-                        json!({"status":"partial","history":history,"next":position,"step":step,"attempted":position+usize::from(step>0),"reason":"binding changed before dispatch","unstarted_step":true}),
-                    );
+                loop {
+                    if step == 0 && !self.await_admission(position)? {
+                        return Ok(
+                            json!({"status":"stopped","history":history,"next":position,"unstarted_step":true,"reason":"admission stopped or pause expired"}),
+                        );
+                    }
+                    if !preview(plan).is_ok_and(|current| current == *reviewed) {
+                        return Ok(
+                            json!({"status":"partial","history":history,"next":position,"step":step,"attempted":position+usize::from(step>0),"reason":"binding changed before dispatch","unstarted_step":true}),
+                        );
+                    }
+                    // Reserve the slot and its first effect in the same write
+                    // that checks for a racing pause or stop.
+                    let admitted=self.db.borrow_mut().change(|c|{
+                        c.authorized(self.owner,self.secret)?;
+                        let mut experiment=c.get(self.owner)?;
+                        if step==0 && !experiment["admission"].is_null(){return Ok(false)}
+                        experiment["next"]=json!(position+1);
+                        experiment["links"].as_array_mut().context("missing schedule links")?.push(json!(recording));
+                        c.put(json!({"id":recording,"kind":"recording","origin":"trial","plan":public(plan),"preview":public(reviewed),"trial":position,"step":step,"warmup":step<warmups,"case":trial["case"],"experiment":self.owner,"status":"active"}))?;
+                        c.put(experiment)?;
+                        Ok(true)
+                    })?;
+                    if admitted {
+                        break;
+                    }
                 }
-                self.db.borrow_mut().change(|c|{
-                    c.authorized(self.owner,self.secret)?;
-                    let mut experiment=c.get(self.owner)?;
-                    experiment["links"].as_array_mut().context("missing schedule links")?.push(json!(recording));
-                    c.put(json!({"id":recording,"kind":"recording","origin":"trial","plan":public(plan),"preview":public(reviewed),"trial":position,"step":step,"warmup":step<warmups,"case":trial["case"],"experiment":self.owner,"status":"active"}))?;
-                    c.put(experiment)?;
-                    Ok(())
-                })?;
                 let summary = self
                     .record(&recording, plan, reviewed)
                     .unwrap_or_else(|e| json!({"status":"uncertain","error":e.to_string()}));
@@ -404,6 +497,11 @@ impl Worker<'_> {
                     c.put(exp)?;
                     Ok(())
                 })?;
+                if summary["execution"]["stop_reason"] == "terminate" {
+                    return Ok(
+                        json!({"status":if summary["execution"]["exited"]==true{"stopped"}else{"uncertain"},"history":history,"next":position+1,"reason":"owned trial cancelled","cancelled_recording":recording}),
+                    );
+                }
                 if (!complete && step < warmups)
                     || matches!(summary["status"].as_str(), Some("stopped" | "uncertain"))
                 {

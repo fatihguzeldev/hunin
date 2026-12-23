@@ -12,6 +12,8 @@ CONTROLS = {
     "sdk": "installed_bundles",
     "go": "go_profile_and_sdk_are_independent",
     "stacks": "call_counters_and_stacks",
+    "page": "browser_page_sdk",
+    "page-ts": "browser_typescript_sdk",
     "browser": "chromium_startup_trace",
     "managed": "managed_profiles",
     "bun": "bun_cpu",
@@ -55,6 +57,8 @@ def main():
         else:
             run("cargo", "test", "--workspace", "--locked")
         run(sys.executable, "tests/workspace.py", "Workspace", "-v")
+        run(sys.executable, "tests/knowledge.py", "-v")
+        run(sys.executable, "tests/admission.py", "-v")
     else:
         case = CONTROLS[args.suite]
         if args.suite == "go" and not shutil.which("go"):

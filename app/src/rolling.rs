@@ -31,6 +31,41 @@ pub fn control(c: &Change, args: &Value) -> Result<Value> {
     let active = c.get(owner)?;
     ensure!(workspace::active(&active["status"]), "work already settled");
     match text(args, "action")? {
+        "pause" | "stop_admission" => {
+            ensure!(
+                active["kind"] == "experiment" && active["admission"] != "stop_admission",
+                "expected an open schedule"
+            );
+            let mut item = active;
+            if args["action"] == "pause" {
+                ensure!(
+                    item["status"] != "paused" && item["admission"] != "pause",
+                    "pause already requested"
+                );
+                let timeout = args["timeout_ms"].as_u64().unwrap_or(60_000);
+                ensure!(
+                    (1..=3_600_000).contains(&timeout),
+                    "pause timeout outside 1..3600000 ms"
+                );
+                item["pause_timeout_ms"] = json!(timeout);
+            }
+            item["admission"] = args["action"].clone();
+            item["admission_request"] = args["request"].clone();
+            c.put(item)?;
+            return Ok(json!({"id":owner,"status":"requested","action":args["action"]}));
+        }
+        "cancel" => {
+            let trial = c.get(text(args, "trial")?)?;
+            ensure!(
+                active["kind"] == "experiment"
+                    && trial["kind"] == "recording"
+                    && trial["origin"] == "trial"
+                    && trial["status"] == "active"
+                    && trial["experiment"] == owner
+                    && trial["preview"]["mode"] != "attach",
+                "expected the current owned trial"
+            );
+        }
         "terminate" => ensure!(
             active["kind"] == "recording" && active["preview"]["mode"] != "attach",
             "no owned target"
@@ -50,7 +85,7 @@ pub fn control(c: &Change, args: &Value) -> Result<Value> {
         _ => bail!("unknown control action"),
     }
     let handle = id();
-    let command = json!({"id":handle,"kind":"control","status":"pending","action":args["action"],"owner":owner,"source":args["source"],"optional":args["optional"]==true,"start_ns":args["start_ns"],"end_ns":args["end_ns"]});
+    let command = json!({"id":handle,"kind":"control","status":"pending","action":args["action"],"owner":owner,"trial":args["trial"],"source":args["source"],"optional":args["optional"]==true,"start_ns":args["start_ns"],"end_ns":args["end_ns"]});
     c.enqueue(owner, command)?;
     Ok(json!({"id":handle,"status":"pending","owner":owner}))
 }
