@@ -324,6 +324,21 @@ print(checksum)
             rows[0]["_portable_origin"]["_row"], rows[1]["_portable_origin"]["_row"]
         )
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires a POSIX FIFO")
+    def test_import_and_restore_do_not_block_on_named_pipes(self):
+        pipe = self.root / "pipe"
+        os.mkfifo(pipe)
+        revision = self.run_op("status")["revision"]
+        for op, args in [
+            ("inspect", dict(format="json")),
+            ("import", dict(format="json", request="load")),
+            ("restore", dict(request="copy")),
+        ]:
+            self.assertIn(
+                "regular file", self.run_op(op, path=str(pipe), reject=True, **args)
+            )
+        self.assertEqual(self.run_op("status")["revision"], revision)
+
     def test_portability(self):
         original = self.root / "a.json"
         original.write_bytes(b'[{"value":9007199254740993}]')
@@ -373,6 +388,14 @@ print(checksum)
         row = self.run_op("query", id=copied["id"])["rows"][0]
         self.assertEqual(row["_portable_origin"]["previous"]["_recording"], r["id"])
         invalid = json.loads(bundle.read_text())
+        raw_only = json.loads(bundle.read_text())
+        for key in ("delivery", "interpretation", "projected_rows"):
+            raw_only["originals"][0]["metadata"].pop(key, None)
+        bundle.write_text(json.dumps(raw_only))
+        self.assertIn(
+            "no projection",
+            self.run_op("restore", path=str(bundle), request="raw-only", reject=True),
+        )
         invalid["rows"][0]["_recording"] = "wrong recording"
         bundle.write_text(json.dumps(invalid))
         self.run_op("restore", path=str(bundle), request="untrusted", reject=True)

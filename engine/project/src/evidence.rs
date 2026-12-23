@@ -82,6 +82,29 @@ impl View<'_> {
         Ok(result)
     }
 
+    /// A portable copy must walk the whole pinned population, even when a
+    /// query would need to select one source or artifact at a time.
+    pub fn observation_size(&self, recording: &str) -> Result<(u64, u64)> {
+        let (count,bytes):(i64,i64)=self.db.query_row(
+            "SELECT count(*),coalesce(sum(length(CAST(body AS BLOB))),0) FROM observations WHERE recording=? AND rev<=?",
+            params![recording,self.seq],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        Ok((count.try_into()?, bytes.try_into()?))
+    }
+    pub fn visit_observations(
+        &self,
+        recording: &str,
+        mut visit: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT body FROM observations WHERE recording=? AND rev<=? ORDER BY seq")?;
+        let mut rows = stmt.query(params![recording, self.seq])?;
+        while let Some(row) = rows.next()? {
+            visit(row.get_ref(0)?.as_str()?.as_bytes())?;
+        }
+        Ok(())
+    }
+
     pub fn originals(&self, recording: &str) -> Result<Vec<Value>> {
         let mut q = self.db.prepare(
             "SELECT metadata FROM originals WHERE recording=? AND rev<=? ORDER BY rev,id",

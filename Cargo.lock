@@ -350,7 +350,9 @@ dependencies = [
  "hunin-capture",
  "hunin-experiments",
  "hunin-project",
+ "libc",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 

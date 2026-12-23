@@ -4,9 +4,22 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hunin_project::{Change, MAX_BYTES, View, digest, id};
 use std::{fs, io::Read};
 
-pub fn file(input: &Value) -> Result<Vec<u8>> {
-    let file = fs::File::open(text(input, "path")?)?;
+pub fn regular_file(input: &Value) -> Result<fs::File> {
+    let path = Path::new(text(input, "path")?);
+    ensure!(path.metadata()?.is_file(), "input must be a regular file");
+    let mut open = fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = open.open(path)?;
     ensure!(file.metadata()?.is_file(), "input must be a regular file");
+    Ok(file)
+}
+pub fn file(input: &Value) -> Result<Vec<u8>> {
+    let file = regular_file(input)?;
     let mut bytes = vec![];
     file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= MAX_BYTES, "input exceeds 64 MiB");

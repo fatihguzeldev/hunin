@@ -1,6 +1,7 @@
 use super::*;
 use hunin_project::{Change, MAX_BYTES, digest, id};
 use std::io::Write;
+mod stream;
 
 // Export intent commits first. Never repeat the filesystem effect on an
 // unconfirmed reply. Publication cannot replace a caller's existing file.
@@ -13,35 +14,67 @@ pub fn export(db: &mut Project, input: &Value) -> Result<Value> {
         .unwrap_or(Path::new("."));
     let mut bytes = vec![];
     let handle = id();
-    let (receipt,fresh)=db.submit("export",input,|c|{
-        let v=c.at(input["revision"].as_str().unwrap_or(&c.revision))?;
-        let record=v.get(subject)?;
-        ensure!(record["kind"]=="recording","select a recording for export");
-        ensure!(!dest.exists(),"destination already exists");
-        if let Some(artifact)=input["artifact"].as_str(){
-            bytes=v.original(subject,artifact)?.1;
-        }else{
-            ensure!(!workspace::active(&record["status"]),"wait for closure before portable export");
-            let mut originals=vec![];
-            let mut size=0;
-            for meta in v.originals(subject)?{
-                let (_,data)=v.original(subject,text(&meta,"id")?)?;
-                size+=data.len();
-                ensure!(size<=MAX_BYTES,"export individual originals");
-                originals.push(json!({"metadata":meta,"base64":STANDARD.encode(data)}));
+    let mut streaming = false;
+    let (receipt, fresh) = db.submit("export", input, |c| -> Result<Value> {
+        let view = c.at(input["revision"].as_str().unwrap_or(&c.revision))?;
+        let record = view.get(subject)?;
+        ensure!(
+            record["kind"] == "recording",
+            "select a recording for export"
+        );
+        ensure!(!dest.exists(), "destination already exists");
+        let (hash, size, encoding) = if let Some(artifact) = input.get("artifact") {
+            let key = artifact.as_str().context("invalid original id")?;
+            bytes = view.original(subject, key)?.1;
+            (digest(&bytes), bytes.len() as u64, "original")
+        } else {
+            ensure!(
+                !workspace::active(&record["status"]),
+                "wait for closure before portable export"
+            );
+            let inventory = view.originals(subject)?;
+            streaming = stream::large(&view, subject, &record, &inventory)?;
+            if streaming {
+                // Hash the pinned view before committing intent. The second
+                // pass must match it before publication, even after removal.
+                let (hash, size) = stream::encode(&view, subject, std::io::sink())?;
+                (hash, size, "hunin.recording/3-stream")
+            } else {
+                let mut originals = vec![];
+                for meta in inventory {
+                    let (_, data) = view.original(subject, text(&meta, "id")?)?;
+                    originals.push(json!({"metadata":meta,"base64":STANDARD.encode(data)}));
+                }
+                let rows = view.rows(subject, None)?;
+                bytes = serde_json::to_vec(&json!({
+                    "format":"hunin.recording/3", "revision":view.revision, "recording":record,
+                    "rows":rows, "originals":originals
+                }))?;
+                ensure!(bytes.len() <= MAX_BYTES, "portable JSON size mismatch");
+                (digest(&bytes), bytes.len() as u64, "hunin.recording/3")
             }
-            let rows=v.rows(subject,None)?;
-            bytes=serde_json::to_vec(&json!({"format":"hunin.recording/3","revision":v.revision,"recording":record,"rows":rows,"originals":originals}))?;
-            ensure!(bytes.len()<=MAX_BYTES,"portable file exceeds 64 MiB, export individual originals");
-        }
-        hunin_project::require_space(parent, bytes.len() as u64)?;
-        c.put(json!({"id":handle,"kind":"export","status":"uncertain","subject":subject,"sha256":digest(&bytes),"size":bytes.len()}))?;
-        Ok(json!({"id":handle,"status":"accepted","sha256":digest(&bytes),"size":bytes.len()}))
+        };
+        hunin_project::require_space(parent, size)?;
+        c.put(json!({
+            "id":handle,"kind":"export","status":"uncertain","subject":subject,
+            "sha256":hash,"size":size,"encoding":encoding,"view":view.revision
+        }))?;
+        Ok(json!({"id":handle,"status":"accepted","sha256":hash,"size":size,"view":view.revision}))
     })?;
     if fresh {
         let result = (|| -> Result<()> {
             let mut f = tempfile::NamedTempFile::new_in(parent)?;
-            f.write_all(&bytes)?;
+            if streaming {
+                let (hash, size) = db.read(Some(text(&receipt, "view")?), |v| {
+                    stream::encode(v, subject, std::io::BufWriter::new(&mut f))
+                })?;
+                ensure!(
+                    receipt["sha256"] == hash && receipt["size"] == size,
+                    "portable recording changed before publication"
+                );
+            } else {
+                f.write_all(&bytes)?;
+            }
             f.as_file().sync_all()?;
             f.persist_noclobber(dest)?;
             Ok(())
@@ -74,6 +107,10 @@ impl ImportedOriginal {
             "original belongs to a different source"
         );
         let history = &self.local["historical"];
+        ensure!(
+            history.get("delivery").is_some() || history.get("projected_rows").is_some(),
+            "raw original has no projection"
+        );
         if let Some(delivery) = history.get("delivery") {
             ensure!(
                 row["_delivery"] == delivery["delivery"]
@@ -116,33 +153,23 @@ impl ImportedOriginal {
 }
 
 pub fn restore(c: &Change, args: &Value) -> Result<Value> {
-    let bytes = workspace::file(args)?;
-    let mut package: Value = serde_json::from_slice(&bytes)?;
-    ensure!(
-        package["format"] == "hunin.recording/3",
-        "unsupported recording format"
-    );
-    let prior = &package["recording"];
+    let mut package = stream::Package::open(args)?;
+    let prior = package.record.take();
     ensure!(
         prior["kind"] == "recording"
             && prior["version"].is_string()
             && prior["project"].is_string()
             && prior["status"].is_string()
-            && !workspace::active(&prior["status"])
-            && package["revision"].is_string(),
+            && !workspace::active(&prior["status"]),
         "invalid or open recording"
     );
-    let historic_id = text(prior, "id")?.to_owned();
+    let historic_id = text(&prior, "id")?.to_owned();
     let mut identities = std::collections::BTreeSet::new();
     let subject = id();
-    let mut item=c.put(json!({"kind":"recording","id":subject,"status":"active","origin":"portable","sha256":digest(&bytes),"historical":package["recording"],"imported_revision":package["revision"]}))?;
+    let mut item=c.put(json!({"kind":"recording","id":subject,"status":"active","origin":"portable","historical":prior,"imported_revision":package.revision}))?;
     let mut artifacts = std::collections::BTreeMap::new();
-    for entry in package["originals"]
-        .as_array()
-        .context("missing originals")?
-    {
-        let meta = &entry["metadata"];
-        let data = STANDARD.decode(text(entry, "base64")?)?;
+    while let Some((metadata, data)) = package.original()? {
+        let meta = &metadata;
         ensure!(
             meta["sha256"] == digest(&data) && meta["size"] == data.len(),
             "invalid original"
@@ -209,11 +236,12 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
             "duplicate artifact"
         );
     }
-    for row in package["rows"].as_array_mut().context("missing rows")? {
+    while let Some(mut observation) = package.row()? {
+        let row = &mut observation;
         let source = text(row, "_source")?.to_owned();
         ensure!(
             row["_recording"] == historic_id
-                && identities.insert(text(row, "_row")?.to_owned())
+                && identities.insert(hunin_project::key(text(row, "_row")?)?.to_owned())
                 && row["_revision"].is_string()
                 && row["_delivery"].is_string()
                 && row["_index"].is_u64(),
@@ -252,6 +280,7 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
         }
         c.publish_portable(&subject, &source, &generation, row, artifact, &provenance)?;
     }
+    item["sha256"] = json!(package.finish(args)?);
     for artifact in artifacts.into_values() {
         artifact.finish(c, &subject)?;
     }
