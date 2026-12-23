@@ -43,6 +43,25 @@ class Admission(Client):
         self.assertEqual(self.log.read_text(), "A\n")
         return paused["version"]
 
+    def test_private_arguments_are_bound_but_omitted_from_history(self):
+        script = self.root / "silent.sh"
+        script.write_text('test "$1" = custom && test "$3" = hidden && sleep .15')
+        shell = "/bin/bash" if sys.platform == "darwin" else "/bin/sh"
+        plan = dict(
+            argv=[shell, str(script), "custom", "--password", "hidden", "--token=masked"],
+            redact_args=[2],
+            stdin="private input",
+            env={"PASSWORD": "obscured"},
+        )
+        preview = self.run_op("preview", plan=plan)
+        revised = dict(plan, argv=[*plan["argv"][:-1], "--token=other"])
+        self.run_op("record", request="revised", plan=revised, preview=preview, reject=True)
+        r = self.run_op("record", plan=plan, request="private", preview=preview)
+        self.assertEqual(self.wait(r["id"])["status"], "complete")
+        history = self.run_op("history", id=r["id"])
+        for secret in ["hidden", "custom", "masked", "obscured", "private input"]:
+            self.assertNotIn(secret, str(history))
+
     def test_resume_uses_original_owner_and_one_position(self):
         version = self.pause()
         self.run_op("resume", id=self.owner, expected_version="wrong", request="bad", reject=True)

@@ -14,6 +14,38 @@ use std::{
 pub fn public(input: &Value) -> Value {
     let mut out = input.clone();
     if let Some(obj) = out.as_object_mut() {
+        let hidden = obj
+            .get("redact_args")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(args) = obj.get_mut("argv").and_then(Value::as_array_mut) {
+            let mut hide_next = false;
+            for (index, value) in args.iter_mut().enumerate().skip(1) {
+                let arg = value.as_str().unwrap_or_default();
+                let option = arg
+                    .split('=')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let sensitive = matches!(
+                    option.as_str(),
+                    "--password"
+                        | "--token"
+                        | "--api-key"
+                        | "--access-token"
+                        | "--secret"
+                        | "--client-secret"
+                        | "--authorization"
+                );
+                let redact =
+                    hide_next || hidden.contains(&json!(index)) || (sensitive && arg.contains('='));
+                hide_next = sensitive && !arg.contains('=');
+                if redact {
+                    *value = json!("[redacted]");
+                }
+            }
+        }
         for key in ["env", "stdin"] {
             if obj.contains_key(key) {
                 obj.insert(key.into(), json!("[redacted]"));
@@ -106,9 +138,11 @@ pub fn recover(dir: &Path, c: &Change, owner: &str) -> Result<Value> {
         "not an unsettled local operation"
     );
     let _guard = lock(dir, owner)?;
+    let claimed = c.worker_claimed(owner)?;
     c.release(owner)?;
-    item["status"] = json!("uncertain");
-    item["recovery"] = json!({"execution":"unconfirmed","retry":false,"coverage":"unknown"});
+    let status = if claimed { "uncertain" } else { "unstarted" };
+    item["status"] = json!(status);
+    item["recovery"] = json!({"execution":if claimed{"unconfirmed"}else{"not dispatched"},"retry":false,"coverage":"unknown"});
     if let Some(links) = item["links"].as_array() {
         for link in links {
             let mut record = c.get(link.as_str().context("missing trial")?)?;
@@ -119,7 +153,7 @@ pub fn recover(dir: &Path, c: &Change, owner: &str) -> Result<Value> {
         }
     }
     c.put(item)?;
-    Ok(json!({"id":owner,"status":"uncertain"}))
+    Ok(json!({"id":owner,"status":status}))
 }
 
 // Only the original live coordinator can consume this request. A restored

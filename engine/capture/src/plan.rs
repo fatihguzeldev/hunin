@@ -78,6 +78,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 key.as_str(),
                 "mode"
                     | "argv"
+                    | "redact_args"
                     | "cwd"
                     | "env"
                     | "stdin"
@@ -155,7 +156,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
     }
     let mut args = vec![];
     if attach {
-        for key in ["argv", "env", "stdin", "cwd"] {
+        for key in ["argv", "redact_args", "env", "stdin", "cwd"] {
             ensure!(
                 plan.get(key).is_none(),
                 "cannot set {key} on a running process"
@@ -170,6 +171,14 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     .context("invalid argument")?,
             );
         }
+        if let Some(indices) = plan.get("redact_args") {
+            ensure!(
+                indices.as_array().is_some_and(|values| values
+                    .iter()
+                    .all(|i| i.as_u64().is_some_and(|i| i > 0 && i < args.len() as u64))),
+                "redact_args expects argument positions after the executable"
+            );
+        }
         let program = args.first().context("empty argv")?;
         let resolved = executable(program, &cwd, plan)?;
         binding["program"] = file_binding(&resolved)?;
@@ -178,7 +187,14 @@ pub fn preview(plan: &Value) -> Result<Value> {
             .get(1)
             .filter(|a| !a.starts_with('-') && cwd.join(a).is_file())
         {
-            inputs.push(file_binding(&cwd.join(arg))?);
+            let mut input = file_binding(&cwd.join(arg))?;
+            if plan["redact_args"]
+                .as_array()
+                .is_some_and(|indices| indices.contains(&json!(1)))
+            {
+                input["path"] = json!("[redacted]");
+            }
+            inputs.push(input);
         }
         if let Some(stdin) = plan.get("stdin") {
             ensure!(stdin.is_string(), "stdin must be a string")

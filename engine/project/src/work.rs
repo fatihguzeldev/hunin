@@ -57,6 +57,13 @@ impl Change<'_> {
     }
 }
 impl View<'_> {
+    pub fn worker_claimed(&self, owner: &str) -> Result<bool> {
+        self.db
+            .query_row("SELECT started FROM owners WHERE id=?", [owner], |r| {
+                r.get(0)
+            })
+            .context("missing worker authority")
+    }
     pub fn authorized(&self, owner: &str, secret: &str) -> Result<()> {
         let valid: bool = self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM owners WHERE id=? AND authority=? AND started=1)",
