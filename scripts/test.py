@@ -15,6 +15,12 @@ CONTROLS = {
     "browser": "chromium_startup_trace",
     "managed": "managed_profiles",
     "bun": "bun_cpu",
+    "memory": "allocations_and_gc",
+    "firefox": "firefox_shutdown_profile",
+    "metal": "metal_commands",
+    "counters": "hardware_counters",
+    "sample": "macos_wall_stacks",
+    "deno": "deno_cpu",
     "xdebug": "xdebug_calls",
 }
 
@@ -36,7 +42,12 @@ def main():
     if args.suite in {"default", "gui", "go"}:
         run("cargo", "build", "--workspace", "--locked")
     if args.suite == "gui":
-        run("node", "--test", "clients/gui/test.cjs")
+        run(
+            "node",
+            "--test",
+            "--test-concurrency=1",
+            *map(str, sorted((ROOT / "clients/gui").glob("*.cjs"))),
+        )
     elif args.suite == "default":
         if shutil.which("cargo-nextest"):
             run("cargo", "nextest", "run", "--locked", "--workspace")

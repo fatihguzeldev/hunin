@@ -14,7 +14,11 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(os.environ.get("HUNIN_BIN", ROOT / "target" / "debug" / ("hunin.exe" if os.name == "nt" else "hunin")))
+BIN = Path(
+    os.environ.get(
+        "HUNIN_BIN", ROOT / "target" / "debug" / ("hunin.exe" if os.name == "nt" else "hunin")
+    )
+)
 
 
 class Client(unittest.TestCase):
@@ -212,7 +216,14 @@ class Workspace(Client):
             self.assertEqual(change("again", "remove_source")["status"], "refused")
             added = change("on", "add_source")
             self.assertEqual(added["status"], "applied")
-            self.run_op("control", id=owner, action="add_source", source="go.cpu", request="invalid", reject=True)
+            self.run_op(
+                "control",
+                id=owner,
+                action="add_source",
+                source="go.cpu",
+                request="invalid",
+                reject=True,
+            )
             time.sleep(0.2)
         finally:
             self.run_op("control", id=owner, request="stop", action="stop")
