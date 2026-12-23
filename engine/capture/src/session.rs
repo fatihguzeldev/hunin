@@ -1,4 +1,5 @@
 use crate::{
+    cleanup::{self, Cleanup, Lifecycle},
     output::Output,
     platforms::{self, Instance},
     preview,
@@ -213,6 +214,23 @@ pub fn record(
     emit: &mut Emit,
     control: &mut dyn FnMut() -> Result<Option<String>>,
 ) -> Result<Value> {
+    record_with_lifecycle(plan, reviewed, emit, control, &mut |event| {
+        if let Lifecycle::Pending(cleanup) = event {
+            CLEANUP.lock().unwrap().push(thread::spawn(move || {
+                cleanup.wait();
+            }));
+        }
+        Ok(())
+    })
+}
+
+pub fn record_with_lifecycle(
+    plan: &Value,
+    reviewed: &Value,
+    emit: &mut Emit,
+    control: &mut dyn FnMut() -> Result<Option<String>>,
+    lifecycle: &mut dyn FnMut(Lifecycle) -> Result<()>,
+) -> Result<Value> {
     let preparation = Instant::now();
     let actual = preview(plan)?;
     ensure!(
@@ -289,6 +307,16 @@ pub fn record(
     if let Some(stopped) = pending_stop()? {
         return Ok(stopped);
     }
+    let identity = cleanup::directory(dir)?;
+    let expected = cleanup::outputs(&sources);
+    lifecycle(Lifecycle::Dispatch(
+        json!({"directory":dir,"directory_identity":identity,"mode":actual["mode"],
+        "exit_outputs":expected,"state":"dispatching"}),
+    ))?;
+    ensure!(
+        preparation.elapsed() < deadline,
+        "dispatch journal exceeded preparation deadline"
+    );
     #[cfg(windows)]
     let mut etw = platforms::Etw::arm(&mut sources, dir, plan["etw_io"] == true)?;
     #[cfg(windows)]
@@ -330,6 +358,10 @@ pub fn record(
         .as_ref()
         .map(|c| c.id())
         .unwrap_or_else(|| plan["pid"].as_u64().unwrap() as u32);
+    if plan.get("stdin").is_some() {
+        // The launched process already inherited its open input descriptor.
+        let _ = fs::remove_file(dir.join("stdin"));
+    }
     let receiver = page.map(|page| page.serve(pid));
     if !attach && let Ok(s) = platforms::sample(pid) {
         instances.insert(pid, s.instance);
@@ -396,6 +428,10 @@ pub fn record(
     #[cfg(windows)]
     let mut images = platforms::Images::default();
     let mut cleanup = None;
+    let mut journal_error = lifecycle(Lifecycle::Observing(
+        json!({"state":"observing","pid":pid,"target":target}),
+    ))
+    .err();
     let reason = 'observe: loop {
         if let Some(child) = child.as_mut() {
             end = child.try_wait()?;
@@ -415,7 +451,7 @@ pub fn record(
             .is_none_or(|tool| tool.poll(&mut sources, ns(start), emit));
         #[cfg(not(target_os = "macos"))]
         let observer_ready = true;
-        let mut stop = match control() {
+        let mut stop = match journal_error.take().map_or_else(&mut *control, Err) {
             Ok(cmd) => cmd,
             Err(e) => Some(format!("control failed: {e}")),
         };
@@ -724,16 +760,13 @@ pub fn record(
     } else {
         "complete"
     };
-    if !exited && let Some(mut child) = child {
+    if !exited && let Some(child) = child {
         // On early stop leave the producer its output directory until exit.
         let keep = temp.keep();
         execution["pending_cleanup"] = json!(keep);
-        let cleanup = thread::spawn(move || {
-            if child.wait().is_ok() {
-                let _ = fs::remove_dir_all(keep);
-            }
-        });
-        CLEANUP.lock().unwrap().push(cleanup);
+        lifecycle(Lifecycle::Pending(Cleanup::new(
+            child, keep, identity, expected,
+        )))?;
     } else if let Err(e) = temp.close() {
         execution["cleanup_error"] = json!(e.to_string())
     }

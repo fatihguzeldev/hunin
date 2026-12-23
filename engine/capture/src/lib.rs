@@ -1,5 +1,7 @@
 mod changes;
+mod cleanup;
 pub use changes::live_change;
+pub use cleanup::{Cleanup, Lifecycle};
 #[path = "../../../sdk/mod.rs"]
 mod bindings;
 mod output;
@@ -13,4 +15,4 @@ mod stream;
 pub use bindings::{LANGUAGES, sdk};
 pub use plan::{discover, preview};
 pub use platforms::python_clock as host_monotonic_ns;
-pub use session::{drain_cleanup, record};
+pub use session::{drain_cleanup, record, record_with_lifecycle};
