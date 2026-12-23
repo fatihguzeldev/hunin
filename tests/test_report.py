@@ -73,6 +73,43 @@ class Report(unittest.TestCase):
             matrix.verify(self.root)
         read.assert_not_called()
 
+    def test_reopening_requires_the_comparison_for_each_successful_repeat(self):
+        rows = list(matrix.inventory())
+        row = next(row for row in rows if row["mode"] == "combined")
+        first = row["variants"]["default"]
+        first.update(recording="first", receipt="first", smoke=True)
+        binary = self.root / "bin"
+        binary.write_bytes(b"bin")
+        manifest = dict(host=row["host"], results=rows, binary=hashlib.sha256(b"bin").hexdigest())
+
+        def verify():
+            (self.root / "matrix.json").write_text(json.dumps(manifest))
+            matrix.verify(self.root)
+
+        with (
+            patch.dict(os.environ),
+            patch("matrix.BIN", binary),
+            patch("matrix.cli", return_value={"revision": "v"}),
+            patch("matrix.receipt", side_effect=lambda _, handle: handle),
+            patch("matrix.compare_reopened", return_value={"difference_ns": 7}) as compare,
+            patch("builtins.print"),
+        ):
+            verify()  # Legacy single run.
+            manifest["repeat"] = True
+            with self.assertRaisesRegex(ValueError, "missing repeat recording"):
+                verify()
+            first["repeat"] = dict(recording="second", receipt="second", smoke=True)
+            for legacy in (False, True):
+                if legacy:
+                    del manifest["repeat"]
+                with self.assertRaisesRegex(ValueError, "missing comparison"):
+                    verify()
+                first["comparison"] = {"difference_ns": 7}
+                verify()
+                compare.assert_called_once()
+                self.assertEqual(compare.call_args.kwargs["saved"], first.pop("comparison"))
+                compare.reset_mock()
+
     def test_all_attempts_keep_their_configuration(self):
         blocked = self.control("normal", support="blocked")
         other = self.control("alternative", smoke=True, configuration={"implementation": "CPython"})

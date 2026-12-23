@@ -469,6 +469,8 @@ def verify(directory):
     folder = directory.resolve(strict=True)
     report = json.loads((folder / "matrix.json").read_text(encoding="utf8"))
     require(report["binary"] == hashlib.sha256(BIN.read_bytes()).hexdigest(), "wrong Hunin build")
+    repeat = report.get("repeat", False)
+    require(isinstance(repeat, bool), "invalid repeat setting")
     seen = set()
     comparisons = 0
     for row, expected in zip(report["results"], inventory(), strict=True):
@@ -478,9 +480,16 @@ def verify(directory):
             "unexpected matrix entry",
         )
         for variant, evidence in row["variants"].items():
+            # Older reports only indicate a repeat in the individual result.
+            requested = repeat and row["mode"] == "combined" and evidence.get("smoke")
+            paired = requested or "repeat" in evidence or "comparison" in evidence
             if "recording" not in evidence:
-                require(not evidence.get("smoke"), "missing recording")
+                require(not paired and not evidence.get("smoke"), "missing recording")
                 continue
+            if paired:
+                trial = evidence.get("repeat")
+                require(isinstance(trial, dict) and "recording" in trial, "missing repeat recording")
+                require(isinstance(evidence.get("comparison"), dict), "missing comparison details")
             require(row["host"] == report["host"], "unexpected recording host")
             root = folder / f'{row["runtime"]}-{variant}'
             require(root.resolve() == root and not (root / "project").is_symlink(), "moved project")
@@ -491,9 +500,8 @@ def verify(directory):
                     require(handle not in seen, "duplicate recording")
                     seen.add(handle)
                     require(receipt(root, handle) == trial["receipt"], "recording receipt changed")
-            if "comparison" in evidence:
+            if paired:
                 saved = evidence["comparison"]
-                require(isinstance(saved, dict), "missing comparison details")
                 observed = compare_reopened(cli, root, evidence, evidence["repeat"], saved=saved)
                 require(saved == observed, "changed saved operation comparison")
                 comparisons += 1
@@ -652,6 +660,7 @@ def main():
             "arch": platform.machine(),
             "host": host,
             "uid": os.getuid() if hasattr(os, "getuid") else None,
+            "repeat": args.repeat,
             "results": rows,
         },
         indent=2,
