@@ -141,7 +141,8 @@ fn call(project: &Path, name: &str, input: Value) -> Result<Value> {
         if result["project"].is_string() {
             input["project"] = result["project"].clone();
         }
-        if input.to_string().len() <= PAGE / 2 {
+        // A redacted plan cannot reproduce the original read.
+        if input.to_string().len() <= PAGE / 2 && hunin_app::redact_inputs(&input) == input {
             truncated["next"]["arguments"]["arguments"] = input;
         } else {
             truncated["instructions"] = json!(
@@ -159,7 +160,7 @@ fn tool_result(result: Result<Value>, name: &str, args: &Value) -> Value {
     let value = result.unwrap_or_else(|err| {
         let message = format!("{err:#}");
         json!({"operation":name,"error":&message[..message.floor_char_boundary(PAGE)],
-            "provided":(args.to_string().len()<=PAGE).then_some(args),
+            "provided":(args.to_string().len()<=PAGE).then(|| hunin_app::redact_inputs(args)),
             "help":{"name":"help","arguments":{"operation":name}}})
     });
     // The text form preserves all integer digits for peers that parse structured JSON as f64.
@@ -290,6 +291,45 @@ pub fn serve(project: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostics_and_continuations_keep_private_inputs_out_of_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        hunin_app::run(project, "init", json!({})).unwrap();
+        let program = project.join("sample.exe");
+        std::fs::write(&program, b"preview only").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut input = json!({"plan":{
+            "argv":[program,"--token","private-token","private-arg"],
+            "redact_args":[3],"env":{"KEY":"private-env"},"stdin":"private-stdin",
+            "interval_ms":0
+        }});
+        let error = tool_result(call(project, "preview", input.clone()), "preview", &input);
+        assert_eq!(error["isError"], true);
+        assert!(!error.to_string().contains("private-"));
+        assert_eq!(
+            error["structuredContent"]["provided"]["plan"]["interval_ms"],
+            0
+        );
+
+        // Expand a small request into a preview that needs a second page.
+        input["plan"]["interval_ms"] = json!(10);
+        input["plan"]["cwd"] = json!(project);
+        input["plan"]["inputs"] = json!(vec!["sample.exe"; 500]);
+        assert!(input.to_string().len() < PAGE / 2);
+        let result = call(project, "preview", input.clone()).unwrap();
+        assert_eq!(result["next"]["name"], "read_response");
+        assert!(!result.to_string().contains("private-"));
+        let mut next = result["next"]["arguments"].clone();
+        assert!(next.get("arguments").is_none());
+        next["arguments"] = input;
+        assert!(continuation(project, &next).is_ok());
+    }
 
     #[test]
     fn first_message_keeps_check_failures_without_large_application_output() {

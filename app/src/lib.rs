@@ -18,7 +18,7 @@ mod rolling;
 mod transfer;
 mod workspace;
 pub use catalog::catalog;
-pub use jobs::worker;
+pub use jobs::{public as redact_inputs, worker};
 
 fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args[key].as_str().with_context(|| format!("missing {key}"))

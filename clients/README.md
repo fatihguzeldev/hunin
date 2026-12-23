@@ -70,6 +70,8 @@ choose a fresh request identity for deliberate new work. keep it for recovery af
 
 configure an MCP client to run the absolute binary path with arguments `["--project","/absolute/project/path","mcp"]`. use `tools/list` for static discovery, `help` for one operation and `status` to browse. the text in tool results preserves exact integer digits even when a client rounds JSON numbers. use `read` or `original` for byte ranges. `read_response` pages large read results. it repeats the authorized read and verifies its digest on each page. a changing result requires a fixed revision or a fresh read.
 
+if the original arguments are large or contain redacted inputs, supply them again in `next.arguments.arguments` before calling `read_response`.
+
 ## verify delivery from an external producer
 
 the producer numbers batches from zero within a recording and supplies a unique `delivery` key per batch. an unchanged retry uses the same delivery key. each measured event needs its own stable `event_id`. `close` defaults to true, so leave it false while expecting more batches.
