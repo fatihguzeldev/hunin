@@ -75,6 +75,39 @@ function planFields(fields,plan,update,discover,schema) {
     change('interval_ms',value ? whole(cadence,value) : undefined);
   });
   fields.insertBefore(target,cadence.parentElement);
+  const rolling = labelled(fields,'rolling history',element('input'));
+  rolling.type = 'checkbox';
+  rolling.checked = plan.rolling != null;
+  const limits = element('div');
+  fields.append(limits);
+  function configureHistory() {
+    limits.replaceChildren();
+    if (!rolling.checked) return;
+    limits.append(element('small','monitor current values and bounds. save an interval before analysis. the oldest rows expire at either limit.'));
+    for (const [key,title] of [['max_rows','maximum rows'],['max_bytes','maximum bytes']]) {
+      const bound = schema.rolling.properties[key];
+      const box = field(limits,title,plan.rolling[key],value => {
+        const settings = {...plan.rolling};
+        box.setCustomValidity('');
+        if (value) {
+          const amount = whole(box,value);
+          if (amount == null || amount < bound.minimum || amount > bound.maximum) {
+            box.setCustomValidity('enter a whole number from ' + bound.minimum + ' to ' + bound.maximum);
+            return;
+          }
+          settings[key] = amount;
+        } else delete settings[key];
+        change('rolling',settings);
+      });
+      box.inputMode = 'numeric';
+      box.placeholder = 'default ' + bound.default + ' · up to ' + bound.maximum;
+    }
+  }
+  rolling.onchange = () => {
+    change('rolling',rolling.checked ? {} : undefined);
+    configureHistory();
+  };
+  configureHistory();
   if (discover) sourceChooser(fields,plan,mode,change,discover,schema);
 }
 

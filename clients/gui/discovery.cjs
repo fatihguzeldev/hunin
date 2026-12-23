@@ -48,8 +48,18 @@ test('filter host candidates and open a draft without probing or recording',asyn
   await item.getByRole('button',{name:'plan with python.memory'}).waitFor();
   await item.locator('summary').click();
   await item.getByText(/tracemalloc/).first().waitFor();
+  await item.getByText(/traced_live \(bytes\)/).waitFor();
   await item.getByRole('button',{name:'plan with python.memory'}).click();
   assert.deepEqual((await draft()).plan,{mode:'prepared',argv:[],sources:['python.memory']});
+  const rolling = page.getByLabel('rolling history',{exact:true});
+  await rolling.check();
+  const rows = page.getByLabel('maximum rows',{exact:true});
+  await rows.fill('0');
+  assert.equal(await rows.evaluate(input => input.validity.valid),false);
+  await rows.fill('187');
+  assert.deepEqual((await draft()).plan.rolling,{max_rows:187});
+  await rolling.uncheck();
+  assert.equal('rolling' in (await draft()).plan,false);
   assert.equal(cli('status').revision,before);
   assert.ok(requests.every(r => ['status','catalog','discover'].includes(r.operation)));
 });

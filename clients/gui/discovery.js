@@ -86,6 +86,10 @@ function sources(inventory,control) {
       element('p',[source.delivery,source.format,source.rolling ? 'rolling available' : 'no rolling history','overhead ' + source.overhead].join(' · ')),
       element('small','observations · ' + source.observations.join(', ')));
     if (source.plan_fields.length) more.append(element('small','plan fields · ' + source.plan_fields.join(', ')));
+    if (source.monitoring) {
+      const labels = Object.entries(source.monitoring.metrics).map(([name,unit]) => name + ' (' + unit + ')');
+      more.append(element('small','live monitoring · ' + [...labels,source.monitoring.updates,source.monitoring.selection].filter(Boolean).join(' · ')));
+    }
     if (source.defaults) more.append(element('small','defaults'),element('pre',json(source.defaults,true)));
     if (source.heap_fields) more.append(element('pre',json(source.heap_fields,true)));
     if (source.choices) more.append(element('pre',json(source.choices,true)));
@@ -112,6 +116,12 @@ export function discovery(summary,results,inventory,input,apply,plan) {
   }
   limits.append(element('summary','unavailable capabilities'),element('p',inventory.unimplemented.join(', ')));
   summary.append(limits);
+  if (inventory.rolling) {
+    const rolling = element('details');
+    rolling.append(element('summary','rolling limits and saves'),element('p',inventory.rolling.monitor),
+      element('p',inventory.rolling.save),element('pre',json(inventory.rolling,true)));
+    summary.append(rolling);
+  }
   const show = () => results.replaceChildren(sources(inventory,plan && (source =>
     button('plan with ' + source.id,() => {
       const mode = inventory.targets.attach?.mode ?? input.mode ?? (source.modes.includes('launch') ? 'launch' : source.modes[0]);
