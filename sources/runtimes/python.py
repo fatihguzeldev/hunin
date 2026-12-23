@@ -112,9 +112,9 @@ def sample():
 if jit:
     jit.arm(sink)
 elif name:
-    if (
-        sys.getprofile() is not None
-        or getattr(threading, "getprofile", lambda: None)() is not None
+    thread_profile = getattr(threading, "getprofile", None)
+    if sys.getprofile() is not None or (
+        thread_profile and thread_profile() is not None
     ):
         raise RuntimeError("existing Python profiler")
 else:
@@ -147,7 +147,9 @@ elif name:
     sum(())
     sys.setprofile(None)
     begin = time.monotonic_ns()
-    threading.setprofile(count)
+    # Older threading modules cannot identify the current worker hook.
+    if thread_profile:
+        threading.setprofile(count)
     sys.setprofile(count)
     active = True
 completed = False
@@ -165,19 +167,25 @@ finally:
     if jit:
         jit.finish(completed)
     elif name:
-        valid = (
-            sys.getprofile() is count
-            and getattr(threading, "getprofile", lambda: count)() is count
-        )
-        sys.setprofile(None)
-        threading.setprofile(None)
+        main_valid = sys.getprofile() is count
+        if main_valid:
+            sys.setprofile(None)
+        workers_valid = thread_profile is not None and thread_profile() is count
+        if workers_valid:
+            threading.setprofile(None)
         if os.getpid() == root:
             with lock:
                 emit(
                     kind="total",
                     interpreter=sys.implementation.name,
                     builtin_sum_c_call=native_sum,
-                    scope="profile events on main and new threading workers",
+                    scope=(
+                        "profile events on main and new threading workers"
+                        if thread_profile
+                        else "main only, threading.getprofile unavailable"
+                    ),
+                    main_hook_at_end=main_valid,
+                    worker_hook_at_end=workers_valid,
                     name=name,
                     value=sum(locations.values()),
                     unit="calls",
@@ -189,7 +197,7 @@ finally:
                         dict(file=f, line=n, worker=w, event=k, calls=c)
                         for (f, n, w, k), c in locations.items()
                     ],
-                    complete=completed and valid,
+                    complete=completed and main_valid and workers_valid,
                 )
                 for row in events:
                     emit(**row)

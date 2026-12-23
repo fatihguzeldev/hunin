@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import unittest
 
@@ -17,13 +18,14 @@ class Calls(Client):
         runtime = opts.pop(
             "runtime", {"python": sys.executable, "ruby": "ruby", "php": "php"}[ext]
         )
+        stdout = opts.pop("stdout", "1777" + (os.linesep if ext == "python" else "\n"))
         plan = dict(
             mode="prepared",
             argv=[runtime, str(script)],
             sources=[source],
             function="work",
             cwd=str(self.root),
-            checks=dict(stdout="1777\n"),
+            checks=dict(stdout=stdout),
             **opts,
         )
         preview = self.run_op("preview", plan=plan)
@@ -91,6 +93,40 @@ print(1777)
     @unittest.skipUnless(shutil.which("pypy3"), "PyPy required")
     def test_pypy(self):
         self.python_runtime("pypy3")
+
+    def test_replaced_profiles_match_direct_shutdown(self):
+        program = """import atexit, sys, threading
+def work(): pass
+def replacement(frame, event, arg): pass
+@atexit.register
+def verify():
+    main = sys.getprofile() is replacement
+    workers = threading.getprofile() is replacement
+    print(main, workers)
+work()
+threading.setprofile(replacement)
+sys.setprofile(replacement)
+work()
+"""
+        runtimes = [sys.executable]
+        if shutil.which("pypy3"):
+            runtimes.append("pypy3")
+        for runtime in runtimes:
+            with self.subTest(runtime=runtime):
+                # PyPy may turn off the main thread profiler before atexit.
+                baseline = subprocess.check_output([runtime, "-c", program]).decode()
+                self.assertIn(baseline.strip(), ("True True", "False True"))
+                rows = self.trace(
+                    program,
+                    "python.calls",
+                    runtime=runtime,
+                    stdout=baseline,
+                    expected="partial",
+                )
+                self.assertFalse(rows[0]["complete"])
+                self.assertFalse(rows[0]["main_hook_at_end"])
+                self.assertFalse(rows[0]["worker_hook_at_end"])
+                self.assertEqual(rows[0]["value"], 1)
 
     @unittest.skipUnless(shutil.which("pypy3"), "PyPy required")
     def test_pypy_jit_notifications_match_native_loop_log(self):
