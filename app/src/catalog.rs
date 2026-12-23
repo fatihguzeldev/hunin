@@ -54,6 +54,7 @@ operations! {
 
 fn property(key: &str) -> Value {
     match key {
+        "language" => json!({"type":"string","enum":hunin_capture::LANGUAGES}),
         "plan" => {
             json!({"type":"object","description":"mode launch or prepared with argv, or attach with pid. use discover for source ids. rolling accepts max_rows and max_bytes.",
           "properties":{"mode":{"enum":["launch","prepared","attach"]},"argv":{"type":"array","items":{"type":"string"}},"pid":{"type":"integer"},"sources":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","required":["id"],"properties":{"id":{"type":"string"},"optional":{"type":"boolean"}}}]}},"interval_ms":{"type":"integer"},"duration_ms":{"type":"integer"},"preparation_ms":{"type":"integer"},"checks":{"type":"object"},"env":{"type":"object"},"inputs":{"type":"array"},"browser_page":{"type":"string"},"browser_script":{"type":"string"},"cwd":{"type":"string"},"rolling":{"type":"object"}}})

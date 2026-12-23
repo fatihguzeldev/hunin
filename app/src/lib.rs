@@ -51,12 +51,7 @@ fn wait(db: &Project, args: &Value) -> Result<Value> {
 
 pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     let effect = catalog::validate(op, &args)?;
-    if let Ok(grants) = std::env::var("HUNIN_PERMISSIONS") {
-        ensure!(
-            grants.split(',').any(|s| s.trim() == effect),
-            "operation unavailable"
-        );
-    }
+    ensure!(permitted(effect), "operation unavailable");
     let scope = access::Scope::load()?;
     if scope.is_some() {
         ensure!(effect == "read", "operation unavailable");
@@ -148,4 +143,29 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
 /// Host-side client cache invalidation. This is not a bearer credential.
 pub fn client_scope() -> Result<Option<String>> {
     Ok(access::Scope::load()?.map(|s| s.fingerprint))
+}
+
+fn permitted(effect: &str) -> bool {
+    let Some(grants) = std::env::var_os("HUNIN_PERMISSIONS") else {
+        return true;
+    };
+    let Some(text) = grants.to_str() else {
+        return false;
+    };
+    let enabled = |category: &str| text.split(',').any(|s| s.trim() == category);
+    enabled(effect) && (effect != "remove" || enabled("read"))
+}
+
+pub fn client_catalog() -> Result<Value> {
+    let scoped = access::Scope::load()?.is_some();
+    let mut result = catalog();
+    result
+        .as_array_mut()
+        .context("invalid operation catalog")?
+        .retain(|entry| {
+            let effect = entry["effect"].as_str().unwrap_or_default();
+            let name = entry["name"].as_str().unwrap_or_default();
+            permitted(effect) && (!scoped || access::Scope::permits(name))
+        });
+    Ok(result)
 }

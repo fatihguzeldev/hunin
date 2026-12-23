@@ -25,20 +25,22 @@ impl Scope {
         }))
     }
 
+    pub fn permits(op: &str) -> bool {
+        matches!(
+            op,
+            "status"
+                | "get"
+                | "query"
+                | "read"
+                | "relevance"
+                | "compare_saved"
+                | "changes"
+                | "related"
+        )
+    }
     pub fn check(&self, db: &Project, op: &str) -> Result<()> {
         ensure!(
-            self.grants["project"] == db.identity
-                && matches!(
-                    op,
-                    "status"
-                        | "get"
-                        | "query"
-                        | "read"
-                        | "relevance"
-                        | "compare_saved"
-                        | "changes"
-                        | "related"
-                ),
+            self.grants["project"] == db.identity && Self::permits(op),
             "operation unavailable"
         );
         Ok(())
