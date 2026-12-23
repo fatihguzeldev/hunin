@@ -602,6 +602,76 @@ test('changing a relevance rule retains the question and reviewed target', async
   }
 });
 
+test('a cited premise and later correction remain distinct in both link directions', async t => {
+  const {cli,start,cleanup} = project();
+  const premise = cli('knowledge',{request:'premise',category:'context',title:'before',dependencies:{build:'1'}});
+  const choice = cli('knowledge',{request:'choice',category:'decision',title:'choice',
+    links:[premise.id],dependencies:{build:'1'}});
+  const update = cli('knowledge',{request:'correction',id:premise.id,expected_version:premise.version,
+    title:'after',reason:'changed build',dependencies:{build:'2'}});
+  const agent = await mcp(start);
+  const {page,close} = await gui(start);
+  t.after(async () => {await close();await agent.close();cleanup();});
+  const button = name => page.getByRole('button',{name,exact:true});
+  const open = id => page.locator('nav button[data-id="' + id + '"]').click();
+  const raw = async () => JSON.parse(await page.textContent('#raw'));
+  await open(premise.id);
+  await button('related work').click();
+  await page.locator('#results tr').filter({hasText:'choice'}).getByRole('button').click();
+  await button('open cited version').click();
+  await page.locator('#title').getByText(/before.*historical/).waitFor();
+  assert.equal((await raw()).version,premise.version);
+  await open(choice.id);
+  await button('related work').click();
+  await page.locator('#results tr').filter({hasText:'after'}).getByRole('button').click();
+  await button('open related item').click();
+  await page.locator('#title').getByText(/after.*historical/).waitFor();
+  assert.equal((await raw()).version,update.version);
+  await page.fill('#search',JSON.stringify({project:choice.project,id:choice.id,revision:choice.version}));
+  await page.click('#open');
+  await button('check historical relevance').click();
+  const input = JSON.parse(await page.inputValue('#arguments'));
+  assert.equal(input.revision,choice.version);
+  Object.assign(input,{purpose:'basis',target:'production',current:{build:'1'}});
+  await page.fill('#arguments',JSON.stringify(input));
+  await page.click('#submit');
+  await page.locator('#summary .warning').filter({hasText:'historical assessment'}).waitFor();
+  assert.equal((await raw()).assessment,'supported');
+  assert.deepEqual(await raw(),await agent.read('relevance',input));
+  await button('check latest relevance').click();
+  await page.locator('#summary').getByText(/inconclusive/).waitFor();
+  assert.deepEqual(await raw(),cli('relevance',{...input,revision:undefined}));
+  await button('open cited premise ' + premise.id.slice(0,10)).click();
+  await page.locator('#title').getByText(/before.*historical/).waitFor();
+  assert.equal(cli('status').revision,update.revision);
+});
+
+test('recording refresh keeps its scope and exposes a removal receipt', async t => {
+  const {cli,start,cleanup} = project();
+  const add = (request,id) => cli('contribute',{request,id,source:'ticks',rows:[{event:request}],close:request==='done'});
+  const owner = add('one');
+  const {page,close} = await gui(start);
+  t.after(async () => {await close();cleanup();});
+  const raw = async () => JSON.parse(await page.textContent('#raw'));
+  const button = name => page.getByRole('button',{name,exact:true});
+  await page.locator('nav button[data-id="' + owner.id + '"]').click();
+  await button('recording changes').click();
+  await button('refresh changes').waitFor();
+  const before = (await raw()).revision;
+  add('unrelated');
+  const done = add('done',owner.id);
+  await button('refresh changes').click();
+  await page.waitForFunction(r => JSON.parse(document.getElementById('raw').textContent).revision === r,done.revision);
+  assert.deepEqual(await raw(),cli('changes',{id:owner.id,from:before}));
+  const preview = cli('remove_preview',{id:owner.id});
+  cli('remove',{id:owner.id,request:'delete',preview});
+  await button('refresh changes').click();
+  await page.locator('#results tr').filter({hasText:'removal'}).getByRole('button').click();
+  const details = JSON.parse(await page.textContent('#evidence'));
+  assert.equal(details.status,'removed');
+  assert.equal(details.id,owner.id);
+});
+
 test('rolling stacks require an explicit save across GUI, CLI and MCP', {timeout:30000}, async t => {
   const {dir,cli,start,cleanup} = project();
   t.after(cleanup);

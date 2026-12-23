@@ -274,12 +274,15 @@ function activeControls(item) {
 
 function actions(item) {
   const bar = $('actions');
+  const view = {id:item.id,revision:historical ? item.revision : undefined};
   bar.replaceChildren(button('copy citation', () => copy({id:item.id,revision:item.revision ?? item.version,project})),
-    button('related work', () => execute('related',{id:item.id})),
+    button('related work', () => execute('related',view)),
     button('changes since this version', () => execute('changes',{from:item.version})));
+  if (item.kind === 'recording') bar.append(button('recording changes',() =>
+    execute('changes',{id:item.id,from:item.version})));
   if (historical) bar.append(button('open latest status',() => openItem(item.id)));
   if (['selection','comparison','knowledge','investigation'].includes(item.kind)) {
-    bar.append(button('check relevance',() => edit('relevance',{id:item.id})));
+    bar.append(button(historical ? 'check historical relevance' : 'check relevance',() => edit('relevance',view)));
   }
   if (item.kind === 'method') {
     if (allowed('schedule')) bar.append(button('preview method', () => edit('schedule',{
@@ -841,6 +844,10 @@ async function execute(name,input,signal) {
   }
   if (name === 'relevance') {
     const summary = $('summary');
+    if (input.revision) {
+      summary.append(element('p','historical assessment · later corrections and withdrawals may change this result','warning'));
+      actions.append(button('check latest relevance',() => execute(name,{...input,revision:undefined})));
+    }
     summary.append(element('h3',response.assessment + ' · ' + response.purpose + ' · ' + response.target),
       element('p',response.basis + ' at ' + short(response.revision)));
     if (response.reason) summary.append(element('p',response.reason,'warning'));
@@ -853,6 +860,8 @@ async function execute(name,input,signal) {
     }
     for (const issue of response.review.issues) {
       summary.append(button(issue.issue + ' · ' + short(issue.item?.id ?? issue.id),() => evidence(issue),'warning'));
+      if (issue.item?.id && issue.cited_version) summary.append(button('open cited premise ' + short(issue.item.id),
+        () => openItem(issue.item.id,issue.cited_version)));
     }
     for (const premise of response.review.premises ?? []) {
       summary.append(button(premise.facts.assessment + ' · ' + short(premise.id),() => evidence(premise)));
@@ -897,14 +906,24 @@ async function execute(name,input,signal) {
     $('summary').append(element('p',response.scope + ' · ' + response.total + ' items through ' + response.revision));
     if (name === 'related') {
       table(response.items.map(({direction,item,cited_version}) => ({direction,...item,cited_version})),
-        row => openItem(row.id,row.version));
+        row => {
+          evidence(row);
+          if (row.version) $('links').append(button('open related item',() => openItem(row.id,response.revision)));
+          const cited = row.direction === 'outgoing' ? row.id : input.id;
+          if (row.cited_version) $('links').append(button('open cited version',() => openItem(cited,row.cited_version)));
+        });
+      if (input.revision) actions.append(button('latest related work',() => execute(name,{id:input.id})));
     } else {
-      table(response.items, row => row.kind === 'observation' ?
-        query({id:row.id,revision:row.revision,query:{op:'rows',where:{_row:row.row}}}) : openItem(row.id,row.revision));
+      if (input.id) $('summary').append(element('p','changes to ' + input.id));
+      table(response.items, row => {
+        if (row.kind === 'removal') return evidence(row);
+        if (row.kind === 'observation') return query({id:row.id,revision:row.revision,query:{op:'rows',where:{_row:row.row}}});
+        return openItem(row.id,row.revision);
+      });
     }
     if (response.cursor) actions.append(button('next page',() =>
       execute(name,{...input,cursor:response.cursor})));
-    actions.append(button('refresh changes',() => execute('changes',{from:response.revision})));
+    actions.append(button('refresh changes',() => execute('changes',{id:input.id,from:response.revision})));
   } else if (name === 'history') {
     table(response.items, item => openItem(item.id,item.version));
     if (response.next_offset != null) actions.append(button('next page',() =>
