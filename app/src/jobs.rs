@@ -355,7 +355,11 @@ impl Worker<'_> {
         Ok(())
     }
 
-    fn control(&self, buffer: Option<&Buffer>, recording: Option<&str>) -> Result<Option<String>> {
+    fn control(
+        &self,
+        mut buffer: Option<&mut Buffer>,
+        recording: Option<&str>,
+    ) -> Result<Option<String>> {
         let mut db = self.db.borrow_mut();
         for _ in 0..1024 {
             let Some(cmd) = db.read(None, |v| {
@@ -385,13 +389,10 @@ impl Worker<'_> {
                 return Ok(Some(serde_json::to_string(&cmd)?));
             }
             if action == "save" {
-                let saved = db.change(|c| {
-                    c.authorized(self.owner, self.secret)?;
-                    let outcome = buffer
-                        .context("no rolling session")?
-                        .save(c, self.owner, &cmd)?;
-                    c.settle(self.owner, cmd.clone(), outcome)
-                });
+                let saved = buffer
+                    .as_deref_mut()
+                    .context("no rolling session")
+                    .and_then(|b| b.save(&mut db, self.owner, self.secret, &cmd));
                 if let Err(error) = saved {
                     db.finalize(|c| {
                         c.authorized(self.owner, self.secret)?;
@@ -457,6 +458,7 @@ impl Worker<'_> {
                 }
                 if let Some(b) = buffer.borrow_mut().as_mut() {
                     b.push(source, row)?;
+                    b.check_coverage(&mut self.db.borrow_mut(), self.owner, self.secret)?;
                     self.db
                         .borrow()
                         .update_monitor(self.owner, self.secret, &b.monitor())
@@ -473,7 +475,7 @@ impl Worker<'_> {
                 }
             },
             &mut || {
-                let cmd = self.control(buffer.borrow().as_ref(), Some(recording))?;
+                let cmd = self.control(buffer.borrow_mut().as_mut(), Some(recording))?;
                 if cmd.is_none() && deadline.is_some_and(|d| Instant::now() >= d) {
                     return Ok(Some("stop".into()));
                 }

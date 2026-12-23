@@ -1,3 +1,4 @@
+mod late;
 use super::*;
 use crate::rolling_window::Window;
 use hunin_project::{Change, id};
@@ -12,6 +13,7 @@ struct Entry {
 }
 pub struct Buffer {
     entries: VecDeque<Entry>,
+    pending: late::Pending,
     used: usize,
     max_bytes: usize,
     max_rows: usize,
@@ -115,6 +117,7 @@ impl Buffer {
             used: 0,
             evicted: 0,
             entries: VecDeque::new(),
+            pending: late::Pending::default(),
             metrics: json!({}),
             windows: BTreeMap::new(),
             interval_ns: None,
@@ -217,17 +220,36 @@ impl Buffer {
         });
         Ok(())
     }
+    pub fn check_coverage(&mut self, db: &mut Project, owner: &str, secret: &str) -> Result<()> {
+        if let Some(entry) = self.entries.back() {
+            self.pending.observe(entry, db, owner, secret)?;
+        }
+        Ok(())
+    }
     pub fn monitor(&self) -> Value {
         let sources: BTreeMap<_, _> = self
             .windows
             .iter()
             .map(|(k, w)| (k, w.describe()))
             .collect();
-        json!({"sources":sources,"interval_ns":self.interval_ns,"omitted_metric_updates":self.omitted_metrics,"temporary":true,"available_rows":self.entries.len(),"bytes":self.used,"max_rows":self.max_rows,"max_bytes":self.max_bytes,"evictions":self.evicted,"first_ns":self.windows.values().filter_map(Window::first).min(),"last_ns":self.windows.values().filter_map(Window::last).max(),"metrics":self.metrics})
+        json!({"pending_coverage_checks":self.pending.len(),"max_coverage_checks":late::MAX_PENDING,"sources":sources,"interval_ns":self.interval_ns,"omitted_metric_updates":self.omitted_metrics,"temporary":true,"available_rows":self.entries.len(),"bytes":self.used,"max_rows":self.max_rows,"max_bytes":self.max_bytes,"evictions":self.evicted,"first_ns":self.windows.values().filter_map(Window::first).min(),"last_ns":self.windows.values().filter_map(Window::last).max(),"metrics":self.metrics})
     }
-    pub fn save(&self, c: &Change, owner: &str, cmd: &Value) -> Result<Value> {
+    pub fn save(&mut self, db: &mut Project, owner: &str, secret: &str, cmd: &Value) -> Result<()> {
         let (start, end) = bounds(cmd)?;
+        ensure!(
+            self.pending.len() < late::MAX_PENDING,
+            "rolling coverage check limit reached"
+        );
         let target = id();
+        db.change(|c| {
+            c.authorized(owner, secret)?;
+            let outcome = self.copy(c, owner, &target, start, end)?;
+            c.settle(owner, cmd.clone(), outcome)
+        })?;
+        self.pending.track(target, start, end);
+        Ok(())
+    }
+    fn copy(&self, c: &Change, owner: &str, target: &str, start: u64, end: u64) -> Result<Value> {
         let mut item=c.put(json!({"id":target,"kind":"recording","origin":"rolling","session":owner,"status":"active","interval":[start,end],"clock":"session monotonic ns","links":[owner]}))?;
         let mut kept = 0;
         let mut included = BTreeMap::<&str, Window>::new();
@@ -239,7 +261,7 @@ impl Buffer {
                 continue;
             }
             c.publish(
-                &target,
+                target,
                 &e.source,
                 e.row["source_generation"].as_str().unwrap_or(owner),
                 &id(),
