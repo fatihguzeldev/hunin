@@ -175,17 +175,26 @@ pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
             }
         }
         let pc = *addresses.first().context("missing frame address")?;
-        // The sample command can collapse several PCs into one row. A
-        // mapping on the row must cover every contributing PC.
-        let image = mappings
-            .range(..=pc)
-            .next_back()
-            .filter(|(lo, (hi, _))| !truncated && addresses.iter().all(|v| *lo <= v && v <= hi));
-        let offset = item
+        let offsets = item
             .get(5)
-            .and_then(|s| s.as_str().split(',').next()?.trim().parse::<u64>().ok());
+            .into_iter()
+            .flat_map(|s| s.as_str().split(','))
+            .map(|n| n.trim().parse::<u64>().ok());
+        let offset = offsets.clone().next().flatten();
         let start = offset.and_then(|n| pc.checked_sub(n)).unwrap_or(pc);
         let name = item[3].trim();
+        // An abbreviated aggregate can still identify a producer-reported
+        // function when every visible PC and offset gives the same start.
+        // Never infer an inline location from the incomplete list.
+        let mut offsets = offsets;
+        let named_start = !matches!(name, "???" | "<unknown>")
+            && addresses
+                .iter()
+                .all(|pc| offsets.next().flatten().and_then(|n| pc.checked_sub(n)) == Some(start));
+        let image = mappings.range(..=pc).next_back().filter(|(lo, (hi, _))| {
+            (!truncated || (named_start && **lo <= start))
+                && addresses.iter().all(|v| *lo <= v && v <= hi)
+        });
         let mut f = json!({"name":(!matches!(name,"???"|"<unknown>")).then_some(name),
             "module":item[4].trim(),"build":image.map(|(_,(_,uuid))|uuid),"mapping":image.map(|(base,_)|base),
             "id":[item[4].trim(),start,name],"address":pc,"addresses":addresses,"addresses_truncated":truncated,
