@@ -70,6 +70,23 @@ choose a fresh request identity for deliberate new work. keep it for recovery af
 
 configure an MCP client to run the absolute binary path with arguments `["--project","/absolute/project/path","mcp"]`. use `tools/list` for static discovery, `help` for one operation and `status` to browse. the text in tool results preserves exact integer digits even when a client rounds JSON numbers. use `read` or `original` for byte ranges. `read_response` pages large read results. it repeats the authorized read and verifies its digest on each page. a changing result requires a fixed revision or a fresh read.
 
+## verify delivery from an external producer
+
+the producer numbers batches from zero within a recording and supplies a unique `delivery` key per batch. an unchanged retry uses the same delivery key. each measured event needs its own stable `event_id`. `close` defaults to true, so leave it false while expecting more batches.
+
+try receiving the final declaration first. replace `RECORDING_ID` below with the first reply's id.
+
+```sh
+hunin contribute --request last-arrived '{"source":"requests","delivery":"last","sequence":1,"close":false,"rows":[{"event_id":"b","time_ns":155,"name":"completed","target":"worker-1","clock":"producer"}],"completion":{"name":"completed","target":"worker-1","clock":"producer","start_ns":100,"end_ns":200,"batches":2,"method":"exact","collection":"complete"}}'
+hunin query '{"id":"RECORDING_ID","query":{"op":"exact_count","completion":"last"}}'
+hunin contribute --request first-arrived '{"id":"RECORDING_ID","source":"requests","delivery":"first","sequence":0,"close":true,"rows":[{"event_id":"a","time_ns":145,"name":"completed","target":"worker-1","clock":"producer"}]}'
+hunin query '{"id":"RECORDING_ID","query":{"op":"exact_count","completion":"last"}}'
+```
+
+the first query returns no count and reports `result.coverage.missing` as `[0]`. the second returns `result.exact` true and `rows` equal to `[{"count":2}]`. the producer declares complete collection for the named signal, target and clock in the half-open interval `[100,200)` ns. hunin checks delivery membership and event identities. reported loss, missing batches or conflicting reports can prevent an exact result. use one recording with full access and no extra filters.
+
+run `python3 tests/workspace.py Workspace.test_out_of_order_delivery_and_later_contradiction` to exercise missing, repeated and conflicting deliveries and verify that the earlier saved count remains readable.
+
 ## checks
 
 run `cargo test --locked -p hunin`. after building the binary, run `python3 tests/knowledge.py` for citation, conflict, paging and access tests. for the browser test, make `playwright-core` available to node, set `HUNIN_CHROMIUM` to a Chromium executable and run `node --test clients/gui/test.cjs`. the test uses a temporary project and a local server.

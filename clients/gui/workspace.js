@@ -214,7 +214,7 @@ function activeControls(item) {
 
 function actions(item) {
   const bar = $('actions');
-  bar.replaceChildren(button('copy citation', () => copy({id:item.id,revision:item.version,project})),
+  bar.replaceChildren(button('copy citation', () => copy({id:item.id,revision:item.revision ?? item.version,project})),
     button('related work', () => execute('related',{id:item.id})),
     button('changes since this version', () => execute('changes',{from:item.version})));
   if (['selection','comparison','knowledge','investigation'].includes(item.kind)) {
@@ -454,11 +454,12 @@ function renderQuery(input,response) {
   }
   if (measures.size) $('measures').replaceChildren(...[...measures].map(m => new Option(m,m)));
   $('view').value = input.query.op ?? 'rows';
+  hide('delivery-help',$('view').value !== 'exact_count');
   $('measure').value = input.query.measure ?? '';
   $('criteria').value = json(input.query,true);
   const summary = $('summary');
   summary.replaceChildren();
-  for (const key of ['reason','population','untimed','measure','unit','total','included','excluded','indeterminate','filtered_weight','unresolved','lost','truncated_weight','coverage','value']) {
+  for (const key of ['reason','population','untimed','measure','unit','total','included','excluded','indeterminate','filtered_weight','unresolved','lost','truncated_weight','exact','coverage','value']) {
     if (key in result) summary.append(element('strong',key + ' ' + json(result[key])));
   }
   if (response.cursor || input.cursor || result.next_offset != null) {
@@ -519,6 +520,7 @@ async function query(input,back = false) {
 function selectedQuery() {
   const query = parse($('criteria').value);
   query.op = $('view').value;
+  if (query.op !== 'exact_count') delete query.completion;
   const measure = $('measure').value.trim();
   if (measure) query.measure = measure;
   else delete query.measure;
@@ -691,6 +693,8 @@ $('follow').onchange = () => {
 };
 $('source').onchange = $('view').onchange = $('measure').oninput = () => {
   freeze();
+  hide('delivery-help',$('view').value !== 'exact_count');
+  if ($('view').value === 'exact_count') $('expression').open = true;
   $('save').disabled = true;
 };
 $('criteria').oninput = () => {
@@ -791,6 +795,7 @@ const info = await api('catalog');
 scope = info.scope;
 restricted = info.restricted;
 catalog = info.operations;
+if (restricted) $('view').querySelector('[value="exact_count"]').remove();
 hide('save',!allowed('save'));
 hide('operations',!catalog.length);
 hide('find',!allowed('status'));

@@ -9,7 +9,8 @@ const assert = require('node:assert/strict');
 
 function project() {
   const dir = mkdtempSync(join(tmpdir(), 'hunin-gui-'));
-  const binary = process.env.HUNIN_BIN ?? join(__dirname,'../../target/debug/hunin');
+  const executable = process.platform === 'win32' ? 'hunin.exe' : 'hunin';
+  const binary = process.env.HUNIN_BIN ?? join(__dirname,'../../target/debug',executable);
   const args = ['--project',join(dir,'project')];
   const cli = (op, input = {}) => JSON.parse(execFileSync(binary,[...args,op,'--json','-'],{
     input: JSON.stringify(input),maxBuffer:32*1024*1024,timeout:30000,stdio:'pipe'

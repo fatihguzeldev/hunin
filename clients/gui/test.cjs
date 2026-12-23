@@ -209,21 +209,25 @@ test('pin a comparison of two previously saved selections', async t => {
   assert.equal(item.result.inputs[0].reference.selection,cli('status',{search:'time 10'}).selections[0].id);
 });
 
-test('pause between cases and resume the original experiment from the browser',
-  {skip:process.platform === 'win32'},async t => {
+test('pause between cases and resume the original experiment from the browser',async t => {
   const {existsSync,writeFileSync,readFileSync} = require('node:fs');
   const {join} = require('node:path');
   const {setTimeout:delay} = require('node:timers/promises');
   const {cli,dir,start,cleanup} = project();
-  const script = join(dir,'work');
+  const script = join(dir,'work.cjs');
   const gate = join(dir,'continue');
   const log = join(dir,'dispatch');
-  writeFileSync(script,`echo "$1" >> dispatch
-i=0
-while [ ! -f continue ] && [ "$i" -lt 200 ]; do sleep .05; i=$((i+1)); done
+  writeFileSync(script,`const fs = require('node:fs');
+fs.appendFileSync('dispatch',process.argv[2]+'\\n');
+const deadline = Date.now() + 10000;
+const wait = setInterval(() => {
+  if (fs.existsSync('continue') || Date.now() >= deadline) clearInterval(wait);
+}, 40);
 `);
   const {page,close} = await gui(start);
-  const cases = ['A','B'].map(name => ({name,plan:{argv:['/bin/sh',script,name],cwd:dir,sources:['process']}}));
+  const cases = ['A','B'].map(name => ({name,plan:{
+    argv:[process.execPath,script,name],cwd:dir,sources:['process'],preparation_ms:30000
+  }}));
   const {id} = cli('experiment',{request:'experiment',method:{cases}});
   t.after(async () => {
     writeFileSync(gate,'');
@@ -237,7 +241,8 @@ while [ ! -f continue ] && [ "$i" -lt 200 ]; do sleep .05; i=$((i+1)); done
       cleanup();
     }
   });
-  for (let i=0; i<100 && !existsSync(log); ++i) await delay(30);
+  // Debug builds verify the Node binary before each dispatch.
+  for (let i=0; i<600 && !existsSync(log); ++i) await delay(50);
   assert.equal(readFileSync(log,'utf8'),'A\n');
   await page.click('#refresh');
   await page.locator('#running').getByRole('button',{name:'pause after trial'}).click();
@@ -253,7 +258,7 @@ while [ ! -f continue ] && [ "$i" -lt 200 ]; do sleep .05; i=$((i+1)); done
   assert.equal(JSON.parse(await page.inputValue('#arguments')).expected_version,paused.version);
   await page.click('#submit');
   await page.locator('#editor').waitFor({state:'hidden'});
-  assert.equal(cli('wait',{id}).status,'complete');
+  assert.equal(cli('wait',{id,timeout_ms:25000}).status,'complete');
   assert.equal(readFileSync(log,'utf8'),'A\nB\n');
 });
 
@@ -279,4 +284,28 @@ test('read-only access limits discovery and keeps SDK guidance passive',async t 
   const list = await page.locator('#operation option').allTextContents();
   assert.ok(list.every(text => text.endsWith(' · read')));
   assert.equal(cli('status').revision,revision);
+});
+
+test('an exact delivery count waits for a missing batch',async t => {
+  const {cli,start,cleanup} = project();
+  const signal = {name:'completed',target:'worker-1',clock:'producer'};
+  const completion = {...signal,start_ns:100,end_ns:200,batches:2,method:'exact',collection:'complete'};
+  const {id} = cli('contribute',{request:'last-arrived',source:'requests',delivery:'last',sequence:1,close:false,
+    rows:[{...signal,event_id:'b',time_ns:155}],completion});
+  const {page,close} = await gui(start);
+  t.after(async () => { await close(); cleanup(); });
+  await page.locator('nav button[data-id="' + id + '"]').click();
+  await page.locator('#results table').waitFor();
+  await page.selectOption('#view','exact_count');
+  await page.fill('#criteria',JSON.stringify({op:'exact_count',completion:'last'}));
+  await page.click('#apply');
+  await page.locator('#summary').getByText('exact false').waitFor();
+  const read = async () => JSON.parse(await page.textContent('#raw'));
+  assert.deepEqual((await read()).result.coverage.missing,[0]);
+  assert.deepEqual((await read()).rows,[]);
+  cli('contribute',{request:'first-arrived',id,source:'requests',delivery:'first',sequence:0,close:true,
+    rows:[{...signal,event_id:'a',time_ns:145}]});
+  await page.click('#update');
+  await page.locator('#summary').getByText('exact true').waitFor();
+  assert.deepEqual((await read()).rows,[{count:2}]);
 });

@@ -58,6 +58,7 @@
               <option value="callers">callers</option>
               <option value="callees">callees</option>
               <option value="count">count</option>
+              <option value="exact_count">exact delivery count</option>
               <option value="total">total</option>
               <option value="share">share</option>
               <option value="ratio">ratio</option>
@@ -80,6 +81,7 @@
           <summary>edit exact query</summary>
           <textarea id="criteria" rows="6" aria-label="selection criteria" spellcheck="false">{}</textarea>
           <p>use where for nested fields, group_by for groups, interval for precise bounds or anywhere to select a frame.</p>
+          <p id="delivery-help" hidden>for an exact count, open one external recording with all sources and set completion to the delivery key containing the declaration.</p>
         </details>
         <div class="tools">
           <span id="revision"></span>

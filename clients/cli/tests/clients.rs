@@ -127,13 +127,17 @@ fn cli_history_survives_fresh_stdio_sessions() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn cancelling_a_wait_does_not_stop_attached_work() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path();
     cli(project, "init", json!({}));
-    let mut target = Command::new("sleep").arg("8").spawn().unwrap();
+    // An idle stdio server stays alive until we close our private pipe.
+    let mut target = command(project)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
     let input = json!({
         "plan":{"mode":"attach","pid":target.id(),"sources":["process"],"duration_ms":4000},
         "request":"observe"
@@ -193,8 +197,8 @@ fn cancelling_a_wait_does_not_stop_attached_work() {
     let ended = cli(project, "wait", json!({"id":id,"timeout_ms":2000}));
     assert_eq!(ended["status"], "stopped", "{ended}");
     assert!(target.try_wait().unwrap().is_none());
-    target.kill().unwrap();
-    target.wait().unwrap();
+    drop(target.stdin.take());
+    assert!(target.wait().unwrap().success());
 }
 
 #[test]
