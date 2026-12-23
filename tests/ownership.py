@@ -1,6 +1,7 @@
 """Passive reads, interrupted observers and profiles arriving after closure."""
 
 import base64
+from contextlib import ExitStack, closing
 import hashlib
 import json
 import os
@@ -413,17 +414,24 @@ Path(os.environ["HUNIN_PPROF"]).write_bytes(b"late output")
         ).strip()
         self.assertTrue(command.endswith(" __worker"), command)
         self.assertTrue(Path(command.removesuffix(" __worker")).samefile(BIN))
-        # Suspend between transactions, never while the worker holds a writer lock.
-        db = sqlite3.connect(self.project / "project.sqlite")
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            os.kill(worker, signal.SIGSTOP)
-        finally:
-            db.close()
-        try:
+        # Even a suspended reader blocks the control commit in rollback journal mode.
+        # Exclude readers and writers until the OS confirms the stop took effect.
+        with ExitStack() as interrupted:
+            with closing(sqlite3.connect(self.project / "project.sqlite")) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                os.kill(worker, signal.SIGSTOP)
+                interrupted.callback(os.kill, worker, signal.SIGKILL)
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    state = subprocess.check_output(
+                        ["ps", "-p", str(worker), "-o", "state="], timeout=1
+                    )
+                    if state.strip().startswith(b"T"):
+                        break
+                    time.sleep(0.01)
+                else:
+                    self.fail("observer did not stop before releasing the project lock")
             control = self.run_op("control", request="stop", action="stop", id=rid)["id"]
-        finally:
-            os.kill(worker, signal.SIGKILL)
         self.assertEqual(self.run_op("get", id=rid)["status"], "active")
         self.assertEqual(self.run_op("get", id=control)["status"], "pending")
         self.assertEqual(first, self.run_op("record", **args))
