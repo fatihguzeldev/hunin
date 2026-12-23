@@ -1,4 +1,5 @@
 use crate::{
+    bindings::checks::Outputs,
     cleanup::{self, Cleanup, Lifecycle},
     output::Output,
     platforms::{self, Instance},
@@ -85,30 +86,25 @@ fn launch_command(
     Ok(cmd)
 }
 
-fn checks(plan: &Value, execution: &Value, sdk: Option<&Source>) -> Vec<Value> {
+fn checks(plan: &Value, execution: &Value, sdk: &Outputs, sources: &[Value]) -> Vec<Value> {
     let mut result = vec![];
-    let mut check = |name: &str, expected: &Value, actual: &Value, valid: bool| {
-        result.push(json!({"name":name,"expected":expected,"actual":actual,"passed":valid && actual==expected}))
-    };
+    let clean = execution["exited"] == true
+        && sources
+            .iter()
+            .any(|s| s["id"] == "sdk" && s["status"] == "complete");
     if let Some(criteria) = plan["checks"].as_object() {
-        for (name, v) in criteria {
+        for (name, expected) in criteria {
             if name == "sdk" {
-                for (key, want) in v.as_object().unwrap() {
-                    let value = sdk.and_then(|s| s.values.get(key));
-                    check(
-                        &format!("sdk.{key}"),
-                        want,
-                        value.unwrap_or(&Value::Null),
-                        value.is_some(),
-                    );
+                for key in expected.as_object().unwrap().keys() {
+                    result.push(sdk.verdict(key, clean));
                 }
             } else {
-                check(
-                    name,
-                    v,
-                    &execution[name],
-                    execution["exited"] == true && execution[format!("{name}_truncated")] != true,
-                );
+                let valid =
+                    execution["exited"] == true && execution[format!("{name}_truncated")] != true;
+                let passed = valid && execution[name] == *expected;
+                result.push(json!({"name":name,"expected":expected,"actual":execution[name],"passed":passed,
+                    "verdict":if !valid {"unavailable"}else if passed {"passed"}else{"failed"},
+                    "rule":"process.output.equal/1","source":"execution","target":execution["target"]}));
             }
         }
     }
@@ -279,6 +275,9 @@ pub fn record_with_deadline(
         .iter()
         .map(|offer| Source::start(offer, dir))
         .collect::<Result<_>>()?;
+    if let Some(sdk) = sources.iter_mut().find(|s| s.id == "sdk") {
+        sdk.outputs = Outputs::declared(&actual);
+    }
     #[cfg(target_os = "linux")]
     let (mut hardware, mut sampling) = (None, None);
     #[cfg(target_os = "linux")]
@@ -950,7 +949,11 @@ pub fn record_with_deadline(
             pipe.report(&mut execution, name, exited);
         }
     }
-    let checks = checks(plan, &execution, sources.iter().find(|s| s.id == "sdk"));
+    let outputs = sources
+        .iter_mut()
+        .find(|s| s.id == "sdk")
+        .map(|s| std::mem::take(&mut s.outputs))
+        .unwrap_or_default();
     let results: Vec<_> = sources
         .into_iter()
         .map(|s| {
@@ -977,6 +980,7 @@ pub fn record_with_deadline(
             })
         })
         .collect();
+    let checks = checks(plan, &execution, &outputs, &results);
     let failed = results
         .iter()
         .any(|s| s["required"] == true && s["status"] != "complete");

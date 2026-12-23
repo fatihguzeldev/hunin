@@ -123,6 +123,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "descendants"
                     | "inputs"
                     | "checks"
+                    | "sdk_check_scope"
                     | "rolling"
                     | "jfr_events"
                     | "node_heap_fields"
@@ -537,7 +538,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
         .iter()
         .all(|s| s["required"] == false || s["available"] == true);
     Ok(
-        json!({"binding":binding,"admissible":admissible,"mode":mode,"sources":offers,"checks":plan["checks"],
+        json!({"binding":binding,"admissible":admissible,"mode":mode,"sources":offers,"checks":plan["checks"],"sdk_check_scope":crate::bindings::checks::scopes(plan)?,
         "interval_ms":millis(plan,"interval_ms",50)?,"duration_ms":millis(plan,"duration_ms",0)?,"preparation_ms":millis(plan,"preparation_ms",5000)?,
         "max_instrumentation":plan["max_instrumentation"],
         "effects":{"launches":if attach{0}else{1},"attach":attach,"stop":"detach without termination","terminate":if attach{"denied"}else{"launched root only"},"passes":passes,"gpu":gpu,"instruments":instruments,"browser_context":binding["browser_context"],"bun_scripts":binding["bun_scripts"],

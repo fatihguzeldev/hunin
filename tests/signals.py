@@ -106,6 +106,74 @@ sys.stdout.buffer.write(b"1777\\n")
         self.assertIn("missing", selected[0]["value"])
         self.assertIsNone(selected[0]["value"]["missing"])
 
+    def test_check_population_is_declared_and_pinned_before_launch(self):
+        sdk = self.run_op("sdk", language="python")
+        (self.root / "hunin.py").write_text(sdk["files"]["hunin.py"])
+        script = self.root / "results.py"
+        script.write_text("""from hunin import observe
+with open("starts", "a") as f: print("start", file=f)
+for ok in (False, True):
+    observe("check", "valid", ok)
+    observe("check", "stable", True)
+""")
+        plan = dict(
+            argv=[sys.executable, str(script)],
+            mode="prepared",
+            cwd=str(self.root),
+            inputs=["hunin.py"],
+            sources=["sdk"],
+            checks={"exit_code": 0, "sdk": {"valid": True, "stable": True}},
+        )
+        latest = self.run_op("preview", plan=plan)
+        self.assertEqual(latest["sdk_check_scope"], {"valid": "latest", "stable": "latest"})
+        for bad in ({"unknown": "all"}, {"valid": "first"}, "all"):
+            self.run_op("preview", plan=dict(plan, sdk_check_scope=bad), reject=True)
+        all_reports = dict(plan, sdk_check_scope={"valid": "all", "stable": "all"})
+        self.run_op("record", request="wrong", preview=latest, plan=all_reports, reject=True)
+        self.assertFalse((self.root / "starts").exists())
+        for scope, verdict in (("all", "failed"), ("one", "conflicting"), ("latest", "passed")):
+            active = dict(plan, sdk_check_scope={"valid": scope, "stable": "all"})
+            preview = self.run_op("preview", plan=active)
+            key = self.run_op("record", plan=active, preview=preview, request=scope)["id"]
+            failed = verdict != "passed"
+            item = self.run_op("wait", id=key, timeout_ms=10000, expected_exit=int(failed))
+            reopened = self.run_op("get", id=key, expected_exit=int(failed))
+            self.assertEqual(item["summary"]["checks"], reopened["summary"]["checks"])
+            checks = {c["name"]: c for c in item["summary"]["checks"]}
+            valid = checks["sdk.valid"]
+            self.assertEqual((valid["scope"], valid["verdict"]), (scope, verdict))
+            self.assertEqual(valid["passed"], not failed)
+            self.assertEqual(valid["accepted_values"], 2)
+            self.assertEqual(valid["unequal_values"], 1)
+            self.assertEqual(valid["selected"]["sequence"], 1 if failed else 3)
+            self.assertEqual(valid["actual"], not failed)
+            self.assertTrue(checks["sdk.stable"]["passed"])
+            self.assertEqual(checks["sdk.stable"]["accepted_values"], 2)
+            self.assertTrue(checks["exit_code"]["passed"])
+        self.assertEqual((self.root / "starts").read_text().splitlines(), ["start"] * 3)
+
+    def test_complete_checks_withhold_an_answer_on_lost_delivery(self):
+        script = self.root / "partial.py"
+        script.write_text("""import json, os
+with open(os.environ["HUNIN_SDK"],"a") as stream:
+    print(json.dumps(dict(kind="check",name="done",value=True,pid=os.getpid(),sequence=2)),file=stream)
+""")
+        plan = dict(
+            argv=[sys.executable, str(script)],
+            mode="prepared",
+            cwd=str(self.root),
+            sources=["sdk"],
+            checks={"sdk": {"done": True}},
+            sdk_check_scope={"done": "all"},
+        )
+        key = self.run_op("record", request="partial", plan=plan)["id"]
+        item = self.run_op("wait", id=key, timeout_ms=5000, expected_exit=1)
+        (check,) = item["summary"]["checks"]
+        self.assertIs(check["actual"], True)
+        self.assertFalse(check["passed"])
+        self.assertEqual(check["verdict"], "unavailable")
+        self.assertFalse(check["exited_with_clean_stream"])
+
     def test_malformed_events_and_truncated_tail_do_not_hide_output(self):
         source = self.capture(
             """

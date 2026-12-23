@@ -38,7 +38,8 @@ pub(crate) struct Source {
     #[cfg(target_os = "linux")]
     pub symbols: crate::platforms::images::ImageSymbols,
     completed: bool,
-    pub values: BTreeMap<String, Value>,
+    values: BTreeMap<String, Value>,
+    pub outputs: crate::bindings::checks::Outputs,
     gaps: Vec<Value>,
     omitted_gaps: u64,
     missed: u64,
@@ -100,6 +101,7 @@ impl Source {
             symbols: Default::default(),
             completed: false,
             values: BTreeMap::new(),
+            outputs: Default::default(),
             gaps: vec![],
             omitted_gaps: 0,
             missed: 0,
@@ -402,6 +404,7 @@ impl Source {
         if row["dropped"].as_u64().unwrap_or(0) > 0 {
             self.reject("producer dropped events")
         }
+        let reference = self.outputs.reference(&row, self.accepted + 1);
         let value = row.get("value").cloned();
         row["target"] = json!(target);
         row["received_ns"] = json!(now);
@@ -453,7 +456,11 @@ impl Source {
                 }
             }
             if let Some(v) = value {
-                self.values.insert(name, v);
+                if let Some(reference) = reference {
+                    self.outputs.accept(&name, v, reference);
+                } else if self.id == "node.memory" {
+                    self.values.insert(name, v);
+                }
             }
         }
         Ok(())
