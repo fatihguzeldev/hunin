@@ -273,3 +273,73 @@ fn hardware_counters() {
         "{result}"
     );
 }
+
+#[test]
+fn live_removal_and_readdition_separate_generations() {
+    let plan =
+        json!({"pid":std::process::id(),"sources":["process"],"interval_ms":5,"duration_ms":180});
+    let mut calls = 0;
+    let mut events = vec![];
+    let out = record(
+        &plan,
+        &preview(&plan).unwrap(),
+        &mut |id, row| {
+            events.push((id.to_string(), row));
+            Ok(())
+        },
+        &mut || {
+            calls += 1;
+            Ok(match calls {
+                4 => {
+                    Some(json!({"action":"remove_source","id":"a","source":"process"}).to_string())
+                }
+                6 => Some(json!({"action":"add_source","id":"b","source":"process"}).to_string()),
+                8 => Some(json!({"action":"add_source","id":"c","source":"go.cpu"}).to_string()),
+                _ => None,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(out["sources"][0]["status"], "partial");
+    assert_eq!(out["sources"][1]["generation"], "b");
+    assert!(
+        events
+            .iter()
+            .any(|(id, r)| id == "process" && r["source_generation"] == "b")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|(id, r)| id == "@control" && r["id"] == "c" && r["status"] == "refused")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|(id, r)| id == "@control" && r["id"] == "b" && r["status"] == "applied")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn owned_exit_between_accounting_reads_is_not_a_lost_binding() {
+    let plan =
+        json!({"argv":["/bin/sleep","0.16"],"sources":["threads","process"],"interval_ms":30});
+    let mut ticks = 0;
+    let result = record(
+        &plan,
+        &preview(&plan).unwrap(),
+        &mut |id, _| {
+            if id == "threads" {
+                ticks += 1;
+                if ticks == 2 {
+                    std::thread::sleep(Duration::from_millis(180));
+                }
+            }
+            Ok(())
+        },
+        &mut || Ok(None),
+    )
+    .unwrap();
+    assert_eq!(result["execution"]["exit_code"], 0);
+    assert_eq!(result["sources"][1]["rejected"], 0, "{result}");
+}

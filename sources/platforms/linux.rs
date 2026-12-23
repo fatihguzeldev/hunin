@@ -16,10 +16,10 @@ fn stat_path(path: &std::path::Path) -> Result<Vec<u64>> {
     let parts: Vec<_> = std::str::from_utf8(fields)?
         .split_ascii_whitespace()
         .collect();
-    ensure!(
-        parts.len() > 21 && parts[0] != "Z",
-        "process exited or invalid stat"
-    );
+    ensure!(parts.len() > 21, "invalid process stat");
+    if parts[0] == "Z" {
+        return Err(std::io::Error::from_raw_os_error(libc::ESRCH).into());
+    }
     [1, 7, 9, 11, 12, 17, 19, 20, 21]
         .into_iter()
         .map(|i| Ok(parts[i].parse()?))

@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = ROOT / "target" / "debug" / ("hunin.exe" if os.name == "nt" else "hunin")
+BIN = Path(os.environ.get("HUNIN_BIN", ROOT / "target" / "debug" / ("hunin.exe" if os.name == "nt" else "hunin")))
 
 
 class Client(unittest.TestCase):
@@ -195,6 +195,30 @@ class Workspace(Client):
         outcome = self.wait(exp["id"])
         self.assertEqual(outcome["status"], "complete", outcome)
         self.assertEqual(log.read_text(), "A\nA\nA\nB\nB\n")
+
+    def test_change_sources_in_place(self):
+        plan = dict(pid=os.getpid(), interval_ms=20, duration_ms=5000)
+        owner = self.run_op("record", request="attach", plan=plan)["id"]
+
+        def change(key, action):
+            args = dict(id=owner, request=key, action=action, source="process")
+            handle = self.run_op("control", **args)["id"]
+            self.assertEqual(self.run_op("control", **args)["id"], handle)
+            return self.wait(handle)
+
+        try:
+            time.sleep(0.25)
+            self.assertEqual(change("off", "remove_source")["status"], "applied")
+            self.assertEqual(change("again", "remove_source")["status"], "refused")
+            added = change("on", "add_source")
+            self.assertEqual(added["status"], "applied")
+            self.run_op("control", id=owner, action="add_source", source="go.cpu", request="invalid", reject=True)
+            time.sleep(0.2)
+        finally:
+            self.run_op("control", id=owner, request="stop", action="stop")
+            self.wait(owner)
+        rows = self.run_op("query", id=owner, source="process", limit=1000)["rows"]
+        self.assertEqual({row["_generation"] for row in rows}, {owner, added["id"]})
 
     def test_rolling_borrowed_target(self):
         plan = dict(pid=os.getpid(), interval_ms=15, duration_ms=3000, rolling={"max_rows": 20})

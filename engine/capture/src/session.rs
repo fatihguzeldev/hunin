@@ -132,6 +132,28 @@ fn follow(instances: &mut BTreeMap<u32, Instance>, source: &mut Source) {
         }
     }
 }
+// Reap only a launch we own. A missing PID can be a normal exit between
+// try_wait and the OS counter read. Access and identity errors remain losses.
+fn exit_during_read(
+    error: &anyhow::Error,
+    child: Option<&mut std::process::Child>,
+) -> Result<Option<ExitStatus>> {
+    let Some(child) = child else { return Ok(None) };
+    let gone = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(|e| e.raw_os_error())
+        .is_some_and(|code| matches!(code, libc::ESRCH | libc::ENOENT));
+    if !gone {
+        return Ok(None);
+    }
+    for _ in 0..3 {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    child.try_wait().map_err(Into::into)
+}
 fn signal(_status: Option<ExitStatus>) -> Option<i32> {
     #[cfg(unix)]
     {
@@ -197,7 +219,10 @@ pub fn record(
     } else {
         Some(launch_command(plan, &actual, dir, &sources)?)
     };
-    ensure!(control()?.is_none(), "stopped before launch");
+    if let Some(cmd) = control()? {
+        ensure!(cmd.starts_with('{'), "stopped before launch");
+        crate::changes::refuse_before_release(&cmd, emit)?;
+    }
     ensure!(
         preparation.elapsed() < deadline,
         "preparation deadline before launch"
@@ -246,7 +271,7 @@ pub fn record(
     let mut previous_tick = None;
     let mut counters = platforms::counters::Counters::default();
     let mut cleanup = None;
-    let reason = loop {
+    let reason = 'observe: loop {
         if let Some(child) = child.as_mut() {
             end = child.try_wait()?;
             if end.is_some() {
@@ -263,6 +288,21 @@ pub fn record(
             Ok(cmd) => cmd,
             Err(e) => Some(format!("control failed: {e}")),
         };
+        if let Some(cmd) = stop.as_deref().filter(|s| s.starts_with('{')) {
+            let result = if released {
+                crate::changes::LiveSources {
+                    root: instances.get(&pid),
+                    sources: &mut sources,
+                    counters: &mut counters,
+                    start,
+                    deadline,
+                }
+                .update(cmd, emit)
+            } else {
+                crate::changes::refuse_before_release(cmd, emit)
+            };
+            stop = result.err().map(|e| format!("control failed: {e}"));
+        }
         if !released && sources.iter().any(|s| s.failed_required()) {
             stop = Some("required source preparation failed".into());
         }
@@ -315,6 +355,10 @@ pub fn record(
                     let at = ns(start);
                     match readings {
                         Err(e) => {
+                            if let Some(status) = exit_during_read(&e, child.as_mut())? {
+                                end = Some(status);
+                                break 'observe "exit".into();
+                            }
                             source.reject(e);
                             source.enabled = false;
                         }
@@ -361,6 +405,12 @@ pub fn record(
                             }
                         }
                         Err(e) => {
+                            if id == pid
+                                && let Some(status) = exit_during_read(&e, child.as_mut())?
+                            {
+                                end = Some(status);
+                                break 'observe "exit".into();
+                            }
                             lost.push(id);
                             source.reject(format!("lost process {id}: {e}"));
                         }
@@ -394,6 +444,11 @@ pub fn record(
                 Ok(v) => v,
                 Err(e) => Some(e.to_string()),
             } {
+                if reason.starts_with('{')
+                    && crate::changes::refuse_before_release(&reason, emit).is_ok()
+                {
+                    continue;
+                }
                 let c = child.as_mut().unwrap();
                 if c.kill().is_ok() {
                     end = Some(c.wait()?)

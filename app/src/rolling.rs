@@ -39,11 +39,18 @@ pub fn control(c: &Change, args: &Value) -> Result<Value> {
             ensure!(active["plan"]["rolling"].is_object(), "no rolling session");
             bounds(args)?;
         }
+        "add_source" | "remove_source" => {
+            ensure!(
+                active["kind"] == "recording" && active["origin"] == "local",
+                "a running local recording is required"
+            );
+            hunin_capture::live_change(text(args, "source")?)?;
+        }
         "stop" => {}
         _ => bail!("unknown control action"),
     }
     let handle = id();
-    let command = json!({"id":handle,"kind":"control","status":"pending","action":args["action"],"owner":owner,"start_ns":args["start_ns"],"end_ns":args["end_ns"]});
+    let command = json!({"id":handle,"kind":"control","status":"pending","action":args["action"],"owner":owner,"source":args["source"],"optional":args["optional"]==true,"start_ns":args["start_ns"],"end_ns":args["end_ns"]});
     c.enqueue(owner, command)?;
     Ok(json!({"id":handle,"status":"pending","owner":owner}))
 }
@@ -106,7 +113,7 @@ impl Buffer {
         Ok(())
     }
     pub fn monitor(&self) -> Value {
-        json!({"temporary":true,"available_rows":self.entries.len(),"bytes":self.used,"max_rows":self.max_rows,"max_bytes":self.max_bytes,"evictions":self.evicted,"first_ns":self.entries.front().map(|r|r.time),"last_ns":self.entries.back().map(|r|r.time),"metrics":self.metrics})
+        json!({"temporary":true,"available_rows":self.entries.len(),"bytes":self.used,"max_rows":self.max_rows,"max_bytes":self.max_bytes,"evictions":self.evicted,"first_ns":self.entries.iter().map(|r|r.time).min(),"last_ns":self.entries.iter().map(|r|r.time).max(),"metrics":self.metrics})
     }
     pub fn save(&self, c: &Change, owner: &str, cmd: &Value) -> Result<Value> {
         let (start, end) = bounds(cmd)?;
@@ -123,7 +130,7 @@ impl Buffer {
             c.publish(
                 &target,
                 &e.source,
-                owner,
+                e.row["source_generation"].as_str().unwrap_or(owner),
                 &id(),
                 std::slice::from_ref(&e.row),
                 None,

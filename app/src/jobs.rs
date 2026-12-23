@@ -235,7 +235,15 @@ impl Worker<'_> {
                     workspace::artifact(c, recording, source, text(original, "format")?, &bytes)?;
                 return Ok(Some(info));
             }
-            c.publish(recording, source, recording, &id(), &[row], None)?;
+            let generation = row["source_generation"].as_str().unwrap_or(recording);
+            c.publish(
+                recording,
+                source,
+                generation,
+                &id(),
+                std::slice::from_ref(&row),
+                None,
+            )?;
             Ok(None)
         })?;
         if let Some(info) = decoded {
@@ -258,6 +266,9 @@ impl Worker<'_> {
             return Ok(None);
         };
         let action = text(&cmd, "action")?.to_owned();
+        if matches!(action.as_str(), "add_source" | "remove_source") {
+            return Ok(Some(serde_json::to_string(&cmd)?));
+        }
         if action == "save" {
             let saved = db.change(|c| {
                 c.authorized(self.owner, self.secret)?;
@@ -294,6 +305,16 @@ impl Worker<'_> {
             plan,
             review,
             &mut |source, row| {
+                if source == "@control" {
+                    return self.db.borrow_mut().finalize(|c| {
+                        c.authorized(self.owner, self.secret)?;
+                        let pending = c.control(self.owner)?.context("no pending control")?;
+                        for key in ["id", "action", "source"] {
+                            ensure!(pending[key] == row[key], "unexpected control response");
+                        }
+                        c.settle(self.owner, pending, row)
+                    });
+                }
                 if let Some(b) = buffer.borrow_mut().as_mut() {
                     b.push(source, row)?;
                     self.db

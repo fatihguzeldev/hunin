@@ -83,6 +83,13 @@ impl Source {
             missed: 0,
         })
     }
+    pub fn remove(&mut self, at: u64) -> Value {
+        self.enabled = false;
+        self.offer["removed_ns"] = json!(at);
+        self.reason
+            .get_or_insert_with(|| "source removed before recording ended".into());
+        self.offer["generation"].clone()
+    }
     pub fn periodic(&self) -> bool {
         self.offer["delivery"] == "periodic"
     }
@@ -104,7 +111,10 @@ impl Source {
             self.reason.get_or_insert_with(|| "sampling gap".into());
         }
     }
-    pub fn publish(&mut self, row: Value, at: u64, emit: &mut Emit) {
+    pub fn publish(&mut self, mut row: Value, at: u64, emit: &mut Emit) {
+        if let Some(generation) = self.offer.get("generation") {
+            row["source_generation"] = generation.clone();
+        }
         match emit(&self.id, row) {
             Ok(()) => {
                 self.accepted += 1;
@@ -126,6 +136,7 @@ impl Source {
         ensure!(row.is_object() && row["pid"] == pid, "unbound producer PID");
         ensure!(
             row.get("artifact").is_none()
+                && row.get("source_generation").is_none()
                 && row.get("target").is_none()
                 && row.get("time_ns").is_none(),
             "reserved event field"
@@ -295,7 +306,10 @@ impl Source {
         outcome["rejected"] = json!(self.failed);
         outcome["first_delivery_ns"] = json!(self.first);
         outcome["last_delivery_ns"] = json!(self.last);
-        outcome["coverage"] = json!(if self.missed > 0 || self.failed > 0 && self.accepted > 0 {
+        outcome["coverage"] = json!(if self.missed > 0
+            || self.failed > 0 && self.accepted > 0
+            || outcome["removed_ns"].is_u64()
+        {
             "partial"
         } else {
             "unknown"

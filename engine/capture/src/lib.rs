@@ -1,3 +1,5 @@
+mod changes;
+pub use changes::live_change;
 #[path = "../../../sdk/mod.rs"]
 mod bindings;
 mod plan;
