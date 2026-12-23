@@ -28,3 +28,14 @@ verification reopens the recordings, compares the saved summaries and every page
 on linux, `application_peak_rss_bytes` reports `getrusage` and can include memory from the launcher before exec. compare `application_image_peak_rss_bytes` when available for the current image's approximate high water mark from procfs `VmHWM`. historical reports with only the first field cannot isolate the two contributions.
 
 the report records local environment markers. setting `CI=true` alone cannot establish a ci runner result. repeat the control on each deployment and keep its job record. this workload does not establish costs for other collectors, runtimes or hosts.
+
+## GPU controls
+
+on Apple Silicon, run the following commands with the same build. use `--device cuda` without `--counter timestamp` on a Linux host with CUDA 12.9 and CUPTI. repeat `--counter` there to request several metrics in a single hardware pass.
+
+```sh
+python3 tests/gpu_cost.py --device metal --counter timestamp --retain target/metal-cost
+python3 tests/gpu_cost.py --verify target/metal-cost
+```
+
+the two rounds reverse the order of direct execution, empty capture, process accounting, GPU collection and combined capture. each invocation runs the same checked probe once. Metal renders overlapping draws and checks three compute buffers. CUDA checks graph and direct launches in two streams. the application timer starts after setup and an 80 ms sampling window. it includes input initialization, device work, output checks and any in-process collection through pass completion. worker measurements are snapshots and can miss final drain. the application log checks the work independently of the recorder. verification reads the log, compiled inputs, recordings and saved observations without starting the GPU workload.
