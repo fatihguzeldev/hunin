@@ -16,8 +16,20 @@ use std::{
 pub enum Lifecycle {
     Dispatch(Value),
     Observing(Value),
+    /// Last serialized decision before opening a prepared workload's gate.
+    Releasing,
     Pending(Cleanup),
 }
+
+/// A command beat the release decision. Poll it before attempting release again.
+#[derive(Debug)]
+pub struct ControlQueued;
+impl std::fmt::Display for ControlQueued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("control queued before release")
+    }
+}
+impl std::error::Error for ControlQueued {}
 
 pub struct Cleanup {
     child: Child,

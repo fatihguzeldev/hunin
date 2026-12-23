@@ -113,6 +113,20 @@ impl Source {
             .get_or_insert_with(|| "source removed before recording ended".into());
         self.offer["generation"].clone()
     }
+    pub fn optional(&self) -> bool {
+        self.offer["required"] == false
+    }
+    pub fn ready(&mut self, at: u64) {
+        self.offer["ready_ns"] = json!(at);
+    }
+    pub fn decline(&mut self, reason: &str) {
+        self.enabled = false;
+        self.file = None;
+        self.original_stream = None;
+        self.offer["available"] = json!(false);
+        self.offer["reason"] = json!(reason);
+        self.offer["unavailable_at"] = json!("preparation");
+    }
     pub fn periodic(&self) -> bool {
         self.offer["delivery"] == "periodic"
     }
@@ -577,10 +591,13 @@ impl Source {
         if self.id == "safari.timeline" && !self.completed {
             self.reject("missing or incomplete document timing snapshot");
         }
-        if self.id == "pypy.jit" && !self.completed {
+        if self.enabled && self.id == "pypy.jit" && !self.completed {
             self.reject("missing PyPy JIT interval summary");
         }
-        if matches!(self.id.as_str(), "python.wall" | "ruby.wall") && !self.completed {
+        if self.enabled
+            && matches!(self.id.as_str(), "python.wall" | "ruby.wall")
+            && !self.completed
+        {
             self.reject("missing or incomplete wall sample summary");
         }
         if self.id == "linux.wall" && !self.completed {
@@ -589,7 +606,7 @@ impl Source {
         if self.id == "linux.calls" && !self.completed {
             self.reject("missing instrumented call summary");
         }
-        if self.id.ends_with(".memory") && !self.completed {
+        if self.enabled && self.id.ends_with(".memory") && !self.completed {
             self.reject("missing final allocation snapshot");
         }
         if !self.unscheduled.is_empty() {

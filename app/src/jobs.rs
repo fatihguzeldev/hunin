@@ -508,6 +508,12 @@ impl Worker<'_> {
                     let mut item = c.get(recording)?;
                     match event {
                         Lifecycle::Dispatch(work) => item["work"] = work,
+                        Lifecycle::Releasing => {
+                            if c.control(self.owner)?.is_some() {
+                                bail!(hunin_capture::ControlQueued);
+                            }
+                            item["work"]["release_authorized_at"] = json!(c.revision);
+                        }
                         Lifecycle::Observing(target) => item["work"]
                             .as_object_mut()
                             .context("missing work")?

@@ -3,7 +3,7 @@ pub use approval::honors_preview;
 mod changes;
 mod cleanup;
 pub use changes::live_change;
-pub use cleanup::{Cleanup, Lifecycle};
+pub use cleanup::{Cleanup, ControlQueued, Lifecycle};
 #[path = "../../../sdk/mod.rs"]
 mod bindings;
 mod output;

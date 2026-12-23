@@ -68,9 +68,11 @@ fn launch_command(
         let p = provider(&source.id).context("source disappeared")?;
         p.prepare(&mut cmd, dir, &mut args, plan, &actual["binding"])?;
         if p.hold {
+            if source.optional() {
+                cmd.env("HUNIN_OPTIONAL", &source.id);
+            }
             cmd.env("HUNIN_READY", dir.join("ready"))
-                .env("HUNIN_GO", dir.join("go"))
-                .env("HUNIN_PREPARATION_MS", actual["preparation_ms"].to_string());
+                .env("HUNIN_GO", dir.join("go"));
         }
     }
     if let Some(input) = plan["stdin"].as_str() {
@@ -284,9 +286,10 @@ pub fn record_with_lifecycle(
             source.original_stream = None;
         }
     }
-    let gated = sources
+    let gate = sources
         .iter()
-        .any(|s| s.enabled && provider(&s.id).is_some_and(|p| p.hold));
+        .position(|s| s.enabled && provider(&s.id).is_some_and(|p| p.hold));
+    let gated = gate.is_some();
     let attach = actual["mode"] == "attach";
     let mut instances = BTreeMap::new();
     for peer in actual["binding"]["peers"]
@@ -392,7 +395,16 @@ pub fn record_with_lifecycle(
         source.clock_origin =
             platforms::clock_ns(libc::CLOCK_MONOTONIC).map(|stamp| (stamp, ns(start)));
     }
-    let mut child = command.map(|mut command| command.spawn()).transpose()?;
+    let mut child = if let Some(mut command) = command {
+        if gated {
+            let remaining = deadline.saturating_sub(preparation.elapsed()).as_millis();
+            ensure!(remaining > 0, "preparation deadline before launch");
+            command.env("HUNIN_PREPARATION_MS", remaining.to_string());
+        }
+        Some(command.spawn()?)
+    } else {
+        None
+    };
     let outputs = child.as_mut().map(|child| {
         [
             (
@@ -745,12 +757,35 @@ pub fn record_with_lifecycle(
             && let Ok((bytes, false)) = original(&dir.join("ready"), 4096)
             && !bytes.is_empty()
         {
+            // A known unarmed helper can request optional withdrawal. Treat
+            // an incomplete notification as pending, never as readiness.
+            if bytes.starts_with(b"!") && !bytes.ends_with(b"\n") {
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            }
             // The loader has mapped startup shared objects at this gate.
             #[cfg(target_os = "linux")]
             if version.is_none() {
                 bind_symbols(&mut sources, instances.get(&pid));
             }
-            version = Some(String::from_utf8_lossy(&bytes).to_string());
+            let message = String::from_utf8_lossy(&bytes);
+            let ready_ns = ns(start);
+            let helper = &mut sources[gate.expect("held launch")];
+            let withdrawal = if let Some(notice) = message.strip_prefix('!') {
+                let Some((_, reason)) =
+                    notice.trim_end().split_once(' ').filter(|(name, reason)| {
+                        *name == helper.id && helper.optional() && !reason.is_empty()
+                    })
+                else {
+                    (end, cleanup) = stop_owned(child.as_mut().unwrap(), &actual["binding"])?;
+                    helper.reject("invalid or unauthorized preparation withdrawal");
+                    break "helper unavailable".into();
+                };
+                Some(reason)
+            } else {
+                version = Some(message.to_string());
+                None
+            };
             if let Some(reason) = match control() {
                 Ok(v) => v,
                 Err(e) => Some(e.to_string()),
@@ -780,12 +815,38 @@ pub fn record_with_lifecycle(
                     }
                 }
             }
-            let release =
-                File::create_new(dir.join("go")).and_then(|mut f| f.write_all(b"release"));
-            if release.is_err() {
+            // Serialize the decision with stop/terminate under the project
+            // writer. An authorization alone cannot confirm token delivery.
+            if let Err(error) = lifecycle(Lifecycle::Releasing) {
+                if error.is::<crate::ControlQueued>() {
+                    continue;
+                }
+                (end, cleanup) = stop_owned(child.as_mut().unwrap(), &actual["binding"])?;
+                break format!("release authorization failed: {error}");
+            }
+            if preparation.elapsed() >= deadline
+                || (!duration.is_zero() && start.elapsed() >= duration)
+            {
+                continue;
+            }
+            if let Some(reason) = withdrawal {
+                helper.decline(reason);
+            } else {
+                helper.ready(ready_ns);
+            }
+            let release = File::create_new(dir.join("go")).and_then(|mut f| {
+                if preparation.elapsed() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "preparation expired",
+                    ));
+                }
+                f.write_all(b"release")
+            });
+            if let Err(error) = release {
                 let c = child.as_mut().unwrap();
                 (end, cleanup) = stop_owned(c, &actual["binding"])?;
-                break "release failed".into();
+                break format!("release failed: {error}");
             }
             released = true;
             released_ns = Some(ns(start));
@@ -799,6 +860,9 @@ pub fn record_with_lifecycle(
         );
     };
     let duration_ns = ns(start);
+    if !released && let Some(index) = gate {
+        sources[index].reject(format!("held workload not released: {reason}"));
+    }
     if let Some(attachment) = document {
         attachment.close(&mut sources, start, emit);
     }
