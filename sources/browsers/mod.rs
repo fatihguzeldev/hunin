@@ -12,8 +12,8 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
         Provider {
             id: "chromium.page",
             output: super::Output::Observer("cpuprofile"),
-            scope: "V8 samples of the selected Chromium document's default execution context. Excludes other worlds, child frames, workers and unassigned samples. Browser process costs remain shared.",
-            setup: "Provide the PID, browser_context port, target and loader from an authorized DevTools client and duration_ms from 100 through 30000. Requires an existing IPv4 loopback listener. Enables Page, Runtime, Debugger and Profiler on this page only. May perturb execution, interact with other debugging clients and expose script URLs. Stops on main document replacement. No tab discovery, evaluation, navigation, launch or termination.",
+            scope: "V8 samples of one page or nested frame default world, one dedicated worker, or a page and up to eight dedicated workers. Browser process costs remain shared.",
+            setup: "Provide the PID, browser_context port, target and loader from an authorized DevTools client and duration_ms from 100 through 30000. Use frame and frame_loader for a nested document in the page session, worker for a related target ID, or follow_workers for existing and new workers. Requires an existing IPv4 loopback listener. Worker selection enables page-local auto-attach. Debugging can perturb work and expose script URLs. Stops on document replacement. No tab discovery, evaluation, navigation, launch or termination.",
             modes: &["attach"],
             hold: false,
         },
@@ -125,24 +125,46 @@ pub(crate) fn bind(
             "browser_context requires chromium.page, attach mode and duration_ms between 100 and 30000"
         );
         let context = &plan["browser_context"];
+        let id = |key: &str| {
+            context[key].as_str().is_some_and(|s| {
+                s.len() == 32
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+            })
+        };
         ensure!(
-            context.as_object().is_some_and(|v| v.len() == 3)
-                && context["port"]
-                    .as_u64()
-                    .is_some_and(|p| (1..=65535).contains(&p))
-                && ["target", "loader"]
-                    .iter()
-                    .all(|key| context[key].as_str().is_some_and(|s| s.len() == 32
-                        && s.bytes()
-                            .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)))),
+            context["port"]
+                .as_u64()
+                .is_some_and(|p| (1..=65535).contains(&p))
+                && id("target")
+                && id("loader"),
             "browser_context needs a port, target and loader (32 uppercase hexadecimal characters each)"
         );
+        let scope = match context.as_object().map(|object| object.len()) {
+            Some(3) => "page default world",
+            Some(4) if id("worker") && context["worker"] != context["target"] => {
+                "selected dedicated worker"
+            }
+            Some(4) if context["follow_workers"] == true => {
+                "page default world and dedicated workers"
+            }
+            Some(4) if context["follow_workers"] == false => "page default world",
+            Some(5)
+                if id("frame") && id("frame_loader") && context["frame"] != context["target"] =>
+            {
+                "nested frame default world"
+            }
+            _ => bail!("select only a frame and frame_loader, a worker target, or follow_workers"),
+        };
+        let workers = context.get("worker").is_some() || context["follow_workers"] == true;
         binding["browser_context"] = json!({
             "selection":context, "address":"127.0.0.1", "browser":binding["target"],
+            "scope":scope,
+            "worker_effect":workers.then_some("Enable page-local automatic attachment to dedicated workers without waiting for a debugger. Sibling worker metadata can appear transiently. Only selected workers receive profiling commands. The page can include workers created by child frames. No worker-to-frame link is inferred."),
             "scripts":script::inputs(&binding["inputs"])?,
             "script_effect":"Retain up to 4 MiB of matching, explicitly bound JavaScript and map bytes including embedded sources. Never fetch a URL. Generated positions remain when no map is verified.",
-            "effect":"At collection, verify same-user socket ownership and connect directly to the specified DevTools page. Enable Page, Runtime, Debugger and Profiler. Retain script names, URLs and CPU sample times for the main world only. Debugging can pause or slow work. Other contexts may appear transiently in the protocol. Discard the profile on lost document identity. No launch, evaluation, navigation or browser termination.",
-            "coverage":"from profiler start until stop only, 16 MiB protocol budget, 2 seconds for finalization"
+            "effect":"At collection, verify same-user socket ownership and connect directly to the specified DevTools page. Read browser and engine versions. Enable Page, Runtime, Debugger and Profiler. Check frame and resource metadata without reading document bodies. Retain script names, URLs and CPU sample times for the selected contexts only. Debugging can pause or slow work. Other contexts may appear transiently in the protocol. Discard the profile on lost document identity. No launch, evaluation, navigation or browser termination.",
+            "coverage":"From each profiler start until stop only. Up to 8 reported dedicated workers per recording. Late starts and short-lived workers may be missed. Other worlds, separate frame targets, shared document resources and unassigned samples are excluded. Frame replacement can interrupt document profiling. Shared 16 MiB protocol budget and 2 seconds for finalization."
         });
     }
     ensure!(

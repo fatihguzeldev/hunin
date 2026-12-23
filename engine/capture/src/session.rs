@@ -502,7 +502,7 @@ pub fn record_with_lifecycle(
     .err();
     let reason = 'observe: loop {
         if let Some(attachment) = &mut document
-            && attachment.disconnected(&mut sources)
+            && attachment.disconnected(&mut sources, emit)
         {
             document = None;
         }

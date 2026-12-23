@@ -1,19 +1,20 @@
-//! Profile only a caller-selected main world. No browser target enumeration,
-//! script reads, Runtime.evaluate, auto-attachment or page controls.
+//! Only a caller-selected page. Worker discovery is opt-in, uses that page's
+//! filtered session and never asks the browser for its global target list.
+mod world;
 use crate::{
     platforms::{self, Instance},
     stream::{Emit, Source},
 };
 use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     io::{self, Read, Write},
     net::TcpStream,
     time::{Duration, Instant},
 };
 use tungstenite::{Message, WebSocket, client::client_with_config, protocol::WebSocketConfig};
+use world::World;
 
 const LIMIT: usize = 16 << 20;
 struct Socket {
@@ -55,13 +56,19 @@ pub(crate) struct Attachment {
     ws: WebSocket<Socket>,
     index: usize,
     next: u32,
-    main: Value,
-    context: Option<i64>,
-    scripts: HashMap<String, Value>,
+    start: Instant,
+    page: Value,
+    selection: Value,
+    chain: Vec<(String, String)>,
+    exclusive: HashSet<String>,
+    shared: usize,
+    worlds: Vec<World>,
     inputs: Value,
-    parsed: HashSet<String>,
     events: usize,
+    omitted: usize,
+    stopping: bool,
 }
+
 impl Attachment {
     pub(crate) fn arm(
         sources: &mut [Source],
@@ -74,18 +81,11 @@ impl Attachment {
         let index = sources
             .iter()
             .position(|s| s.enabled && s.id == "chromium.page")?;
-        let result =
-            Self::open(index, owner, &binding["selection"], deadline).and_then(|mut observer| {
-                // After arming we poll without blocking, bounded by the session.
-                observer.ws.get_mut().deadline = start + Duration::from_secs(32);
-                observer.inputs = binding["scripts"].clone();
-                let at = start.elapsed().as_nanos() as u64;
-                let mut row = observer.main.clone();
-                row["kind"] = json!("browser.attached");
-                row["time_ns"] = json!(at);
-                sources[index].try_publish(row, at, emit)?;
-                Ok(observer)
-            });
+        let result = Self::open(index, owner, binding, start, deadline).and_then(|mut observer| {
+            observer.ws.get_mut().deadline = start + Duration::from_secs(32);
+            observer.announce(&mut sources[index], emit)?;
+            Ok(observer)
+        });
         match result {
             Ok(observer) => Some(observer),
             Err(e) => {
@@ -94,13 +94,16 @@ impl Attachment {
             }
         }
     }
+
     fn open(
         index: usize,
         owner: Option<&Instance>,
-        selection: &Value,
+        binding: &Value,
+        start: Instant,
         deadline: Instant,
     ) -> Result<Self> {
         let owner = owner.context("browser lifetime missing")?;
+        let selection = &binding["selection"];
         let target = selection["target"].as_str().context("missing target")?;
         let port = selection["port"].as_u64().context("missing port")? as u16;
         let stream = platforms::loopback::connect(owner, port, deadline)?;
@@ -118,59 +121,200 @@ impl Attachment {
         let mut observer = Self {
             ws,
             index,
+            start,
             next: 0,
-            main: json!({"target":owner.id(),"page":target,"loader":selection["loader"],"runtime":"chromium","engine":"v8","scope":"main document default world"}),
-            context: None,
-            scripts: HashMap::new(),
-            inputs: Value::Null,
-            parsed: HashSet::new(),
             events: 0,
+            omitted: 0,
+            stopping: false,
+            page: json!({"target":owner.id(),"page":target,"page_loader":selection["loader"],
+                "runtime":"chromium","engine":"v8"}),
+            selection: selection.clone(),
+            inputs: binding["scripts"].clone(),
+            chain: vec![],
+            exclusive: HashSet::new(),
+            shared: 0,
+            worlds: vec![],
         };
-        let info = observer.command("Target.getTargetInfo")?;
+        let info = observer.command("Target.getTargetInfo", json!({}))?;
         let page = &info["targetInfo"];
         ensure!(
             page["type"] == "page" && page["targetId"] == target,
             "DevTools selected another target"
         );
-        observer.main["browser_context"] = page["browserContextId"].clone();
-        observer.command("Page.enable")?;
+        observer.page["browser_context"] = page["browserContextId"].clone();
+        let version = observer.command("Browser.getVersion", json!({}))?;
+        for key in ["product", "jsVersion", "protocolVersion"] {
+            if let Some(value) = version[key].as_str().filter(|s| s.len() <= 128) {
+                observer.page["version"][key] = json!(value);
+            }
+        }
+        observer.command("Page.enable", json!({}))?;
         observer.verify()?;
-        observer.command("Runtime.enable")?;
-        ensure!(observer.context.is_some(), "no unique main world");
-        observer.command("Debugger.enable")?;
-        observer.command("Profiler.enable")?;
-        observer.command("Profiler.start")?;
+        if selection.get("worker").is_none() {
+            let mut frame = observer.page.clone();
+            let (id, loader) = observer.chain.last().context("missing frame")?;
+            frame["frame"] = json!(id);
+            frame["loader"] = json!(loader);
+            frame["scope"] = json!(if observer.chain.len() == 1 {
+                "main document default world"
+            } else {
+                "nested frame default world"
+            });
+            if observer.chain.len() > 1 {
+                frame["parent_frame"] = json!(observer.chain[observer.chain.len() - 2].0);
+            }
+            observer.add_world(None, frame)?;
+        }
+        if selection.get("worker").is_some() || selection["follow_workers"] == true {
+            observer.command(
+                "Target.setAutoAttach",
+                json!({
+                    "autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true,
+                    "filter":[{"type":"worker"},{"exclude":true}]
+                }),
+            )?;
+        }
+        ensure!(
+            !observer.worlds.is_empty(),
+            "selected worker unavailable on this page"
+        );
+        // The requested document (or exact worker) must be active before we
+        // announce success. New workers can join asynchronously thereafter.
+        while observer.worlds[0].pending.is_some() && observer.worlds[0].error.is_none() {
+            ensure!(observer.receive()?.is_none(), "unexpected DevTools reply");
+        }
+        if let Some(reason) = &observer.worlds[0].error {
+            bail!("{reason}");
+        }
+        observer.verify()?;
         observer.ws.get_mut().stream.set_nonblocking(true)?;
         Ok(observer)
     }
+
     fn verify(&mut self) -> Result<()> {
-        let tree = self.command("Page.getFrameTree")?;
-        let frame = &tree["frameTree"]["frame"];
+        let frame = self.selection.get("worker").is_none();
+        let method = if frame {
+            "Page.getResourceTree"
+        } else {
+            "Page.getFrameTree"
+        };
+        let tree = self.command(method, json!({}))?;
+        let root = &tree["frameTree"]["frame"];
         ensure!(
-            frame["id"] == self.main["page"]
-                && frame["loaderId"] == self.main["loader"]
-                && frame.get("parentId").is_none(),
+            root["id"] == self.page["page"]
+                && root["loaderId"] == self.page["page_loader"]
+                && root.get("parentId").is_none(),
             "selected Chromium document changed"
         );
+        let selected = self.selection.get("frame").unwrap_or(&root["id"]);
+        let mut chain = vec![];
+        ensure!(
+            path(&tree["frameTree"], selected, &mut chain)?,
+            "selected frame unavailable in this page session"
+        );
+        if let Some(expected) = self.selection.get("frame_loader") {
+            ensure!(
+                chain.last().is_some_and(|(_, loader)| expected == loader),
+                "selected frame document changed"
+            );
+        }
+        ensure!(
+            self.chain.is_empty() || self.chain == chain,
+            "selected frame ancestry changed"
+        );
+        if frame {
+            let (urls, shared) = resources(&tree["frameTree"], selected);
+            self.shared = self.shared.max(shared);
+            if self.chain.is_empty() {
+                self.exclusive = urls;
+            } else {
+                self.exclusive.retain(|url| urls.contains(url));
+            }
+        }
+        self.chain = chain;
         Ok(())
     }
-    fn command(&mut self, method: &str) -> Result<Value> {
+
+    fn send(&mut self, method: &str, params: Value, session: Option<String>) -> Result<u32> {
         self.next += 1;
+        let mut request = json!({"id":self.next,"method":method,"params":params});
+        if let Some(session) = session {
+            request["sessionId"] = json!(session);
+        }
         self.ws
-            .send(Message::text(
-                json!({"id":self.next,"method":method}).to_string(),
-            ))
+            .send(Message::text(request.to_string()))
             .context("DevTools write failed")?;
+        Ok(self.next)
+    }
+
+    fn command(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = self.send(method, params, None)?;
         loop {
-            if let Some(result) = self.receive()? {
+            if let Some(mut reply) = self.receive()? {
                 ensure!(
-                    result["id"] == self.next && result.get("result").is_some(),
+                    reply["id"] == id
+                        && reply.get("sessionId").is_none()
+                        && reply["result"].is_object(),
                     "DevTools rejected {method}"
                 );
-                return Ok(result["result"].clone());
+                return Ok(reply["result"].take());
             }
         }
     }
+
+    fn add_world(&mut self, session: Option<String>, binding: Value) -> Result<()> {
+        let i = self.worlds.len();
+        self.worlds.push(World::new(session, binding));
+        self.issue(i, "Runtime.enable")
+    }
+
+    fn issue(&mut self, i: usize, method: &'static str) -> Result<()> {
+        let id = self.send(method, json!({}), self.worlds[i].session.clone())?;
+        self.worlds[i].pending = Some((id, method));
+        Ok(())
+    }
+
+    fn worker(&mut self, p: &Value) -> Result<()> {
+        let info = &p["targetInfo"];
+        let selected = self.selection.get("worker");
+        ensure!(
+            selected.is_some() || self.selection["follow_workers"] == true,
+            "unexpected automatic attachment"
+        );
+        if selected.is_some_and(|id| info["targetId"] != *id) {
+            return Ok(());
+        }
+        let session = p["sessionId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .context("invalid worker session")?;
+        ensure!(
+            info["type"] == "worker"
+                && info["browserContextId"] == self.page["browser_context"]
+                && info["targetId"]
+                    .as_str()
+                    .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                && p["waitingForDebugger"] == false,
+            "unexpected worker identity or debugger state"
+        );
+        ensure!(
+            self.worlds
+                .iter()
+                .all(|w| w.session.as_deref() != Some(session)
+                    && w.binding["worker"] != info["targetId"]),
+            "worker target or session reused"
+        );
+        if self.stopping || self.worlds.len() >= 9 {
+            self.omitted += 1;
+            return Ok(());
+        }
+        let mut binding = self.page.clone();
+        binding["worker"] = info["targetId"].clone();
+        binding["scope"] = json!("page-associated dedicated worker, originating frame unknown");
+        binding["discovered_ns"] = json!(self.start.elapsed().as_nanos() as u64);
+        self.add_world(Some(session.to_owned()), binding)
+    }
+
     fn receive(&mut self) -> Result<Option<Value>> {
         let message = self.ws.read().map_err(|e| match e {
             tungstenite::Error::Io(error) => anyhow::Error::from(error),
@@ -184,64 +328,95 @@ impl Attachment {
             _ => bail!("DevTools page disconnected"),
         };
         let obj: Value = serde_json::from_str(&text)?;
-        if obj.get("id").is_some() {
-            return Ok(Some(obj));
+        let session = obj
+            .get("sessionId")
+            .map(|s| s.as_str().context("invalid session id"))
+            .transpose()?;
+        if let Some(id) = obj.get("id") {
+            let Some(i) = self
+                .worlds
+                .iter()
+                .position(|w| w.pending.is_some_and(|(n, _)| *id == n))
+            else {
+                return Ok(Some(obj));
+            };
+            let world = &mut self.worlds[i];
+            ensure!(
+                world.session.as_deref() == session,
+                "reply crossed DevTools sessions"
+            );
+            let (_, method) = world.pending.take().unwrap();
+            if world.error.is_none() {
+                match world.advance(method, obj, self.start.elapsed().as_nanos() as u64) {
+                    Ok(Some(next)) if !self.stopping => self.issue(i, next)?,
+                    Err(e) => world.error = Some(e.to_string()),
+                    _ => {}
+                }
+            }
+            return Ok(None);
         }
         let p = &obj["params"];
-        match obj["method"].as_str().unwrap_or("") {
-            "Inspector.detached"
-            | "Inspector.targetCrashed"
-            | "Runtime.executionContextsCleared"
-            | "Debugger.paused" => bail!("selected document interrupted"),
-            "Page.frameNavigated" if p["frame"].get("parentId").is_none() => {
-                bail!("selected document navigated")
-            }
-            "Page.frameDetached" if p["frameId"] == self.main["page"] => {
-                bail!("selected frame detached")
-            }
-            "Runtime.executionContextDestroyed"
-                if p["executionContextId"].as_i64() == self.context =>
-            {
-                bail!("selected execution context ended")
-            }
-            "Runtime.executionContextCreated" => {
-                let c = &p["context"];
-                let aux = &c["auxData"];
-                if aux["isDefault"] == true && aux["frameId"] == self.main["page"] {
-                    ensure!(self.context.is_none(), "main world replaced");
-                    self.context = Some(c["id"].as_i64().context("no context id")?);
-                    let unique = c["uniqueId"]
-                        .as_str()
-                        .filter(|s| !s.is_empty() && s.len() <= 128)
-                        .context("no execution lifetime")?;
-                    self.main["context"] = json!(unique);
-                    self.main["frame"] = self.main["page"].clone();
+        let method = obj["method"].as_str().unwrap_or("");
+        if session.is_none() {
+            let in_path = |id: &Value| {
+                *id == self.page["page"] || self.chain.iter().any(|(frame, _)| id == frame)
+            };
+            match method {
+                "Page.frameNavigated"
+                    if p["frame"].get("parentId").is_none() || in_path(&p["frame"]["id"]) =>
+                {
+                    bail!("selected document navigated")
                 }
-            }
-            "Debugger.scriptParsed" => {
-                let id = p["scriptId"].as_str().context("missing script identity")?;
-                ensure!(
-                    id.len() <= 32 && id != "0" && self.parsed.insert(id.to_owned()),
-                    "ambiguous script identity"
-                );
-                if self.context.is_some() && p["executionContextId"].as_i64() == self.context {
-                    let hash = p["hash"].as_str().context("missing script hash")?;
-                    ensure!(hash.len() <= 128 && !hash.is_empty(), "invalid script hash");
-                    self.scripts.insert(
-                        id.to_owned(),
-                        json!({
-                            "scriptId":id,"executionContextId":self.context,"sha256":hash,
-                            "startLine":p["startLine"],"startColumn":p["startColumn"],
-                            "url":p["url"].as_str().filter(|s|s.len()<=4096),
-                        "sourceMapURL":p["sourceMapURL"].as_str().filter(|s|!s.is_empty() && s.len()<=256)
-                        }),
-                    );
+                "Page.frameDetached" if in_path(&p["frameId"]) => bail!("selected frame detached"),
+                "Page.frameNavigated" | "Page.frameDetached"
+                    if self.selection.get("worker").is_none() && !self.chain.is_empty() =>
+                {
+                    bail!("document resource ownership changed during capture")
                 }
+                "Inspector.detached" | "Inspector.targetCrashed" => {
+                    bail!("selected page disconnected")
+                }
+                "Target.attachedToTarget" => self.worker(p)?,
+                "Target.detachedFromTarget" => {
+                    if let Some(world) = self
+                        .worlds
+                        .iter_mut()
+                        .find(|w| w.session.as_ref().is_some_and(|s| p["sessionId"] == *s))
+                    {
+                        world.error = Some("selected worker detached".into());
+                    }
+                }
+                _ => {}
             }
-            _ => (),
+        }
+        if let Some(world) = self
+            .worlds
+            .iter_mut()
+            .find(|w| w.session.as_deref() == session)
+            && world.error.is_none()
+            && let Err(error) = world.event(method, p)
+        {
+            world.error = Some(error.to_string());
         }
         Ok(None)
     }
+
+    fn announce(&mut self, source: &mut Source, emit: &mut Emit) -> Result<()> {
+        for world in &mut self.worlds {
+            if !world.announced
+                && world.error.is_none()
+                && let Some(at) = world.binding["started_ns"].as_u64()
+            {
+                let mut row = world.binding.clone();
+                row["kind"] = json!("browser.attached");
+                row["time_ns"] = json!(at);
+                source.try_publish(row, at, emit)?;
+                world.announced = true;
+            }
+        }
+        Ok(())
+    }
+
     fn poll(&mut self) -> Result<()> {
         for _ in 0..64 {
             match self.receive() {
@@ -249,106 +424,153 @@ impl Attachment {
                     if e.downcast_ref::<io::Error>()
                         .is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock) =>
                 {
-                    return Ok(());
+                    break;
                 }
                 Err(e) => return Err(e),
                 Ok(Some(_)) => bail!("unexpected DevTools reply"),
                 Ok(None) => (),
             }
         }
+        if let Some(reason) = &self.worlds[0].error {
+            bail!("{reason}");
+        }
         Ok(())
     }
-    pub(crate) fn disconnected(&mut self, sources: &mut [Source]) -> bool {
-        if let Err(error) = self.poll() {
-            sources[self.index].reject(error);
+
+    pub(crate) fn disconnected(&mut self, sources: &mut [Source], emit: &mut Emit) -> bool {
+        let source = &mut sources[self.index];
+        if let Err(error) = self.poll().and_then(|()| self.announce(source, emit)) {
+            source.reject(error);
             return true;
         }
         false
     }
+
     pub(crate) fn close(mut self, sources: &mut [Source], start: Instant, emit: &mut Emit) {
         let source = &mut sources[self.index];
-        let result = self
-            .finish()
-            .and_then(|row| source.try_publish(row, start.elapsed().as_nanos() as u64, emit));
-        if let Err(error) = result {
-            source.reject(error)
+        if let Err(error) = self.finish().and_then(|()| self.announce(source, emit)) {
+            source.reject(error);
+            return;
+        }
+        let mut remaining = 4u64 << 20;
+        for world in &mut self.worlds {
+            if world.session.is_none() {
+                world.restrict(&self.exclusive, self.shared);
+            }
+            let result = match world.error.take() {
+                Some(reason) => Err(anyhow::anyhow!(reason)),
+                None => world.artifact(&self.inputs, &mut remaining),
+            };
+            let at = start.elapsed().as_nanos() as u64;
+            match result {
+                Ok(row) => source.publish(row, at, emit),
+                Err(error) => {
+                    let mut row = world.binding.clone();
+                    row["kind"] = json!("browser.context_gap");
+                    row["reason"] = json!(error.to_string());
+                    row["time_ns"] = json!(at);
+                    source.publish(row, at, emit);
+                    source.reject(error);
+                }
+            }
+        }
+        if self.omitted > 0 {
+            let at = start.elapsed().as_nanos() as u64;
+            source.publish(
+                json!({"kind":"browser.worker_gap","omitted":self.omitted,"time_ns":at,
+                "reason":"worker limit reached or recording ended before attachment"}),
+                at,
+                emit,
+            );
+            source.reject("worker coverage incomplete");
         }
     }
-    fn finish(&mut self) -> Result<Value> {
+
+    fn finish(&mut self) -> Result<()> {
+        self.stopping = true;
         self.ws.get_mut().deadline = Instant::now() + Duration::from_secs(2);
         self.ws.get_mut().stream.set_nonblocking(false)?;
-        let mut report = self.command("Profiler.stop")?;
+        // Stop concurrently. A busy worker must not extend another world's
+        // requested sampling window while its response is being delivered.
+        for i in 0..self.worlds.len() {
+            let world = &mut self.worlds[i];
+            if world.error.is_none() {
+                if world.pending.is_none() && world.binding["started_ns"].is_u64() {
+                    world.binding["stop_requested_ns"] =
+                        json!(self.start.elapsed().as_nanos() as u64);
+                    self.issue(i, "Profiler.stop")?;
+                } else {
+                    world.error = Some("worker setup incomplete at stop".into());
+                }
+            }
+        }
+        while self
+            .worlds
+            .iter()
+            .any(|w| w.error.is_none() && w.pending.is_some())
+        {
+            ensure!(self.receive()?.is_none(), "unexpected DevTools reply");
+        }
         self.verify()?;
         let _ = self.ws.close(None);
-        let profile = scoped_profile(&mut report["profile"], &self.scripts, &self.inputs)?;
-        let bytes = serde_json::to_vec(&profile)?;
-        ensure!(bytes.len() <= LIMIT, "selected profile exceeds byte limit");
-        Ok(
-            json!({"artifact":{"format":"cpuprofile","base64":STANDARD.encode(bytes),"bindings":self.main}}),
-        )
+        Ok(())
     }
 }
 
-// A V8 isolate can include unrelated contexts. Keep only observed scripts
-// belonging to the chosen main world. Drop samples of other leaves and their
-// identity, rebuilding deltas between retained samples and trimming the tree.
-fn scoped_profile(
-    report: &mut Value,
-    scripts: &HashMap<String, Value>,
-    inputs: &Value,
-) -> Result<Value> {
-    let mut nodes = vec![];
-    let mut bound = vec![];
-    let mut linked = HashSet::new();
-    let mut remaining = 4u64 << 20;
-    let mut selected = HashSet::new();
-    for node in report["nodes"]
-        .as_array_mut()
-        .context("missing profile nodes")?
-    {
-        let Some(script) = node["callFrame"]["scriptId"]
+// Record only the lineage of the selected frame. Recheck every ancestor
+// loader after capture so replacement cannot silently rebind the selection.
+fn path(tree: &Value, selected: &Value, chain: &mut Vec<(String, String)>) -> Result<bool> {
+    let frame = &tree["frame"];
+    if let Some((id, _)) = chain.last() {
+        ensure!(frame["parentId"] == *id, "frame parent changed");
+    }
+    let token = |key: &str| {
+        frame[key]
             .as_str()
-            .and_then(|id| scripts.get(id))
-        else {
-            continue;
+            .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .context("invalid document lineage")
+    };
+    chain.push((token("id")?.to_owned(), token("loaderId")?.to_owned()));
+    if frame["id"] == *selected {
+        return Ok(true);
+    }
+    for child in tree["childFrames"].as_array().into_iter().flatten() {
+        if path(child, selected, chain)? {
+            return Ok(true);
+        }
+    }
+    chain.pop();
+    Ok(false)
+}
+
+// V8 can reuse one compiled script and report only one scriptParsed context
+// when several frames load the same URL. An ID alone cannot split its samples.
+fn resources(tree: &Value, selected: &Value) -> (HashSet<String>, usize) {
+    let mut pending = vec![tree];
+    let mut owned = HashSet::new();
+    let mut other = HashSet::new();
+    while let Some(node) = pending.pop() {
+        let urls = if node["frame"]["id"] == *selected {
+            &mut owned
+        } else {
+            &mut other
         };
-        let id = node["id"].as_u64().context("invalid profile node")?;
-        ensure!(selected.insert(id), "duplicate profile node");
-        let mut frame = node["callFrame"].take();
-        frame["script_hash"] = script["sha256"].clone();
-        if bound.len() < 4096 && linked.insert(script["scriptId"].as_str().unwrap()) {
-            bound.push(super::script::bind(script, inputs, &mut remaining));
+        let scripts = node["resources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["type"] == "Script")
+            .map(|r| &r["url"]);
+        for url in std::iter::once(&node["frame"]["url"]).chain(scripts) {
+            if let Some(url) = url.as_str().filter(|s| !s.is_empty() && s.len() <= 4096) {
+                urls.insert(url);
+            }
         }
-        nodes.push(json!({"id":id,"callFrame":frame,"children":node["children"].take()}));
+        pending.extend(node["childFrames"].as_array().into_iter().flatten());
     }
-    for node in &mut nodes {
-        let mut children = node["children"].take();
-        if let Some(ids) = children.as_array_mut() {
-            ids.retain(|id| id.as_u64().is_some_and(|v| selected.contains(&v)))
-        }
-        node["children"] = children;
-    }
-    let mut samples = vec![];
-    let mut deltas = vec![];
-    let mut elapsed = 0i64;
-    let ids = report["samples"].as_array().context("missing samples")?;
-    let timings = report["timeDeltas"].as_array().context("missing deltas")?;
-    ensure!(ids.len() == timings.len(), "sample count mismatch");
-    for (id, delta) in ids.iter().zip(timings) {
-        elapsed = elapsed
-            .checked_add(delta.as_i64().context("invalid delta")?)
-            .context("sample time overflow")?;
-        if selected.contains(&id.as_u64().context("invalid sample node")?) {
-            samples.push(id);
-            deltas.push(elapsed);
-            elapsed = 0;
-        }
-    }
-    ensure!(
-        !samples.is_empty(),
-        "no samples attributed to selected context"
-    );
-    Ok(
-        json!({"nodes":nodes,"samples":samples,"timeDeltas":deltas,"startTime":report["startTime"],"endTime":report["endTime"],"scripts":bound}),
+    let shared = owned.intersection(&other).count();
+    (
+        owned.difference(&other).map(|s| (*s).to_owned()).collect(),
+        shared,
     )
 }

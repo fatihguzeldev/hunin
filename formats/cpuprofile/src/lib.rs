@@ -22,8 +22,14 @@ pub fn decode_bound(input: &[u8], binding: Option<&Value>) -> Result<Vec<Value>>
     let mut rows = project(&profile, &mut (128usize * 1024 * 1024))?;
     if let Some(info) = binding {
         if info["runtime"] == "chromium" {
+            let worker = info["worker"].is_string();
             ensure!(
-                info["context"].is_string() && info["loader"].is_string(),
+                info["context"].is_string()
+                    && if worker {
+                        info["page_loader"].is_string() && info.get("frame").is_none()
+                    } else {
+                        info["loader"].is_string()
+                    },
                 "missing Chromium execution lifetime"
             );
             for row in &mut rows {
@@ -33,12 +39,17 @@ pub fn decode_bound(input: &[u8], binding: Option<&Value>) -> Result<Vec<Value>>
                     "scope",
                     "target",
                     "page",
+                    "page_loader",
+                    "worker",
                     "frame",
+                    "parent_frame",
                     "loader",
                     "browser_context",
                     "context",
                 ] {
-                    row[key] = info[key].clone();
+                    if let Some(value) = info.get(key) {
+                        row[key] = value.clone();
+                    }
                 }
                 if let Some(stack) = row["stack"].as_array_mut() {
                     for frame in stack {
@@ -46,8 +57,23 @@ pub fn decode_bound(input: &[u8], binding: Option<&Value>) -> Result<Vec<Value>>
                     }
                 }
             }
+            for key in [
+                "version",
+                "unassigned_scripts",
+                "shared_resources",
+                "included_samples",
+                "excluded_samples",
+                "discovered_ns",
+                "started_ns",
+                "stop_requested_ns",
+                "stopped_ns",
+            ] {
+                if let Some(value) = info.get(key) {
+                    rows[0][key] = value.clone();
+                }
+            }
             rows[0]["selection"] =
-                json!("only main-world script leaves, deltas between retained samples");
+                json!("only selected context script leaves, deltas between retained samples");
             return Ok(rows);
         }
         let thread = info["worker"].as_u64().context("missing isolate")?;
