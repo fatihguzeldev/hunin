@@ -2,6 +2,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -17,16 +18,58 @@ static uint64_t ns(clockid_t clock) {
     return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
+#ifdef __linux__
+static void worker_snapshot(FILE *out, pid_t worker) {
+    // The launched program is a direct child of the capture worker.
+    char path[64], line[4096];
+    snprintf(path, sizeof(path), "/proc/%d/stat", worker);
+    FILE *stat = fopen(path, "r");
+    if (stat) {
+        if (fgets(line, sizeof(line), stat)) {
+            char *comm_end = strrchr(line, ')');
+            unsigned long long user, kernel;
+            long hz = sysconf(_SC_CLK_TCK);
+            if (comm_end && hz > 0 && sscanf(comm_end + 1,
+                " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu",
+                &user, &kernel) == 2)
+                fprintf(out, ",\"worker_cpu_ns\":%llu,\"worker_ticks_per_second\":%ld",
+                        (user + kernel) * 1000000000ull / hz, hz);
+        }
+        fclose(stat);
+    }
+    snprintf(path, sizeof(path), "/proc/%d/status", worker);
+    FILE *status = fopen(path, "r");
+    if (status) {
+        unsigned long long kib;
+        while (fgets(line, sizeof(line), status))
+            if (sscanf(line, "VmHWM: %llu kB", &kib) == 1)
+                fprintf(out, ",\"worker_peak_rss_bytes\":%llu", kib * 1024);
+        fclose(status);
+    }
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc != 2 && argc != 3) return 2;
     uint64_t n = strtoull(argv[1], NULL, 10), i = 0;
     volatile uint64_t sum = 0;
+    FILE *log = fopen("attempts", "a");
+    if (!log || fprintf(log, "%d\n", getpid()) < 0 || fclose(log)) return 2;
+    pid_t worker_pid = getppid();
+    // Keep a known resident allocation alive through the CPU interval.
+    size_t resident_bytes = 8u << 20;
+    volatile unsigned char *data = malloc(resident_bytes);
+    if (!data) return 2;
+    for (size_t page = 0; page < resident_bytes; page += 4096) data[page] = 1;
     FILE *ready = fopen("started", "wx");
     if (!ready || fclose(ready)) return 2;
     uint64_t cpu = ns(CLOCK_PROCESS_CPUTIME_ID), start = ns(CLOCK_MONOTONIC);
     for (; i < n; i++) sum += i * i;
     uint64_t elapsed = ns(CLOCK_MONOTONIC) - start;
     cpu = ns(CLOCK_PROCESS_CPUTIME_ID) - cpu;
+    for (size_t page = 0; page < resident_bytes; page += 4096)
+        if (data[page] != 1) return 2;
+    free((void *)data);
 
     struct rusage usage;
     if (getrusage(RUSAGE_SELF, &usage)) return 2;
@@ -39,11 +82,18 @@ int main(int argc, char **argv) {
     fprintf(out, "{\"completed\":%" PRIu64 ",\"checksum\":\"%" PRIu64
                  "\",\"application_ns\":%" PRIu64 ",\"application_cpu_ns\":%" PRIu64
                  ",\"application_peak_rss_bytes\":%" PRIu64, i, sum, elapsed, cpu, rss);
+    fprintf(out, ",\"work_start_ns\":%" PRIu64 ",\"work_end_ns\":%" PRIu64
+                 ",\"application_pid\":%d", start, start + elapsed, getpid());
+    if (argc == 3 && getppid() == worker_pid)
+        fprintf(out, ",\"worker_pid\":%d", worker_pid);
+#ifdef __linux__
+    if (argc == 3 && getppid() == worker_pid) worker_snapshot(out, worker_pid);
+#endif
 #ifdef __APPLE__
     // The launch worker is our parent. A snapshot here excludes final drain.
     struct rusage_info_v4 worker;
     mach_timebase_info_data_t scale;
-    if (argc == 3 && !mach_timebase_info(&scale) &&
+    if (argc == 3 && getppid() == worker_pid && !mach_timebase_info(&scale) &&
         !proc_pid_rusage(getppid(), RUSAGE_INFO_V4, (rusage_info_t *)&worker)) {
         uint64_t ticks = worker.ri_user_time + worker.ri_system_time;
         fprintf(out, ",\"worker_cpu_ns\":%" PRIu64 ",\"worker_peak_footprint_bytes\":%" PRIu64,
