@@ -348,15 +348,17 @@ test('counter controls preserve PMU group, overflow sampling and explicit GPU re
   await setting('counter group').fill('pair');
   await setting('CPU PMU').selectOption('cpu_core');
   await setting('privilege filter').selectOption('user_kernel');
+  await setting('logical CPU filter').fill('0');
   await page.getByRole('button',{name:'add native counter'}).click();
   await setting('event name').last().fill('retired');
   await setting('CPU PMU').last().selectOption('cpu_core');
   await setting('counter group').last().fill('pair');
   await setting('privilege filter').last().selectOption('user_kernel');
+  await setting('logical CPU filter').last().fill('0');
   await setting('PMU fields').last().fill('umask=0x10');
   assert.deepEqual((await draft()).plan.linux_events,[
-    {name:'cycles',group:'pair',pmu:'cpu_core',privilege_filter:'user_kernel'},
-    {name:'retired',group:'pair',pmu:'cpu_core',privilege_filter:'user_kernel',terms:{umask:16}}
+    {name:'cycles',group:'pair',pmu:'cpu_core',cpu:0,privilege_filter:'user_kernel'},
+    {name:'retired',group:'pair',pmu:'cpu_core',cpu:0,privilege_filter:'user_kernel',terms:{umask:16}}
   ]);
   await setting('linux.perf').selectOption('optional');
   await setting('sample a hardware event').check();

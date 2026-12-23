@@ -345,6 +345,26 @@ fn grouped_hardware_changes_report_only_scheduled_work() {
     assert_eq!(span["enabled_ns"], 100);
     assert_eq!(span["unscheduled_intervals"], 1);
     assert_eq!(span["multiplexed"], true);
+    let mut impossible = rows.clone();
+    for entry in &mut impossible {
+        entry["running_ns"] = json!(entry["running_ns"].as_u64().unwrap() + 200);
+    }
+    assert!(row(&impossible, ratio.clone())["value"].is_null());
+    let mut mixed = rows.clone();
+    mixed[0]["mode"] = json!("sampling");
+    assert!(row(&mixed, ratio.clone())["value"].is_null());
+    let mut restricted = rows.clone();
+    for entry in &mut restricted {
+        entry["cpu_filter"] = json!(0);
+    }
+    let restricted_ratio = row(&restricted, ratio.clone());
+    let span = &restricted_ratio["numerator_change"]["scheduling"];
+    assert_eq!(span["cpu_filter"], 0);
+    assert_eq!(span["multiplexed"], Value::Null);
+    assert_eq!(span["unscheduled_ns"], 55);
+    assert_eq!(restricted_ratio["value"], 2.5);
+    restricted[1]["cpu_filter"] = json!(1);
+    assert!(query(&restricted, &ratio).is_err());
     let idle = row(&rows[..2], ratio.clone());
     assert!(idle["numerator"].is_null());
     assert!(idle["denominator"].is_null());

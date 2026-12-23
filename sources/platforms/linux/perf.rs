@@ -23,6 +23,7 @@ struct Task {
 pub(crate) struct Perf {
     root: Instance,
     tasks: BTreeMap<u32, Task>,
+    processors: Value,
     source: usize,
     clock: (u64, u64),
     period: u64,
@@ -86,6 +87,7 @@ impl Perf {
         Some(Self {
             root: root.clone(),
             tasks: BTreeMap::new(),
+            processors: super::events::topology::inventory()["processors"].take(),
             source,
             clock,
             period: interval_ns,
@@ -108,6 +110,9 @@ impl Perf {
             row["clock"] = json!("CLOCK_MONOTONIC");
             row["clock_origin_ns"] = json!(self.clock.0);
             row["alignment_uncertainty_ns"] = json!(self.clock.1);
+            if let Some(cpu) = row["cpu"].as_u64() {
+                row["processor_at_arm"] = self.processors[format!("cpu{cpu}")].clone();
+            }
             if let Some(sampling) = &self.sampling {
                 sampling.describe(&mut row);
             } else {

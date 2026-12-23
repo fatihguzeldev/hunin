@@ -21,7 +21,7 @@ struct Group {
 fn unavailable(event: &Event, error: &io::Error) -> Value {
     let mut row = json!({"kind":"event","name":"counter_unavailable","event":event.name,
         "provider":"perf_event_open","event_type":event.event_type,"selector":event.selector,
-        "scope":"leader_thread","reason":format!("{}: {error}",event.name),"errno":error.raw_os_error(),
+        "scope":"leader_thread","cpu_filter":event.cpu,"reason":format!("{}: {error}",event.name),"errno":error.raw_os_error(),
         "privilege_filter":event.privilege_filter,"group":event.group,"definition":event});
     row["status"] = json!(match error.raw_os_error() {
         Some(libc::EPERM | libc::EACCES) => "access denied",
@@ -54,7 +54,7 @@ impl Group {
                     libc::SYS_perf_event_open,
                     attr.as_mut_ptr(),
                     pid as i32,
-                    -1,
+                    event.cpu.unwrap_or(-1),
                     leader,
                     8,
                 )
@@ -140,15 +140,23 @@ impl Group {
         for (index, member) in self.members.iter().enumerate() {
             let e = &member.event;
             let value = now.counts[index];
-            let mut row = json!({"provider":"perf_event_open","scope":"leader_thread","mode":"counting",
+            let restricted = e.cpu.is_some() || e.native["cpus"].is_string();
+            let multiplexed =
+                |running, enabled| (!restricted || running == enabled).then_some(running < enabled);
+            let mut row = json!({"provider":"perf_event_open","cpu_filter":e.cpu,"pmu_cpus":e.native["cpus"],"scope":"leader_thread","mode":"counting",
                 "event_type":e.event_type,"selector":e.selector,"config1":e.config1,"config2":e.config2,
                 "privilege_filter":e.privilege_filter,"pmu":e.pmu,"kernel_event_id":member.id,
                 "enabled_ns":now.enabled,"running_ns":now.running,"scaled":false,"reset":reset,
                 "group":e.group.as_deref().unwrap_or("independent"),"group_size":self.members.len(),
                 "raw_count":value,"counter_width":"unknown","reported_width":64,"extension":"kernel",
                 "overflow":"kernel-extended, decreasing value breaks continuity","sample_period":null,
-                "multiplexed":now.running<now.enabled,"units":{"enabled_ns":"ns","running_ns":"ns","raw_count":"count"},
+                "multiplexed":multiplexed(now.running,now.enabled),"unscheduled_ns":now.enabled-now.running,"units":{"enabled_ns":"ns","running_ns":"ns","unscheduled_ns":"ns","raw_count":"count"},
                 "definition":e});
+            if restricted {
+                row["coverage_limit"] = json!(
+                    "time outside the selected CPU or PMU mask and multiplexing are indistinguishable"
+                );
+            }
             if now.running == 0 {
                 row["kind"] = json!("event");
                 row["name"] = json!("counter_unscheduled");
@@ -171,12 +179,21 @@ impl Group {
             } else if let Some(last) = prev {
                 let running = now.running - last.running;
                 let enabled = now.enabled - last.enabled;
+                for key in [
+                    "interval_running_ns",
+                    "interval_enabled_ns",
+                    "interval_unscheduled_ns",
+                ] {
+                    row["units"][key] = json!("ns");
+                }
                 row["interval_running_ns"] = json!(running);
                 row["interval_enabled_ns"] = json!(enabled);
-                row["interval_multiplexed"] = json!(running < enabled);
+                row["interval_multiplexed"] = json!(multiplexed(running, enabled));
+                row["interval_unscheduled_ns"] = json!(enabled - running);
                 row["interval_scheduled"] = json!(running > 0);
                 if running > 0 {
                     row["interval_raw_delta"] = json!(value - last.counts[index]);
+                    row["units"]["interval_raw_delta"] = json!("count");
                 }
             }
             rows.push(row);
@@ -301,6 +318,24 @@ mod tests {
         set.read(1, &mut rows);
         assert!(rows.iter().all(|r| r["reset"] == true));
     }
+    #[test]
+    fn limited_cpu_residency_is_not_proof_of_multiplexing() {
+        let mut group = fixture(&[("cycles", 5)], &[1, 120, 100, 51, 5, 1, 135, 100, 51, 5]);
+        group.members[0].event.cpu = Some(0);
+        let mut rows = Vec::new();
+        for _ in 0..2 {
+            let now = group.read().unwrap();
+            group.publish(now, &mut rows);
+        }
+        assert_eq!(rows[0]["cpu_filter"], 0);
+        assert_eq!(rows[0]["unscheduled_ns"], 20);
+        assert_eq!(rows[0]["multiplexed"], Value::Null);
+        assert_eq!(rows[1]["interval_unscheduled_ns"], 15);
+        assert_eq!(rows[1]["interval_multiplexed"], Value::Null);
+        assert_eq!(rows[1]["interval_scheduled"], false);
+        assert!(rows[1].get("interval_raw_delta").is_none());
+    }
+
     #[test]
     fn malformed_or_unbound_counter_groups_are_not_published() {
         for words in [

@@ -85,6 +85,7 @@ fn linux_event(sample: bool) -> Value {
     if !sample {
         fields["privilege_filter"]["enum"] = json!(["user", "kernel", "user_kernel"]);
         fields["group"] = name.clone();
+        fields["cpu"] = json!({"type":"integer","minimum":0,"maximum":i32::MAX,"description":"optional logical CPU filter for leader-thread counting. does not pin the task. all group members require the same filter"});
     }
     json!({"oneOf":[name,{"type":"object","required":["name"],"additionalProperties":false,"properties":fields}]})
 }

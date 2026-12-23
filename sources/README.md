@@ -96,7 +96,9 @@ on Linux, `hardware` counts user-mode cycles, instructions, cache references, mi
 {"sources":["hardware"],"linux_events":[{"name":"cycles","group":"ipc"},{"name":"instructions","group":"ipc"},"dtlb_read_misses"]}
 ```
 
-the first member carries `group_values` for paired changes. inspect raw kernel-extended counts, `enabled_ns`, `running_ns` and interval scheduling before interpreting the change. zero running time supports no count for that period. a short or inconsistent read interrupts the entire group. other groups remain independent. hunin never automatically scales, splits or replays the measurements.
+to limit a count to one logical CPU, set `"cpu":2` on each event in its group. [perf_event_open](https://man7.org/linux/man-pages/man2/perf_event_open.2.html) counts the leader thread only while it runs on that processor. the filter leaves affinity unchanged. use distinct groups for different CPUs. `topology` lists [online processors](https://www.kernel.org/doc/html/latest/admin-guide/cputopology.html) and available model fields from `/proc/cpuinfo`. `processor_at_arm` on a perf sample is a snapshot. hotplug changes can escape it. a generic counter without a CPU or PMU filter cannot separate core classes.
+
+the first member carries `group_values` for paired changes. inspect raw kernel-extended counts, `enabled_ns`, `running_ns` and interval scheduling before interpreting the change. zero running time supports no count for that period. with a CPU filter or PMU CPU mask, a scheduling shortfall can reflect time elsewhere. `unscheduled_ns` reports the difference and `multiplexed` stays unknown. a short or inconsistent read interrupts the entire group. other groups remain independent. hunin never automatically scales, splits or replays the measurements.
 
 `pmus.devices` retains the kernel's aliases, field layouts, CPU masks and capabilities. on a selectable CPU PMU, specify `pmu` and a native event `name`. optional `terms` maps the PMU's field names to unsigned values. choose a specific PMU when the machine has different core types. system-wide and uncore devices remain inventory only.
 

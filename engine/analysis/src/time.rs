@@ -392,6 +392,8 @@ pub(crate) fn change<'a>(
         "network_namespace",
         "endpoint",
         "kernel_event_id",
+        "cpu_filter",
+        "pmu_cpus",
         "core_type",
         "pmu",
     ];
@@ -470,7 +472,19 @@ pub(crate) fn change<'a>(
             return Ok(out);
         }
     }
-    if first["provider"] == "perf_event_open" && first["mode"] == "counting" {
+    if first["provider"] == "perf_event_open"
+        && points.iter().any(|(_, row)| row["mode"] == "counting")
+    {
+        if points.iter().any(|(_, row)| {
+            row["mode"] != "counting"
+                || row["running_ns"]
+                    .as_u64()
+                    .zip(row["enabled_ns"].as_u64())
+                    .is_none_or(|(r, e)| r > e)
+        }) {
+            out["reason"] = json!("invalid perf counting mode or absolute scheduling times");
+            return Ok(out);
+        }
         let mut enabled = 0_u64;
         let mut running = 0_u64;
         let mut unscheduled = 0;
@@ -492,9 +506,17 @@ pub(crate) fn change<'a>(
             running += r;
             unscheduled += usize::from(r == 0);
         }
+        let restricted = !first["cpu_filter"].is_null() || !first["pmu_cpus"].is_null();
+        let multiplexed = (!restricted || running == enabled).then_some(running < enabled);
         out["scheduling"] = json!({"enabled_ns":enabled,"running_ns":running,
-             "multiplexed":running<enabled,"unscheduled_intervals":unscheduled,
+             "cpu_filter":first["cpu_filter"],"pmu_cpus":first["pmu_cpus"],
+             "multiplexed":multiplexed,"unscheduled_ns":enabled-running,"unscheduled_intervals":unscheduled,
              "basis":"unscaled count during scheduled periods only"});
+        if multiplexed.is_none() {
+            out["scheduling"]["coverage_limit"] = json!(
+                "time outside the selected CPU or PMU mask and multiplexing are indistinguishable"
+            );
+        }
         if running == 0 && !matches!(key, "enabled_ns" | "running_ns") {
             out["reason"] = json!("no event running time in the selected interval");
             return Ok(out);

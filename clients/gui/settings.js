@@ -237,6 +237,12 @@ function linuxCounters(parent,profiles,plan,change,selected) {
           else delete event.group;
           update(event);
         }).placeholder = 'independent';
+        const cpu = control(row,'logical CPU filter',event.cpu,value => {
+          if (value) event.cpu = Number(value);
+          else delete event.cpu;
+          update(event);
+        });
+        Object.assign(cpu,{type:'number',min:0,max:2147483647,placeholder:'any CPU'});
         const filter = control(row,'privilege filter',null,value => {
           event.privilege_filter = value;
           update(event);

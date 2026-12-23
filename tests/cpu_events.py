@@ -44,6 +44,62 @@ class Hardware(Client):
         self.assertEqual(launches.read_text(), "x")
         self.assertEqual(item["summary"]["sources"][0]["status"], "unavailable")
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux task and logical CPU filters")
+    def test_logical_cpu_filters(self):
+        profile = self.run_op("discover", source="hardware")["host"]["profile_sources"]
+        topology = profile["topology"]
+        if not topology.get("online") or "processors" not in topology:
+            self.skipTest("online CPU model data unavailable")
+        cpus = sorted(os.sched_getaffinity(0))[:2]
+        self.assertTrue(cpus)
+        events = [{"name": "cycles", "cpu": cpu} for cpu in cpus]
+        plan = dict(
+            argv=[
+                sys.executable,
+                "-c",
+                "import time; time.sleep(0.2); print(sum(range(4000000))); time.sleep(0.15)",
+            ],
+            sources=["process", {"id": "hardware", "optional": True}],
+            linux_events=events,
+            interval_ms=30,
+        )
+        expected = {cpu: topology["processors"][f"cpu{cpu}"] for cpu in cpus}
+        for model in expected.values():
+            self.assertNotIn("Serial", model)
+        preview = self.run_op("preview", plan=plan)
+        selected = preview["sources"][1]["events"]
+        self.assertEqual({e["cpu"]: e["native"]["processor"] for e in selected}, expected)
+        missing = dict(plan, linux_events=[dict(name="cycles", cpu=2**31 - 1)])
+        review = self.run_op("preview", plan=missing)
+        self.assertTrue(review["admissible"])
+        self.assertFalse(review["sources"][1]["available"])
+        missing["sources"] = ["hardware"]
+        self.assertFalse(self.run_op("preview", plan=missing)["admissible"])
+        for invalid in [
+            [dict(name="cycles", cpu=-1)],
+            [
+                dict(name="cycles", cpu=cpus[0], group="pair"),
+                dict(name="instructions", group="pair"),
+            ],
+        ]:
+            blocked = dict(plan, sources=["hardware"], linux_events=invalid)
+            self.run_op("preview", plan=blocked, reject=True)
+        rid = self.run_op("record", request="filter", plan=plan, preview=preview)["id"]
+        item = self.wait(rid)
+        self.assertEqual(int(item["summary"]["execution"]["stdout"]), sum(range(4000000)))
+        rows = self.run_op("query", id=rid, source="hardware", limit=1000)["rows"]
+        self.assertEqual({r["cpu_filter"] for r in rows}, set(cpus))
+        for row in rows:
+            self.assertEqual(row["scope"], "leader_thread")
+            self.assertEqual(row["definition"]["native"]["processor"], expected[row["cpu_filter"]])
+            if row["name"] != "cycles":
+                self.assertNotIn("value", row)
+                continue
+            self.assertGreater(row["running_ns"], 0)
+            self.assertEqual(row["unscheduled_ns"], row["enabled_ns"] - row["running_ns"])
+            if row["unscheduled_ns"]:
+                self.assertIsNone(row["multiplexed"])
+
     def test_same_work_different_branch_order_and_locality(self):
         exe = self.root / "cpu"
         subprocess.run(

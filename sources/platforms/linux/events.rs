@@ -2,6 +2,7 @@
 // descriptor and scheduling an event remain separate checks on a bound task.
 mod group;
 mod pmu;
+pub(super) mod topology;
 
 use super::*;
 use std::{
@@ -35,6 +36,8 @@ pub(crate) struct Event {
     pub privilege_filter: String,
     pub pmu: Option<String>,
     pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<i32>,
     pub native: Value,
 }
 
@@ -49,6 +52,7 @@ impl Event {
             config2: 0,
             pmu: None,
             group: None,
+            cpu: None,
             privilege_filter: "user".into(),
         }
     }
@@ -63,7 +67,7 @@ impl Event {
             ensure!(
                 obj.keys().all(|s| matches!(
                     s.as_str(),
-                    "name" | "pmu" | "terms" | "group" | "privilege_filter"
+                    "name" | "pmu" | "terms" | "group" | "privilege_filter" | "cpu"
                 )),
                 "unknown Linux event option"
             );
@@ -163,9 +167,10 @@ fn events() -> impl Iterator<Item = Event> {
 pub(crate) fn inventory() -> Value {
     json!({"provider":"perf_event_open","scope":"leader_thread","privilege_filter":"user",
         "access":"not opened during discovery. the kernel checks each task and event",
-        "events":events().collect::<Vec<_>>(),"pmus":pmu::inventory(),
+        "events":events().collect::<Vec<_>>(),"pmus":pmu::inventory(),"topology":topology::inventory(),
         "modes":{"hardware":{"counting":"linux_events","max_events":64,"privilege_filters":["user","kernel","user_kernel"],
             "group":"equal nonempty group labels require one kernel group. no fallback to independent events",
+            "cpu":"optional logical CPU number. filters task counting without changing affinity. groups require equal CPU, PMU and privilege filter",
             "terms":"nonnegative field values from pmus.devices.<pmu>.format. no implicit scale"},
             "linux.perf":{"sampling":"linux_sample","privilege_filter":"user","period":"events per requested sample","default":"software task clock"}},
         "coverage":"generic selectors are candidates. platform aliases depend on driver, model, CPU type and layout. per-task reads exclude system-wide and uncore PMUs"})
@@ -188,12 +193,25 @@ pub(crate) fn selection(plan: &Value) -> Result<Vec<Event>> {
     );
     let mut seen = BTreeSet::new();
     let mut out = Vec::<Event>::new();
+    let mut topology = None;
     for req in selected {
-        let event = Event::parse(req)?;
+        let mut event = Event::parse(req)?;
+        if let Some(request) = req.get("cpu") {
+            let cpu = request
+                .as_u64()
+                .and_then(|v| i32::try_from(v).ok())
+                .context("expected a nonnegative logical CPU number")?;
+            topology::bind(
+                &mut event,
+                cpu,
+                topology.get_or_insert_with(topology::inventory),
+            )?;
+        }
         ensure!(
             seen.insert((
                 event.name.clone(),
                 event.pmu.clone(),
+                event.cpu,
                 event.privilege_filter.clone()
             )),
             "duplicate Linux event {}",
@@ -202,8 +220,10 @@ pub(crate) fn selection(plan: &Value) -> Result<Vec<Event>> {
         if let Some(group) = &event.group {
             for prior in out.iter().filter(|e| e.group == event.group) {
                 ensure!(
-                    prior.pmu == event.pmu && prior.privilege_filter == event.privilege_filter,
-                    "incompatible PMUs or privilege filters in group {group}"
+                    prior.pmu == event.pmu
+                        && prior.cpu == event.cpu
+                        && prior.privilege_filter == event.privilege_filter,
+                    "incompatible PMUs, CPUs or privilege filters in group {group}"
                 );
             }
         }
@@ -226,6 +246,10 @@ pub(crate) fn sampling(req: &Value) -> Result<Sampling> {
             .keys()
             .all(|k| matches!(k.as_str(), "event" | "period" | "precise_ip")),
         "unknown linux_sample option"
+    );
+    ensure!(
+        req["event"].get("cpu").is_none(),
+        "cpu filter requires counting mode"
     );
     let event = Event::parse(&req["event"])?;
     ensure!(
@@ -327,6 +351,7 @@ fn hardware_samples_preserve_event_period_without_inventing_cpu_time() {
         json!({"event":"cycles","period":0}),
         json!({"event":"cycles","period":12,"precise_ip":4}),
         json!({"event":{"name":"cycles","privilege_filter":"kernel"},"period":12}),
+        json!({"event":{"name":"cycles","cpu":0},"period":12}),
     ] {
         assert!(sampling(&bad).is_err());
     }
