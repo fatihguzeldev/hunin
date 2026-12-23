@@ -3,6 +3,7 @@
 use crate::{access::Scope, text, workspace};
 use anyhow::{Context, Result, ensure};
 use hunin_analysis::field;
+use hunin_experiments::workload;
 use hunin_project::{Change, View, id};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -215,7 +216,7 @@ fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result
     let mut row = json!({"_member":[item["id"],position],"trial_id":[item["id"],position],
         "_projection":{"op":"trial","field":key,"version":item["preview"]["version"]},
         "case":trial["case"],"position":position,"pair":trial["pair"],"block":trial["block"],
-        "controls":{"mode":plan["mode"],"warmups":trial["warmups"],
+        "controls":{"mode":preview.get("mode").unwrap_or(&plan["mode"]),"warmups":trial["warmups"],
          "sources":plan.get("sources").cloned().unwrap_or_else(||json!(["process"]))}});
     for name in ["program", "cwd", "inputs", "target", "peers"] {
         if let Some(binding) = preview["binding"].get(name) {
@@ -284,6 +285,27 @@ fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result
     row["passed"] =
         json!(!checks.is_empty() && attempt["passed"] == true && actual["preparation"] == "passed");
     row["checks"] = json!(checks);
+    if key == "workload.elapsed_ns" || key == "workload.units_per_second" {
+        let report = &actual["workload"];
+        row["workload"] = report.clone();
+        row["boundary"] = json!("application-reported workload interval");
+        if key == "workload.elapsed_ns" {
+            row["unit"] = json!("ns");
+            row["completed_work"] = report["completed_work"].clone();
+        } else {
+            row["unit"] = json!("units/s");
+            row["denominator"] = json!("application elapsed_ns");
+            row["controls"]["budget_ns"] = report["budget_ns"].clone();
+        }
+        if report.is_null() || report.get("reason").is_some() || row["passed"] != true {
+            row["excluded"] = json!(true);
+            row["reason"] = report
+                .get("reason")
+                .cloned()
+                .unwrap_or(json!("workload or output check unavailable or failed"));
+        }
+        return Ok(row);
+    }
     if key == "duration_ns" {
         row["unit"] = json!("ns");
         row["boundary"] = actual
@@ -356,7 +378,21 @@ pub fn read(v: &View, args: &Value, scope: Option<&Scope>) -> Result<Value> {
     } else {
         method["independent"] = json!(false);
     }
-    let mut report = hunin_experiments::compare(&a, &b, &method)?;
+    let mut report = if workload::requested(&method) {
+        for item in evidence.items.values() {
+            let original = &item["preview"]["comparison"]["method"];
+            ensure!(
+                item["kind"] == "experiment"
+                    && ["field", "completed_work", "budget_ns", "required_checks"]
+                        .iter()
+                        .all(|k| original[*k] == method[*k]),
+                "application measurements require the original trial field, bounds and output checks"
+            );
+        }
+        hunin_experiments::compare_trials(&a, &b, &method)?
+    } else {
+        hunin_experiments::compare(&a, &b, &method)?
+    };
     report["requested_method"] = args["method"].clone();
     if let Some(bound) = declared {
         report["basis"] = json!("predeclared method and ordered positions");

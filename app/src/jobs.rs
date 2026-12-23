@@ -526,6 +526,20 @@ impl Worker<'_> {
                         });
                     actual["checks"] = summary["checks"].clone();
                     actual["recording"] = json!(recording);
+                    let comparison = &schedule["comparison"];
+                    if comparison["measurement"]["source"] == "sdk"
+                        && (trial["case"] == comparison["a"] || trial["case"] == comparison["b"])
+                    {
+                        let rows = self
+                            .db
+                            .borrow()
+                            .read(None, |v| v.rows(&recording, Some("sdk")))?;
+                        hunin_experiments::workload::observe(
+                            &comparison["method"],
+                            &rows,
+                            &mut actual,
+                        );
+                    }
                     history.push(hunin_experiments::outcome(schedule, position, &actual)?);
                 }
                 self.db.borrow_mut().finalize(|c| {

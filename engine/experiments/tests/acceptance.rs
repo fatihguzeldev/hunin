@@ -144,6 +144,40 @@ fn elapsed_time_requires_equal_completed_work_and_visible_controls() {
 }
 
 #[test]
+fn workload_measurements_require_recorded_reports_and_output_checks() {
+    let method = json!({"field":"workload.units_per_second","budget_ns":100,
+        "required_checks":["stdout"],"unit":"units/s"});
+    let forged = json!({"workload":{"units_per_second":100},"passed":true});
+    assert!(
+        compare(
+            std::slice::from_ref(&forged),
+            std::slice::from_ref(&forged),
+            &method
+        )
+        .is_err()
+    );
+    let mut plan = two_cases();
+    plan["comparison"] = json!({"a":"A","b":"B","method":method});
+    for case in plan["cases"].as_array_mut().unwrap() {
+        case["plan"]["sources"] = json!(["sdk"]);
+        case["plan"]["checks"] = json!({"stdout":"verified"});
+    }
+    schedule(&plan).unwrap();
+    for (key, invalid) in [
+        ("budget_ns", json!(0)),
+        ("unit", json!("ns")),
+        ("required_checks", json!(["exit"])),
+        ("completed_work", json!(5)),
+    ] {
+        let mut bad = plan.clone();
+        bad["comparison"]["method"][key] = invalid;
+        assert!(schedule(&bad).is_err(), "{key}");
+    }
+    plan["cases"][1]["plan"]["sources"] = json!([{"id":"sdk","optional":true}]);
+    assert!(schedule(&plan).is_err());
+}
+
+#[test]
 fn order_statistic_interval_uses_largest_eligible_rank() {
     let a = (1..=9)
         .map(|k| json!({"value":0,"pair":k,"unit":"ms","driver":"same","passed":true}))

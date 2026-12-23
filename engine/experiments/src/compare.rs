@@ -386,6 +386,14 @@ fn paired(a: &Arm, b: &Arm, method: &Value, key: &str, eligible: bool) -> Result
 }
 
 pub fn compare(a: &[Value], b: &[Value], method: &Value) -> Result<Value> {
+    ensure!(
+        !super::workload::requested(method),
+        "application measurements require recorded experiment positions"
+    );
+    compare_trials(a, b, method)
+}
+
+pub fn compare_trials(a: &[Value], b: &[Value], method: &Value) -> Result<Value> {
     ensure!(method.is_object(), "comparison method required");
     ensure!(
         a.len().saturating_add(b.len()) <= 500_000,

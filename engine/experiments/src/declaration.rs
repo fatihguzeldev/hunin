@@ -1,5 +1,5 @@
 //! Bind an analysis to scheduled positions before any preparation or launch.
-use super::{compare::key_list, validate_keys};
+use super::{compare::key_list, validate_keys, workload};
 use anyhow::{Context, Result, ensure};
 use hunin_analysis::{distribution, numeric};
 use serde_json::{Value, json};
@@ -44,16 +44,41 @@ pub(crate) fn bind(declaration: &Value, schedule: &Value) -> Result<Value> {
             "controls",
             "vary",
             "required_checks",
+            "completed_work",
+            "budget_ns",
         ],
     )?;
     ensure!(
         declaration["a"] != declaration["b"],
         "comparison requires distinct cases"
     );
+    let measured = workload::requested(method);
+    let unit = if method["field"] == "workload.units_per_second" {
+        "units/s"
+    } else {
+        "ns"
+    };
     ensure!(
-        method["field"] == "duration_ns" && method.get("unit").is_none_or(|u| u == "ns"),
-        "expected capture duration_ns in ns"
+        measured || method["field"] == "duration_ns",
+        "unsupported trial measurement"
     );
+    ensure!(
+        method.get("unit").is_none_or(|u| u == unit),
+        "expected {unit}"
+    );
+    for (key, field) in [
+        ("completed_work", "workload.elapsed_ns"),
+        ("budget_ns", "workload.units_per_second"),
+    ] {
+        if method["field"] == field {
+            ensure!(
+                method[key].as_u64().is_some_and(|n| n > 0),
+                "expected positive {key}"
+            );
+        } else {
+            ensure!(method.get(key).is_none(), "{key} requires {field}");
+        }
+    }
     ensure!(
         method
             .get("summary")
@@ -68,7 +93,7 @@ pub(crate) fn bind(declaration: &Value, schedule: &Value) -> Result<Value> {
     );
     ensure!(
         method.get("scale").is_none_or(|s| s == "absolute"),
-        "expected absolute scale for capture duration"
+        "expected absolute scale for trial comparison"
     );
     ensure!(
         method
@@ -103,8 +128,8 @@ pub(crate) fn bind(declaration: &Value, schedule: &Value) -> Result<Value> {
     let adaptive = !schedule["stop_when"].is_null();
     if let Some(tol) = method.get("tolerance") {
         ensure!(
-            numeric(tol)? >= 0. && method.get("tolerance_unit").is_none_or(|u| u == "ns"),
-            "expected nonnegative tolerance in ns"
+            numeric(tol)? >= 0. && method.get("tolerance_unit").is_none_or(|u| u == unit),
+            "expected nonnegative tolerance in {unit}"
         );
         ensure!(
             method["pair_by"] == "pair"
@@ -114,7 +139,7 @@ pub(crate) fn bind(declaration: &Value, schedule: &Value) -> Result<Value> {
                 && method.get("summary").is_none_or(|s| s == "median")
                 && !adaptive
                 && method["exclude_outliers"] != true,
-            "a tolerance requires a fixed independent sample of paired duration differences and a median interval"
+            "a tolerance requires a fixed independent sample of paired differences and a median interval"
         );
         ensure!(
             !controls.is_empty() && !checks.is_empty(),
@@ -139,9 +164,23 @@ pub(crate) fn bind(declaration: &Value, schedule: &Value) -> Result<Value> {
             .filter(|t| t["case"] == case)
         {
             arm.push(trial["position"].clone());
+            if measured {
+                ensure!(
+                    trial["plan"]["sources"].as_array().is_some_and(|ss| ss
+                        .iter()
+                        .any(|s| s == "sdk" || (s["id"] == "sdk" && s["optional"] != true))),
+                    "application measurements require a mandatory sdk source"
+                );
+                ensure!(
+                    checks
+                        .iter()
+                        .any(|name| name == "stdout" || name == "stderr"),
+                    "application measurements require a declared stdout or stderr check"
+                );
+            }
             ensure!(
                 trial["replays"] == 0,
-                "replay passes do not measure capture duration"
+                "replay passes do not measure a single execution"
             );
             if method["pair_by"] == "pair" {
                 let id = trial["pair"]
@@ -168,8 +207,13 @@ pub(crate) fn bind(declaration: &Value, schedule: &Value) -> Result<Value> {
         pairs = matches;
         positions[side] = json!(arm);
     }
-    Ok(
-        json!({"version":1,"a":declaration["a"],"b":declaration["b"],"method":method,
-        "positions":positions,"adaptive":adaptive}),
-    )
+    let mut bound = json!({"version":1,"a":declaration["a"],"b":declaration["b"],"method":method,
+        "positions":positions,"adaptive":adaptive});
+    if measured {
+        bound["measurement"] = json!({"source":"sdk","kind":"custom","name":"workload","reports_per_trial":1,
+            "unit":unit,"timing":"application-reported elapsed_ns, excluding capture and controller time unless included by the producer",
+            "basis":"completed_work and elapsed_ns are producer reports. Hunin compares the declared output separately.",
+            "formula":if unit=="ns" {"elapsed_ns at the declared completed_work"}else{"completed_work * 1000000000 / elapsed_ns at the declared budget_ns"}});
+    }
+    Ok(bound)
 }

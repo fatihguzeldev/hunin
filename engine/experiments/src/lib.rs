@@ -2,8 +2,9 @@
 //! dispatch, runs the approved capture and records its independent outcomes.
 mod compare;
 mod declaration;
+pub mod workload;
 use anyhow::{Context, Result, bail, ensure};
-pub use compare::compare;
+pub use compare::{compare, compare_trials};
 use hunin_analysis::field;
 use rand::{SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
