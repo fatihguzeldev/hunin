@@ -46,3 +46,71 @@ fn host_totals_have_distinct_scope_and_real_process_limits() {
         "{limits}"
     );
 }
+
+#[test]
+fn writer_then_blocked_pipe_reader_keeps_io_totals_and_wait_evidence_separate() {
+    use std::{
+        fs::File,
+        io::{Read, Write},
+        os::fd::{AsRawFd, FromRawFd},
+        sync::mpsc,
+        thread,
+    };
+    let mut ends = [-1; 2];
+    assert_eq!(
+        unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
+        0
+    );
+    let [mut read, mut write] = ends.map(|fd| unsafe { File::from_raw_fd(fd) });
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let tid = unsafe { libc::syscall(libc::SYS_gettid) } as u32;
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&[17u8; 65536]).unwrap();
+        file.as_file().sync_data().unwrap();
+        tx.send((tid, file.as_raw_fd(), file.path().to_owned()))
+            .unwrap();
+        let mut byte = [0; 1];
+        read.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [99]);
+    });
+    let (tid, fd, path) = rx.recv().unwrap();
+    let rows = attach("linux.io");
+    write.write_all(&[99]).unwrap();
+    worker.join().unwrap();
+    let blocked = rows
+        .iter()
+        .find(|r| r["name"] == "thread_io" && r["tid"] == tid && r["state_after"] == "S")
+        .unwrap();
+    assert!(
+        blocked["io"]["wchar"].as_u64().is_some_and(|n| n >= 65536),
+        "{blocked}"
+    );
+    assert!(blocked["voluntary_switches"].is_u64());
+    assert!(blocked["duration_ns"].is_null());
+    let call = &blocked["syscall"];
+    if !call["unavailable"].is_null() {
+        eprintln!("syscall hidden: {}", call["unavailable"]);
+    } else {
+        assert_eq!(call["name"], "read", "{blocked}");
+        assert_eq!(call["fd"], ends[0]);
+        assert_eq!(call["requested_bytes"], 1);
+        assert!(
+            call["descriptor_at_read"]["path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("pipe:["))
+        );
+        eprintln!(
+            "verified sampled read, state S, wchan {}",
+            blocked["wait_channel"]
+        );
+    }
+    let entry = rows
+        .iter()
+        .filter_map(|r| r["descriptors"].as_array())
+        .flatten()
+        .find(|d| d["fd"] == fd && d["path"] == json!(path))
+        .unwrap();
+    assert_eq!(entry["position"], 65536);
+    assert!(entry["inode"].is_u64());
+}

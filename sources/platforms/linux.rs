@@ -4,6 +4,7 @@ pub(crate) mod cgroup;
 pub(crate) mod events;
 pub(crate) mod host;
 pub(crate) mod images;
+pub(crate) mod io;
 pub(crate) mod perf;
 use std::{fs, os::unix::fs::MetadataExt};
 

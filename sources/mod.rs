@@ -55,8 +55,8 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
-            | "linux.host" | "linux.perf" | "linux.images" | "linux.cgroup" | "windows.images"
-            | "windows.etw" => Ok(()),
+            | "linux.host" | "linux.io" | "linux.perf" | "linux.images" | "linux.cgroup"
+            | "windows.images" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -116,6 +116,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"linux.perf",output:Perf,modes:MODES,hold:false,
             scope:"user-mode task-clock samples, raw PCs, switches and loss by root process thread",
             setup:"Checks perf_event_open access after binding. Up to 64 tasks, 128 user frames, no kernel frames. interval_ms controls both period and thread discovery. Short tasks and startup can be missed. Off-CPU time alone cannot establish why a thread stopped running. Combine with linux.images to look up main image DWARF and explicit build-matched .debug inputs."
+        },
+        #[cfg(target_os="linux")]
+        Provider{
+            id:"linux.io",output:Process,modes:MODES,hold:false,
+            scope:"task I/O totals and sampled wait state, syscall, descriptor and file paths",
+            setup:"Reads procfs for up to 256 root tasks and 256 leader descriptors. Exposes paths, including files outside the working directory. No file contents or buffers. Kernel restrictions may hide syscall and wait information."
         },
         #[cfg(target_os="linux")]
         Provider{

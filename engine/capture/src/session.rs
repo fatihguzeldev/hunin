@@ -523,6 +523,7 @@ pub fn record_with_lifecycle(
                             s.id.as_str(),
                             "threads"
                                 | "hardware"
+                                | "linux.io"
                                 | "linux.host"
                                 | "linux.images"
                                 | "linux.cgroup"
@@ -540,6 +541,8 @@ pub fn record_with_lifecycle(
                         "linux.cgroup" => platforms::cgroup::rows(root),
                         #[cfg(target_os = "linux")]
                         "linux.host" => platforms::host::rows(root),
+                        #[cfg(target_os = "linux")]
+                        "linux.io" => platforms::io::rows(root),
                         _ => platforms::thread_rows(root),
                     };
                     let at = ns(start);
@@ -569,6 +572,13 @@ pub fn record_with_lifecycle(
                                 }
                                 row["read_start_ns"] = json!(before);
                                 row["time_ns"] = json!(at);
+                                if row["name"] == "io_incomplete" {
+                                    source.reject(
+                                        row["reason"]
+                                            .as_str()
+                                            .unwrap_or("incomplete I/O observation"),
+                                    );
+                                }
                                 if row["name"] == "counter_unavailable" {
                                     source.reject(
                                         row["reason"].as_str().unwrap_or("counter unavailable"),
