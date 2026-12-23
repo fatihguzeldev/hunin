@@ -1,3 +1,4 @@
+pub(crate) mod page;
 use super::{Output::File, PREPARED, Provider};
 use anyhow::{Result, bail};
 use std::{path::Path, process::Command};

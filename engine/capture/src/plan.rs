@@ -95,6 +95,8 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "eventpipe_tool"
                     | "xdebug"
                     | "metal_set"
+                    | "browser_page"
+                    | "browser_script"
                     | "function"
             ),
             "unknown recording setting {key}"
@@ -210,7 +212,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
     let mut offers = vec![];
     let mut seen = BTreeSet::new();
     let defaults = json!(["process"]);
-    let mut profile = None;
+    let mut admission = sources::Admission::default();
     for request in plan
         .get("sources")
         .unwrap_or(&defaults)
@@ -238,48 +240,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
         let mut offer = json!({"id":id});
         let reason = if let Some(p) = sources::provider(id) {
             offer = p.describe();
-            if !p.modes.contains(&mode) {
-                Some("source requires prepared mode")
-            } else if id == "macos.sample" && !Path::new("/usr/bin/sample").is_file() {
-                Some("missing /usr/bin/sample")
-            } else if let Some(reason) = sources::gpu::unavailable(id) {
-                Some(reason)
-            } else if id.ends_with(".calls") && plan["function"].as_str().is_none_or(str::is_empty)
-            {
-                Some("missing plan.function")
-            } else if (id.ends_with(".calls") || matches!(id, "python.wall" | "python.memory"))
-                && args.get(1).is_none_or(|a| !cwd.join(a).is_file())
-            {
-                Some("expected script path immediately after interpreter")
-            } else if id == "deno.cpu"
-                && (args.get(1) != Some(&"run")
-                    || !args.contains(&"--allow-write")
-                    || !args.contains(&"--allow-sys=inspector"))
-            {
-                Some("use deno run with explicitly authorized --allow-write --allow-sys=inspector")
-            } else if matches!(id, "node.cpu" | "bun.cpu")
-                && args.iter().any(|a| a.starts_with("--cpu-prof"))
-            {
-                Some("existing CPU profiler options conflict")
-            } else if !matches!(
-                id,
-                "sdk" | "process" | "threads" | "hardware" | "macos.sample" | "linux.images"
-            ) && profile.is_some()
-                && !matches!(
-                    (id, profile),
-                    ("node.cpu", Some("node.memory")) | ("node.memory", Some("node.cpu"))
-                )
-            {
-                Some("incompatible launch helpers")
-            } else {
-                if !matches!(
-                    id,
-                    "sdk" | "process" | "threads" | "hardware" | "macos.sample" | "linux.images"
-                ) {
-                    profile = Some(id);
-                }
-                None
-            }
+            admission.check(&p, mode, plan, &binding, &args, &cwd)
         } else {
             Some("unimplemented source")
         };
@@ -323,6 +284,37 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     .as_str()
                     .is_some_and(|v| !v.is_empty() && !v.contains('\0')),
             "metal_set requires a native counter name and metal.compute"
+        );
+    }
+    ensure!(
+        plan.get("browser_script").is_none() || plan.get("browser_page").is_some(),
+        "browser_script requires browser_page"
+    );
+    if plan.get("browser_page").is_some() {
+        let required = |id: &str| {
+            offers
+                .iter()
+                .any(|s| s["id"] == id && s["required"] == true && s["available"] == true)
+        };
+        ensure!(
+            required("sdk")
+                && (required("chromium.trace") || required("firefox.profile"))
+                && args.last() == Some(&"{page}"),
+            "browser_page requires sdk, one isolated browser profile and a final {{page}} argument"
+        );
+        for key in ["browser_page", "browser_script"] {
+            if let Some(path) = plan.get(key) {
+                let input =
+                    file_binding(&cwd.join(path.as_str().context("missing browser input")?))?;
+                ensure!(
+                    input["bytes"].as_u64().unwrap() <= 4 << 20,
+                    "browser input exceeds 4 MiB"
+                );
+                binding[key] = input;
+            }
+        }
+        binding["page_effect"] = json!(
+            "launch a private loopback listener for the bound page, SDK script and application events. No third party assets. Synchronous event delivery can delay the page."
         );
     }
     let admissible = offers

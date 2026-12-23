@@ -4,8 +4,25 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub const LANGUAGES: &[&str] = &[
-    "go", "python", "pypy", "node", "deno", "bun", "ruby", "php", "c", "cpp", "rust", "java",
-    "csharp", "metal", "cuda",
+    "go",
+    "python",
+    "pypy",
+    "node",
+    "deno",
+    "bun",
+    "ruby",
+    "php",
+    "c",
+    "cpp",
+    "rust",
+    "java",
+    "csharp",
+    "metal",
+    "cuda",
+    "chromium",
+    "firefox",
+    "browser-typescript",
+    "firefox-typescript",
 ];
 
 macro_rules! files {
@@ -14,6 +31,65 @@ macro_rules! files {
     }
 }
 pub fn sdk(language: &str) -> Result<Value> {
+    if matches!(
+        language,
+        "chromium" | "firefox" | "browser" | "browser-typescript" | "firefox-typescript"
+    ) {
+        let firefox = language.starts_with("firefox");
+        let typescript = language.ends_with("-typescript");
+        let mut bundle = files!(
+            "browser",
+            "probe.html",
+            "probe.js",
+            "hunin.js",
+            "hunin.d.ts"
+        );
+        let build = if typescript {
+            let js = bundle.as_object_mut().unwrap().remove("probe.js").unwrap();
+            bundle["probe.ts"] = json!(
+                js.as_str()
+                    .unwrap()
+                    .replace("let checksum", "let checksum: number")
+            );
+            json!([
+                "tsc",
+                "--strict",
+                "--target",
+                "ES2020",
+                "probe.ts",
+                "hunin.d.ts"
+            ])
+        } else {
+            Value::Null
+        };
+        let (argv, source) = if firefox {
+            (
+                json!([
+                    "firefox",
+                    "--headless",
+                    "--screenshot",
+                    "hunin-firefox-probe.png",
+                    "{page}"
+                ]),
+                "firefox.profile",
+            )
+        } else {
+            (
+                json!([
+                    "chrome-headless-shell",
+                    "--headless",
+                    "--dump-dom",
+                    "{page}"
+                ]),
+                "chromium.trace",
+            )
+        };
+        return Ok(
+            json!({"language":language,"version":1,"files":bundle,"build":build,
+            "plan":{"mode":"prepared","argv":argv,"browser_page":"probe.html","browser_script":"probe.js","preparation_ms":30000,"sources":["process","sdk",source],"checks":{"exit_code":0,"sdk":{"checksum":1777}}},
+            "instructions":"Use a new directory. Run build if present. Set argv[0] to the selected browser executable. The recording serves the page, generated script and embedded hunin.js only on a temporary loopback origin. Synchronous delivery can delay the page. Firefox writes a PNG, Chromium returns the DOM. Check the document checksum against 1777."}),
+        );
+    }
     if let Some(example) = crate::sources::gpu::example(language) {
         return Ok(example);
     }

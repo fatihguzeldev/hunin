@@ -365,3 +365,20 @@ fn elf_symbols_belong_to_the_observed_executable() {
         "{out}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn incompatible_interpreter_and_privileged_modes_are_blocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("python3");
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    fs::write(dir.path().join("main.py"), "exit 0").unwrap();
+    let review=preview(&json!({"mode":"prepared","argv":[program,"main.py"],"cwd":dir.path(),"sources":["python.wall"]})).unwrap();
+    assert_eq!(review["admissible"], false);
+    assert!(
+        review["sources"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("executable")
+    );
+}

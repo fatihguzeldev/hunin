@@ -79,3 +79,66 @@ fn fs_fixture(path: &std::path::Path) -> std::io::Result<()> {
         "<!doctype html><body><script>function sum(){let n=0;for(let i=0;i<1e6;i++){n+=Math.sin(i)}return n}document.body.textContent=sum()</script>",
     )
 }
+
+#[test]
+#[ignore = "requires Firefox and Chromium"]
+fn browser_page_sdk() {
+    page_checks([("firefox", "HUNIN_FIREFOX"), ("chromium", "HUNIN_CHROMIUM")]);
+}
+
+#[test]
+#[ignore = "requires Firefox, Chromium and tsc"]
+fn browser_typescript_sdk() {
+    page_checks([
+        ("firefox-typescript", "HUNIN_FIREFOX"),
+        ("browser-typescript", "HUNIN_CHROMIUM"),
+    ]);
+}
+fn page_checks(inputs: [(&str, &str); 2]) {
+    for (language, key) in inputs {
+        let dir = tempfile::tempdir().unwrap();
+        let guide = hunin_capture::sdk(language).unwrap();
+        for (name, text) in guide["files"].as_object().unwrap() {
+            std::fs::write(dir.path().join(name), text.as_str().unwrap()).unwrap();
+        }
+        if let Some(build) = guide["build"].as_array() {
+            let mut args = build.iter().map(|s| s.as_str().unwrap());
+            assert!(
+                std::process::Command::new(args.next().unwrap())
+                    .args(args)
+                    .current_dir(dir.path())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let mut plan = guide["plan"].clone();
+        plan["argv"][0] = json!(std::env::var(key).unwrap());
+        plan["cwd"] = json!(dir.path());
+        plan["duration_ms"] = json!(30000);
+        let mut events = vec![];
+        let out = record(
+            &plan,
+            &preview(&plan).unwrap(),
+            &mut |id, row| {
+                if id == "sdk" {
+                    events.push(row);
+                }
+                Ok(())
+            },
+            &mut || Ok(None),
+        )
+        .unwrap();
+        assert!(
+            out["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|check| check["passed"] == true),
+            "{language} {out}"
+        );
+        assert!(events.iter().any(|e| e["scope"] == "browser_document"
+            && e["value"] == 1777
+            && e["context"].is_string()));
+    }
+}

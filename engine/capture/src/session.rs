@@ -19,7 +19,13 @@ use std::{
 fn ns(start: Instant) -> u64 {
     start.elapsed().as_nanos() as u64
 }
-fn launch_command(plan: &Value, actual: &Value, dir: &Path, sources: &[Source]) -> Result<Command> {
+fn launch_command(
+    plan: &Value,
+    actual: &Value,
+    dir: &Path,
+    sources: &[Source],
+    page: Option<&crate::sources::Page>,
+) -> Result<Command> {
     let mut cmd = Command::new(
         actual["binding"]["launch_path"]
             .as_str()
@@ -36,13 +42,16 @@ fn launch_command(plan: &Value, actual: &Value, dir: &Path, sources: &[Source]) 
             cmd.env(k, v.as_str().unwrap());
         }
     }
-    let mut args = plan["argv"]
+    let mut args: Vec<String> = plan["argv"]
         .as_array()
         .unwrap()
         .iter()
         .skip(1)
         .map(|s| s.as_str().unwrap().to_owned())
         .collect();
+    if let Some(page) = page {
+        *args.last_mut().context("missing page argument")? = page.url()?;
+    }
     for source in sources.iter().filter(|s| s.enabled) {
         let p = provider(&source.id).context("source disappeared")?;
         p.prepare(&mut cmd, dir, &mut args, plan)?;
@@ -214,10 +223,11 @@ pub fn record(
         ensure!(json!(bound) == *peer, "target changed before attachment");
         instances.insert(bound.pid, bound);
     }
+    let page = crate::sources::Page::bind(&actual["binding"], dir)?;
     let command = if attach {
         None
     } else {
-        Some(launch_command(plan, &actual, dir, &sources)?)
+        Some(launch_command(plan, &actual, dir, &sources, page.as_ref())?)
     };
     if let Some(cmd) = control()? {
         ensure!(cmd.starts_with('{'), "stopped before launch");
@@ -240,6 +250,7 @@ pub fn record(
         .as_ref()
         .map(|c| c.id())
         .unwrap_or_else(|| plan["pid"].as_u64().unwrap() as u32);
+    let receiver = page.map(|page| page.serve(pid));
     if !attach && let Ok(s) = platforms::sample(pid) {
         instances.insert(pid, s.instance);
     }
@@ -485,6 +496,7 @@ pub fn record(
         );
     };
     let duration_ns = ns(start);
+    drop(receiver);
     for source in &mut sources {
         source.drain(pid, &target, ns(start), true, emit);
     }
