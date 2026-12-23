@@ -235,3 +235,34 @@ fn metal_command_duration_round_trips_through_json() {
     let reopened: Value = serde_json::from_slice(&serde_json::to_vec(&result).unwrap()).unwrap();
     assert_eq!(reopened, result);
 }
+
+#[test]
+fn instruments_counters_require_unique_run_and_accelerator_dictionary() {
+    let info = r#"<row><event-time>0</event-time><uint32 id="1">0</uint32><gpu-counter-name>RT Unit Active</gpu-counter-name><uint64>100</uint64><uint64>4294968795</uint64><string>ray tracing activity</string><uint32>1</uint32><string>Percentage</string><uint32>1</uint32><boolean>0</boolean><uint32>0</uint32></row>"#;
+    let value = r#"<row><event-time>102028542</event-time><uint32 ref="1"/><fixed-decimal fmt="0,0000">0.000000000</fixed-decimal><uint64>4294968795</uint64><uint32>0</uint32><uint32>0</uint32></row>"#;
+    let input = format!(
+        r#"<trace-query-result><node xpath="//trace-toc[1]/run[1]/data[1]/table[46]"><schema name="gpu-counter-info"/>{info}</node><node xpath="//trace-toc[1]/run[1]/data[1]/table[82]">{value}</node></trace-query-result>"#
+    );
+    let read = |s: &str| decode("metal-xml", s.as_bytes()).unwrap().pop().unwrap();
+    let row = read(&input);
+    assert_eq!(row["name"], "RT Unit Active");
+    assert_eq!(row["raw"], "0.000000000");
+    assert_eq!(row["value"], 0.0);
+    assert_eq!(row["scope"], "device");
+    assert!(row["pid"].is_null());
+    assert_eq!(row["unit"], "Percentage");
+    for other in [
+        input.replace(value, &value.replace("4294968795", "4294968796")),
+        input.replacen("run[1]", "run[2]", 1),
+        input.replace(info, &format!("{}{}", info, info.replace(" id=\"1\"", ""))),
+    ] {
+        assert!(read(&other)["definition"].is_null());
+    }
+    for bad in [
+        input.replace("ref=\"1\"", "ref=\"2\""),
+        input.replace(value, "<row/>"),
+        input.replace("uint32 ref", "uint64 ref"),
+    ] {
+        assert!(decode("metal-xml", bad.as_bytes()).is_err());
+    }
+}
