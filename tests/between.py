@@ -7,6 +7,7 @@ host clock as Hunin's anchor without assuming a runtime's clock epoch.
 
 import json
 import subprocess
+import sys
 import time
 
 from repeated import require
@@ -29,7 +30,9 @@ for i in range(3):
         if time.monotonic() > deadline: raise TimeoutError()
         time.sleep(.001)
     with open("in"+str(i)) as src, open("out"+str(i), "a") as dst:
-        print(sum(range(int(src.read()))), file=dst)
+        n = int(src.read())
+        if n < 0: raise SystemExit(17)
+        print(sum(range(n)), file=dst)
 """,
     ),
     "javascript": (
@@ -45,6 +48,7 @@ for (let k=0;k<3;k++){
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1);
   }
   const n=Number(fs.readFileSync('in'+k,'utf8'));
+  if(n<0) { if(typeof Deno!=="undefined") Deno.exit(17); else process.exit(17); }
   let total=0;
   for(let j=0;j<n;j++) total+=j;
   fs.appendFileSync('out'+k, total+'\\n');
@@ -62,6 +66,7 @@ File.write('entries', "start\\n", mode: 'a')
     sleep 0.001
   end
   n = Integer(File.read("in#{k}"))
+  exit 17 if n < 0
   File.write("out#{k}", (0...n).sum.to_s+"\\n", mode: 'a')
 end
 """,
@@ -74,6 +79,7 @@ file_put_contents('entries', "start\\n", FILE_APPEND);
 for ($k=0;$k<3;$k++){
     for ($j=0;$j<15000 && !file_exists("in$k");$j++) usleep(1000);
     $n=(int)file_get_contents("in$k");
+    if ($n<0) exit(17);
     file_put_contents("out$k", array_sum(range(0,$n-1))."\\n", FILE_APPEND);
 }
 """,
@@ -98,6 +104,7 @@ for ($k=0;$k<3;$k++){
         }
         int n, total=0; if(!f || fscanf(f,"%d",&n)!=1) return 5;
         fclose(f);
+        if(n<0) return 17;
         for(int j=0;j<n;j++) total+=j;
         snprintf(path,sizeof(path),"out%d",k);
         f=fopen(path,"a"); if(!f) return 4;
@@ -119,6 +126,7 @@ for ($k=0;$k<3;$k++){
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let n=std::fs::read_to_string(path)?.parse::<i32>().unwrap();
+        if n<0 { std::process::exit(17); }
         writeln!(append(&format!("out{k}"))?, "{}", (0..n).sum::<i32>())?;
     }
 """,
@@ -132,6 +140,7 @@ for ($k=0;$k<3;$k++){
             var path=java.nio.file.Path.of("in"+k);
             for(int j=0; j<15000 && !java.nio.file.Files.exists(path);j++) Thread.sleep(1);
             int n=Integer.parseInt(java.nio.file.Files.readString(path)), total=0;
+            if(n<0) System.exit(17);
             for(int j=0;j<n;j++) total+=j;
             java.nio.file.Files.writeString(java.nio.file.Path.of("out"+k),total+"\\n",CREATE,APPEND);
         }
@@ -146,6 +155,7 @@ for(int k=0;k<3;k++){
     string path="in"+k;
     for(int j=0;j<15000 && !System.IO.File.Exists(path);j++) System.Threading.Thread.Sleep(1);
     int n=int.Parse(System.IO.File.ReadAllText(path)), total=0;
+    if(n<0) System.Environment.Exit(17);
     for(int j=0;j<n;j++) total+=j;
     System.IO.File.AppendAllText("out"+k,total+"\\n");
 }
@@ -172,6 +182,7 @@ for(int k=0;k<3;k++){
         if err!=nil {panic(err)}
         var n,total int
         if _,err:=fmt.Sscan(string(raw),&n); err!=nil {panic(err)}
+        if n<0 {os.Exit(17)}
         for j:=0;j<n;j++ {total+=j}
         put(fmt.Sprintf("out%d",k),total)
     }
@@ -335,3 +346,77 @@ def verify(cli, root, trial, request):
         boundary["gaps"] == confirm(rows, execution["clock_anchor"], log),
         "changed process intervals",
     )
+
+
+def fail_separately(cli, root, prepared):
+    """One failed driver must prevent application entry. One failed application
+    must remain distinguishable after the same driver succeeds.
+    """
+    reset(root)
+    (root / "in0").write_text("-1")
+    driver = root / "driver.py"
+    driver.write_text(
+        'import sys\nwith open("drivers","a") as f: print(sys.argv[1],file=f)\n'
+        "if sys.argv[1]=='0': sys.stdout.write('ready')\nsys.exit(int(sys.argv[1]))\n"
+    )
+    receipts = {}
+    for phase, code in (("ready", 19), ("measure", 0)):
+        probe = dict(
+            argv=[sys.executable, str(driver), str(code)],
+            cwd=str(root),
+            checks={"exit_code": 0, "stdout": "ready"},
+            sources=[],
+        )
+        method = dict(
+            cases=[
+                dict(
+                    name="probe",
+                    plan=prepared,
+                    preparation=dict(scope="case", ready=probe, max_probes=1, timeout_ms=15000),
+                )
+            ]
+        )
+        approval = cli(root, "schedule", method=method)
+        owner = cli(root, "experiment", request="fail-" + phase, method=method, preview=approval)[
+            "id"
+        ]
+        result = cli(root, "wait", id=owner, timeout_ms=45000, expect_failure=True)
+        require(result["status"] == "failed", "failure masked")
+        slot = result["positions"][0]
+        require(len(result["history"]) == 1, "failure lost or retried")
+        actual = result["history"][0]["actual"]
+        require(
+            actual["phase"] == phase and actual["exit_code"] == (code or 17),
+            f"wrong phase: {actual.get('phase')} {actual.get('exit_code')}",
+        )
+        require(actual["recording"] == slot["recordings"][-1], "wrong attempt")
+        if code:
+            require(
+                slot["status"] == "preparation_failed" and len(slot["recordings"]) == 1,
+                "application attempted after driver failure",
+            )
+            require(not (root / "entries").exists(), "work after driver failure")
+        else:
+            require(
+                len(slot["recordings"]) == 2 and actual["preparation"] == "passed",
+                "application outcome charged to driver",
+            )
+            ready(root)
+        receipts[phase] = dict(owner=owner, recording=actual["recording"], exit=actual["exit_code"])
+    require((root / "drivers").read_text().splitlines() == ["19", "0"], "driver launched again")
+    reset(root)
+    return receipts
+
+
+def verify_failures(cli, root, receipts):
+    for phase, code in (("ready", 19), ("measure", 17)):
+        receipt = receipts[phase]
+        result = cli(root, "get", id=receipt["owner"], expect_failure=True)
+        failed = cli(root, "get", id=receipt["recording"], expect_failure=True)
+        require(
+            failed["experiment"] == result["id"]
+            and failed["phase"] == phase
+            and failed["id"] == result["positions"][0]["recordings"][-1]
+            and failed["summary"]["execution"]["exit_code"] == receipt["exit"] == code,
+            "failure lost its phase or trial identity",
+        )

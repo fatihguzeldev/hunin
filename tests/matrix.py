@@ -60,12 +60,12 @@ def inventory():
                 }
 
 
-def cli(root, operation, **options):
+def cli(root, operation, *, expect_failure=False, **options):
     cmd = [str(BIN), "--project", str(root / "project"), "--json", operation, "-"]
     result = subprocess.run(
         cmd, input=json.dumps(options), capture_output=True, encoding="utf-8", timeout=45
     )
-    if result.returncode:
+    if result.returncode != int(expect_failure):
         detail = json.loads(result.stdout or result.stderr.splitlines()[-1])
         raise RuntimeError(str(detail.get("summary", detail))[:1000])
     return json.loads(result.stdout)
@@ -420,6 +420,7 @@ def exercise(root, runtime, mode, base, *, request=None, previous=None):
                 require(not (root / "entries").exists(), "unexpected work on stale inputs")
             finally:
                 fixture.write_bytes(original)
+            failures = between.fail_separately(cli, root, plan)
         handle = cli(root, "record", plan=plan, request=request or mode, preview=review)["id"]
         if previous:
             log = between.release(root, request or mode)
@@ -481,6 +482,7 @@ def exercise(root, runtime, mode, base, *, request=None, previous=None):
             previous_target=previous["binding"]["target"] if process else None,
             stale_attach_rejected=bool(process),
             changed_and_missing_inputs_rejected=mode == "prepared",
+            failures=failures if mode == "prepared" else None,
         )
     if profile:
         if profile == "windows.etw":
@@ -548,6 +550,8 @@ def verify(directory):
                     require(receipt(root, handle) == trial["receipt"], "recording receipt changed")
                     if report.get("controls"):
                         between.verify(cli, root, trial, row["mode"] if trial is evidence else "repeat")
+                        if row["mode"] == "prepared" and report.get("failure_controls"):
+                            between.verify_failures(cli, root, trial["boundary"]["failures"])
             if paired:
                 saved = evidence["comparison"]
                 observed = compare_reopened(cli, root, evidence, evidence["repeat"], saved=saved)
@@ -718,6 +722,7 @@ def main():
             "uid": os.getuid() if hasattr(os, "getuid") else None,
             "repeat": args.repeat,
             "controls": args.controls,
+            "failure_controls": args.controls,
             "results": rows,
         },
         indent=2,
