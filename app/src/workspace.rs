@@ -1,7 +1,7 @@
 use super::*;
 use crate::access::Scope;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hunin_project::{Change, MAX_BYTES, View, digest, id, key};
+use hunin_project::{Change, MAX_BYTES, View, digest, id};
 use std::{fs, io::Read};
 
 pub fn file(input: &Value) -> Result<Vec<u8>> {
@@ -77,43 +77,6 @@ pub fn import(c: &Change, args: &Value) -> Result<Value> {
     data["summary"] = json!({"original":original,"coverage":"unknown","provenance":"imported"});
     c.put(data.clone())?;
     Ok(json!({"id":recording,"status":data["status"],"original":original}))
-}
-
-pub fn contribute(c: &Change, args: &Value) -> Result<Value> {
-    let source = key(text(args, "source")?)?;
-    let generation = args["generation"].as_str();
-    let mut item = if let Some(existing) = args["id"].as_str() {
-        let stored = c.get(existing)?;
-        ensure!(
-            stored["origin"] == "external"
-                && stored["source"] == source
-                && generation.is_none_or(|g| stored["generation"] == g),
-            "source binding differs"
-        );
-        stored
-    } else {
-        let recording = id();
-        c.put(json!({"kind":"recording","id":recording,"title":args["title"],"source":source,"status":"active","origin":"external","generation":generation.unwrap_or(&recording)}))?
-    };
-    let recording = text(&item, "id")?.to_owned();
-    let delivery = args["delivery"].as_str().unwrap_or(text(args, "request")?);
-    let rows = args["rows"].as_array().context("missing rows")?;
-    let receipt = c.publish(
-        &recording,
-        source,
-        text(&item, "generation")?,
-        delivery,
-        rows,
-        None,
-    )?;
-    if receipt["revision"] == c.revision {
-        if args["close"].as_bool().unwrap_or(true) {
-            item["status"] = json!("complete");
-        }
-        item["summary"] = json!({"coverage":"unknown","last_delivery":receipt,"provenance":"participant supplied"});
-        c.put(item.clone())?;
-    }
-    Ok(json!({"id":recording,"status":item["status"],"delivery":receipt}))
 }
 
 fn bytes_page(args: &Value, bytes: &[u8]) -> Result<Value> {
@@ -343,7 +306,13 @@ fn query(v: &View, args: &Value, scope: Option<&Scope>, freeze: bool) -> Result<
         ensure!(rows.len() <= 500_000, "query work limit exceeded");
     }
     let item = &subjects[0];
-    let mut result = if freeze {
+    let mut result = if query["op"] == "exact_count" {
+        ensure!(
+            subjects.len() == 1 && scope.is_none() && args.get("source").is_none(),
+            "exact count needs complete access to one source"
+        );
+        delivery::exact_count(&pinned, recording, &rows, &query)?
+    } else if freeze {
         hunin_analysis::freeze(&rows, &query)?
     } else {
         query["limit"] = json!(limit(args, query["limit"].as_u64().unwrap_or(100), 1000)?);

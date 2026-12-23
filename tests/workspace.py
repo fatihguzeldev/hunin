@@ -141,6 +141,70 @@ class Workspace(Client):
         )
         self.assertEqual(out.read_bytes(), raw)
 
+    def test_out_of_order_delivery_and_later_contradiction(self):
+        signal = dict(name="completed", target="worker-1", clock="producer")
+        end = dict(
+            **signal, start_ns=100, end_ns=200, batches=2, method="exact", collection="complete"
+        )
+        r1 = dict(**signal, event_id="a", time_ns=145, value=3)
+        r2 = dict(**signal, event_id="b", time_ns=155, value=4)
+        first = self.run_op(
+            "contribute",
+            source="requests",
+            request="first",
+            delivery="last",
+            rows=[r2],
+            sequence=1,
+            completion=end,
+            close=False,
+        )
+        rid = first["id"]
+        query = dict(op="exact_count", completion="last")
+
+        def count():
+            return self.run_op("query", id=rid, query=query)
+
+        self.assertEqual(count()["result"]["coverage"]["missing"], [0])
+        self.assertEqual(count()["rows"], [])
+        batch = dict(
+            id=rid, source="requests", delivery="early", rows=[r1, r2], sequence=0, close=False
+        )
+        delivered = self.run_op("contribute", request="fill", **batch)
+        same = self.run_op("contribute", request="retry", **batch)
+        self.assertEqual(same["delivery"], delivered["delivery"])
+        self.run_op("contribute", request="changed", reject=True, **dict(batch, sequence=3))
+        self.run_op("contribute", request="duplicate", reject=True, **dict(batch, delivery="extra"))
+        exact = count()
+        self.assertEqual(exact["rows"], [{"count": 2}])
+        self.assertTrue(exact["result"]["exact"])
+        old = self.run_op(
+            "save",
+            request="answer",
+            title="at completion",
+            query=query,
+            id=rid,
+            revision=exact["revision"],
+        )
+        self.run_op(
+            "contribute",
+            request="conflict",
+            **dict(batch, delivery="conflict", sequence=2, rows=[dict(r1, value=5)], close=True),
+        )
+        self.assertFalse(count()["result"]["exact"])
+        self.assertEqual(count()["rows"], [])
+        self.assertEqual(self.run_op("get", id=old["id"])["result"]["rows"], [{"count": 2}])
+        self.assertEqual(
+            self.run_op("query", id=rid, query=query, revision=exact["revision"]), exact
+        )
+        self.run_op(
+            "contribute",
+            request="too-late",
+            reject=True,
+            **dict(batch, delivery="late", sequence=3),
+        )
+        late = self.run_op("contribute", request="late", source="requests", late_for=rid, rows=[r1])
+        self.assertEqual(self.run_op("get", id=late["id"])["links"], [rid])
+
     def test_portability(self):
         original = self.root / "a.json"
         original.write_bytes(b'[{"value":9007199254740993}]')

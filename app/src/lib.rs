@@ -11,6 +11,7 @@ use std::{
 mod access;
 mod catalog;
 mod comparisons;
+mod delivery;
 mod jobs;
 mod knowledge;
 mod rolling;
@@ -124,7 +125,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
             .submit(op, &args, |c| match op {
                 "import" => workspace::import(c, &args),
                 "restore" => transfer::restore(c, &args),
-                "contribute" => workspace::contribute(c, &args),
+                "contribute" => delivery::contribute(c, &args),
                 "save_comparison" => comparisons::save(c, &args),
                 "save" => workspace::save(c, &args),
                 "knowledge" => knowledge::write(c, &args),

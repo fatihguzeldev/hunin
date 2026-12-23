@@ -2,6 +2,15 @@ use super::*;
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 impl View<'_> {
+    pub fn deliveries(&self, recording: &str, source: &str) -> Result<Vec<Value>> {
+        let mut stmt=self.db.prepare("SELECT receipt FROM deliveries d JOIN revisions r ON r.token=json_extract(d.receipt,'$.revision') WHERE d.recording=? AND d.source=? AND r.seq<=? ORDER BY r.seq LIMIT 10001")?;
+        let receipts: Vec<Value> = stmt
+            .query_map(params![recording, source, self.seq], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        ensure!(receipts.len() <= 10000, "external batch limit exceeded");
+        Ok(receipts)
+    }
+
     /// No partial aggregate. Clients may narrow the source before decoding.
     pub fn rows(&self, recording: &str, source: Option<&str>) -> Result<Vec<Value>> {
         self.rows_after(recording, source, 0)
@@ -50,6 +59,11 @@ impl View<'_> {
 }
 
 impl Change<'_> {
+    pub fn describe_delivery(&self, receipt: &Value) -> Result<()> {
+        ensure!(receipt["revision"]==self.revision && self.db.execute("UPDATE deliveries SET receipt=? WHERE recording=? AND source=? AND key=? AND json_extract(receipt,'$.revision')=?",params![receipt,receipt["recording"].as_str(),receipt["source"].as_str(),receipt["delivery"].as_str(),self.revision])?==1,"unknown delivery");
+        Ok(())
+    }
+
     pub fn retain(
         &self,
         recording: &str,

@@ -28,7 +28,7 @@ operations! {
 "monitor","read","read current metrics and available rolling bounds without saving a window","id","";
 "inspect","read","decode a local file without retaining it. use sha256 to bind a later import","path format","query limit";
 "import","write","keep verified original bytes and decode as pprof, cpuprofile, chromium-trace, firefox-profiler, jfr-json, eventpipe-json, macos-sample, ncu-csv, nsys-csv, json or jsonl","request path format","sha256 title";
-"contribute","write","publish external rows without launching a producer. omit id to start a new recording","request source rows","id delivery generation close title";
+"contribute","write","publish external rows without launching a producer. omit id to start a new recording","request source rows","id delivery generation close title sequence completion loss late_for";
 "query","read","select evidence at a fixed revision. repeat the same query with cursor for another page","id","revision query limit cursor source also";
 "read","read","read a JSON pointer as bounded UTF-8 bytes encoded in base64. specify row to address a raw observation","id pointer","revision offset limit row";
 "original","read","read verified original bytes as base64 at a byte offset","id artifact","offset limit revision";
@@ -60,7 +60,7 @@ fn property(key: &str) -> Value {
           "properties":{"mode":{"enum":["launch","prepared","attach"]},"argv":{"type":"array","items":{"type":"string"}},"pid":{"type":"integer"},"sources":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","required":["id"],"properties":{"id":{"type":"string"},"optional":{"type":"boolean"}}}]}},"interval_ms":{"type":"integer"},"duration_ms":{"type":"integer"},"preparation_ms":{"type":"integer"},"checks":{"type":"object"},"env":{"type":"object"},"inputs":{"type":"array"},"browser_page":{"type":"string"},"browser_script":{"type":"string"},"cwd":{"type":"string"},"rolling":{"type":"object"}}})
         }
         "query" => {
-            json!({"type":"object","description":"op rows, fields, count, total, distribution, ranking, paths, gpu, operations, relations, weighted_mean or timeline. select field, unit, where, group_by, interval, measure as applicable"})
+            json!({"type":"object","description":"op rows, fields, count, exact_count, total, distribution, ranking, paths, gpu, operations, relations, weighted_mean or timeline. select field, unit, where, group_by, interval, measure as applicable"})
         }
         "method" => {
             json!({"type":"object","description":"for execution supply cases [{name,plan}], order, repetitions, budget, optional warmups and checks. for comparisons specify the statistical method"})
@@ -69,11 +69,13 @@ fn property(key: &str) -> Value {
             json!({"enum":["stop","terminate","save","add_source","remove_source","pause","stop_admission","cancel"]})
         }
         "resolution" | "also" | "rows" | "links" | "entries" | "a" | "b" => json!({"type":"array"}),
-        "timeout_ms" | "start_ns" | "end_ns" | "quota_bytes" | "limit" | "offset" => {
+        "sequence" | "timeout_ms" | "start_ns" | "end_ns" | "quota_bytes" | "limit" | "offset" => {
             json!({"type":"integer","minimum":0})
         }
         "close" | "optional" => json!({"type":"boolean"}),
-        "details" | "versions" | "current" | "dependencies" | "preview" => json!({"type":"object"}),
+        "completion" | "loss" | "details" | "versions" | "current" | "dependencies" | "preview" => {
+            json!({"type":"object"})
+        }
         "request" => {
             json!({"type":"string","description":"choose a unique id before submission. retry only with identical arguments and the same id"})
         }
