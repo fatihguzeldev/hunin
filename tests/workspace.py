@@ -124,6 +124,23 @@ class Workspace(Client):
         for op in ["get", "history"]:
             self.run_op(op, id=sel["id"], reject=True)
 
+    def test_rejected_projection_preserves_the_exact_original(self):
+        path = self.root / "reserved.json"
+        raw = b'[{"value":3},{"_source":"forged"}]'
+        path.write_bytes(raw)
+        imported = self.run_op("import", request="invalid", path=str(path), format="json")
+        self.assertEqual(imported["status"], "partial")
+        self.assertEqual(self.run_op("query", id=imported["id"])["rows"], [])
+        out = self.root / "original"
+        self.run_op(
+            "export",
+            request="retained",
+            id=imported["id"],
+            artifact=imported["original"]["id"],
+            path=str(out),
+        )
+        self.assertEqual(out.read_bytes(), raw)
+
     def test_portability(self):
         original = self.root / "a.json"
         original.write_bytes(b'[{"value":9007199254740993}]')
@@ -159,6 +176,16 @@ class Workspace(Client):
         self.assertEqual(
             self.run_op("query", id=restored["id"])["rows"][0]["value"], 9007199254740993
         )
+
+        second = self.root / "again"
+        self.run_op("export", id=restored["id"], request="again", path=str(second))
+        copied = self.run_op("restore", path=str(second), request="copy")
+        row = self.run_op("query", id=copied["id"])["rows"][0]
+        self.assertEqual(row["portable_origin"]["previous"]["_recording"], r["id"])
+        invalid = json.loads(bundle.read_text())
+        invalid["rows"][0]["_recording"] = "wrong recording"
+        bundle.write_text(json.dumps(invalid))
+        self.run_op("restore", path=str(bundle), request="untrusted", reject=True)
 
     @unittest.skipIf(os.name == "nt", "uses a POSIX workload")
     def test_retries_and_preparation(self):

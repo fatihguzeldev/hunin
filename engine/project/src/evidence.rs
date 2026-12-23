@@ -67,6 +67,29 @@ impl Change<'_> {
         Ok(meta)
     }
 
+    /// Preserve an admitted original even when its decoded projection fails
+    /// validation or exceeds the remaining space. Never expose a row prefix.
+    pub fn interpret(
+        &self,
+        recording: &str,
+        source: &str,
+        artifact: &str,
+        rows: &[Value],
+    ) -> Result<Value> {
+        self.db.execute_batch("SAVEPOINT interpreting")?;
+        let result = self
+            .publish(recording, source, recording, &id(), rows, Some(artifact))
+            .and_then(|receipt| {
+                self.check_quota()?;
+                Ok(receipt)
+            });
+        if result.is_err() {
+            self.db.execute_batch("ROLLBACK TO interpreting")?;
+        }
+        self.db.execute_batch("RELEASE interpreting")?;
+        result
+    }
+
     pub fn publish(
         &self,
         recording: &str,

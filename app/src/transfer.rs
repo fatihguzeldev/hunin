@@ -68,6 +68,18 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
         package["format"] == "hunin.recording/3",
         "unsupported recording format"
     );
+    let prior = &package["recording"];
+    ensure!(
+        prior["kind"] == "recording"
+            && prior["version"].is_string()
+            && prior["project"].is_string()
+            && prior["status"].is_string()
+            && !workspace::active(&prior["status"])
+            && package["revision"].is_string(),
+        "invalid or open recording"
+    );
+    let historic_id = text(prior, "id")?.to_owned();
+    let mut identities = std::collections::BTreeSet::new();
     let subject = id();
     let mut item=c.put(json!({"kind":"recording","id":subject,"status":"active","origin":"portable","sha256":digest(&bytes),"historical":package["recording"],"imported_revision":package["revision"]}))?;
     let mut artifacts = std::collections::BTreeMap::new();
@@ -99,6 +111,19 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
     }
     for row in package["rows"].as_array_mut().context("missing rows")? {
         let source = text(row, "_source")?.to_owned();
+        ensure!(
+            row["_recording"] == historic_id
+                && identities.insert(text(row, "_row")?.to_owned())
+                && row["_revision"].is_string()
+                && row["_delivery"].is_string()
+                && row["_index"].is_u64(),
+            "invalid or duplicate portable observation"
+        );
+        ensure!(
+            row.get("_artifact").is_none_or(Value::is_string),
+            "invalid artifact identity"
+        );
+        let generation = digest(&serde_json::to_vec(&(&subject, text(row, "_generation")?))?);
         let artifact = row["_artifact"]
             .as_str()
             .map(|key| artifacts.get(key).context("unresolved original"))
@@ -113,15 +138,14 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
                 true
             }
         });
-        ensure!(
-            !object.contains_key("portable_origin"),
-            "reserved origin field"
-        );
+        if let Some(prior) = object.remove("portable_origin") {
+            provenance["previous"] = prior;
+        }
         object.insert("portable_origin".into(), provenance);
         c.publish(
             &subject,
             &source,
-            &subject,
+            &generation,
             &id(),
             std::slice::from_ref(row),
             artifact.map(String::as_str),

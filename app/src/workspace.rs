@@ -40,27 +40,23 @@ pub fn artifact(
     bytes: &[u8],
 ) -> Result<Value> {
     let mut metadata = c.retain(recording, source, format, bytes)?;
-    match hunin_analysis::decode(format, bytes) {
-        Ok(rows) => {
-            metadata["delivery"] = c.publish(
-                recording,
-                source,
-                recording,
-                &id(),
-                &rows,
-                metadata["id"].as_str(),
-            )?;
-            metadata["interpretation"] = json!(if rows.iter().any(|r| r["lost"] == true) {
+    let interpretation = hunin_analysis::decode(format, bytes).and_then(|rows| {
+        let receipt = c.interpret(recording, source, text(&metadata, "id")?, &rows)?;
+        metadata["delivery"] = receipt;
+        ensure!(
+            !rows.iter().any(|r| r["lost"] == true),
+            "profile reports sample loss"
+        );
+        Ok(())
+    });
+    match interpretation {
+        Ok(()) => metadata["interpretation"] = json!("complete"),
+        Err(e) => {
+            metadata["interpretation"] = json!(if metadata.get("delivery").is_some() {
                 "partial"
             } else {
-                "complete"
+                "unavailable"
             });
-            if metadata["interpretation"] == "partial" {
-                metadata["reason"] = json!("profile reports sample loss");
-            }
-        }
-        Err(e) => {
-            metadata["interpretation"] = json!("unavailable");
             metadata["reason"] = json!(format!("{e:#}"));
         }
     }
