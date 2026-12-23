@@ -25,8 +25,8 @@ function chromium(parent,plan,change,schema) {
     element('small','use an authorized browser PID and existing IPv4 loopback DevTools listener. the main document must match both IDs. recording can interrupt debugging and expose script URLs.','warning'));
   const context = {...plan.browser_context};
   const fields = schema.browser_context.properties;
-  for (const [key,label] of [['port','DevTools port'],['target','page target ID'],['loader','document loader ID']]) {
-    const input = control(parent,label,context[key],value => {
+  function identity(group,key,label) {
+    const input = control(group,label,context[key],value => {
       context[key] = key === 'port' ? Number(value) : value;
       change('browser_context',context);
     });
@@ -39,6 +39,33 @@ function chromium(parent,plan,change,schema) {
       input.spellcheck = false;
     }
   }
+  identity(parent,'port','DevTools port');
+  identity(parent,'target','page target ID');
+  identity(parent,'loader','document loader ID');
+  const extra = element('div');
+  const scope = control(parent,'profile context',null,value => {
+    for (const key of ['frame','frame_loader','worker','follow_workers']) delete context[key];
+    if (value === 'follow') context.follow_workers = true;
+    change('browser_context',context);
+    details();
+  },'select');
+  scope.append(new Option('main document','main'),new Option('nested frame','frame'),
+    new Option('one dedicated worker','worker'),new Option('main document and dedicated workers','follow'));
+  scope.value = context.follow_workers ? 'follow' : context.worker ? 'worker' : context.frame ? 'frame' : 'main';
+  parent.append(extra);
+  function details() {
+    extra.replaceChildren();
+    if (scope.value === 'frame') {
+      identity(extra,'frame','nested frame ID');
+      identity(extra,'frame_loader','frame loader ID');
+      extra.append(element('small','use a child document visible in this page’s DevTools frame tree.'));
+    }
+    if (scope.value === 'worker') identity(extra,'worker','dedicated worker target ID');
+    if (scope.value === 'worker' || scope.value === 'follow') {
+      extra.append(element('small','enables page-local automatic attachment to dedicated workers, including workers from frames. other worker metadata can appear briefly. tracking includes up to eight workers.','warning'));
+    }
+  }
+  details();
   const duration = control(parent,'recording duration in ms',plan.duration_ms,value =>
     change('duration_ms',value ? Number(value) : undefined));
   Object.assign(duration,{type:'number',min:100,max:30000,required:true,placeholder:'100 – 30000'});
