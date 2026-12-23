@@ -113,7 +113,7 @@ pub(super) fn executable_maps(pid: u32) -> Result<Vec<String>> {
     Ok(executable)
 }
 
-fn read_image(pid: u32, expected: &str) -> Result<(fs::Metadata, Vec<u8>)> {
+fn read_image(pid: u32, expected: &str) -> Result<(fs::File, Vec<u8>)> {
     let file = fs::File::open(format!("/proc/{pid}/exe"))?;
     let meta = file.metadata()?;
     ensure!(
@@ -121,8 +121,12 @@ fn read_image(pid: u32, expected: &str) -> Result<(fs::Metadata, Vec<u8>)> {
         "executable changed before symbol read"
     );
     let mut bytes = vec![];
-    file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-    Ok((meta, bytes))
+    (&file).take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        version(&meta) == version(&file.metadata()?),
+        "executable changed during symbol read"
+    );
+    Ok((file, bytes))
 }
 
 impl Images {
@@ -188,6 +192,69 @@ struct Mapping {
 
 type Identity = (u64, u64);
 type Catalog = BTreeMap<Identity, Vec<Mapping>>;
+
+// Docker's fakeowner mounts can report the backing device through fstat,
+// while /proc/PID/maps reports the mount's own device. Resolve that device
+// only through the pinned descriptor. Neither a filename nor a matching
+// inode on another filesystem is evidence of executable identity.
+fn mapped_device(info: &str, mounts: &str) -> Option<u64> {
+    let id = info
+        .lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))?
+        .trim();
+    let mut records = mounts
+        .lines()
+        .filter(|line| line.split_ascii_whitespace().next() == Some(id));
+    let record = records.next()?;
+    if records.next().is_some()
+        || record
+            .split_once(" - ")?
+            .1
+            .split_ascii_whitespace()
+            .next()?
+            != "fakeowner"
+    {
+        return None;
+    }
+    let (major, minor) = record.split_ascii_whitespace().nth(2)?.split_once(':')?;
+    Some(libc::makedev(major.parse().ok()?, minor.parse().ok()?))
+}
+
+fn mount_identity(file: &fs::File, meta: &fs::Metadata) -> Option<Identity> {
+    use std::os::fd::AsRawFd;
+    fn proc_text(path: &str) -> Option<String> {
+        let mut text = String::new();
+        fs::File::open(path)
+            .ok()?
+            .take(4 * 1024 * 1024 + 1)
+            .read_to_string(&mut text)
+            .ok()?;
+        (text.len() <= 4 * 1024 * 1024).then_some(text)
+    }
+    let info = proc_text(&format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+    let mounts = proc_text("/proc/self/mountinfo")?;
+    Some((mapped_device(&info, &mounts)?, meta.ino()))
+}
+
+fn image_key(file: &fs::File, meta: &fs::Metadata) -> Identity {
+    // A backing file can also be mapped in its own right. A verified
+    // projection is authoritative even when both devices occur in maps.
+    mount_identity(file, meta).unwrap_or_else(|| (meta.dev(), meta.ino()))
+}
+
+#[test]
+fn mapped_device_requires_the_open_descriptors_own_fakeowner_mount() {
+    let info = "pos:\t0\nmnt_id:\t150\nino:\t43605\n";
+    let mounts = "15 1 0:41 / / rw - overlay overlay rw\n150 141 0:46 /x /witness ro - fakeowner /run/host ro\n";
+    assert_eq!(mapped_device(info, mounts), Some(libc::makedev(0, 46)));
+    assert_eq!(mapped_device("mnt_id: 15", mounts), None);
+    assert_eq!(mapped_device("mnt_id: 151", mounts), None);
+    assert_eq!(
+        mapped_device(info, &mounts.replace("fakeowner", "ext4")),
+        None
+    );
+    assert_eq!(mapped_device(info, &mounts.repeat(2)), None);
+}
 
 fn mappings(pid: u32) -> Result<Catalog> {
     let mut result = Catalog::new();
@@ -259,6 +326,7 @@ fn separate_debug(inputs: &[Value]) -> Result<Vec<dwarf::Symbols>> {
 struct Image {
     image: String,
     identity: Identity,
+    file_device: u64,
     mapped: Vec<Mapping>,
     object: dwarf::Symbols,
     debug: Option<usize>,
@@ -269,6 +337,7 @@ impl Image {
     fn parse(
         image: String,
         identity: Identity,
+        file_device: u64,
         mapped: Vec<Mapping>,
         bytes: &[u8],
         files: &[dwarf::Symbols],
@@ -308,6 +377,7 @@ impl Image {
         Ok(Self {
             image,
             identity,
+            file_device,
             mapped,
             object,
             debug,
@@ -335,7 +405,10 @@ impl Image {
             return None;
         }
         frame["image"] = json!(self.image);
-        frame["image_id"] = json!(format!("{}:{}", self.identity.0, self.identity.1));
+        frame["image_id"] = json!(format!("{}:{}", self.file_device, self.identity.1));
+        if self.file_device != self.identity.0 {
+            frame["mapping_device"] = json!(self.identity.0);
+        }
         frame["image_sha256"] = json!(object.sha256);
         frame["arch"] = json!(object.arch);
         frame["build"] = json!(object.build);
@@ -436,7 +509,7 @@ fn library(
     };
     let opened = file.metadata()?;
     ensure!(
-        opened.is_file() && (opened.dev(), opened.ino()) == identity,
+        opened.is_file() && image_key(&file, &opened) == identity,
         "mapped library changed"
     );
     ensure!(opened.len() <= *remaining, "library byte limit");
@@ -451,7 +524,14 @@ fn library(
         bytes.starts_with(b"\x7fELF\x02\x01\x01") && u16_at(&bytes, 16)? == 3,
         "expected ELF64 shared object"
     );
-    let image = Image::parse(first.path.clone(), identity, mapped.to_vec(), &bytes, debug)?;
+    let image = Image::parse(
+        first.path.clone(),
+        identity,
+        opened.dev(),
+        mapped.to_vec(),
+        &bytes,
+        debug,
+    )?;
     if let Some(input) = input {
         ensure!(
             input["sha256"] == image.object.sha256,
@@ -488,10 +568,11 @@ impl ImageSymbols {
             .as_deref()
             .context("missing executable identity")?;
         root.verify(&sample(pid)?.instance)?;
-        let (meta, bytes) = read_image(pid, id)?;
+        let (file, bytes) = read_image(pid, id)?;
+        let meta = file.metadata()?;
         ensure!(bytes.len() <= 64 << 20, "main executable exceeds 64 MiB");
         let mut maps = mappings(pid)?;
-        let identity = (meta.dev(), meta.ino());
+        let identity = image_key(&file, &meta);
         let mapped = maps
             .remove(&identity)
             .context("no executable mapping for bound image")?;
@@ -499,14 +580,26 @@ impl ImageSymbols {
             Ok(files) => (files, None),
             Err(error) => (vec![], Some(error.to_string())),
         };
-        let main = Image::parse(root.image.clone(), identity, mapped, &bytes, &debug)?;
+        let main = Image::parse(
+            root.image.clone(),
+            identity,
+            meta.dev(),
+            mapped,
+            &bytes,
+            &debug,
+        )?;
         let mut reviewed = BTreeMap::new();
         for input in inputs {
             if let Some(path) = input["path"].as_str()
-                && let Ok(meta) = fs::symlink_metadata(path)
+                && let Ok(file) = fs::File::options()
+                    .read(true)
+                    .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                    .open(path)
+                && let Ok(meta) = file.metadata()
                 && meta.is_file()
+                && maps.keys().any(|&(_, ino)| ino == meta.ino())
             {
-                reviewed.insert((meta.dev(), meta.ino()), input);
+                reviewed.insert(image_key(&file, &meta), input);
             }
         }
         let count = maps.len();
