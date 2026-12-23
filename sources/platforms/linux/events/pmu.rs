@@ -71,7 +71,7 @@ fn descriptor(path: &Path) -> Result<Value> {
         json!({"name":name,"event_type":kind,"format":formats,"events":aliases,
         "caps":caps,"cpus":field("cpus"),"cpumask":mask,"identifier":field("identifier"),
         "selectable":cpu,"omitted":omitted,
-        "scope":if cpu {"CPU PMU, task-bound probing only"}else{"inventory only, no per-task CPU PMU binding"}}),
+        "scope":if cpu {"CPU PMU, task-bound probing only"}else if kind==SOFTWARE{"see software_events. no CPU PMU terms"}else{"inventory only, no per-task CPU PMU binding"}}),
     )
 }
 

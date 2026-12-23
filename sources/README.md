@@ -107,6 +107,16 @@ the first member carries `group_values` for paired changes. inspect raw kernel-e
 
 `linux.perf` samples a hardware event with `"linux_sample":{"event":"cycles","period":1000000,"precise_ip":0}`. this is a requested period in events. inspect the actual `period_events`, `exact_ip`, CPU, losses and final scheduling times. the sampling source requests user mode only. unsupported precision can prevent opening an event.
 
+Linux also exposes [software events](https://man7.org/linux/man-pages/man2/perf_event_open.2.html) through the same interface. `host.profile_sources.software_events` lists the [kernel selectors](https://github.com/torvalds/linux/blob/v6.10/include/uapi/linux/perf_event.h#L111-L125). `software_omitted` identifies the dummy and BPF output selectors. these have no independent counter here. on the `hardware` source, request the software counter names explicitly. for example, count faults on the leader thread and sample minor faults on observed threads with
+
+```json
+{"sources":["hardware","linux.perf"],"linux_events":["sw_task_clock","sw_page_faults","sw_page_faults_min","sw_page_faults_maj"],"linux_sample":{"event":"sw_page_faults_min","period":32}}
+```
+
+`sw_cpu_clock` and `sw_task_clock` report [scheduled time](https://github.com/torvalds/linux/blob/v6.10/kernel/events/core.c#L10507-L10626) in ns, including kernel time. the privilege request limits sample context. the clock total cannot isolate user time. clock sample periods use ns. other software events use counts. software sampling requires `precise_ip=0`. a zero alone cannot establish that the kernel emits an architecture-specific event.
+
+[scheduler counters](https://github.com/torvalds/linux/blob/v6.10/include/linux/perf_event.h#L1372-L1396) require an explicit filter such as `{"name":"sw_context_switches","privilege_filter":"kernel"}` in `linux_events`. the same rule applies to `sw_cpu_migrations` and `sw_cgroup_switches`. these are totals only. the kernel may deny access. the default `linux.perf` mode can still supply switch records where permitted.
+
 ## recording with Instruments
 
 select `macos.instruments` to attach xctrace to a verified process. a prepared helper such as `python.wall` or `metal.compute` waits for the tracing notification before user work. allow for startup with `preparation_ms` of 30000. ordinary launches and existing processes may run before xctrace starts. check the ready event. the observer stops after 60 seconds at most. finalization allows up to 90 seconds for external tools, plus publication.

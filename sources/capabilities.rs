@@ -63,7 +63,7 @@ impl Provider {
                 "*",
                 match std::env::consts::OS {
                     "linux" => {
-                        "cpu hardware counter cycles instructions branch cache translation stall"
+                        "cpu hardware software counter cycles instructions branch cache translation stall clock fault switch migration"
                     }
                     "macos" => "cpu hardware counter cycles instructions",
                     _ => "cpu hardware counter cycles frequency power",
@@ -127,9 +127,9 @@ impl Provider {
             ),
             "linux.perf" => (
                 "*",
-                "cpu stack sample scheduling switch hardware counter cycles instructions branch cache translation stall",
+                "cpu stack sample scheduling switch hardware software counter cycles instructions branch cache translation stall clock fault",
                 "interval_ms inputs linux_sample",
-                "software task clock or selected hardware event overflow and kernel timestamps",
+                "software clocks, faults or hardware event overflow and kernel timestamps",
             ),
             "linux.wall" => (
                 "c cpp rust",

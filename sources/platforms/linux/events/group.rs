@@ -135,7 +135,7 @@ impl Group {
         for (index, member) in self.members.iter().enumerate() {
             counts[&member.event.name] = json!(now.counts[index]);
             ids[&member.event.name] = json!(member.id);
-            units[&member.event.name] = json!("count");
+            units[&member.event.name] = json!(member.event.unit());
         }
         for (index, member) in self.members.iter().enumerate() {
             let e = &member.event;
@@ -148,10 +148,18 @@ impl Group {
                 "privilege_filter":e.privilege_filter,"pmu":e.pmu,"kernel_event_id":member.id,
                 "enabled_ns":now.enabled,"running_ns":now.running,"scaled":false,"reset":reset,
                 "group":e.group.as_deref().unwrap_or("independent"),"group_size":self.members.len(),
-                "raw_count":value,"counter_width":"unknown","reported_width":64,"extension":"kernel",
+                "counter_width":"unknown","reported_width":64,"extension":"kernel",
                 "overflow":"kernel-extended, decreasing value breaks continuity","sample_period":null,
-                "multiplexed":multiplexed(now.running,now.enabled),"unscheduled_ns":now.enabled-now.running,"units":{"enabled_ns":"ns","running_ns":"ns","unscheduled_ns":"ns","raw_count":"count"},
+                "multiplexed":multiplexed(now.running,now.enabled),"unscheduled_ns":now.enabled-now.running,"units":{"enabled_ns":"ns","running_ns":"ns","unscheduled_ns":"ns"},
                 "definition":e});
+            let raw = if e.clock() { "raw_ns" } else { "raw_count" };
+            row[raw] = json!(value);
+            row["units"][raw] = json!(e.unit());
+            if e.clock() {
+                row["clock_scope"] = json!(
+                    "scheduled time including kernel. privilege_filter describes the request"
+                );
+            }
             if restricted {
                 row["coverage_limit"] = json!(
                     "time outside the selected CPU or PMU mask and multiplexing are indistinguishable"
@@ -166,7 +174,7 @@ impl Group {
                 row["kind"] = json!("metric");
                 row["name"] = json!(e.name);
                 row["quantity"] = json!("cumulative");
-                row["unit"] = json!("count");
+                row["unit"] = json!(e.unit());
                 row["value"] = json!(value);
                 if index == 0 && e.group.is_some() {
                     row["group_values"] = counts.clone();
@@ -193,7 +201,7 @@ impl Group {
                 row["interval_scheduled"] = json!(running > 0);
                 if running > 0 {
                     row["interval_raw_delta"] = json!(value - last.counts[index]);
-                    row["units"]["interval_raw_delta"] = json!("count");
+                    row["units"]["interval_raw_delta"] = json!(e.unit());
                 }
             }
             rows.push(row);
@@ -278,6 +286,30 @@ mod tests {
             members,
             previous: None,
         }
+    }
+
+    #[test]
+    fn software_times_and_faults_keep_distinct_units_in_group_and_interval() {
+        let mut group = fixture(
+            &[("sw_task_clock", 1), ("sw_page_faults", 2)],
+            &[2, 50, 40, 2, 2, 18, 1, 2, 110, 94, 60, 1, 15, 2],
+        );
+        let mut rows = Vec::new();
+        for _ in 0..2 {
+            let reading = group.read().unwrap();
+            group.publish(reading, &mut rows);
+        }
+        assert_eq!(rows[2]["unit"], "ns");
+        assert_eq!(rows[2]["raw_ns"], 60);
+        assert!(rows[2]["raw_count"].is_null());
+        assert_eq!(rows[2]["interval_raw_delta"], 42);
+        assert_eq!(rows[2]["units"]["interval_raw_delta"], "ns");
+        assert_eq!(
+            rows[2]["units"]["group_values"],
+            json!({"sw_task_clock":"ns","sw_page_faults":"count"})
+        );
+        assert_eq!(rows[3]["interval_raw_delta"], 13);
+        assert_eq!(rows[3]["units"]["interval_raw_delta"], "count");
     }
     #[test]
     fn identity_scheduling_and_discontinuity_are_observed_on_group_reads() {
