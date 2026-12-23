@@ -383,7 +383,7 @@ pub fn record_with_lifecycle(
         );
     }
     #[cfg(target_os = "linux")]
-    {
+    let bind_symbols = |sources: &mut [Source], root: Option<&Instance>| {
         let use_maps = sources.iter().any(|s| s.enabled && s.id == "linux.images");
         let count = plan["inputs"].as_array().map_or(0, Vec::len);
         let inputs = actual["binding"]["inputs"]
@@ -395,14 +395,17 @@ pub fn record_with_lifecycle(
                 && (matches!(s.id.as_str(), "linux.wall" | "linux.calls")
                     || (s.id == "linux.perf" && use_maps))
         }) {
-            if let Err(e) = instances
-                .get(&pid)
+            if let Err(e) = root
                 .context("missing target lifetime")
                 .and_then(|root| source.symbols.bind(root, inputs))
             {
                 source.symbols.unavailable(e);
             }
         }
+    };
+    #[cfg(target_os = "linux")]
+    if !gated {
+        bind_symbols(&mut sources, instances.get(&pid));
     }
     #[cfg(target_os = "linux")]
     let mut perf = platforms::perf::Perf::arm(
@@ -654,6 +657,11 @@ pub fn record_with_lifecycle(
             && let Ok((bytes, false)) = original(&dir.join("ready"), 4096)
             && !bytes.is_empty()
         {
+            // The loader has mapped startup shared objects at this gate.
+            #[cfg(target_os = "linux")]
+            if version.is_none() {
+                bind_symbols(&mut sources, instances.get(&pid));
+            }
             version = Some(String::from_utf8_lossy(&bytes).to_string());
             if let Some(reason) = match control() {
                 Ok(v) => v,
