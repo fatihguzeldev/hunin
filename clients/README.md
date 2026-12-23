@@ -17,6 +17,8 @@ open the private link printed by `gui` in a modern browser. the server binds onl
 
 use **sdk guidance** in the project overview to choose a language. inspect and copy the supplied files, run the indicated build in a new directory if needed, then use **prepare preview** to set the working directory and inspect the recording plan. the displayed checks describe the expected output. after recording, choose the sdk source to inspect its reported signals.
 
+choose **discover capabilities** to filter sources by runtime, observation and start mode. inspect the host inventory, setup and reasons for blocked alternatives. **plan with** opens an editable draft. in a recording plan, **choose sources on this machine** keeps existing choices when a filter changes. choose required or optional sources, linux hardware events or an instruments mode before preview. discovery and preview start no work. recording requires a separate confirmation.
+
 ## inspect a recording
 
 open a recording from the left pane. select a view and inspect it. for a flame graph with multiple weights, enter the exact type and unit, such as `cpu/nanoseconds`. the graph uses the paths on the current page. use the table to inspect overlapping marks and small frames. edit the query to restrict a source or field, for example `{"op":"count","where":{"queue.delay":{"min":7,"unit":"ns"}},"group_by":"queue.delay"}`.
