@@ -1,10 +1,10 @@
-// Each observed lifetime owns a non-inheriting task-clock ring. Recheck
+// Each observed lifetime owns a non-inheriting perf event ring. Recheck
 // /proc between open and enable. A recycled TID gets a new ring and cannot
 // complete an interval started by its previous owner.
 mod record;
 mod ring;
 
-use super::{Instance, fs, sample, stat_path};
+use super::{Instance, events::Sampling, fs, sample, stat_path};
 use crate::stream::{Emit, Source};
 use anyhow::{Context, Result, ensure};
 use record::Trace;
@@ -26,11 +26,18 @@ pub(crate) struct Perf {
     source: usize,
     clock: (u64, u64),
     period: u64,
+    sampling: Option<Sampling>,
 }
 
 impl Task {
-    fn open(root: &Instance, tid: u32, birth: u64, period: u64) -> Result<Self> {
-        let ring = Ring::open(tid, period)?;
+    fn open(
+        root: &Instance,
+        tid: u32,
+        birth: u64,
+        period: u64,
+        sampling: Option<&Sampling>,
+    ) -> Result<Self> {
+        let ring = Ring::open(tid, period, sampling)?;
         let path = format!("/proc/{}/task/{tid}/stat", root.pid);
         ensure!(
             stat_path(path.as_ref())?.birth == birth,
@@ -67,6 +74,7 @@ impl Perf {
         root: Option<&Instance>,
         anchor: Option<(u64, u64)>,
         interval_ns: u64,
+        sampling: Option<Sampling>,
     ) -> Option<Self> {
         let source = sources
             .iter()
@@ -81,6 +89,7 @@ impl Perf {
             source,
             clock,
             period: interval_ns,
+            sampling,
         })
     }
 
@@ -99,7 +108,11 @@ impl Perf {
             row["clock"] = json!("CLOCK_MONOTONIC");
             row["clock_origin_ns"] = json!(self.clock.0);
             row["alignment_uncertainty_ns"] = json!(self.clock.1);
-            row["requested_period_ns"] = json!(self.period);
+            if let Some(sampling) = &self.sampling {
+                sampling.describe(&mut row);
+            } else {
+                row["requested_period_ns"] = json!(self.period);
+            }
             if let Some(gap) = row["gap"].as_str() {
                 source.reject(gap);
             }
@@ -205,7 +218,7 @@ impl Perf {
                 source.reject("perf limited to 64 concurrently observed threads");
                 break;
             }
-            match Task::open(&self.root, tid, birth, self.period) {
+            match Task::open(&self.root, tid, birth, self.period, self.sampling.as_ref()) {
                 Ok(task) => {
                     self.tasks.insert(tid, task);
                 }

@@ -117,6 +117,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "xdebug"
                     | "gpu"
                     | "linux_events"
+                    | "linux_sample"
                     | "etw_io"
                     | "etw_scope"
                     | "instruments"
@@ -327,9 +328,32 @@ pub fn preview(plan: &Value) -> Result<Value> {
             || (cfg!(target_os = "linux") && seen.contains("hardware")),
         "linux_events requires hardware on Linux"
     );
+    ensure!(
+        plan.get("linux_sample").is_none()
+            || (cfg!(target_os = "linux") && seen.contains("linux.perf")),
+        "linux_sample requires linux.perf on Linux"
+    );
     #[cfg(target_os = "linux")]
-    if let Some(offer) = offers.iter_mut().find(|o| o["id"] == "hardware") {
-        offer["events"] = json!(platforms::events::selection(plan)?);
+    for offer in &mut offers {
+        let (key, selected) = match offer["id"].as_str() {
+            Some("hardware") => (
+                "events",
+                platforms::events::selection(plan).map(|s| json!(s)),
+            ),
+            Some("linux.perf") if plan.get("linux_sample").is_some() => (
+                "sampling",
+                platforms::events::sampling(&plan["linux_sample"]).map(|s| json!(s)),
+            ),
+            _ => continue,
+        };
+        match selected {
+            Ok(definition) => offer[key] = definition,
+            Err(error) if error.is::<std::io::Error>() => {
+                offer["available"] = json!(false);
+                offer["reason"] = json!(format!("{error:#}"));
+            }
+            Err(error) => return Err(error),
+        }
     }
     #[cfg(target_os = "macos")]
     if let Some(offer) = offers.iter_mut().find(|o| o["id"] == "hardware") {

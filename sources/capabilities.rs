@@ -48,7 +48,13 @@ impl Provider {
             ),
             "hardware" => (
                 "*",
-                "cpu hardware counter cycles",
+                match std::env::consts::OS {
+                    "linux" => {
+                        "cpu hardware counter cycles instructions branch cache translation stall"
+                    }
+                    "macos" => "cpu hardware counter cycles instructions",
+                    _ => "cpu hardware counter cycles",
+                },
                 "interval_ms",
                 "periodic cumulative counts, independently scheduled where applicable",
             ),
@@ -96,9 +102,9 @@ impl Provider {
             ),
             "linux.perf" => (
                 "*",
-                "cpu stack sample scheduling switch",
-                "interval_ms inputs",
-                "task clock sampling period and kernel event timestamps",
+                "cpu stack sample scheduling switch hardware counter cycles instructions branch cache translation stall",
+                "interval_ms inputs linux_sample",
+                "software task clock or selected hardware event overflow and kernel timestamps",
             ),
             "linux.wall" => (
                 "c cpp rust",

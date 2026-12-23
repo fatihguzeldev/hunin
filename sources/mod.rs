@@ -127,8 +127,8 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         #[cfg(target_os="linux")]
         Provider{
             id:"linux.perf",output:Perf,modes:MODES,hold:false,
-            scope:"user-mode task-clock samples, raw PCs, switches and loss by root process thread",
-            setup:"Checks perf_event_open access after binding. Up to 64 tasks, 128 user frames, no kernel frames. interval_ms controls both period and thread discovery. Short tasks and startup can be missed. Off-CPU time alone cannot establish why a thread stopped running. Combine with linux.images to read the loaded ELF, mapped libraries via procfs or reviewed inputs, and explicit build-matched .debug files."
+            scope:"user-mode task-clock or hardware overflow samples, raw PCs, switches and loss by root process thread",
+            setup:"Checks perf_event_open access after binding. Up to 64 tasks, 128 user frames, no kernel frames. interval_ms controls thread discovery and the default clock period. linux_sample chooses hardware and its period in events. It can compete with hardware counts for PMU slots. Short tasks and startup can be missed. Off-CPU time alone cannot establish why a thread stopped running. Combine with linux.images to read the loaded ELF, mapped libraries via procfs or reviewed inputs, and explicit build-matched .debug files."
         },
         #[cfg(target_os="linux")]
         Provider{
@@ -198,8 +198,8 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         },
         Provider{
             id:"hardware",output:Process,modes:MODES,
-            scope:"process hardware counters on macOS and Windows, user-only leader thread on Linux",
-            setup:"macOS rusage cycles and instructions. Windows QueryProcessCycleTime and system power-state MHz. Linux perf_event_open cycles, instructions, cache and branch totals by default. Select linux_events from host.profile_sources.events. Subject to per-event access and multiplexing.",hold:false
+            scope:"process hardware counters on macOS and Windows, leader thread on Linux",
+            setup:"macOS rusage cycles and instructions plus performance-core fields where exposed. Windows QueryProcessCycleTime and system power-state MHz. Linux perf_event_open user-mode cycles, instructions, cache and branch counts by default. Use linux_events to select named events, CPU PMUs, groups and privilege filters from host.profile_sources. Each group needs simultaneous slots. Access and scheduling checked after target binding. No automatic replay or scaling.",hold:false
         },
         Provider{
             id:"sdk",output:Stream("sdk.jsonl"),modes:PREPARED,

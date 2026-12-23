@@ -1,0 +1,215 @@
+// sysfs exposes field bit positions, per-PMU aliases, modifiers and CPU
+// masks. The kernel decides access and scheduling against the bound task.
+use super::*;
+use std::{collections::BTreeMap, path::Path};
+
+const ROOT: &str = "/sys/bus/event_source/devices";
+
+fn read(path: &Path) -> Result<String> {
+    let mut text = String::new();
+    File::open(path)?.take(8193).read_to_string(&mut text)?;
+    ensure!(text.len() <= 8192, "oversized PMU definition");
+    Ok(text.trim().to_owned())
+}
+
+fn entries(path: &Path, omitted: &mut Vec<String>) -> BTreeMap<String, String> {
+    let mut data = BTreeMap::new();
+    let dirs = match fs::read_dir(path) {
+        Ok(dirs) => dirs,
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                omitted.push(format!("{}: {e}", path.display()));
+            }
+            return data;
+        }
+    };
+    for entry in dirs {
+        let item = entry.map_err(anyhow::Error::from).and_then(|entry| {
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("invalid sysfs name"))?;
+            Ok((
+                name,
+                read(&entry.path()).with_context(|| entry.path().display().to_string())?,
+            ))
+        });
+        match item {
+            Ok((key, value)) => {
+                data.insert(key, value);
+            }
+            Err(e) => omitted.push(format!("{e:#}")),
+        }
+    }
+    data
+}
+
+fn descriptor(path: &Path) -> Result<Value> {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("invalid PMU name")?;
+    let kind = read(&path.join("type"))?.parse::<u32>()?;
+    let mut omitted = Vec::new();
+    let formats = entries(&path.join("format"), &mut omitted);
+    let aliases = entries(&path.join("events"), &mut omitted);
+    let caps = entries(&path.join("caps"), &mut omitted);
+    let field = |name: &str| read(&path.join(name)).ok();
+    let mask = field("cpumask");
+    // Only a CPU PMU with per-task scope may receive a selector. In
+    // particular, do not convert an uncore event to a system-wide read.
+    let cpu = kind >= 4
+        && kind != 5
+        && mask.is_none()
+        && (matches!(
+            name,
+            "cpu" | "cpu_core" | "cpu_atom" | "riscv_pmu" | "power"
+        ) || name.starts_with("armv8_pmuv3")
+            || name.starts_with("arm_cortex_")
+            || (name.starts_with("apple_") && name.ends_with("_pmu")));
+    Ok(
+        json!({"name":name,"event_type":kind,"format":formats,"events":aliases,
+        "caps":caps,"cpus":field("cpus"),"cpumask":mask,"identifier":field("identifier"),
+        "selectable":cpu,"omitted":omitted,
+        "scope":if cpu {"CPU PMU, task-bound probing only"}else{"inventory only, no per-task CPU PMU binding"}}),
+    )
+}
+
+pub(super) fn inventory() -> Value {
+    let devices = match fs::read_dir(ROOT) {
+        Ok(items) => items,
+        Err(error) => return json!({"path":ROOT,"error":error.to_string()}),
+    };
+    let mut known = BTreeMap::new();
+    let mut omitted = Vec::new();
+    for entry in devices {
+        let data = entry.map_err(anyhow::Error::from).and_then(|entry| {
+            descriptor(&entry.path()).with_context(|| entry.path().display().to_string())
+        });
+        match data {
+            Ok(device) => {
+                known.insert(device["name"].as_str().unwrap().to_owned(), device);
+            }
+            Err(e) => omitted.push(format!("{e:#}")),
+        }
+    }
+    json!({"path":ROOT,"devices":known,"omitted":omitted})
+}
+
+fn number(text: &str) -> Result<u64> {
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Ok(u64::from_str_radix(hex, 16)?)
+    } else {
+        Ok(text.parse()?)
+    }
+}
+
+// Each comma-separated range consumes the next low bits of the supplied
+// value, including apertures split over multiple disjoint bit fields.
+fn encode(formats: &Value, alias: Option<&str>, explicit: &Value) -> Result<[u64; 3]> {
+    let mut supplied = BTreeMap::new();
+    if let Some(alias) = alias {
+        for pair in alias.split(',') {
+            let (name, value) = pair.trim().split_once('=').unwrap_or((pair.trim(), "1"));
+            ensure!(
+                supplied.insert(name, number(value)?).is_none(),
+                "ambiguous PMU alias"
+            );
+        }
+    }
+    if !explicit.is_null() {
+        for (name, value) in explicit.as_object().context("expected PMU terms")? {
+            ensure!(
+                supplied
+                    .insert(
+                        name,
+                        value.as_u64().context("expected unsigned PMU modifier")?
+                    )
+                    .is_none(),
+                "duplicate PMU term {name}"
+            );
+        }
+    }
+    ensure!(!supplied.is_empty(), "missing PMU event or terms");
+    let mut words = [0_u64; 3];
+    let mut occupied = [0_u64; 3];
+    for (name, mut value) in supplied {
+        let (word, ranges) = formats[name]
+            .as_str()
+            .and_then(|s| s.split_once(':'))
+            .with_context(|| format!("unknown PMU term {name}"))?;
+        let index = match word {
+            "config" => 0,
+            "config1" => 1,
+            "config2" => 2,
+            _ => bail!("unsupported PMU field {word}"),
+        };
+        for range in ranges.split(',') {
+            let (low, high) = range.split_once('-').unwrap_or((range, range));
+            let (low, high) = (low.parse::<u32>()?, high.parse::<u32>()?);
+            ensure!(low <= high && high < 64, "invalid PMU bit range");
+            for bit in low..=high {
+                ensure!(occupied[index] & (1 << bit) == 0, "overlapping PMU terms");
+                occupied[index] |= 1 << bit;
+                words[index] |= (value & 1) << bit;
+                value >>= 1;
+            }
+        }
+        ensure!(value == 0, "PMU modifier {name} exceeds its field");
+    }
+    Ok(words)
+}
+
+pub(super) fn bind(event: &mut Event, req: &Value, generic: bool) -> Result<()> {
+    let name = req["pmu"].as_str().context("expected a PMU name")?;
+    ensure!(valid_name(name), "invalid PMU name");
+    let pmu = descriptor(&Path::new(ROOT).join(name))
+        .with_context(|| format!("PMU {name} unavailable"))?;
+    ensure!(
+        pmu["selectable"] == true,
+        "{name} has no supported per-task CPU PMU binding"
+    );
+    let id = pmu["event_type"].as_u64().unwrap();
+    let alias = pmu["events"][&event.name].as_str();
+    if alias.is_some() || req.get("terms").is_some() {
+        ensure!(
+            !event.name.ends_with(".scale") && !event.name.ends_with(".unit"),
+            "expected an event name"
+        );
+        let [selector, config1, config2] = encode(&pmu["format"], alias, &req["terms"])?;
+        event.event_type = id as u32;
+        event.selector = selector;
+        event.config1 = config1;
+        event.config2 = config2;
+    } else {
+        ensure!(generic, "unknown PMU event {}", event.name);
+        // PERF_PMU_TYPE_SHIFT for a generic event on a specified PMU.
+        event.selector |= id << 32;
+    }
+    event.pmu = Some(name.to_owned());
+    event.native = json!({"pmu_type":id,"cpus":pmu["cpus"],"identifier":pmu["identifier"],
+        "alias":alias,"terms":req["terms"],"format":pmu["format"],
+        "scale":pmu["events"][format!("{}.scale",event.name)],"unit":pmu["events"][format!("{}.unit",event.name)]});
+    Ok(())
+}
+
+#[test]
+fn alias_and_modifiers_follow_the_kernel_format() {
+    let format = json!({"event":"config:0-7,32-35","umask":"config:8-15",
+        "edge":"config:18","filter":"config1:0-63","rank":"config2:2,6","overlap":"config:4"});
+    let words = encode(
+        &format,
+        Some("event=0xabc,umask=0x17,edge"),
+        &json!({"filter":u64::MAX,"rank":3}),
+    )
+    .unwrap();
+    assert_eq!(words, [0x000a_0004_17bc, u64::MAX, 68]);
+    for fields in [
+        json!({"umask":256}),
+        json!({"event":2}),
+        json!({"missing":1}),
+        json!({"overlap":0}),
+    ] {
+        assert!(encode(&format, Some("event=12"), &fields).is_err());
+    }
+}

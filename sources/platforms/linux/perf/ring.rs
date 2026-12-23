@@ -32,20 +32,26 @@ impl Drop for Ring {
 }
 
 impl Ring {
-    pub fn open(tid: u32, period: u64) -> Result<Self> {
-        // Linux uapi perf_event_attr v5, software task-clock. The sample
+    pub fn open(tid: u32, period: u64, sampling: Option<&super::Sampling>) -> Result<Self> {
+        // Linux uapi perf_event_attr v5. The sample
         // fields are decoded in kernel order in record.rs.
         ensure!(
             cfg!(target_endian = "little"),
             "requires little-endian perf bitfields"
         );
         let mut attr = [0u64; 14];
-        attr[0] = (112 << 32) | 1;
-        attr[1] = 1;
-        attr[2] = period;
+        if let Some(sampling) = sampling {
+            sampling.event.attr(&mut attr);
+            attr[2] = sampling.period;
+            attr[5] |= sampling.precise_ip << 15;
+        } else {
+            attr[0] = (112 << 32) | 1;
+            attr[1] = 1;
+            attr[2] = period;
+        }
         attr[3] = 1 | 2 | 4 | 32 | 128 | 256; // IP, TID, TIME, CALLCHAIN, CPU, PERIOD
         attr[4] = 3 | FORMAT_LOST; // time_enabled, time_running
-        attr[5] = DISABLED | USER_ONLY | SAMPLE_ID_ALL | USE_CLOCKID | CONTEXT_SWITCH | COMM_EXEC;
+        attr[5] |= DISABLED | USER_ONLY | SAMPLE_ID_ALL | USE_CLOCKID | CONTEXT_SWITCH | COMM_EXEC;
         attr[11] = (libc::CLOCK_MONOTONIC as u64) << 32;
         let tid = i32::try_from(tid)?;
         loop {

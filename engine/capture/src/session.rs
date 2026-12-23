@@ -258,6 +258,29 @@ pub fn record_with_lifecycle(
         .iter()
         .map(|offer| Source::start(offer, dir))
         .collect::<Result<_>>()?;
+    #[cfg(target_os = "linux")]
+    let (mut hardware, mut sampling) = (None, None);
+    #[cfg(target_os = "linux")]
+    for (index, source) in sources.iter_mut().enumerate().filter(|(_, s)| s.enabled) {
+        let offer = &actual["sources"][index];
+        let key = match source.id.as_str() {
+            "hardware" => "events",
+            "linux.perf" if offer.get("sampling").is_some() => "sampling",
+            _ => continue,
+        };
+        if reviewed["sources"][index][key] != offer[key] {
+            ensure!(
+                offer["required"] == false,
+                "counter definition changed before dispatch"
+            );
+            source.reject("optional counter definition changed before dispatch");
+            source.enabled = false;
+        } else if key == "events" {
+            hardware = Some(serde_json::from_value(offer[key].clone())?);
+        } else {
+            sampling = Some(serde_json::from_value(offer[key].clone())?);
+        }
+    }
     if plan.get("rolling").is_some() {
         for source in &mut sources {
             source.original_stream = None;
@@ -418,6 +441,7 @@ pub fn record_with_lifecycle(
         instances.get(&pid),
         anchor,
         period.as_nanos() as u64,
+        sampling,
     );
     let mut document = crate::sources::browsers::attach::Attachment::arm(
         &mut sources,
@@ -468,8 +492,8 @@ pub fn record_with_lifecycle(
             .to_vec();
     }
     #[cfg(target_os = "linux")]
-    {
-        snapshots.counters.events.selected = platforms::events::selection(plan)?;
+    if let Some(events) = hardware {
+        snapshots.counters.events.selected = events;
     }
     let mut cleanup = None;
     let mut journal_error = lifecycle(Lifecycle::Observing(
