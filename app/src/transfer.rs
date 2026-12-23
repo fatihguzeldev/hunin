@@ -152,6 +152,40 @@ impl ImportedOriginal {
     }
 }
 
+// A verified transfer says nothing about the original observer's coverage.
+// Keep the first reported execution visible through repeated transfers.
+// Historical paths, process IDs and cleanup reports confer no local ownership.
+fn historical_outcome(mut record: &Value) -> Value {
+    while record["origin"] == "portable" && record["historical"].is_object() {
+        record = &record["historical"];
+    }
+    let summary = &record["summary"];
+    let mut outcome = json!({
+        "project":record["project"], "recording":record["id"], "version":record["version"],
+        "status":record["status"], "coverage":summary["coverage"], "cleanup":record["cleanup"]["status"],
+        "stop_reason":summary["execution"]["stop_reason"], "sources":[]
+    });
+    for source in summary["sources"].as_array().into_iter().flatten() {
+        let mut state = json!({});
+        for field in [
+            "id",
+            "status",
+            "required",
+            "coverage",
+            "reason",
+            "confirmed",
+            "possible_loss",
+            "pending_exit_output",
+        ] {
+            if let Some(value) = source.get(field) {
+                state[field] = value.clone();
+            }
+        }
+        outcome["sources"].as_array_mut().unwrap().push(state);
+    }
+    outcome
+}
+
 pub fn restore(c: &Change, args: &Value) -> Result<Value> {
     let mut package = stream::Package::open(args)?;
     let prior = package.record.take();
@@ -284,8 +318,13 @@ pub fn restore(c: &Change, args: &Value) -> Result<Value> {
     for artifact in artifacts.into_values() {
         artifact.finish(c, &subject)?;
     }
-    item["status"] = json!("complete");
-    item["summary"] = json!({"delivery":"complete","coverage":"unknown","provenance":"imported recording, no live control"});
+    let historical = historical_outcome(&item["historical"]);
+    item["status"] = json!(if historical["status"] == "complete" {
+        "complete"
+    } else {
+        "partial"
+    });
+    item["summary"] = json!({"delivery":"complete","coverage":"unknown","provenance":"imported recording, no live control","historical":historical});
     c.put(item)?;
-    Ok(json!({"id":subject,"status":"complete"}))
+    Ok(json!({"id":subject,"status":"complete","historical_status":historical["status"]}))
 }

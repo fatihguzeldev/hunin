@@ -1,5 +1,6 @@
 """Passive reads, interrupted observers and profiles arriving after closure."""
 
+import base64
 import hashlib
 import json
 import os
@@ -31,6 +32,36 @@ class Ownership(Client):
                 return item
             time.sleep(0.02)
         self.fail(str(item)[:1500])
+
+    def test_direct_read_and_search_respect_field_grants_and_revisions(self):
+        rid = self.run_op(
+            "contribute", request="open", source="scope", rows=[], close=False
+        )["id"]
+        old = self.run_op("status")["revision"]
+        self.run_op(
+            "contribute",
+            id=rid,
+            source="scope",
+            request="publish",
+            rows=[dict(name="allowed-key", secret="hidden-key")],
+        )
+        row = self.run_op("query", id=rid)["rows"][0]["_row"]
+        args = dict(id=rid, row=row, pointer="/name")
+        self.run_op("read", revision=old, reject=True, **args)
+        self.assertEqual(self.run_op("status", revision=old, search="allowed-key")["total"], 0)
+        policy = self.root / "policy.json"
+        policy.write_text(
+            json.dumps(dict(project=self.identity, items={rid: {"sources": {"scope": ["name"]}}}))
+        )
+        with patch.dict(os.environ, {"HUNIN_SCOPE_FILE": str(policy)}):
+            result = self.run_op("read", **args)
+            self.assertEqual(json.loads(base64.b64decode(result["base64"])), "allowed-key")
+            self.assertEqual(self.run_op("status", search="allowed-key")["total"], 1)
+            self.assertEqual(self.run_op("status", search="hidden-key")["total"], 0)
+            self.run_op("read", id=rid, row=row, pointer="/secret", reject=True)
+            policy.write_text(json.dumps(dict(project=self.identity, items={})))
+            self.run_op("read", reject=True, **args)
+            self.assertEqual(self.run_op("status", search="allowed-key")["total"], 0)
 
     def test_exit_profile_requires_explicit_late_import(self):
         # Exercise the file protocol with an intentionally undecodable profile.
@@ -176,6 +207,39 @@ Path(os.environ["HUNIN_PPROF"]).write_bytes(b"late output")
         self.run_op("control", request="detach", action="stop", id=other)
         self.assertEqual(self.wait(other)["status"], "stopped")
         self.assertIsNone(target.poll())
+
+        # Delivery to a second store cannot upgrade the interrupted source,
+        # acquire its target or grant cleanup authority over the first store.
+        portable = self.root / "interrupted.hunin"
+        self.run_op("export", request="carry", id=rid, path=str(portable))
+        self.project = self.root / "destination"
+        self.run_op("init")
+        for n in range(2):
+            restored = self.run_op("restore", request=f"copy{n}", path=str(portable))
+            portable.unlink()
+            self.assertEqual(restored["status"], "complete")
+            self.assertEqual(restored["historical_status"], "uncertain")
+            copied = restored["id"]
+            local = self.run_op("get", id=copied)
+            self.assertEqual(local["status"], "partial")
+            self.assertEqual(local["summary"]["delivery"], "complete")
+            self.assertEqual(local["summary"]["coverage"], "unknown")
+            history = local["summary"]["historical"]
+            self.assertEqual(history["status"], "uncertain")
+            self.assertEqual(history["recording"], rid)
+            self.assertEqual(history["cleanup"], "unconfirmed")
+            self.assertEqual(history["sources"][0]["status"], "interrupted")
+            self.assertEqual(history["sources"][0]["confirmed"], source["confirmed"])
+            self.assertNotIn("worker", local)
+            self.assertNotIn("cleanup", local)
+            result = self.run_op("query", id=copied, limit=1)
+            self.assertEqual(result["summary"]["historical"], history)
+            self.assertEqual(result["result"]["total_rows"], len(rows))
+            self.run_op("control", request=f"stop{n}", action="stop", id=copied, reject=True)
+            self.run_op("recover", request=f"settle{n}", id=copied, reject=True)
+            self.assertIsNone(target.poll())
+            if n == 0:
+                self.run_op("export", request="again", id=copied, path=str(portable))
 
 
 if __name__ == "__main__":
