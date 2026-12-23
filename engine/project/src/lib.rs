@@ -125,12 +125,21 @@ impl Project {
     }
 
     pub fn change<T>(&mut self, f: impl FnOnce(&Change) -> Result<T>) -> Result<T> {
+        self.write(false, f)
+    }
+    /// Control receipts and terminal outcomes must not be blocked by the data quota.
+    pub fn finalize<T>(&mut self, f: impl FnOnce(&Change) -> Result<T>) -> Result<T> {
+        self.write(true, f)
+    }
+    fn write<T>(&mut self, finalizing: bool, f: impl FnOnce(&Change) -> Result<T>) -> Result<T> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let c = begin(&tx, &self.identity)?;
         let answer = f(&c)?;
-        c.check_quota()?;
+        if !finalizing {
+            c.check_quota()?;
+        }
         tx.commit()?;
         Ok(answer)
     }
@@ -179,7 +188,9 @@ impl Project {
             "INSERT INTO receipts VALUES(?,?,?,?)",
             params![request, op, fp, receipt],
         )?;
-        c.check_quota()?;
+        if !matches!(op, "control" | "recover" | "remove") {
+            c.check_quota()?;
+        }
         tx.commit()?;
         Ok((receipt, true))
     }
@@ -212,7 +223,7 @@ impl View<'_> {
 
     pub fn receipt(&self, key: &str) -> Result<Value> {
         self.db
-            .query_row("SELECT receipt FROM receipts WHERE key=?", [key], |r| {
+            .query_row("SELECT receipt FROM receipts WHERE key=? AND json_extract(receipt,'$.revision') IN (SELECT token FROM revisions WHERE seq<=?)", params![key,self.seq], |r| {
                 r.get(0)
             })
             .context("request unavailable")
@@ -255,7 +266,7 @@ impl View<'_> {
         );
         let mut stmt = self
             .db
-            .prepare("SELECT DISTINCT id FROM links WHERE ref=? AND rev<=? ORDER BY id")?;
+            .prepare("SELECT DISTINCT l.id FROM links l WHERE l.ref=? AND l.rev=(SELECT max(rev) FROM history WHERE id=l.id AND rev<=?) ORDER BY l.id")?;
         let affected: Vec<String> = stmt
             .query_map(params![id, self.seq], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;

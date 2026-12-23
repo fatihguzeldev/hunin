@@ -97,3 +97,16 @@ fn divergent_views_and_removal_recheck() -> Result<()> {
     assert!(db.read(None, |v| v.get("S")).is_err());
     Ok(())
 }
+
+#[test]
+fn control_and_cleanup_survive_quota() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut db = Project::init(root.path(), Some(1))?;
+    assert!(db.change(|tx| tx.put(json!({"id":"oversize"}))).is_err());
+    db.submit("control", &json!({"request":"stop"}), |_| {
+        Ok(json!({"status":"stopped"}))
+    })?;
+    db.finalize(|tx| tx.put(json!({"id":"ended","status":"partial"})))?;
+    assert!(db.read(None, |v| v.get("oversize")).is_err());
+    Ok(())
+}
