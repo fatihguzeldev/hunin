@@ -248,7 +248,7 @@ impl Project {
         if !matches!(op, "control" | "recover" | "remove") {
             check_quota(&tx)?;
         }
-        if matches!(op, "record" | "experiment" | "export") {
+        if matches!(op, "record" | "experiment" | "export" | "browser_contexts") {
             if let Some(dir) = tx.path().and_then(|p| Path::new(p).parent()) {
                 // Every new dispatch needs a durable receipt, even for an empty run.
                 require_space(dir, 1)?;

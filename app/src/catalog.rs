@@ -18,6 +18,7 @@ operations! {
 "space","read","show current filesystem capacity, quota, retained bytes and pending owners","","";
 "status","read","browse a current or frozen project. active_only selects recordings and experiments active at that revision. reuse cursor with the same search and filter for the next page","","revision search active_only offset limit cursor";
 "discover","read","list candidates and alternatives without starting a probe. node_heap_recording shows observed fields from one prior Node build","","observation runtime mode source node_heap_recording";
+"browser_contexts","execute","actively inspect one authorized Chromium page for up to two seconds. use the PID and lifetime from discover and an existing IPv4 loopback DevTools port and page identifier. reads frame metadata and browser versions, and briefly connects to dedicated workers only if workers is true. may perturb work. stores the result. no navigation, script execution, profiling or other tabs","request pid lifetime port page","loader workers";
 "sdk","read","show the selected instrumentation source and preparation instructions","language","";
 "preview","read","resolve target identity, required sources, limits and effects without executing work","plan","";
 "record","execute","authorize one recording and return its id. reuse the same request after a lost reply","request plan","preview";
@@ -61,20 +62,23 @@ operations! {
 
 fn browser_context() -> Value {
     let id = json!({"type":"string","pattern":"^[0-9A-F]{32}$"});
+    let selectors = |base: u8| {
+        json!({"oneOf":[
+                {"maxProperties":base},
+                {"required":["frame","frame_loader"],"maxProperties":base+2},
+                {"required":["worker"],"maxProperties":base+1},
+                {"required":["follow_workers"],"maxProperties":base+1}
+        ]})
+    };
     json!({
         "type":"object","required":["port","target","loader"],"additionalProperties":false,
         "description":"Select a Chromium page and top loader. Optionally select one nested frame and its loader, one dedicated worker target, or follow page workers.",
         "properties":{
             "port":{"type":"integer","minimum":1,"maximum":65535},
-            "target":id,"loader":id,"frame":id,"frame_loader":id,"worker":id,
+            "lifetime":property("lifetime"),"target":id,"loader":id,"frame":id,"frame_loader":id,"worker":id,
             "follow_workers":{"type":"boolean"}
         },
-        "oneOf":[
-            {"maxProperties":3},
-            {"required":["frame","frame_loader"],"maxProperties":5},
-            {"required":["worker"],"maxProperties":4},
-            {"required":["follow_workers"],"maxProperties":4}
-        ]
+        "if":{"required":["lifetime"]},"then":selectors(4),"else":selectors(3)
     })
 }
 
@@ -101,6 +105,20 @@ fn gpu() -> Value {
 
 fn property(key: &str) -> Value {
     match key {
+        "pid" => json!({"type":"integer","minimum":1,"maximum":i32::MAX}),
+        "port" => json!({"type":"integer","minimum":1,"maximum":65535}),
+        "lifetime" => {
+            json!({"type":"string","description":"exact process lifetime from discover.targets.processes"})
+        }
+        "page" => {
+            json!({"type":"string","pattern":"^[0-9A-F]{32}$","description":"one authorized DevTools page target id"})
+        }
+        "loader" => {
+            json!({"type":"string","pattern":"^[0-9A-F]{32}$","description":"optional expected top document loader id. omit to inspect the current document"})
+        }
+        "workers" => {
+            json!({"type":"boolean","description":"allow page-local temporary auto-attachment to dedicated workers without pausing them"})
+        }
         "language" => json!({"type":"string","enum":hunin_capture::LANGUAGES}),
         "plan" => {
             json!({"type":"object","description":"mode launch or prepared with argv, or attach with pid. use discover for source ids. rolling accepts max_rows and max_bytes.",

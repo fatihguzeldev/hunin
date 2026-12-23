@@ -2,7 +2,7 @@ use super::{Output, Provider};
 use serde_json::Value;
 use std::path::Path;
 
-fn executable_matches(id: &str, program: &str) -> bool {
+pub(super) fn executable_matches(id: &str, program: &str) -> bool {
     let name = Path::new(program)
         .file_name()
         .and_then(|s| s.to_str())

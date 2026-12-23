@@ -57,7 +57,7 @@ fn document_selection_requires_bounded_explicit_attach() {
 
 mod fixture {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use hunin_capture::{preview, record};
+    use hunin_capture::{BrowserInspection, preview, record};
     use serde_json::{Value, json};
     use std::{
         fs,
@@ -292,7 +292,7 @@ setTimeout(()=>globalThis.primary=makeWorker(),350);
             );
             std::thread::sleep(Duration::from_millis(30));
         };
-        let (mut unrelated, _) = browser.page(port, &other);
+        let (mut unrelated, other_selection) = browser.page(port, &other);
         let (mut page, selection) = browser.page(port, &selected);
         let pid = shell.0.id();
         let mut plan = json!({"mode":"attach","pid":pid,"duration_ms":1250,"inputs":[script,map,nested_script,nested_map],"sources":["chromium.page","process"],"browser_context":selection});
@@ -342,9 +342,45 @@ setTimeout(()=>globalThis.primary=makeWorker(),350);
         let child = &tree["frameTree"]["childFrames"][0];
         let nested = &child["childFrames"][0]["frame"];
         assert!(nested["loaderId"].is_string());
+        let lifetime = preview(&plan).unwrap()["binding"]["target"]["lifetime"].clone();
+        let mut request =
+            json!({"pid":pid,"lifetime":lifetime,"port":port,"page":selection["target"]});
+        let documents = BrowserInspection::prepare(&request).unwrap().run().unwrap();
+        let contexts = documents["contexts"].as_array().unwrap();
+        assert_eq!(contexts.len(), 3, "{documents}");
+        assert!(contexts.iter().all(|entry| entry["kind"] != "worker"));
+        assert_eq!(contexts[0]["selection"]["loader"], selection["loader"]);
+        let draft = &contexts
+            .iter()
+            .find(|row| row["selection"]["frame"] == nested["id"])
+            .unwrap()["selection"];
+        assert_eq!(draft["frame_loader"], nested["loaderId"]);
+        assert_eq!(draft["lifetime"], lifetime);
+        request["workers"] = json!(true);
+        request["loader"] = json!("0".repeat(32));
+        assert!(BrowserInspection::prepare(&request).unwrap().run().is_err());
+        request["loader"] = selection["loader"].clone();
+        let report = BrowserInspection::prepare(&request).unwrap().run().unwrap();
+        let worker_selection = &report["contexts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == "worker")
+            .unwrap()["selection"];
+        for forbidden in [
+            "file:",
+            "child.html",
+            "blob:",
+            other_selection["target"].as_str().unwrap(),
+        ] {
+            assert!(!report.to_string().contains(forbidden));
+        }
+        request["lifetime"] = json!("stale");
+        assert!(BrowserInspection::prepare(&request).is_err());
+        plan["browser_context"]["lifetime"] = json!("stale");
+        assert!(preview(&plan).is_err());
         plan["duration_ms"] = json!(950);
-        plan["browser_context"]["frame"] = nested["id"].clone();
-        plan["browser_context"]["frame_loader"] = nested["loaderId"].clone();
+        plan["browser_context"] = draft.clone();
         let (result, rows) = observe(&plan, || {});
         assert_eq!(result["sources"][0]["status"], "complete", "{result}");
         let frame = verify_world(&rows[1]["artifact"], &selection);
@@ -364,6 +400,7 @@ setTimeout(()=>globalThis.primary=makeWorker(),350);
         let (stale, rows) = observe(&plan, || panic!("stale nested loader"));
         assert!(rows.is_empty() && stale["sources"][0]["status"] == "failed");
         let worker = page.current_worker();
+        assert_eq!(worker_selection["worker"], worker);
         let foreign = unrelated.current_worker();
         plan["browser_context"] = selection.clone();
         plan["browser_context"]["worker"] = foreign.clone();

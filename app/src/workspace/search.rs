@@ -92,7 +92,7 @@ pub(super) fn status(v: &View, args: &Value, scope: Option<&Scope>) -> Result<Va
         .unwrap_or(false);
     let limit = limit(args, 100, 1000)? as u64;
     let mut out = json!({"recordings":[],"knowledge":[],"comparisons":[],"selections":[],"investigations":[],
-        "experiments":[],"methods":[],"controls":[],"exports":[],"space":if scope.is_none(){v.space()?}else{Value::Null},
+        "experiments":[],"methods":[],"controls":[],"exports":[],"inspections":[],"space":if scope.is_none(){v.space()?}else{Value::Null},
         "revision":v.revision,"scope":if scope.is_none(){"project"}else{"visible evidence only"},
         "search_coverage":"current items at this revision and decoded observations, first match per item. original file contents excluded"});
     let mut total = 0u64;

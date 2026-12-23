@@ -1,5 +1,7 @@
 //! Only a caller-selected page. Worker discovery is opt-in, uses that page's
 //! filtered session and never asks the browser for its global target list.
+mod inventory;
+pub use inventory::BrowserInspection;
 mod world;
 use crate::{
     platforms::{self, Instance},
@@ -52,10 +54,74 @@ impl Write for Socket {
     }
 }
 
-pub(crate) struct Attachment {
+struct Channel {
     ws: WebSocket<Socket>,
-    index: usize,
+    events: usize,
     next: u32,
+}
+impl Channel {
+    fn connect(
+        owner: &Instance,
+        port: u16,
+        target: &str,
+        deadline: Instant,
+        limit: usize,
+    ) -> Result<Self> {
+        let stream = platforms::loopback::connect(owner, port, deadline)?;
+        let conn = Socket {
+            stream,
+            deadline,
+            remaining: limit,
+        };
+        let url = format!("ws://127.0.0.1:{port}/devtools/page/{target}");
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(limit))
+            .max_frame_size(Some(limit));
+        let (ws, _) = client_with_config(url.as_str(), conn, Some(config))
+            .map_err(|_| anyhow::anyhow!("DevTools page handshake refused"))?;
+        Ok(Self {
+            ws,
+            events: 0,
+            next: 0,
+        })
+    }
+    fn send(&mut self, method: &str, params: Value, session: Option<String>) -> Result<u32> {
+        self.next += 1;
+        let mut request = json!({"id":self.next,"method":method,"params":params});
+        if let Some(session) = session {
+            request["sessionId"] = json!(session);
+        }
+        self.ws
+            .send(Message::text(request.to_string()))
+            .context("DevTools write failed")?;
+        Ok(self.next)
+    }
+
+    fn read(&mut self) -> Result<Option<Value>> {
+        let message = self.ws.read().map_err(|e| match e {
+            tungstenite::Error::Io(error) => anyhow::Error::from(error),
+            _ => anyhow::anyhow!("DevTools connection lost"),
+        })?;
+        self.events += 1;
+        ensure!(self.events <= 32768, "DevTools event budget exceeded");
+        let text = match message {
+            Message::Text(text) => text,
+            Message::Ping(_) | Message::Pong(_) => return Ok(None),
+            _ => bail!("DevTools page disconnected"),
+        };
+        let obj: Value = serde_json::from_str(&text)?;
+        Ok(Some(obj))
+    }
+}
+
+fn worker_filter() -> Value {
+    json!({"autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true,
+        "filter":[{"type":"worker"},{"exclude":true}]})
+}
+
+pub(crate) struct Attachment {
+    channel: Channel,
+    index: usize,
     start: Instant,
     page: Value,
     selection: Value,
@@ -64,7 +130,6 @@ pub(crate) struct Attachment {
     shared: usize,
     worlds: Vec<World>,
     inputs: Value,
-    events: usize,
     omitted: usize,
     stopping: bool,
 }
@@ -82,7 +147,7 @@ impl Attachment {
             .iter()
             .position(|s| s.enabled && s.id == "chromium.page")?;
         let result = Self::open(index, owner, binding, start, deadline).and_then(|mut observer| {
-            observer.ws.get_mut().deadline = start + Duration::from_secs(32);
+            observer.channel.ws.get_mut().deadline = start + Duration::from_secs(32);
             observer.announce(&mut sources[index], emit)?;
             Ok(observer)
         });
@@ -106,24 +171,10 @@ impl Attachment {
         let selection = &binding["selection"];
         let target = selection["target"].as_str().context("missing target")?;
         let port = selection["port"].as_u64().context("missing port")? as u16;
-        let stream = platforms::loopback::connect(owner, port, deadline)?;
-        let conn = Socket {
-            stream,
-            deadline,
-            remaining: LIMIT,
-        };
-        let url = format!("ws://127.0.0.1:{port}/devtools/page/{target}");
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(LIMIT))
-            .max_frame_size(Some(LIMIT));
-        let (ws, _) = client_with_config(url.as_str(), conn, Some(config))
-            .map_err(|_| anyhow::anyhow!("DevTools page handshake refused"))?;
         let mut observer = Self {
-            ws,
+            channel: Channel::connect(owner, port, target, deadline, LIMIT)?,
             index,
             start,
-            next: 0,
-            events: 0,
             omitted: 0,
             stopping: false,
             page: json!({"target":owner.id(),"page":target,"page_loader":selection["loader"],
@@ -166,13 +217,7 @@ impl Attachment {
             observer.add_world(None, frame)?;
         }
         if selection.get("worker").is_some() || selection["follow_workers"] == true {
-            observer.command(
-                "Target.setAutoAttach",
-                json!({
-                    "autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true,
-                    "filter":[{"type":"worker"},{"exclude":true}]
-                }),
-            )?;
+            observer.command("Target.setAutoAttach", worker_filter())?;
         }
         ensure!(
             !observer.worlds.is_empty(),
@@ -187,7 +232,7 @@ impl Attachment {
             bail!("{reason}");
         }
         observer.verify()?;
-        observer.ws.get_mut().stream.set_nonblocking(true)?;
+        observer.channel.ws.get_mut().stream.set_nonblocking(true)?;
         Ok(observer)
     }
 
@@ -235,20 +280,8 @@ impl Attachment {
         Ok(())
     }
 
-    fn send(&mut self, method: &str, params: Value, session: Option<String>) -> Result<u32> {
-        self.next += 1;
-        let mut request = json!({"id":self.next,"method":method,"params":params});
-        if let Some(session) = session {
-            request["sessionId"] = json!(session);
-        }
-        self.ws
-            .send(Message::text(request.to_string()))
-            .context("DevTools write failed")?;
-        Ok(self.next)
-    }
-
     fn command(&mut self, method: &str, params: Value) -> Result<Value> {
-        let id = self.send(method, params, None)?;
+        let id = self.channel.send(method, params, None)?;
         loop {
             if let Some(mut reply) = self.receive()? {
                 ensure!(
@@ -269,7 +302,9 @@ impl Attachment {
     }
 
     fn issue(&mut self, i: usize, method: &'static str) -> Result<()> {
-        let id = self.send(method, json!({}), self.worlds[i].session.clone())?;
+        let id = self
+            .channel
+            .send(method, json!({}), self.worlds[i].session.clone())?;
         self.worlds[i].pending = Some((id, method));
         Ok(())
     }
@@ -316,18 +351,9 @@ impl Attachment {
     }
 
     fn receive(&mut self) -> Result<Option<Value>> {
-        let message = self.ws.read().map_err(|e| match e {
-            tungstenite::Error::Io(error) => anyhow::Error::from(error),
-            _ => anyhow::anyhow!("DevTools connection lost"),
-        })?;
-        self.events += 1;
-        ensure!(self.events <= 32768, "DevTools event budget exceeded");
-        let text = match message {
-            Message::Text(text) => text,
-            Message::Ping(_) | Message::Pong(_) => return Ok(None),
-            _ => bail!("DevTools page disconnected"),
+        let Some(obj) = self.channel.read()? else {
+            return Ok(None);
         };
-        let obj: Value = serde_json::from_str(&text)?;
         let session = obj
             .get("sessionId")
             .map(|s| s.as_str().context("invalid session id"))
@@ -488,8 +514,8 @@ impl Attachment {
 
     fn finish(&mut self) -> Result<()> {
         self.stopping = true;
-        self.ws.get_mut().deadline = Instant::now() + Duration::from_secs(2);
-        self.ws.get_mut().stream.set_nonblocking(false)?;
+        self.channel.ws.get_mut().deadline = Instant::now() + Duration::from_secs(2);
+        self.channel.ws.get_mut().stream.set_nonblocking(false)?;
         // Stop concurrently. A busy worker must not extend another world's
         // requested sampling window while its response is being delivered.
         for i in 0..self.worlds.len() {
@@ -512,7 +538,7 @@ impl Attachment {
             ensure!(self.receive()?.is_none(), "unexpected DevTools reply");
         }
         self.verify()?;
-        let _ = self.ws.close(None);
+        let _ = self.channel.ws.close(None);
         Ok(())
     }
 }

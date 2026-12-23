@@ -7,13 +7,20 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::{path::Path, process::Command};
+fn devtools_id(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| {
+        s.len() == 32
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+    })
+}
 pub(super) fn providers() -> impl Iterator<Item = Provider> {
     [
         Provider {
             id: "chromium.page",
             output: super::Output::Observer("cpuprofile"),
             scope: "V8 samples of one page or nested frame default world, one dedicated worker, or a page and up to eight dedicated workers. Browser process costs remain shared.",
-            setup: "Provide the PID, browser_context port, target and loader from an authorized DevTools client and duration_ms from 100 through 30000. Use frame and frame_loader for a nested document in the page session, worker for a related target ID, or follow_workers for existing and new workers. Requires an existing IPv4 loopback listener. Worker selection enables page-local auto-attach. Debugging can perturb work and expose script URLs. Stops on document replacement. No tab discovery, evaluation, navigation, launch or termination.",
+            setup: "Use browser_contexts for a selected page or provide the PID, browser_context port, target and loader from an authorized DevTools client and duration_ms from 100 through 30000. Use frame and frame_loader for a nested document in the page session, worker for a related target ID, or follow_workers for existing and new workers. Requires an existing IPv4 loopback listener. Worker selection enables page-local auto-attach. Debugging can perturb work and expose script URLs. Stops on document replacement. No tab discovery, evaluation, navigation, launch or termination.",
             modes: &["attach"],
             hold: false,
         },
@@ -128,13 +135,7 @@ pub(crate) fn bind(
             "browser_context requires chromium.page, attach mode and duration_ms between 100 and 30000"
         );
         let context = &plan["browser_context"];
-        let id = |key: &str| {
-            context[key].as_str().is_some_and(|s| {
-                s.len() == 32
-                    && s.bytes()
-                        .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
-            })
-        };
+        let id = |key: &str| devtools_id(&context[key]).is_some();
         ensure!(
             context["port"]
                 .as_u64()
@@ -143,7 +144,15 @@ pub(crate) fn bind(
                 && id("loader"),
             "browser_context needs a port, target and loader (32 uppercase hexadecimal characters each)"
         );
-        let scope = match context.as_object().map(|object| object.len()) {
+        let lifetime = context.get("lifetime");
+        ensure!(
+            lifetime.is_none_or(|v| *v == binding["target"]["lifetime"]),
+            "selected Chromium process lifetime changed"
+        );
+        let scope = match context
+            .as_object()
+            .map(|object| object.len() - usize::from(lifetime.is_some()))
+        {
             Some(3) => "page default world",
             Some(4) if id("worker") && context["worker"] != context["target"] => {
                 "selected dedicated worker"

@@ -95,6 +95,40 @@ fn heap_history(db: &Project, args: &Value) -> Result<Value> {
     Ok(result)
 }
 
+fn browser_contexts(db: &mut Project, args: &Value) -> Result<Value> {
+    let handle = hunin_project::id();
+    let mut probe = None;
+    let (receipt, _) = db.submit("browser_contexts", args, |c| {
+        probe = Some(hunin_capture::BrowserInspection::prepare(args)?);
+        c.put(json!({"id":handle,"kind":"inspection","status":"uncertain",
+            "title":format!("Chromium page · PID {}",args["pid"]),
+            "request":args["request"],"pid":args["pid"],"lifetime":args["lifetime"],
+            "page":args["page"],"port":args["port"],"loader":args["loader"],
+            "workers":args["workers"]==true}))?;
+        Ok(json!({"id":handle,"status":"accepted"}))
+    })?;
+    // A lost reply or interrupted probe is never a reason to attach again.
+    if let Some(probe) = probe {
+        let result = probe.run().and_then(|report| {
+            db.change(|c| {
+                let mut item = c.get(&handle)?;
+                item["status"] = json!("complete");
+                item["result"] = report;
+                c.put(item)
+            })
+        });
+        if let Err(e) = result {
+            db.finalize(|c| {
+                let mut item = c.get(&handle)?;
+                item["status"] = json!("failed");
+                item["reason"] = json!(e.to_string());
+                c.put(item)
+            })?;
+        }
+    }
+    db.read(None, |v| v.get(text(&receipt, "id")?))
+}
+
 pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     let effect = catalog::validate(op, &args)?;
     ensure!(
@@ -202,6 +236,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     match op {
         "record" | "experiment" => jobs::submit(&mut db, dir, op, &args),
         "export" => transfer::export(&mut db, &args),
+        "browser_contexts" => browser_contexts(&mut db, &args),
         _ => Ok(db
             .submit(op, &args, |c| match op {
                 "import" => workspace::import(c, &args),
