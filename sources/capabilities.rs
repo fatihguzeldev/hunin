@@ -286,7 +286,7 @@ impl Provider {
             "hotspot.jfr" => (
                 "java",
                 "cpu stack sample code thread gc allocation runtime io",
-                "jfr_events jfr_tool",
+                "jfr_events jfr_tool jfr_metadata",
                 "JFR event times, durations and sample populations",
             ),
             "coreclr.eventpipe" => (
@@ -356,9 +356,14 @@ impl Provider {
             item["choices"] = json!({"instruments":["time","system","metal","counters"]});
         }
         if self.id == "hotspot.jfr" {
+            item["choices"] = json!({
+                "jfr_events":{"recorded":"print all recorded events, including custom events. unchanged startup template",
+                    "array":"1 to 64 event names or settings. enables the named events and filters the export"},
+                "jfr_metadata":"true authorizes one additional jfr metadata invocation on the recording to retain native field definitions"
+            });
             item["defaults"]["jfr_events"] = super::runtimes::export::jfr_defaults();
             item["defaults"]["selection"] = json!(
-                "export filter with jfr_tool, profile template at startup. explicit selections also change startup settings"
+                "export filter with jfr_tool, profile template at startup. explicit name lists also change startup settings"
             );
         }
         if self.id == "coreclr.eventpipe" {

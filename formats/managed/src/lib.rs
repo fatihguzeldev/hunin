@@ -6,8 +6,10 @@ mod cprofile;
 pub use cprofile::cprofile;
 mod eventpipe;
 mod jfr;
+mod metadata;
 pub use eventpipe::eventpipe;
 pub use jfr::jfr;
+pub use metadata::metadata;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;

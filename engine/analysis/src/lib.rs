@@ -45,6 +45,7 @@ pub fn decode_bound(format: &str, bytes: &[u8], bindings: Option<&Value>) -> Res
         "nsys-csv" => hunin_native_formats::nsys(bytes)?,
         "macos-sample" => hunin_native_formats::dwarf::sample(bytes, bindings)?,
         "cprofile" => hunin_managed_formats::cprofile(bytes)?,
+        "jfr-metadata" => hunin_managed_formats::metadata(bytes)?,
         "jfr-json" => hunin_managed_formats::jfr(bytes)?,
         "eventpipe-json" => hunin_managed_formats::eventpipe(bytes)?,
         "chromium-trace" => browser::chromium(bytes)?,

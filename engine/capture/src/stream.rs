@@ -743,8 +743,11 @@ impl Source {
                         let raw_only = conversion.is_some() || matches!(format, "jfr" | "nettrace");
                         let row = json!({"artifact":{"format":format,"base64":STANDARD.encode(&bytes),"raw_only":raw_only}});
                         self.publish(row, now, emit);
-                        if let Some(spec) = conversion {
-                            match crate::sources::convert(&spec, &bytes) {
+                        for spec in conversion
+                            .iter()
+                            .chain(conversion.as_ref().and_then(|s| s.get("metadata")))
+                        {
+                            match crate::sources::convert(spec, &bytes) {
                                 Ok(data) => {
                                     let mut artifact = json!({"format":spec["format"],"base64":STANDARD.encode(data)});
                                     if let Some(bindings) = spec.get("bindings") {

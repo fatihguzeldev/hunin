@@ -345,13 +345,24 @@ if __name__ == "__main__":
         )["result"]["rows"]
         self.assertTrue(config[0]["settings"]["period"]["value"])
         report = self.record(
-            "hotspot.jfr", argv, "java", inputs=["Probe.class"], jfr_tool=tool,
+            "hotspot.jfr", argv, "java", inputs=["Probe.class"], jfr_tool=tool, jfr_metadata=True,
             jfr_events=[
                 dict(name=events[0], period_ns=10_000_000), *events[1:-1],
                 dict(name=events[-1], threshold_ns=0, stackTrace=True),
             ],
         )
         raw = self.export(report, "jfr")
+        metadata = self.export(report, "jfr-metadata")
+        self.assertEqual(
+            metadata.read_bytes(), subprocess.check_output([tool, "metadata", raw], timeout=30)
+        )
+        definitions = self.query(kind="jfr.definition", is_event=True)
+        self.assertGreater(len(definitions), len(events))
+        definition = next(r for r in definitions if r["name"] == "jdk.FileRead")
+        size = next(f for f in definition["native_fields"] if f["name"] == "bytesRead")
+        self.assertEqual(size["native_type"], "long")
+        self.assertIn('@DataAmount("BYTES")', size["annotations"])
+        self.assertNotIn("time_ns", definition)
         native = json.loads(
             subprocess.check_output(
                 [
@@ -396,6 +407,43 @@ if __name__ == "__main__":
         self.assertTrue(self.query(type="jdk.ThreadStart", thread_name="allocator")[0]["links"])
         for ty in ["jdk.FileWrite", "jdk.FileRead"]:
             self.assertTrue(self.query(type=ty, path="known.bin", application_bytes=1777))
+
+    def test_jfr_recorded_includes_custom_events_and_schema(self):
+        tools = Path(os.environ["JAVA_HOME"]) / "bin"
+        tool = str(tools / ("jfr.exe" if os.name == "nt" else "jfr"))
+        (self.root / "Custom.java").write_text("""
+import jdk.jfr.*;
+public class Custom {
+    @Name("example.Batch") @Label("Batch")
+    static class Batch extends Event {
+        @Label("Accepted") long accepted;
+    }
+    public static void main(String[] args) {
+        Batch event = new Batch();
+        event.accepted = 1777;
+        event.commit();
+        System.out.println(event.accepted);
+    }
+}
+""")
+        subprocess.run([tools / "javac", "Custom.java"], cwd=self.root, timeout=30, check=True)
+        report = self.record(
+            "hotspot.jfr", [str(tools / "java"), "Custom"], "all",
+            inputs=["Custom.class", "Custom$Batch.class"],
+            jfr_tool=tool, jfr_events="recorded", jfr_metadata=True,
+        )
+        raw = self.export(report, "jfr")
+        native = json.loads(subprocess.check_output(
+            [tool, "print", "--json", "--events", "example.Batch", "--stack-depth", "4096", raw],
+            timeout=30,
+        ))["recording"]["events"]
+        rows = self.query(type="example.Batch")
+        self.assertEqual([r["native"] for r in rows], native)
+        self.assertEqual([r["native"]["values"]["accepted"] for r in rows], [1777])
+        definitions = self.query(kind="jfr.definition", name="example.Batch")
+        self.assertEqual(len(definitions), 1)
+        fields = definitions[0]["native_fields"]
+        self.assertIn("accepted", [field["name"] for field in fields])
 
     def test_virtual_threads(self):
         tools = Path(os.environ["JAVA_HOME"]) / "bin"

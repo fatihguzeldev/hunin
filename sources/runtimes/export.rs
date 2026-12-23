@@ -38,6 +38,14 @@ fn selection<'a>(plan: &'a Value, key: &str, tool: &str) -> Result<&'a [Value]> 
 }
 
 pub(super) fn jfr_settings(plan: &Value) -> Result<(String, String)> {
+    if plan["jfr_events"] == "recorded" {
+        ensure!(
+            plan.get("jfr_tool").is_some(),
+            "jfr_events requires jfr_tool"
+        );
+        // Use the profile template unchanged, and omit the print filter.
+        return Ok((String::new(), String::new()));
+    }
     let selected = selection(plan, "jfr_events", "jfr_tool")?;
     if selected.is_empty() {
         return Ok((JFR_DEFAULT.into(), String::new()));
@@ -184,18 +192,22 @@ fn sidecars(path: &Path, format: &str) -> Result<Vec<Value>> {
 pub(crate) fn conversion(id: &str, plan: &Value, cwd: &Path) -> Result<Option<Value>> {
     let (key, mut args, filename, format, settings) = match id {
         "hotspot.jfr" => {
+            if let Some(metadata) = plan.get("jfr_metadata") {
+                ensure!(metadata.is_boolean(), "jfr_metadata expects a boolean");
+                ensure!(
+                    metadata == false || plan.get("jfr_tool").is_some(),
+                    "jfr_metadata requires jfr_tool"
+                );
+            }
             let (events, extra) = jfr_settings(plan)?;
+            let mut args = vec!["print", "--json"];
+            if !events.is_empty() {
+                args.extend(["--events", &events]);
+            }
+            args.extend(["--stack-depth", "4096", "input.jfr"]);
             (
                 "jfr_tool",
-                json!([
-                    "print",
-                    "--json",
-                    "--events",
-                    events,
-                    "--stack-depth",
-                    "4096",
-                    "input.jfr"
-                ]),
+                json!(args),
                 "input.jfr",
                 "jfr-json",
                 format!("settings=profile,dumponexit=true{extra}"),
@@ -246,6 +258,16 @@ pub(crate) fn conversion(id: &str, plan: &Value, cwd: &Path) -> Result<Option<Va
         // A target may close its startup recording before entering the workload.
         // That still produces a valid JFR file and a successful jfr print.
         conversion["bindings"] = json!({"required_event":"jdk.Shutdown"});
+        if plan["jfr_metadata"] == true {
+            let mut metadata = conversion.clone();
+            metadata.as_object_mut().unwrap().remove("bindings");
+            metadata["args"] = json!(["metadata", "input.jfr"]);
+            metadata["format"] = json!("jfr-metadata");
+            conversion["metadata"] = metadata;
+            conversion["effect"] = json!(
+                "two post-exit conversions in separate working directories: print events and list recorded definitions"
+            );
+        }
     }
     Ok(Some(conversion))
 }
@@ -263,7 +285,7 @@ pub(crate) fn convert(spec: &Value, input: &[u8]) -> Result<Vec<u8>> {
     let dir = temp.path();
     fs::write(dir.join(spec["input"].as_str().unwrap()), input)?;
     let out = dir.join("output.json");
-    let stdout = if spec["format"] == "jfr-json" {
+    let stdout = if spec["format"] == "jfr-json" || spec["format"] == "jfr-metadata" {
         Stdio::from(fs::File::create_new(&out)?)
     } else {
         Stdio::null()
@@ -329,6 +351,38 @@ pub(crate) fn convert(spec: &Value, input: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jfr_metadata_requires_explicit_postprocessing() {
+        let path = std::env::current_exe().unwrap();
+        let cwd = Path::new(".");
+        let mut plan = json!({"jfr_tool":path});
+        let reviewed = conversion("hotspot.jfr", &plan, cwd).unwrap().unwrap();
+        assert!(reviewed.get("metadata").is_none());
+        plan["jfr_metadata"] = json!(true);
+        plan["jfr_events"] = json!("recorded");
+        let reviewed = conversion("hotspot.jfr", &plan, cwd).unwrap().unwrap();
+        assert_eq!(reviewed["metadata"]["tool"], reviewed["tool"]);
+        assert_eq!(
+            reviewed["metadata"]["args"],
+            json!(["metadata", "input.jfr"])
+        );
+        assert_eq!(
+            reviewed["args"],
+            json!(["print", "--json", "--stack-depth", "4096", "input.jfr"])
+        );
+        assert_eq!(
+            reviewed["startup_settings"],
+            "settings=profile,dumponexit=true"
+        );
+        for bad in [
+            json!({"jfr_metadata":true}),
+            json!({"jfr_events":"recorded"}),
+            json!({"jfr_tool":path,"jfr_metadata":"true"}),
+        ] {
+            assert!(conversion("hotspot.jfr", &bad, cwd).is_err());
+        }
+    }
 
     #[test]
     fn exact_jfr_selection_keeps_loss_and_rejects_startup_injection() {

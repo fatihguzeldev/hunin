@@ -126,6 +126,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "sdk_check_scope"
                     | "rolling"
                     | "jfr_events"
+                    | "jfr_metadata"
                     | "node_heap_fields"
                     | "eventpipe_providers"
                     | "jfr_tool"
@@ -363,6 +364,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
     );
     for (key, source) in [
         ("jfr_events", "hotspot.jfr"),
+        ("jfr_metadata", "hotspot.jfr"),
         ("node_heap_fields", "node.memory"),
         ("eventpipe_providers", "coreclr.eventpipe"),
         ("jfr_tool", "hotspot.jfr"),
