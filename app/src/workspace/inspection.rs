@@ -65,7 +65,13 @@ fn independent(rows: &[Value], indices: &[usize], q: &Value, answer: &Value) -> 
     Ok(())
 }
 
-fn review(rows: &[Value], bytes: &[u8], format: &str, q: &Value) -> Result<(Value, Vec<usize>)> {
+fn review(
+    rows: &[Value],
+    bytes: &[u8],
+    format: &str,
+    decoded: &str,
+    q: &Value,
+) -> Result<(Value, Vec<usize>)> {
     ensure!(q.is_object(), "inspection query required");
     // Publication assigns new ordinal and event identities. A calculation
     // using those values as data would no longer answer the inspected query.
@@ -86,7 +92,7 @@ fn review(rows: &[Value], bytes: &[u8], format: &str, q: &Value) -> Result<(Valu
         .err()
         .map(|e| e.to_string());
     let proof = json!({"format":format,"sha256":digest(bytes),"size":bytes.len(),
-        "decoded":fingerprint(format,rows)?,"query":q,"analysis_version":frozen["version"],
+        "decoded":decoded,"query":q,"analysis_version":frozen["version"],
         "answer":fingerprint(format,std::slice::from_ref(&frozen))?,"observations":rows.len(),"members":members.len(),
         "outside":rows.len()-members.len(),"selected_unavailable":refusal});
     Ok((proof, members))
@@ -97,22 +103,53 @@ pub fn inspect(args: &Value) -> Result<Value> {
     let format = text(args, "format")?;
     let rows = decode(&bytes, format)?;
     let mut q = args.get("query").cloned().unwrap_or(json!({}));
+    let decoded = fingerprint(format, &rows)?;
+    let scope = digest(&serde_json::to_vec(&(
+        &args["project"],
+        digest(&bytes),
+        &decoded,
+        &q,
+    ))?);
+    continuation(args, &scope, &mut q)?;
     q["limit"] = json!(limit(args, 100, 1000)?);
     let page = hunin_analysis::query(&rows, &q)?;
     let fields = q.as_object_mut().context("query object required")?;
     fields.remove("offset");
     fields.remove("limit");
-    let mut out = json!({"sha256":digest(&bytes),"size":bytes.len(),"format":format,
+    let next = page["next_offset"]
+        .as_u64()
+        .map(|n| URL_SAFE_NO_PAD.encode(json!({"query":scope,"offset":n}).to_string()));
+    let mut out = json!({"sha256":digest(&bytes),"size":bytes.len(),"format":format,"decoded":decoded,"cursor":next,
     "temporary":true,"result":page,"retention":{
         "destination":args["project"],"access":"readers of the destination recording",
         "original":"all bytes and all decoded observations, including data outside the filter and page",
         "selected":"matching observations across all pages plus query and provenance. original export and reinterpretation require the external file"
     }});
-    match review(&rows, &bytes, format, &q) {
+    match review(&rows, &bytes, format, &decoded, &q) {
         Ok((proof, _)) => out["inspection"] = proof,
         Err(e) => out["save_unavailable"] = json!(e.to_string()),
     }
     Ok(out)
+}
+
+pub fn read_inspection(args: &Value) -> Result<Value> {
+    let bytes = file(args)?;
+    let format = text(args, "format")?;
+    let rows = decode(&bytes, format)?;
+    ensure!(
+        args["decoded"] == fingerprint(format, &rows)?,
+        "interpretation changed, inspect again"
+    );
+    let i = usize::try_from(args["index"].as_u64().context("index required")?)?;
+    let row = rows.get(i).context("observation unavailable")?;
+    let value = row
+        .pointer(text(args, "pointer")?)
+        .context("unknown pointer")?;
+    let mut page = bytes_page(args, &serde_json::to_vec(value)?)?;
+    page["temporary"] = json!(true);
+    page["index"] = json!(i);
+    page["sha256"] = args["sha256"].clone();
+    Ok(page)
 }
 
 pub fn save_inspection(c: &Change, args: &Value) -> Result<Value> {
@@ -130,7 +167,7 @@ pub fn save_inspection(c: &Change, args: &Value) -> Result<Value> {
     );
     let mut rows = decode(&bytes, format)?;
     let mut q = proof["query"].clone();
-    let (checked, members) = review(&rows, &bytes, format, &q)?;
+    let (checked, members) = review(&rows, &bytes, format, &fingerprint(format, &rows)?, &q)?;
     ensure!(
         &checked == proof,
         "interpretation or selection changed, inspect again"

@@ -1,5 +1,6 @@
 """End-to-end checks against the distributed binary in isolated projects."""
 
+import base64
 import concurrent.futures
 import hashlib
 import json
@@ -434,8 +435,10 @@ print(checksum)
         self.assertEqual(proof["members"], 2)
         self.assertIsNone(proof["selected_unavailable"])
         page = self.run_op(
-            "inspect", **read, query=dict(q, offset=1), sha256=first["sha256"]
+            "inspect", **read, query=q, cursor=first["cursor"]
         )
+        self.run_op("inspect", **read, query={}, cursor=first["cursor"], reject=True)
+        self.run_op("inspect", **read, query=dict(q,offset=1), reject=True)
         self.assertEqual(page["inspection"], proof)
         self.assertEqual(page["result"]["rows"][0]["value"], 7)
         write = dict(
@@ -452,6 +455,7 @@ print(checksum)
             self.run_op("save_inspection", **{**write, **change}, reject=True)
         path.write_bytes(b"[]")
         self.run_op("inspect", **read, sha256=first["sha256"], reject=True)
+        self.run_op("inspect", **read, query=q, cursor=first["cursor"], reject=True)
         self.assertIn("changed", self.run_op("save_inspection", **write, reject=True))
         self.assertEqual(before, self.run_op("status"))
         path.write_bytes(raw)
@@ -476,6 +480,27 @@ print(checksum)
         )
         for f in self.project.glob("project.sqlite*"):
             self.assertNotIn(b"unselected-canary", f.read_bytes())
+
+    def test_large_temporary_field(self):
+        path = self.root / "large.json"
+        payload = "ı" * 1200
+        path.write_text(json.dumps([{"details": {"key": payload}}]))
+        read = dict(path=str(path), format="json")
+        self.run_op("inspect", **read, query=dict(max_bytes=200), reject=True)
+        page = self.run_op("inspect", **read, query=dict(op="references", max_bytes=200))
+        row = page["result"]["rows"][0]
+        field = dict(**read, sha256=page["sha256"], decoded=page["decoded"],
+                     index=row["_index"], pointer="/details/key")
+        for change in [dict(index=1), dict(sha256="stale"), dict(decoded="other")]:
+            self.run_op("read_inspection", **{**field, **change}, reject=True)
+        offset, content = 0, b""
+        while offset is not None:
+            part = self.run_op("read_inspection", **field, offset=offset, limit=799)
+            self.assertTrue(part["temporary"])
+            content += base64.b64decode(part["base64"])
+            offset = part["next_offset"]
+        self.assertEqual(json.loads(content), payload)
+        self.assertEqual(self.run_op("space")["original_payload_bytes"], 0)
 
     def test_file_scope(self):
         path = self.root / "input.json"

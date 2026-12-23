@@ -619,14 +619,20 @@ function inspectFile(input,response,actions,rows) {
   } else summary.append(element('p','temporary only · ' + response.save_unavailable));
   if (allowed('import')) actions.append(button('review import', () => edit('import',{path:input.path,format:input.format,sha256})));
   const base = {...input,sha256,query:{...input.query}};
-  delete base.query.offset;
+  delete base.cursor;
   const change = changes => edit('inspect',{...base,query:{...base.query,...changes}});
   actions.append(button('change file query',() => change({})));
-  if (result.next_offset != null) actions.append(button('next page',() =>
-    execute('inspect',{...base,query:{...base.query,offset:result.next_offset}})));
+  if (response.cursor) actions.append(button('next page',() =>
+    execute('inspect',{...base,cursor:response.cursor})));
   if (base.query.op === 'timeline') timeline($('chart'),rows,evidence,(interval,track) =>
     change({interval,track}),base.query.interval);
   if (base.query.op === 'paths') return flame($('chart'),rows,result.total,evidence,change);
+  return row => {
+    evidence(row);
+    if (allowed('read_inspection') && Number.isSafeInteger(row._index)) $('links').append(
+      button('read field bytes',() => edit('read_inspection',{path:input.path,format:input.format,
+        sha256,decoded:response.decoded,index:row._index,pointer:''})));
+  };
 }
 
 async function execute(name,input,signal) {
@@ -664,7 +670,7 @@ async function execute(name,input,signal) {
   }
   if (name === 'remove_preview' && allowed('remove')) actions.append(button('review removal', () => edit('remove',{id:input.id,preview:response})));
   if (response.id && name !== 'remove' && allowed('get')) actions.append(button('open ' + short(response.id),() => openItem(response.id)));
-  if (['read','original'].includes(name) && response.next_offset != null) {
+  if (['read','read_inspection','original'].includes(name) && response.next_offset != null) {
     actions.append(button('next bytes',() => execute(name,{...input,revision:response.revision,offset:response.next_offset})));
   }
   const rows = response.rows ?? response.result?.rows;

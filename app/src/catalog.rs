@@ -28,7 +28,8 @@ operations! {
 "wait","read","follow a known id for up to timeout_ms without cancelling its work","id","timeout_ms";
 "request","read","recover acceptance and latest status by the original request identity","request","";
 "monitor","read","read current metrics and available rolling bounds without saving a window","id","";
-"inspect","read","decode a local file without retaining it. pass sha256 to continue on the same bytes, or pass the returned inspection to save_inspection","path format","query limit sha256";
+"inspect","read","decode a local file without retaining it. pass cursor with the same query for another page or sha256 to change filters on the same bytes. pass the returned inspection to save_inspection","path format","query limit sha256 cursor";
+"read_inspection","read","read a temporary observation or field as base64 JSON bytes. use inspect with op references to get _index, sha256 and decoded","path format sha256 decoded index pointer","offset limit";
 "save_inspection","write","save an inspected selection across all pages. original copies the full file, including excluded data. selected keeps only matching rows when self-contained. supply the destination project identity from status","request project path inspection retention","title";
 "import","write","keep verified original bytes and decode as pprof, cpuprofile, cprofile, chromium-trace, firefox-profiler, jfr-json, jfr-configuration, instruments-toc, eventpipe-json, macos-sample, instruments-xml, metal-xml, windows-etl (on Windows), ncu-csv, nsys-csv, json or jsonl. late_for requires the digest and format of a retained late file. it creates separate evidence without running a converter","request path format","sha256 title late_for";
 "contribute","write","publish external rows without launching a producer. omit id to start a new recording","request source rows","id delivery generation close title sequence completion loss late_for";
@@ -108,7 +109,8 @@ fn property(key: &str) -> Value {
             json!({"enum":["stop","terminate","save","add_source","remove_source","pause","stop_admission","cancel"]})
         }
         "resolution" | "also" | "rows" | "links" | "entries" | "a" | "b" => json!({"type":"array"}),
-        "sequence" | "timeout_ms" | "start_ns" | "end_ns" | "quota_bytes" | "limit" | "offset" => {
+        "index" | "sequence" | "timeout_ms" | "start_ns" | "end_ns" | "quota_bytes" | "limit"
+        | "offset" => {
             json!({"type":"integer","minimum":0})
         }
         "close" | "optional" => json!({"type":"boolean"}),

@@ -72,6 +72,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     if scope.is_none() && args.get("project").is_none() {
         match op {
             "inspect" => return workspace::inspect(&args),
+            "read_inspection" => return workspace::read_inspection(&args),
             "discover" => return hunin_capture::candidates(&args),
             "sdk" => return hunin_capture::sdk(text(&args, "language")?),
             _ => {}
@@ -109,6 +110,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
             "discover" => hunin_capture::candidates(&args)?,
             "sdk" => hunin_capture::sdk(text(&args, "language")?)?,
             "inspect" => workspace::inspect(&args)?,
+            "read_inspection" => workspace::read_inspection(&args)?,
             "preview" => jobs::preview(&args["plan"])?,
             "schedule" => db.read(None, |v| Ok(jobs::public(&methods::review(v, &args)?.1)))?,
             "compare" => hunin_experiments::compare(

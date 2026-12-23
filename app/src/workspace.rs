@@ -36,7 +36,7 @@ fn limit(args: &Value, default: u64, max: u64) -> Result<usize> {
 }
 
 mod inspection;
-pub use inspection::{inspect, save_inspection};
+pub use inspection::{inspect, read_inspection, save_inspection};
 
 pub fn artifact(
     c: &Change,
@@ -324,10 +324,27 @@ fn members(args: &Value) -> Result<Vec<String>> {
     }
     Ok(ids)
 }
+fn continuation(args: &Value, fingerprint: &str, q: &mut Value) -> Result<Option<Value>> {
+    ensure!(q.get("offset").is_none(), "continue with cursor");
+    let Some(s) = args["cursor"].as_str() else {
+        return Ok(None);
+    };
+    ensure!(s.len() < 4096, "invalid cursor");
+    let cursor: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(s)?)?;
+    ensure!(
+        cursor["query"] == fingerprint
+            && args
+                .get("revision")
+                .is_none_or(|v| v == &cursor["revision"]),
+        "cursor scope changed, restart without cursor"
+    );
+    q["offset"] = json!(cursor["offset"].as_u64().context("invalid cursor")?);
+    Ok(Some(cursor))
+}
+
 fn query(v: &View, args: &Value, scope: Option<&Scope>, freeze: bool) -> Result<Value> {
     let recording = text(args, "id")?;
     let mut query = args.get("query").cloned().unwrap_or(json!({}));
-    ensure!(query.get("offset").is_none(), "continue with cursor");
     let fingerprint = digest(&serde_json::to_vec(&(
         v.project,
         members(args)?,
@@ -336,23 +353,9 @@ fn query(v: &View, args: &Value, scope: Option<&Scope>, freeze: bool) -> Result<
         &args["artifact"],
         &query,
     ))?);
-    let token = args["cursor"]
-        .as_str()
-        .map(|s| -> Result<Value> {
-            ensure!(s.len() < 4096, "invalid cursor");
-            Ok(serde_json::from_slice(&URL_SAFE_NO_PAD.decode(s)?)?)
-        })
-        .transpose()?;
-    let pinned = if let Some(ref cursor) = token {
-        ensure!(
-            cursor["query"] == fingerprint
-                && args
-                    .get("revision")
-                    .is_none_or(|x| x == &cursor["revision"]),
-            "cursor scope changed"
-        );
-        query["offset"] = json!(cursor["offset"].as_u64().context("invalid cursor")?);
-        v.at(text(cursor, "revision")?)?
+    let token = continuation(args, &fingerprint, &mut query)?;
+    let pinned = if let Some(cursor) = token {
+        v.at(text(&cursor, "revision")?)?
     } else {
         v.at(&v.revision)?
     };
