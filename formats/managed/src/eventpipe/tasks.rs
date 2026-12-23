@@ -186,6 +186,9 @@ impl<'a> Tasks<'a> {
     }
 
     fn sample(&self, e: &Value, row: &mut Value) -> Option<()> {
+        if e["provider_guid"] != "3c530d44-97ae-513a-1e6d-783e8f8e03a9" || e["event_id"] != 0 {
+            return None;
+        }
         let w @ (process @ (pid, _), tid, thread_index) = worker(e)?;
         let state = self.workers.get(&w)?;
         if state.broken || !state.active.is_empty() || self.unbound.contains(&(pid, tid)) {

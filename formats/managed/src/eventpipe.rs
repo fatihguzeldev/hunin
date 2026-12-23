@@ -191,7 +191,7 @@ pub fn eventpipe(bytes: &[u8]) -> Result<Vec<Value>> {
         "stack_truncation":"unknown unless the recording reports it",
         "lifetime_matching":ordered,
         "task_scope":"recording-local ETLX process and thread indices, task ids within a process",
-        "execution_task":"snapshot inside matched TPL execution boundaries on this worker, includes waits",
+        "execution_task_scope":"snapshot inside matched TPL execution boundaries on this worker, includes waits",
         "task_durations":"elapsed time between unique reported boundaries, subject to clock uncertainty",
         "generation":"method load event index, where live module, PDB, token and address agree",
         "pause_scope":"execution engine suspended for GC until restart begins"}))?;
