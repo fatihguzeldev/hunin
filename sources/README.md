@@ -29,6 +29,8 @@ before previewing the last example, copy the sdk response's `files` into an empt
 | `macos.sample` | one `/usr/bin/sample` run for one second at 5 ms. this can pause the target. it yields aggregate thread wall stacks with full paths. rank by `wall/count`. individual sample times and cpu ownership are unavailable. |
 | `linux.cgroup` | shared cgroup v2 cpu and throttling counters, cpu quota, effective cpu list and visible memory limits. requires the v2 root at `/sys/fs/cgroup` and membership visible within 64 KiB. the selected process identifies the group at the read endpoints. ancestor limits and intervening moves can be unknown. |
 | `linux.images` | changed executable mappings and the bound main image's little-endian 64-bit elf symbols. limits are 4 MiB of mappings, 64 MiB of executable bytes and 16384 symbols. a mapping alone establishes no execution count. |
+| `windows.images` | changes in the root process's loaded modules. the reader uses Toolhelp snapshots and reads PE headers from process memory. a snapshot covers at most 2048 modules and can miss intervening reloads. |
+| `windows.etw` | system-wide process, thread, image, scheduling, sampled cpu and stack events. requires explicit `"etw_scope":"system"` and kernel tracing privileges. adding `"etw_io":true` enables file, disk and network events for **all processes**. |
 
 the following sources require `prepared` mode. use `sdk` with the language in the setup instructions to obtain the helper and a matching example.
 
@@ -36,6 +38,20 @@ the following sources require `prepared` mode. use `sdk` with the language in th
 | --- | --- |
 | `linux.calls` | use `linux-calls`. compile measured c or c++ units with `-finstrument-functions`, link `calls.c` with `-rdynamic -ldl`. reports entry stacks up to 128 frames and 8192 events. callbacks use locks, are unsafe in signal handlers and omit uninstrumented functions. inspect dropped events and outstanding frames. |
 | `linux.wall` | use `linux-wall` with glibc on aarch64 or x86_64. link `wall.o` and enable frame pointers. reserve `SIGRTMIN+7` for the helper throughout the run. a monotonic timer interrupts the initial thread and reads its frame links via `process_vm_readv`. up to 8192 samples and 64 frames each. other threads, inlined code and omitted frame pointers limit coverage. main image symbolization requires sized elf functions. other addresses keep unknown labels. |
+
+## windows capture and original files
+
+the windows `process` rows include membership in any job and available processor masks. membership alone cannot identify a shared job or establish a cpu quota. system accounting includes idle time in the kernel value. inspect the processor group before comparing with totals. the `threads` source reports creation time, cpu time, affinity and cycles when accessible.
+
+use `windows.etw` only when authorized to retain machine-wide evidence. the raw ETL can include other programs' command lines and paths. `etw_io` can also expose network addresses, ports and file paths. private argument indices and rolling capture are incompatible with this source. the observer attempts to start its own kernel session before launch, without changing privileges or stopping competing sessions. the observer stops on detach or exit.
+
+the recorder limits the sequential ETL to 32 MiB. on windows, `windows-etl` reads a QPC trace with a matching pointer layout. check the report's loss, malformed and unprojected counts. the reader projects up to 175000 recognized events with a 30 second buffer deadline and bounded expansion. recorded observations can be queried on another host. reopening a bare ETL lacks the recording clock anchor, loaded PE identities and debug inputs.
+
+select one process lifetime before interpreting `cpu/count`. one sampled profile record contributes one observation. a stack requires the original QPC, thread, process and matching leaf within consistent lifetimes. ambiguous samples retain their instruction pointer. explicitly list local `.pdb` files in `inputs` for symbol lookup up to 32 MiB in total. the reader checks the input digest and matches the PE CodeView GUID and age before applying names, source lines and inline chains. a path alone never authorizes a debug file read.
+
+file requests, disk transfers and transport sizes have different boundaries. use `init_record` to inspect a matched request, `create_record` for a file object and `connection_record` for a TCP lifetime. transport sizes do not establish wire or application byte counts. event coverage depends on the provider version. DNS, TLS, cache hits and physical media service time are unresolved here.
+
+the opt-in `python3 scripts/test.py windows-etw` control launches test workloads, traces the entire host including i/o and reopens the resulting ETL. use it only on an authorized windows host.
 
 ## runtime and application sources
 

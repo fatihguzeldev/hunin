@@ -26,6 +26,7 @@ CONTROLS = {
     "metal": "metal_commands",
     "counters": "hardware_counters",
     "sample": "macos_wall_stacks",
+    "windows-etw": "windows_etw_roundtrip",
     "deno": "deno_cpu",
     "xdebug": "xdebug_calls",
 }

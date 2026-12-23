@@ -84,3 +84,98 @@ fn system_wide_tracing_is_never_implicitly_authorized() {
     plan.as_object_mut().unwrap().remove("etw_scope");
     assert!(preview(&plan).is_err());
 }
+
+#[test]
+#[ignore = "requires permission to trace all local processes, file activity and network endpoints"]
+fn windows_etw_roundtrip() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::{
+        collections::BTreeSet,
+        io::Write,
+        process::Command,
+        time::{Duration, Instant},
+    };
+    let exe = std::env::current_exe().unwrap();
+    let args = ["--ignored", "--exact", "windows_etw_roundtrip"];
+    let actor = |role: &str| {
+        Command::new(&exe)
+            .args(args)
+            .env("WINDOWS_ETW_ACTOR", role)
+            .spawn()
+            .unwrap()
+    };
+    if let Ok(role) = std::env::var("WINDOWS_ETW_ACTOR") {
+        let child = (role == "root").then(|| actor("child"));
+        let mut output = tempfile::tempfile().unwrap();
+        output.write_all(&[9; 65536]).unwrap();
+        output.sync_all().unwrap();
+        let since = Instant::now();
+        let mut count = 0u64;
+        while since.elapsed() < Duration::from_millis(if role == "unrelated" { 1200 } else { 450 })
+        {
+            count = std::hint::black_box(count + 1);
+        }
+        assert!(count > 0);
+        if let Some(mut child) = child {
+            assert!(child.wait().unwrap().success())
+        }
+        return;
+    }
+    let plan = json!({"argv":[exe,args[0],args[1],args[2]],"env":{"WINDOWS_ETW_ACTOR":"root"},
+        "sources":["process","windows.etw"],"descendants":true,"interval_ms":20,"preparation_ms":15000,
+        "etw_scope":"system","etw_io":true,"checks":{"exit_code":0}});
+    let reviewed = preview(&plan).unwrap();
+    let mut unrelated = actor("unrelated");
+    let mut members = BTreeSet::new();
+    let mut trace = None;
+    let result = record(
+        &plan,
+        &reviewed,
+        &mut |source, row| {
+            if source == "process" && row["name"] == "cpu_time" {
+                members.insert(row["pid"].as_u64().unwrap());
+            }
+            if source == "windows.etw" && row["artifact"]["format"] == "windows-etl" {
+                assert!(trace.replace(row).is_none(), "duplicate ETL");
+            }
+            Ok(())
+        },
+        &mut || Ok(None),
+    );
+    assert!(unrelated.wait().unwrap().success());
+    let summary = result.unwrap();
+    let root = summary["execution"]["pid"].as_u64().unwrap();
+    assert_eq!(summary["execution"]["exit_code"], 0);
+    assert!(members.contains(&root));
+    assert!(members.len() >= 2, "missed the child");
+    assert!(!members.contains(&(unrelated.id() as u64)));
+    let original = &trace.unwrap()["artifact"];
+    let bytes = STANDARD
+        .decode(original["base64"].as_str().unwrap())
+        .unwrap();
+    let first = hunin_native_formats::windows::etl(&bytes, original.get("bindings")).unwrap();
+    assert_eq!(first[0]["lost"], false);
+    let count = first[0]["events"].clone();
+    assert!(first.iter().any(|r| r["name"] == "CSwitch"));
+    assert!(
+        first
+            .iter()
+            .any(|r| r["kind"] == "windows.etw.file" && r["pid"] == root && r["name"] == "write")
+    );
+    assert!(first.iter().any(|r| r["pid"] == root
+        && r["kind"] == "windows.etw.sample"
+        && r["stack"].as_array().is_some_and(|s| !s.is_empty())));
+    assert!(
+        first
+            .iter()
+            .any(|r| r["pid"] == unrelated.id() && r["target"] != summary["execution"]["target"])
+    );
+    drop(first);
+    let reopened = hunin_native_formats::windows::etl(&bytes, None).unwrap();
+    assert_eq!(reopened[0]["events"], count);
+    assert!(
+        reopened
+            .iter()
+            .any(|r| r["pid"] == root && r["kind"] == "windows.etw.sample")
+    );
+}
