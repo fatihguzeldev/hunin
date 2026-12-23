@@ -36,7 +36,7 @@ pub(crate) struct Source {
     rejected_boundaries: Vec<Value>,
     overflow: bool,
     #[cfg(target_os = "linux")]
-    pub symbols: crate::platforms::images::MainSymbols,
+    pub symbols: crate::platforms::images::ImageSymbols,
     completed: bool,
     pub values: BTreeMap<String, Value>,
     gaps: Vec<Value>,
@@ -394,6 +394,10 @@ impl Source {
                 buf.pop();
             }
             Ok(n) => self.remaining -= n as u64,
+        }
+        #[cfg(target_os = "linux")]
+        if buf.len() > pending {
+            self.symbols.check_libraries();
         }
         if let Some(bytes) = &mut self.original_stream {
             bytes.extend_from_slice(&buf[pending..]);

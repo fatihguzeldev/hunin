@@ -104,19 +104,19 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         Provider{
             id:"linux.calls",output:Stream("calls.jsonl"),modes:PREPARED,
             scope:"function entries and root-to-leaf stacks in instrumented translation units",
-            setup:"Link calls.c, -finstrument-functions, -rdynamic and -ldl. 8192 events and 128 frames. Excludes code without hooks. Not async signal safe. Reads the loaded main ELF and embedded DWARF locations up to 64 MiB.",hold:true
+            setup:"Link calls.c, -finstrument-functions, -rdynamic and -ldl. 8192 events and 128 frames. Excludes code without hooks. Not async signal safe. Reads the loaded ELF and mapped libraries via procfs or reviewed inputs (64 MiB each budget), and build-matched .debug inputs (32 MiB).",hold:true
         },
         #[cfg(all(target_os="linux",target_env="gnu",any(target_arch="aarch64",target_arch="x86_64")))]
         Provider{
             id:"linux.wall",output:Stream("linux-wall.jsonl"),modes:PREPARED,
-            scope:"initial-thread wall samples by frame pointer, main ELF symbols, DWARF locations and raw addresses",
-            setup:"Link wall.c into the target. Reserves SIGRTMIN+7. Uses a monotonic timer, process_vm_readv and frame pointers. Can interrupt syscalls. Up to 8192 samples, 64 frames each. Missing frame pointers, blocked signals and optimized frames limit visibility.",hold:true
+            scope:"initial-thread wall samples by frame pointer, mapped ELF symbols, DWARF locations and raw addresses",
+            setup:"Link wall.c into the target. Reserves SIGRTMIN+7. Uses a monotonic timer, process_vm_readv and frame pointers. Can interrupt syscalls. Up to 8192 samples, 64 frames each. Missing frame pointers, blocked signals and optimized frames limit visibility. Reads the loaded ELF and mapped libraries via procfs or reviewed inputs (64 MiB each budget), and build-matched .debug inputs (32 MiB).",hold:true
         },
         #[cfg(target_os="linux")]
         Provider{
             id:"linux.perf",output:Perf,modes:MODES,hold:false,
             scope:"user-mode task-clock samples, raw PCs, switches and loss by root process thread",
-            setup:"Checks perf_event_open access after binding. Up to 64 tasks, 128 user frames, no kernel frames. interval_ms controls both period and thread discovery. Short tasks and startup can be missed. Off-CPU time alone cannot establish why a thread stopped running. Combine with linux.images to look up main image DWARF and explicit build-matched .debug inputs."
+            setup:"Checks perf_event_open access after binding. Up to 64 tasks, 128 user frames, no kernel frames. interval_ms controls both period and thread discovery. Short tasks and startup can be missed. Off-CPU time alone cannot establish why a thread stopped running. Combine with linux.images to read the loaded ELF, mapped libraries via procfs or reviewed inputs, and explicit build-matched .debug files."
         },
         #[cfg(target_os="linux")]
         Provider{

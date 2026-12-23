@@ -109,7 +109,7 @@ impl Perf {
         if let Err(e) = task.read(self.root.pid, self.clock.0, |mut row, allowed| {
             if allowed
                 && row["kind"] == "sample"
-                && *current.get_or_insert_with(|| source.symbols.current(&self.root))
+                && *current.get_or_insert_with(|| source.symbols.current())
             {
                 source.symbols.sampled(&mut row);
             }

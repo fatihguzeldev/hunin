@@ -760,3 +760,167 @@ fn separate_debug_file_follows_the_build_not_the_path() {
     assert!(unmatched["debug_input_issue"].is_string());
     assert_eq!(unmatched["image_sha256"], frame["image_sha256"]);
 }
+
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+#[ignore = "requires Linux glibc, cc and binutils"]
+fn mapped_shared_library_needs_live_identity_and_matching_debug_bytes() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["linux-calls", "linux-wall"] {
+        let sdk = sdk(name).unwrap();
+        for (file, data) in sdk["files"].as_object().unwrap() {
+            fs::write(dir.path().join(file), data.as_str().unwrap()).unwrap();
+        }
+    }
+    let execute = |tool: &str, args: &[&str]| {
+        let result = Command::new(tool)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{tool}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    fs::write(
+        dir.path().join("main.c"),
+        r#"
+#include <stdio.h>
+#include <unistd.h>
+extern int measured(void);
+int main(int argc, char **argv) {
+    if (argc > 1 && rename("alternate.so","libpayload.so")) return 2;
+    printf("%d\n", measured());
+    usleep(220000);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("payload.c"),
+        r#"
+#ifndef ANSWER
+#define ANSWER 1777
+#endif
+__attribute__((noinline)) int measured(void) {
+    volatile unsigned long long sum = 0;
+    for (int i=0; i<60000000; ++i) sum += i;
+    return sum==1799999970000000ull ? ANSWER : 0;
+}
+"#,
+    )
+    .unwrap();
+    let compile = |file: &str, answer: &str| {
+        execute(
+            "cc",
+            &[
+                "-g",
+                "-fno-omit-frame-pointer",
+                "-fPIC",
+                "-shared",
+                "-finstrument-functions",
+                "-Wl,--build-id",
+                answer,
+                "payload.c",
+                "-o",
+                file,
+            ],
+        );
+        execute("objcopy", &["--only-keep-debug", file, "payload.debug"]);
+        execute("objcopy", &["--strip-debug", file]);
+    };
+    compile("libpayload.so", "-DANSWER=1777");
+    let meta = fs::metadata(dir.path().join("libpayload.so")).unwrap();
+    let expected_id = format!("{}:{}", meta.dev(), meta.ino());
+    let notes = execute("readelf", &["-n", "libpayload.so"]);
+    let build = notes
+        .split("Build ID: ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
+    let capture = |source: &str, replace: bool| {
+        let hooks = if source == "linux.calls" {
+            "calls.c"
+        } else {
+            "wall.c"
+        };
+        execute(
+            "cc",
+            &[
+                "-g",
+                "-rdynamic",
+                "-fno-omit-frame-pointer",
+                "main.c",
+                hooks,
+                "-L.",
+                "-lpayload",
+                "-Wl,-rpath,$ORIGIN",
+                "-ldl",
+                "-lrt",
+                "-o",
+                "probe",
+            ],
+        );
+        let mut plan = json!({"mode":"prepared","argv":["./probe"],"cwd":dir.path(),"interval_ms":5,
+            "inputs":["libpayload.so","payload.debug"],"sources":[source]});
+        if replace {
+            plan["argv"] = json!(["./probe", "replace"]);
+        }
+        let (summary, events) = run(&plan);
+        assert_eq!(summary["execution"]["stdout"], "1777\n", "{summary}");
+        events
+            .iter()
+            .filter_map(|(_, row)| row["stack"].as_array()?.last())
+            .find(|f| f["name"] == "measured")
+            .unwrap_or_else(|| panic!("{summary} {:?}", events.first()))
+            .clone()
+    };
+    for source in ["linux.calls", "linux.wall"] {
+        let frame = capture(source, false);
+        assert_eq!(frame["image_id"], expected_id, "{frame}");
+        assert_eq!(frame["image_role"], "shared_object");
+        assert_eq!(frame["image_binding"], "reviewed input");
+        assert_eq!(frame["build"], build);
+        assert!(frame["debug_sha256"].is_string());
+        assert_ne!(frame["debug_sha256"], frame["image_sha256"]);
+        let address = format!("0x{:x}", frame["virtual_address"].as_u64().unwrap());
+        let check = execute("addr2line", &["-f", "-e", "payload.debug", &address]);
+        assert_eq!(check.lines().next(), Some("measured"));
+        assert!(
+            check.contains(&format!("payload.c:{}", frame["line"])),
+            "{check} {frame}"
+        );
+    }
+    compile("alternate.so", "-DANSWER=1778");
+    let mismatch = capture("linux.calls", false);
+    assert_eq!(mismatch["build"], build);
+    assert!(
+        mismatch["line"].is_null() && mismatch["debug_input_issue"].is_string(),
+        "{mismatch}"
+    );
+    let replaced = capture("linux.calls", true);
+    assert!(
+        replaced["image_sha256"].is_null() && replaced["line"].is_null(),
+        "{replaced}"
+    );
+    assert!(
+        replaced["unavailable_shared_objects"].is_u64(),
+        "{replaced}"
+    );
+    assert!(
+        replaced["mapping_issue"]
+            .as_str()
+            .is_some_and(|s| s.contains("no longer verifiable")),
+        "{replaced}"
+    );
+}

@@ -3,7 +3,7 @@
 use super::*;
 use hunin_native_formats::dwarf;
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::{collections::BTreeMap, io::Read, os::unix::fs::OpenOptionsExt};
 
 #[derive(Default)]
 pub(crate) struct Images {
@@ -183,10 +183,14 @@ struct Mapping {
     start: u64,
     end: u64,
     offset: u64,
+    path: String,
 }
 
-fn main_mappings(pid: u32, dev: u64, inode: u64) -> Result<Vec<Mapping>> {
-    let mut result = Vec::new();
+type Identity = (u64, u64);
+type Catalog = BTreeMap<Identity, Vec<Mapping>>;
+
+fn mappings(pid: u32) -> Result<Catalog> {
+    let mut result = Catalog::new();
     for line in executable_maps(pid)? {
         let mut fields = line.split_ascii_whitespace();
         let (start, end) = fields
@@ -198,35 +202,47 @@ fn main_mappings(pid: u32, dev: u64, inode: u64) -> Result<Vec<Mapping>> {
             .next()
             .and_then(|f| f.split_once(':'))
             .context("missing mapped device")?;
-        if fields.next().and_then(|f| f.parse().ok()) == Some(inode)
-            && u32::from_str_radix(major, 16)? == libc::major(dev)
-            && u32::from_str_radix(minor, 16)? == libc::minor(dev)
-        {
-            result.push(Mapping {
-                start: u64::from_str_radix(start, 16)?,
-                end: u64::from_str_radix(end, 16)?,
-                offset: u64::from_str_radix(offset, 16)?,
-            });
+        let inode = fields
+            .next()
+            .context("missing mapped inode")?
+            .parse::<u64>()?;
+        if inode == 0 {
+            continue;
         }
+        let dev = libc::makedev(
+            u32::from_str_radix(major, 16)?,
+            u32::from_str_radix(minor, 16)?,
+        );
+        // Leading padding is a procfs delimiter. Interior spaces belong
+        // to the mapped name and must survive the projection.
+        let path = line
+            .splitn(6, ' ')
+            .nth(5)
+            .unwrap_or_default()
+            .trim_start()
+            .to_owned();
+        result.entry((dev, inode)).or_default().push(Mapping {
+            start: u64::from_str_radix(start, 16)?,
+            end: u64::from_str_radix(end, 16)?,
+            offset: u64::from_str_radix(offset, 16)?,
+            path,
+        });
     }
-    ensure!(!result.is_empty(), "no executable mapping for bound image");
     Ok(result)
 }
 
 // A .debug link inside an ELF file cannot authorize opening another path.
 // Match both the user's reviewed bytes and the binary's own GNU build ID.
-fn separate_debug(image: &dwarf::Symbols, inputs: &[Value]) -> Result<Option<dwarf::Symbols>> {
+fn separate_debug(inputs: &[Value]) -> Result<Vec<dwarf::Symbols>> {
     let mut available = 32u64 << 20;
-    let mut selected: Option<dwarf::Symbols> = None;
-    let mut requested = false;
+    let mut selected = Vec::new();
     for input in inputs {
         let Some(path) = input["path"].as_str().filter(|p| p.ends_with(".debug")) else {
             continue;
         };
-        requested = true;
         ensure!(
-            input["bytes"].as_u64().is_some_and(|n| n <= available),
-            "ELF debug byte limit"
+            selected.len() < 64 && input["bytes"].as_u64().is_some_and(|n| n <= available),
+            "ELF debug file or byte limit"
         );
         let (bytes, truncated) = crate::stream::original(path.as_ref(), available)?;
         ensure!(
@@ -235,51 +251,31 @@ fn separate_debug(image: &dwarf::Symbols, inputs: &[Value]) -> Result<Option<dwa
         );
         available -= bytes.len() as u64;
         let debug = dwarf::Symbols::elf(&bytes)?;
-        if debug.arch != image.arch || image.build.is_none() || image.build != debug.build {
-            continue;
-        }
-        ensure!(
-            selected.as_ref().is_none_or(|s| s.sha256 == debug.sha256),
-            "conflicting ELF debug files"
-        );
-        selected = Some(debug);
+        selected.push(debug);
     }
-    ensure!(
-        !requested || selected.is_some(),
-        "no ELF debug file matches build ID and architecture"
-    );
     Ok(selected)
 }
 
-#[derive(Default)]
-pub(crate) struct MainSymbols {
-    image: Option<String>,
-    id: Option<String>,
+struct Image {
+    image: String,
+    identity: Identity,
     mapped: Vec<Mapping>,
-    object: Option<dwarf::Symbols>,
-    debug: Option<dwarf::Symbols>,
+    object: dwarf::Symbols,
+    debug: Option<usize>,
     debug_issue: Option<String>,
     functions: Vec<(u64, u64, String)>,
 }
-
-impl MainSymbols {
-    pub fn unavailable(&mut self, error: anyhow::Error) {
-        self.debug_issue = Some(error.to_string());
-    }
-
-    pub fn bind(&mut self, root: &Instance, inputs: &[Value]) -> Result<()> {
-        let pid = root.pid;
-        let id = root
-            .image_id
-            .as_deref()
-            .context("missing executable identity")?;
-        root.verify(&sample(pid)?.instance)?;
-        let (meta, bytes) = read_image(pid, id)?;
-        ensure!(bytes.len() <= 64 << 20, "main executable exceeds 64 MiB");
-        let mapped = main_mappings(pid, meta.dev(), meta.ino())?;
-        let object = dwarf::Symbols::elf(&bytes)?;
+impl Image {
+    fn parse(
+        image: String,
+        identity: Identity,
+        mapped: Vec<Mapping>,
+        bytes: &[u8],
+        files: &[dwarf::Symbols],
+    ) -> Result<Self> {
+        let object = dwarf::Symbols::elf(bytes)?;
         let mut functions = Vec::new();
-        if let Ok(info) = symbols(&bytes)
+        if let Ok(info) = symbols(bytes)
             && info["truncated"] == false
             && let Some(entries) = info["symbols"].as_array()
         {
@@ -295,32 +291,39 @@ impl MainSymbols {
             functions.sort_unstable();
             functions.dedup();
         }
-        let (debug, debug_issue) = match separate_debug(&object, inputs) {
-            Ok(files) => (files, None),
-            Err(e) => (None, Some(e.to_string())),
+        let mut matches = files.iter().enumerate().filter(|(_, f)| {
+            f.arch == object.arch && object.build.is_some() && object.build == f.build
+        });
+        let (debug, debug_issue) = match matches.next() {
+            Some((_, file)) if matches.any(|(_, other)| other.sha256 != file.sha256) => {
+                (None, Some("conflicting ELF debug files".into()))
+            }
+            Some((index, _)) => (Some(index), None),
+            None if !files.is_empty() => (
+                None,
+                Some("no ELF debug file matches build ID and architecture".into()),
+            ),
+            _ => (None, None),
         };
-        let after = sample(pid)?.instance;
-        root.verify(&after)?;
-        ensure!(
-            root.image_id == after.image_id,
-            "executable changed during symbol read"
-        );
-        *self = Self {
-            image: Some(after.image),
-            id: after.image_id,
+        Ok(Self {
+            image,
+            identity,
             mapped,
-            object: Some(object),
+            object,
             debug,
             debug_issue,
             functions,
-        };
-        Ok(())
+        })
     }
 
-    // A return PC points just past the calling instruction. Instrumented
-    // function entries and the sampled leaf use the address as reported.
-    fn resolve(&self, frame: &mut Value, pc: u64, base: Option<u64>) -> Option<()> {
-        let object = self.object.as_ref()?;
+    fn resolve(
+        &self,
+        frame: &mut Value,
+        pc: u64,
+        base: Option<u64>,
+        files: &[dwarf::Symbols],
+    ) -> Option<()> {
+        let object = &self.object;
         let map = self
             .mapped
             .iter()
@@ -331,7 +334,7 @@ impl MainSymbols {
             return None;
         }
         frame["image"] = json!(self.image);
-        frame["image_id"] = json!(self.id);
+        frame["image_id"] = json!(format!("{}:{}", self.identity.0, self.identity.1));
         frame["image_sha256"] = json!(object.sha256);
         frame["arch"] = json!(object.arch);
         frame["build"] = json!(object.build);
@@ -364,7 +367,12 @@ impl MainSymbols {
         if let Some(issue) = &self.debug_issue {
             frame["debug_input_issue"] = json!(issue);
         }
-        match self.debug.as_ref().unwrap_or(object).lookup(relative) {
+        match self
+            .debug
+            .map(|index| &files[index])
+            .unwrap_or(object)
+            .lookup(relative)
+        {
             Ok(Some(fields)) => dwarf::apply(frame, fields),
             Err(e) => frame["debug_error"] = json!(e.to_string()),
             _ => {}
@@ -379,25 +387,236 @@ impl MainSymbols {
         }
         Some(())
     }
+}
+fn version(meta: &fs::Metadata) -> (u64, i64, i64, i64, i64) {
+    (
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    )
+}
 
-    // Recheck after copying a perf batch. An exited or changed image
-    // cannot vouch for frames that the collector had not yet drained.
-    pub fn current(&self, root: &Instance) -> bool {
-        if self.object.is_none() {
-            return false;
+struct Library {
+    image: Image,
+    file: fs::File,
+    opened: fs::Metadata,
+    reviewed: bool,
+}
+
+// Never follow a path printed in /proc/PID/maps or supplied by dladdr.
+// map_files names the kernel's actual mapping. Where access is restricted,
+// a separately reviewed input may supply bytes for that device and inode.
+fn library(
+    pid: u32,
+    identity: Identity,
+    mapped: &[Mapping],
+    input: Option<&Value>,
+    remaining: &mut u64,
+    debug: &[dwarf::Symbols],
+) -> Result<Library> {
+    let first = &mapped[0];
+    let file = match input {
+        Some(input) => fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(input["path"].as_str().context("missing library input")?)?,
+        None => fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(format!(
+                "/proc/{pid}/map_files/{:x}-{:x}",
+                first.start, first.end
+            ))?,
+    };
+    let opened = file.metadata()?;
+    ensure!(
+        opened.is_file() && (opened.dev(), opened.ino()) == identity,
+        "mapped library changed"
+    );
+    ensure!(opened.len() <= *remaining, "library byte limit");
+    let mut bytes = Vec::new();
+    (&file).take(*remaining + 1).read_to_end(&mut bytes)?;
+    *remaining = remaining.saturating_sub(bytes.len() as u64);
+    ensure!(
+        opened.len() == bytes.len() as u64 && version(&file.metadata()?) == version(&opened),
+        "mapped library changed"
+    );
+    ensure!(
+        bytes.starts_with(b"\x7fELF\x02\x01\x01") && u16_at(&bytes, 16)? == 3,
+        "expected ELF64 shared object"
+    );
+    let image = Image::parse(first.path.clone(), identity, mapped.to_vec(), &bytes, debug)?;
+    if let Some(input) = input {
+        ensure!(
+            input["sha256"] == image.object.sha256,
+            "reviewed library bytes changed"
+        );
+    }
+    Ok(Library {
+        image,
+        file,
+        opened,
+        reviewed: input.is_some(),
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct ImageSymbols {
+    root: Option<Instance>,
+    main: Option<Image>,
+    libraries: Vec<Library>,
+    unresolved: Vec<(Vec<Mapping>, String)>,
+    debug: Vec<dwarf::Symbols>,
+    debug_issue: Option<String>,
+    omitted: usize,
+}
+
+impl ImageSymbols {
+    pub fn unavailable(&mut self, error: anyhow::Error) {
+        self.debug_issue = Some(error.to_string());
+    }
+    pub fn bind(&mut self, root: &Instance, inputs: &[Value]) -> Result<()> {
+        let pid = root.pid;
+        let id = root
+            .image_id
+            .as_deref()
+            .context("missing executable identity")?;
+        root.verify(&sample(pid)?.instance)?;
+        let (meta, bytes) = read_image(pid, id)?;
+        ensure!(bytes.len() <= 64 << 20, "main executable exceeds 64 MiB");
+        let mut maps = mappings(pid)?;
+        let identity = (meta.dev(), meta.ino());
+        let mapped = maps
+            .remove(&identity)
+            .context("no executable mapping for bound image")?;
+        let (debug, debug_issue) = match separate_debug(inputs) {
+            Ok(files) => (files, None),
+            Err(error) => (vec![], Some(error.to_string())),
+        };
+        let main = Image::parse(root.image.clone(), identity, mapped, &bytes, &debug)?;
+        let mut reviewed = BTreeMap::new();
+        for input in inputs {
+            if let Some(path) = input["path"].as_str()
+                && let Ok(meta) = fs::symlink_metadata(path)
+                && meta.is_file()
+            {
+                reviewed.insert((meta.dev(), meta.ino()), input);
+            }
         }
-        let Ok(after) = sample(root.pid) else {
-            return false;
+        let count = maps.len();
+        let mut maps = maps.into_iter().collect::<Vec<_>>();
+        maps.sort_by_key(|(key, _)| !reviewed.contains_key(key));
+        let mut remaining = 64u64 << 20;
+        let mut libraries = vec![];
+        let mut unresolved = vec![];
+        for (key, segments) in maps.into_iter().take(64) {
+            match library(
+                pid,
+                key,
+                &segments,
+                reviewed.get(&key).copied(),
+                &mut remaining,
+                &debug,
+            ) {
+                Ok(image) => libraries.push(image),
+                Err(error) => unresolved.push((segments, error.to_string())),
+            }
+        }
+        let after = sample(pid)?.instance;
+        root.verify(&after)?;
+        ensure!(
+            root.image_id == after.image_id,
+            "executable changed during symbol read"
+        );
+        *self = Self {
+            root: Some(after),
+            main: Some(main),
+            omitted: count - libraries.len(),
+            unresolved,
+            libraries,
+            debug,
+            debug_issue,
         };
-        let Ok(meta) = fs::metadata(format!("/proc/{}/exe", root.pid)) else {
-            return false;
-        };
-        self.id == after.instance.image_id
-            && root.verify(&after.instance).is_ok()
-            && self.id.as_deref() == Some(&format!("{}:{}", meta.dev(), meta.ino()))
-            && main_mappings(root.pid, meta.dev(), meta.ino()).is_ok_and(|m| m == self.mapped)
+        Ok(())
+    }
+    // A detached or changed library stays retired. Neither an address reused
+    // later nor an exited process can establish identity for a pending batch.
+    pub fn current(&mut self) -> bool {
+        let Some(root) = &self.root else { return false };
+        let Some(main) = &self.main else { return false };
+        let maps = mappings(root.pid).ok();
+        let valid = maps
+            .as_ref()
+            .is_some_and(|m| m.get(&main.identity) == Some(&main.mapped))
+            && sample(root.pid).is_ok_and(|s| {
+                root.verify(&s.instance).is_ok() && root.image_id == s.instance.image_id
+            });
+        let before = self.libraries.len();
+        self.libraries.retain(|lib| {
+            let matches = valid
+                && maps
+                    .as_ref()
+                    .is_some_and(|m| m.get(&lib.image.identity) == Some(&lib.image.mapped))
+                && lib
+                    .file
+                    .metadata()
+                    .is_ok_and(|meta| version(&meta) == version(&lib.opened));
+            if !matches {
+                self.unresolved.push((
+                    lib.image.mapped.clone(),
+                    "library changed or no longer verifiable at drain".into(),
+                ));
+            }
+            matches
+        });
+        self.omitted += before - self.libraries.len();
+        valid
+    }
+    pub fn check_libraries(&mut self) {
+        if !self.libraries.is_empty() {
+            self.current();
+        }
     }
 
+    fn resolve(&self, frame: &mut Value, pc: u64, main_bias: Option<u64>) -> Option<()> {
+        if self
+            .main
+            .as_ref()?
+            .resolve(frame, pc, main_bias, &self.debug)
+            .is_some()
+        {
+            return Some(());
+        }
+        let bias = match frame.get("image_base") {
+            None => None,
+            Some(v) => Some(u64::from_str_radix(v.as_str()?.strip_prefix("0x")?, 16).ok()?),
+        };
+        for lib in &self.libraries {
+            if lib.image.resolve(frame, pc, bias, &self.debug).is_some() {
+                frame["image_role"] = json!("shared_object");
+                frame["image_binding"] = json!(if lib.reviewed {
+                    "reviewed input"
+                } else {
+                    "procfs map_files"
+                });
+                frame["mapping_evidence"] = json!("matched at binding and drain snapshots");
+                return Some(());
+            }
+        }
+        if self.omitted > 0 {
+            frame["unavailable_shared_objects"] = json!(self.omitted);
+            if let Some((_, reason)) = self
+                .unresolved
+                .iter()
+                .find(|(maps, _)| maps.iter().any(|m| (m.start..m.end).contains(&pc)))
+            {
+                frame["mapping_issue"] = json!(reason);
+            }
+        }
+        None
+    }
     pub fn sampled(&self, row: &mut Value) {
         let Some(stack) = row.get_mut("stack").and_then(Value::as_array_mut) else {
             return;
@@ -415,7 +634,7 @@ impl MainSymbols {
             }
         }
         if resolved > 0 {
-            row["resolution"] = json!("main image matched at mapping snapshots");
+            row["resolution"] = json!("image matched at mapping snapshots");
             row["mapped_frames"] = json!(resolved);
         }
     }
