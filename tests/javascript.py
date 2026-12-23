@@ -1,6 +1,7 @@
 """Exercise real runtime isolates and task links in isolated local projects."""
 
 import hashlib
+import json
 import shutil
 import subprocess
 import unittest
@@ -114,13 +115,19 @@ export function compress() {
                     )
                     self.assertEqual({e["link"]["type"] for e in edges}, {"send", "receive"})
                     native = self.rows(handle, runtime + ".cpu", anywhere="compress")
-                    self.assertTrue(any(
-                        any(f["name"] == "compress" and f["url"].endswith("/library.mjs")
-                            for f in row["stack"])
-                        and any("zlib" in f["url"] or f["name"] in ("gzipSync", "writeSync")
-                                for f in row["stack"])
-                        for row in native
-                    ))
+                    self.assertTrue(
+                        any(
+                            any(
+                                f["name"] == "compress" and f["url"].endswith("/library.mjs")
+                                for f in row["stack"]
+                            )
+                            and any(
+                                "zlib" in f["url"] or f["name"] in ("gzipSync", "writeSync")
+                                for f in row["stack"]
+                            )
+                            for row in native
+                        )
+                    )
                     if runtime != "bun":
                         loaded = next(f for f in native[0]["stack"] if f["name"] == "compress")
                         self.assertIn("execution_context", loaded)
@@ -148,11 +155,17 @@ export function compress() {
                         self.assertIn("time_ns", sample)
                         if runtime == "bun" and worker != "0":
                             self.assertEqual(sample["clock"], "javascriptcore.sampling")
-                            self.assertTrue(any(
-                                r.get("delta_ns", 0) > 0 for r in self.rows(
-                                    handle, runtime+".cpu", where={"worker": worker},
-                                    anywhere="measured")
-                            ))
+                            self.assertTrue(
+                                any(
+                                    r.get("delta_ns", 0) > 0
+                                    for r in self.rows(
+                                        handle,
+                                        runtime + ".cpu",
+                                        where={"worker": worker},
+                                        anywhere="measured",
+                                    )
+                                )
+                            )
                         else:
                             self.assertIn("delta_us", sample)
                         if runtime != "bun":
@@ -195,7 +208,10 @@ if (a+1===b) console.log(a);
         expected = hashlib.sha256(declared.read_bytes()).hexdigest()
         for script in scripts:
             row = self.rows(
-                handle, "node.cpu", anywhere="inner", limit=1,
+                handle,
+                "node.cpu",
+                anywhere="inner",
+                limit=1,
                 where={"stack.0.scope": "engine", "execution_context": script["execution_context"]},
             )[0]
             frame = next(f for f in row["stack"] if f["name"] == "inner")
@@ -240,35 +256,42 @@ if (prior === Error.prepareStackTrace) console.log(measured(100));
         data = module.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         inputs = [main.name, module.name]
-        plan = dict(mode="prepared", sources=["bun.cpu"], argv=["bun", main.name],
-                    cwd=str(self.root), inputs=inputs, bun_scripts=[module.name])
+        plan = dict(
+            mode="prepared",
+            sources=["bun.cpu"],
+            argv=["bun", main.name],
+            cwd=str(self.root),
+            inputs=inputs,
+            bun_scripts=[module.name],
+        )
         before = self.run_op("status")
         for change in [
-            dict(mode="launch"), dict(sources=["process"]),
-            dict(sources=[{"id":"bun.cpu","optional":True}]), dict(bun_scripts=[]),
-            dict(bun_scripts=[module.name,module.name]), dict(bun_scripts=["other.js"]),
+            dict(mode="launch"),
+            dict(sources=["process"]),
+            dict(sources=[{"id": "bun.cpu", "optional": True}]),
+            dict(bun_scripts=[]),
+            dict(bun_scripts=[module.name, module.name]),
+            dict(bun_scripts=["other.js"]),
         ]:
-            self.run_op("preview", plan={**plan,**change}, reject=True)
+            self.run_op("preview", plan={**plan, **change}, reject=True)
         preview = self.run_op("preview", plan=plan)
         self.assertEqual(preview["effects"]["bun_scripts"]["modules"][0]["sha256"], digest)
         self.assertEqual(self.run_op("status"), before)
         module.write_bytes(data + b"// changed\n")
-        self.run_op("record", request="stale", plan=plan,preview=preview,reject=True)
+        self.run_op("record", request="stale", plan=plan, preview=preview, reject=True)
         module.write_bytes(data)
-        handle, _ = self.capture(
-            "bun", "bind", main.name, inputs, bun_scripts=[module.name]
-        )
+        handle, _ = self.capture("bun", "bind", main.name, inputs, bun_scripts=[module.name])
         self.assertEqual(module.read_bytes(), data)
-        reports = self.rows(handle, "bun.cpu", where={"kind":"cpuprofile.script"})
-        self.assertEqual(len(reports),1)
+        reports = self.rows(handle, "bun.cpu", where={"kind": "cpuprofile.script"})
+        self.assertEqual(len(reports), 1)
         self.assertEqual(reports[0]["input_sha256"], digest)
         self.assertNotEqual(reports[0]["instrumented_sha256"], digest)
         self.assertNotIn("engine_sha256", reports[0])
-        sample=self.rows(handle, "bun.cpu", limit=1,anywhere="measured")[0]
-        frame=next(f for f in sample["stack"] if f["name"]=="measured")
-        self.assertEqual(frame["scriptId"],reports[0]["scriptId"])
-        self.assertEqual(frame["build"],digest)
-        self.assertEqual(frame["original"]["lineNumber"],3)
+        sample = self.rows(handle, "bun.cpu", limit=1, anywhere="measured")[0]
+        frame = next(f for f in sample["stack"] if f["name"] == "measured")
+        self.assertEqual(frame["scriptId"], reports[0]["scriptId"])
+        self.assertEqual(frame["build"], digest)
+        self.assertEqual(frame["original"]["lineNumber"], 3)
         self.assertTrue(frame["original"]["file"].endswith(module.name))
 
     @unittest.skipUnless(shutil.which("tsc"), "requires tsc")
@@ -303,7 +326,10 @@ console.log(1777);
                     if not inline:
                         inputs.append("mapped.mjs.map")
                     handle, _ = self.capture(
-                        runtime, runtime + str(inline), "mapped.mjs", inputs,
+                        runtime,
+                        runtime + str(inline),
+                        "mapped.mjs",
+                        inputs,
                         bun_scripts=["mapped.mjs"] if runtime == "bun" else None,
                     )
                     sample = self.rows(handle, runtime + ".cpu", limit=1, anywhere="mapped")[0]
@@ -311,6 +337,78 @@ console.log(1777);
                     self.assertEqual(frame["original"]["file"], source.name)
                     self.assertEqual(frame["original"]["lineNumber"], 0)
                     self.assertTrue(frame["mapping"])
+
+    def test_deno_matches_transformed_typescript_and_original_bytes(self):
+        if subprocess.run(
+            ["deno", "transpile", "--help"], capture_output=True, timeout=10
+        ).returncode:
+            self.skipTest("Deno transpile command unavailable")
+        source = self.root / "main.mts"
+        source.write_text("""interface Input {
+  n:number
+}
+function measured(ms:number):number {
+ const end=performance.now()+ms;
+ while(performance.now()<end){}
+ return 1777;
+}
+console.log(measured(100));
+""")
+        output = self.root / "generated.mjs"
+        sidecar = self.root / "generated.mjs.map"
+        for case in ["inline", "separate", "replaced"]:
+            with self.subTest(case=case):
+                if case == "replaced":
+                    data = json.loads(sidecar.read_text())
+                    data["sourcesContent"][0] += "\n// different TypeScript"
+                    sidecar.write_text(json.dumps(data))
+                else:
+                    subprocess.run(
+                        [
+                            "deno",
+                            "transpile",
+                            "--no-config",
+                            "--no-check",
+                            "--no-lock",
+                            "--no-remote",
+                            "--no-npm",
+                            "--source-map",
+                            case,
+                            "-o",
+                            output.name,
+                            source.name,
+                        ],
+                        cwd=self.root,
+                        check=True,
+                        timeout=30,
+                        capture_output=True,
+                    )
+                inputs = [source.name, output.name]
+                if case != "inline":
+                    inputs.append(sidecar.name)
+                handle, _ = self.capture("deno", "native-" + case, source.name, inputs)
+                sample = self.rows(handle, "deno.cpu", limit=1, anywhere="measured")[0]
+                frame = next(f for f in sample["stack"] if f["name"] == "measured")
+                self.assertEqual(frame["lineNumber"], 0)
+                if case == "replaced":
+                    self.assertNotIn("original", frame)
+                    self.assertNotIn("mapping", frame)
+                    continue
+                self.assertEqual(frame["build"], frame["engine_sha256"])
+                self.assertTrue(frame["mapping"])
+                self.assertEqual(frame["original"]["lineNumber"], 3)
+                self.assertTrue(frame["original"]["file"].endswith(source.name))
+                report = self.rows(
+                    handle,
+                    "deno.cpu",
+                    where={"kind": "cpuprofile.script", "scriptId": frame["scriptId"]},
+                )[0]
+                self.assertEqual(
+                    report["input_sha256"], hashlib.sha256(source.read_bytes()).hexdigest()
+                )
+                self.assertEqual(
+                    report["transpiled_sha256"], hashlib.sha256(output.read_bytes()).hexdigest()
+                )
 
 
 if __name__ == "__main__":

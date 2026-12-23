@@ -186,6 +186,9 @@ pub(crate) fn apply(
         let mut status = json!({"kind":"cpuprofile.script","scriptId":id,"url":script["url"],
              "method":"source-map-v3","authority":"producer-supplied binding","frames":group.len()});
         status["execution_context"] = script["executionContextId"].clone();
+        if let Some(hash) = script.get("transpiled_sha256") {
+            status["transpiled_sha256"] = hash.clone();
+        }
         if let Some(hash) = script.get("instrumented_sha256") {
             status["instrumented_sha256"] = hash.clone();
         } else if let Some(hash) = script.get("sha256") {
