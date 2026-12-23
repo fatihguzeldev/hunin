@@ -19,7 +19,12 @@ class Delivery(Client):
             sequence=0,
             rows=[dict(self.event, **fields)],
             completion=dict(
-                **self.signal, start_ns=10, end_ns=20, batches=1, method="exact", collection="complete"
+                **self.signal,
+                start_ns=10,
+                end_ns=20,
+                batches=1,
+                method="exact",
+                collection="complete",
             ),
         )["id"]
 
