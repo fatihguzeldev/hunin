@@ -17,6 +17,10 @@ pub fn candidates(args: &Value) -> Result<Value> {
     inventory["host"] = json!({"os":env::consts::OS,"architecture":env::consts::ARCH,"logical_parallelism":std::thread::available_parallelism().ok().map(|n|n.get()),"ci":env::var_os("CI").is_some()});
     inventory["host"]["system"] = platforms::environment::details();
     inventory["targets"] = platforms::targets();
+    #[cfg(target_os = "macos")]
+    {
+        inventory["host"]["profile_sources"] = platforms::counters::apple::inventory();
+    }
     #[cfg(target_os = "linux")]
     {
         inventory["host"]["profile_sources"] = platforms::events::inventory();
@@ -25,7 +29,8 @@ pub fn candidates(args: &Value) -> Result<Value> {
     {
         inventory["host"]["profile_sources"] = platforms::profiles::discover();
     }
-    inventory["effects"] = json!("passive OS process inspection only");
+    inventory["effects"] =
+        json!("passive OS process, system and counter definition inspection only");
     sources::capabilities::select(&mut inventory, args)?;
     Ok(inventory)
 }
@@ -325,6 +330,10 @@ pub fn preview(plan: &Value) -> Result<Value> {
     #[cfg(target_os = "linux")]
     if let Some(offer) = offers.iter_mut().find(|o| o["id"] == "hardware") {
         offer["events"] = json!(platforms::events::selection(plan)?);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(offer) = offers.iter_mut().find(|o| o["id"] == "hardware") {
+        offer["events"] = platforms::counters::apple::events();
     }
     if let Some(path) = plan.get("xdebug") {
         let extension = Path::new(path.as_str().context("expected absolute Xdebug path")?);
