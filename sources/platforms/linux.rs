@@ -2,6 +2,7 @@ use super::*;
 use anyhow::{Context, bail};
 pub(crate) mod cgroup;
 pub(crate) mod events;
+pub(crate) mod host;
 pub(crate) mod images;
 pub(crate) mod perf;
 use std::{fs, os::unix::fs::MetadataExt};
@@ -168,7 +169,7 @@ pub fn threads(pid: u32) -> Result<Vec<Value>> {
             .context("invalid thread identity")?
             .parse()?;
         ensure!(rows.len() < 4096, "thread limit exceeded");
-        match thread_row(&entry.path(),tid,hz as i64) {
+        match thread_row(&entry.path(),tid,hz) {
             Ok(row)=>rows.push(row),
             Err(e)=>rows.push(json!({"kind":"event","name":"thread_unavailable","tid":tid,"reason":e.to_string()}))
         }

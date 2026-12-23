@@ -55,9 +55,8 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
-            | "linux.perf" | "linux.images" | "linux.cgroup" | "windows.images" | "windows.etw" => {
-                Ok(())
-            }
+            | "linux.host" | "linux.perf" | "linux.images" | "linux.cgroup" | "windows.images"
+            | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -117,6 +116,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"linux.perf",output:Perf,modes:MODES,hold:false,
             scope:"user-mode task-clock samples, raw PCs, switches and loss by root process thread",
             setup:"Checks perf_event_open access after binding. Up to 64 tasks, 128 user frames, no kernel frames. interval_ms controls both period and thread discovery. Short tasks and startup can be missed. Off-CPU time alone cannot establish why a thread stopped running. Combine with linux.images to look up main image DWARF and explicit build-matched .debug inputs."
+        },
+        #[cfg(target_os="linux")]
+        Provider{
+            id:"linux.host",output:Process,modes:MODES,hold:false,
+            scope:"visible host CPU counters, frequency policies, root process resource and namespace limits",
+            setup:"Reads /proc/stat, procfs process status and limits, and visible cpufreq policies. Host CPU totals include unrelated work. Quotas require linux.cgroup."
         },
         #[cfg(target_os="linux")]
         Provider{

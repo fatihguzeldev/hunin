@@ -523,6 +523,7 @@ pub fn record_with_lifecycle(
                             s.id.as_str(),
                             "threads"
                                 | "hardware"
+                                | "linux.host"
                                 | "linux.images"
                                 | "linux.cgroup"
                                 | "windows.images"
@@ -537,6 +538,8 @@ pub fn record_with_lifecycle(
                         "windows.images" => images.read(root),
                         #[cfg(target_os = "linux")]
                         "linux.cgroup" => platforms::cgroup::rows(root),
+                        #[cfg(target_os = "linux")]
+                        "linux.host" => platforms::host::rows(root),
                         _ => platforms::thread_rows(root),
                     };
                     let at = ns(start);
@@ -551,7 +554,9 @@ pub fn record_with_lifecycle(
                         }
                         Ok(rows) => {
                             for mut row in rows {
-                                if source.id == "linux.cgroup" {
+                                if source.id == "linux.host" && row["scope"] == "system" {
+                                    row["target"] = row["host_id"].clone();
+                                } else if source.id == "linux.cgroup" {
                                     row["member_pid"] = json!(pid);
                                     row["member"] = json!(target);
                                     row["target"] = row["group_id"].clone();
