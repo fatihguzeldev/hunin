@@ -136,7 +136,8 @@ static void *work(void *unused) {
     printf("%ld\\n",syscall(SYS_gettid));
     fflush(stdout);
     for(int i=0;i<200 && access("finish",F_OK);i++){
-        for (int j=0;j<250000;j++) mem[j%4096]=1;
+        // Cross multiple procfs CPU ticks during the 200 ms observation.
+        for (int j=0;j<2500000;j++) mem[j%4096]=1;
         usleep(10000);
     }
     free((void *)mem);
