@@ -84,6 +84,7 @@ def main():
             run("cargo", "test", "--workspace", "--locked")
         run(sys.executable, "tests/workspace.py", "Workspace", "-v")
         run(sys.executable, "tests/delivery.py", "-v")
+        run(sys.executable, "tests/managed.py", "Retained", "-v")
         run(sys.executable, "tests/knowledge.py", "-v")
         run(sys.executable, "tests/admission.py", "-v")
         run(sys.executable, "tests/experiments.py", "-v")
@@ -109,7 +110,7 @@ def main():
         if args.suite == "go":
             run(sys.executable, "tests/workspace.py", "Profiles", "-v")
         if args.suite == "managed":
-            run(sys.executable, "tests/managed.py", "-v")
+            run(sys.executable, "tests/managed.py", "Managed", "-v")
 
 
 if __name__ == "__main__":

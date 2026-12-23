@@ -56,6 +56,88 @@ class Probe {
 """
 
 
+class Retained(Client):
+    """Offline controls run on every host without the original producer or vendor tools."""
+
+    def portable(self, fmt, data):
+        location = self.root / (fmt + ".json")
+        location.write_text(json.dumps(data))
+        item = self.run_op("import", path=str(location), format=fmt, request="keep")
+        self.assertEqual(item["status"], "complete", item)
+        location.unlink()
+        copy = self.root / "portable.json"
+        self.run_op("export", id=item["id"], path=str(copy), request="pack")
+        self.project = self.root / "other"
+        self.run_op("init")
+        restored = self.run_op("restore", path=str(copy), request="restore")
+        copy.unlink()
+        return restored["id"]
+
+    def test_managed_sample_count_keeps_worker_and_clock(self):
+        events = [
+            dict(
+                type="jdk.ExecutionSample",
+                values=dict(
+                    startTime="2026-11-16T01:02:03.000000017Z",
+                    sampledThread=dict(javaThreadId=worker, osThreadId=worker + 100),
+                    state="STATE_RUNNABLE",
+                    stackTrace=dict(truncated=True, frames=[]),
+                ),
+            )
+            for worker in (2, 3)
+        ]
+        rid = self.portable("jfr-json", dict(recording=dict(events=events)))
+        rows = self.run_op("query", id=rid, query=dict(where=dict(kind="jfr.sample")))["rows"]
+        self.assertEqual([row["worker"] for row in rows], [2, 3])
+        self.assertEqual([row["os_thread"] for row in rows], [102, 103])
+        self.assertTrue(all(r["truncated"] and r["unit"] == "count" for r in rows))
+        self.assertEqual(rows[1]["time_ns"] % 1_000_000_000, 17)
+        self.assertEqual([r["native"] for r in rows], events)
+
+    def test_gpu_replay_stays_separate_after_input_change(self):
+        rows = []
+        for n in (0, 1):
+            common = dict(
+                target="one",
+                pid=42,
+                program_sha256="abc",
+                pass_count=2,
+                execution=n + 1,
+                pass_order=n,
+                replay=bool(n),
+            )
+            common["pass"] = n
+            state = dict(input=n, state="restored", grid=[128, 1, 1], block=[32, 1, 1])
+            rows.extend(
+                [
+                    dict(
+                        **common,
+                        kind="gpu.metric",
+                        name="dram__bytes.sum",
+                        device=0,
+                        context=5,
+                        workload_state=state,
+                        replay_key="range",
+                        value=2048,
+                        unit="bytes",
+                    ),
+                    dict(
+                        **common,
+                        kind="event",
+                        name="gpu_pass_end",
+                        complete=True,
+                        checks={"all_elements": True},
+                    ),
+                ]
+            )
+        rid = self.portable("json", rows)
+        answer = self.run_op("query", id=rid, query={"op": "gpu"})
+        group = answer["result"]["pass_membership"][0]
+        self.assertEqual(group["status"], "withheld")
+        self.assertIn("state", group["reason"])
+        self.assertEqual(len(answer["rows"]), 4)
+
+
 class Managed(Client):
     def record(self, source, argv, tag, **options):
         plan = dict(
