@@ -206,6 +206,14 @@ use `fields` to discover `value.payload.size` and its units and meanings. query 
 
 query `operations` for boundaries scoped by recording, source generation, target, producer, context and task. use a unique operation id within each scope. a worker change that starts a new writer needs an explicit link. the source summary includes open operations, up to 32 rejected boundary examples, missing sequence numbers, the byte budget and truncation. a gap can include a rejected delivery. the recorder cannot count events a writer never flushed. [the signal controls](../tests/signals.py) exercise overlapping socket reads, an interrupted operation and a truncated stream.
 
+### go files and sockets
+
+build `io.go` and `hunin.go` from the Go SDK alongside your program. use `TraceFile(openFile, task)` or `TraceConn(conn, task, false)` for the lifetime of an open handle. pass `true` only to include both socket endpoints. the wrappers omit paths, error messages and payloads. use the returned wrapper for reads, writes and close. each adoption gets a fresh handle. `go.io` names a shared SDK writer. use a distinct task for each logical owner.
+
+`ReadAt` and `WriteAt` report explicit file offsets. sequential reads and writes leave offsets unknown. `run := file.SubmitReadAt(buf, offset)` reports submission and returns a function for your queue. only the first call to `run()` dispatches the read. keep the buffer and file available through completion. match the submission, start and end by operation ID. a submission alone establishes no execution.
+
+inspect `value.requested` on start and `value.bytes`, `value.short`, `value.result` and `value.elapsed_ns` on completion. elapsed time brackets the underlying Go method including waits. the operation interval also includes reporting overhead. `DeliveryError()` reports SDK errors independently of the method result. wrapping a socket can change fast paths used by `io.Copy`. counts cover application calls through this wrapper. cache hits, physical transfers, retransmits and wire sizes need independent evidence.
+
 ### go http requests
 
 build the optional `http.go` from `sdk` language `go` with `hunin.go` and use `&HTTPTrace{Base: transport, ReadSizes: true}` as the client's transport. use the standard go transport with context cancellation. when replacing `http.DefaultTransport`, pass the previous transport as `Base`. set `Task` to a function returning a caller-assigned task id to group related requests. inspect `Err()` for delivery failures. this adds synchronous writes. recording includes network addresses and ports. the adapter omits headers, urls, body contents and error text.
