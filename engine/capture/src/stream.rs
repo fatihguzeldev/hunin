@@ -1,4 +1,4 @@
-use crate::sources::{Output, provider};
+use crate::sources::{Output, gpu, provider};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ pub(crate) struct Source {
     offer: Value,
     pub enabled: bool,
     file: Option<File>,
+    gpu: Option<gpu::Delivery>,
     buf: Vec<u8>,
     remaining: u64,
     accepted: u64,
@@ -73,6 +74,7 @@ impl Source {
             enabled,
             offer: offer.clone(),
             file,
+            gpu: gpu::Delivery::new(offer),
             buf: vec![],
             remaining: STREAM_LIMIT,
             accepted: 0,
@@ -233,9 +235,13 @@ impl Source {
                 ensure!(row["value"].is_object(), "invalid custom fields");
                 None
             }
+            "gpu.activity" | "gpu.metric" | "gpu.resource" if self.gpu.is_some() => None,
             "check" | "event" | "mark" | "sample" => None,
             _ => anyhow::bail!("unsupported event kind"),
         };
+        if let Some(gpu) = &mut self.gpu {
+            gpu.event(&row)?;
+        }
         if let Some(id) = row.get("event_id") {
             ensure!(self.seen.insert(id.to_string()), "duplicate event identity")
         }
@@ -345,6 +351,9 @@ impl Source {
             }
             Ok(n) => self.remaining -= n as u64,
         }
+        if let Some(gpu) = &mut self.gpu {
+            gpu.original.extend_from_slice(&buf[pending..]);
+        }
         let mut start = 0;
         for (i, &byte) in buf.iter().enumerate().skip(pending) {
             if byte == b'\n' {
@@ -380,6 +389,19 @@ impl Source {
                     Ok(_) => self.reject("empty or oversized profile"),
                     Err(e) => self.reject(e),
                 }
+            }
+        }
+        if let Some(gpu) = self.gpu.take() {
+            if !gpu.original.is_empty()
+                && let Err(error) = emit(
+                    &self.id,
+                    json!({"artifact":{"format":"jsonl","base64":STANDARD.encode(gpu.original.as_slice()),"raw_only":true}}),
+                )
+            {
+                self.reject(error);
+            }
+            if !gpu.complete() {
+                self.reject("missing GPU pass summary");
             }
         }
         if self.id == "safari.timeline" && !self.completed {
@@ -483,6 +505,26 @@ mod tests {
         assert!(!sdk.values.contains_key("checksum"));
         assert_eq!(sdk.failed, 1);
     }
+    #[test]
+    fn gpu_requires_every_pass_and_preserves_the_original_stream() {
+        for (passes, expected) in [(1, "complete"), (2, "partial")] {
+            let dir = tempfile::tempdir().unwrap();
+            let offer = json!({"available":true,"id":"cuda.events","gpu":{"passes":passes}});
+            let mut gpu = Source::start(&offer, dir.path()).unwrap();
+            let bytes = b"{\"pid\":9,\"kind\":\"gpu.activity\",\"name\":\"copy\",\"pass\":0}\n{\"pid\":9,\"kind\":\"event\",\"name\":\"gpu_pass_end\",\"pass\":0,\"complete\":true}\n";
+            std::fs::write(dir.path().join("cuda.jsonl"), bytes).unwrap();
+            gpu.drain(9, "p", 10, true, &mut |_, _| Ok(()));
+            std::fs::write(dir.path().join("cuda.jsonl"), b"replacement").unwrap();
+            let mut original = None;
+            let summary = gpu.finish(dir.path(), true, 11, &mut |_, row| {
+                original = Some(STANDARD.decode(row["artifact"]["base64"].as_str().unwrap())?);
+                Ok(())
+            });
+            assert_eq!(summary["status"], expected);
+            assert_eq!(original.unwrap(), bytes);
+        }
+    }
+
     #[test]
     fn oversized_stream_trims_only_the_original_handle() {
         let dir = tempfile::tempdir().unwrap();

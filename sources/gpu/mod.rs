@@ -1,4 +1,8 @@
+mod delivery;
+pub(crate) use delivery::Delivery;
+mod plan;
 use super::{Output::Stream, PREPARED, Provider};
+pub(crate) use plan::plan;
 use serde_json::{Value, json};
 use std::{path::Path, process::Command};
 
@@ -34,6 +38,28 @@ pub(crate) fn unavailable(id: &str) -> Option<&'static str> {
 pub(super) fn prepare(id: &str, cmd: &mut Command, dir: &Path, plan: &Value) {
     if let Some(Stream(name)) = super::provider(id).map(|p| p.output) {
         cmd.env("HUNIN_STREAM", dir.join(name));
+    }
+    if let Some(groups) = plan["gpu"]["passes"].as_array() {
+        let passes = groups
+            .iter()
+            .map(|group| {
+                group
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| name.as_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect::<Vec<_>>();
+        cmd.env(
+            "HUNIN_GPU_PASSES",
+            if id == "metal.compute" {
+                json!(passes).to_string()
+            } else {
+                passes.join(";")
+            },
+        );
     }
     if let Some(set) = plan["metal_set"].as_str() {
         cmd.env("HUNIN_METAL_SET", set);

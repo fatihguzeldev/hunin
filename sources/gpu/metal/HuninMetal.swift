@@ -90,6 +90,11 @@ final class HuninMetal {
         }
     }
 
+    func finish() throws {
+        try session.write(["kind":"event","name":"gpu_pass_end","pass":0,"complete":true,
+                           "pid":ProcessInfo.processInfo.processIdentifier])
+    }
+
     func compute(_ pipeline: MTLComputePipelineState, operation: String,
                  encode: (MTLComputeCommandEncoder) -> Void) throws {
         let pass = MTLComputePassDescriptor()

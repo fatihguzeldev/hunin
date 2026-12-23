@@ -82,6 +82,7 @@ int main() {
             << ",\"warp_size\":" << prop.warpSize << ",\"sm_count\":" << prop.multiProcessorCount
             << ",\"pci_domain\":" << prop.pciDomainID << ",\"pci_bus\":" << prop.pciBusID
             << ",\"pci_device\":" << prop.pciDeviceID << "}\n";
+        out << "{\"kind\":\"event\",\"name\":\"gpu_pass_end\",\"pass\":0,\"complete\":true,\"pid\":" << getpid() << "}\n";
         out.close();
         if (!out) return 1;
     }

@@ -62,6 +62,7 @@ func run() throws {
     guard destination.contents().load(as: UInt32.self) == 0xff0000ff else {
         throw CaptureError.failed("unexpected rendered bytes")
     }
+    try capture.finish()
     print(result.pointee)
 }
 
