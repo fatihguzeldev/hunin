@@ -401,6 +401,11 @@ fn payload(row: &Value) -> impl Iterator<Item = (&String, &Value)> {
         .filter(|(key, _)| !key.starts_with('_') && key.as_str() != "event_id")
 }
 
+/// Compare producer data after establishing shared event identity.
+pub fn same_report(a: &Value, b: &Value) -> bool {
+    payload(a).eq(payload(b))
+}
+
 /// Select event identities first. A predicate on a conflicting value may
 /// select just one report, but cannot settle the value of the event.
 pub(crate) fn events<'a>(
@@ -444,7 +449,7 @@ pub(crate) fn events<'a>(
             let Some(previous) = origin(row).and_then(|id| known.get(&id).copied()) else {
                 continue;
             };
-            if !std::ptr::eq(previous, row) && !payload(previous).eq(payload(row)) {
+            if !std::ptr::eq(previous, row) && !same_report(previous, row) {
                 budget = budget
                     .checked_sub(
                         serde_json::to_vec(previous)?.len() + serde_json::to_vec(row)?.len() + 64,

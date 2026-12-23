@@ -10,7 +10,7 @@ mod stacks;
 mod statistics;
 mod time;
 use anyhow::{Context, Result, bail, ensure};
-pub use select::field;
+pub use select::{field, same_report};
 use select::{reference, unit};
 use serde_json::{Value, json};
 pub use statistics::{deterioration, difference, distribution, finite, numeric};

@@ -3,7 +3,7 @@
 //! Receipt coverage is computed from the current project view.
 use super::*;
 use hunin_project::{Change, View, id, key};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const MAX_BATCHES: u64 = 10000;
 fn declaration(value: &Value) -> Result<()> {
@@ -165,31 +165,38 @@ pub fn exact_count(v: &View, recording: &str, rows: &[Value], query: &Value) -> 
         scope["start_ns"].as_u64().unwrap(),
         scope["end_ns"].as_u64().unwrap(),
     );
+    let membership = |row: &Value| -> Option<bool> {
+        let mut known = true;
+        for field in ["name", "target", "clock"] {
+            match row[field].as_str() {
+                Some(value) if !value.is_empty() => {
+                    if scope[field] != value {
+                        return Some(false);
+                    }
+                }
+                _ => known = false,
+            }
+        }
+        match row["time_ns"].as_u64() {
+            Some(t) if !(start..end).contains(&t) => Some(false),
+            Some(_) if known => Some(true),
+            _ => None,
+        }
+    };
     let mut selected = vec![];
-    let mut origins = BTreeSet::new();
+    let mut origins = BTreeMap::new();
     let mut unresolved = false;
     for row in rows {
-        let applies = ["name", "target", "clock"]
-            .iter()
-            .all(|k| row[*k] == scope[*k]);
-        if !applies {
-            if ["name", "target", "clock"]
-                .iter()
-                .any(|k| row[*k].is_null())
-            {
+        match membership(row) {
+            Some(false) => continue,
+            None => {
                 unresolved = true;
+                continue;
             }
-            continue;
-        }
-        let Some(time) = row["time_ns"].as_u64() else {
-            unresolved = true;
-            continue;
-        };
-        if !(start..end).contains(&time) {
-            continue;
+            Some(true) => {}
         }
         if let Some(origin) = row["_origin"].as_str() {
-            origins.insert(origin);
+            origins.insert(origin, row);
         } else {
             unresolved = true;
         }
@@ -197,6 +204,9 @@ pub fn exact_count(v: &View, recording: &str, rows: &[Value], query: &Value) -> 
             || row["lost"] == true
             || row["complete"] == false
             || row["valid"] == false
+            || row.get("method").is_some_and(|m| m != "exact")
+            || row.get("coverage").is_some_and(|c| c != "complete")
+            || row.get("collection").is_some_and(|c| c != "complete")
         {
             unresolved = true;
         }
@@ -205,15 +215,30 @@ pub fn exact_count(v: &View, recording: &str, rows: &[Value], query: &Value) -> 
     // A contradictory report can change the very fields used to select
     // membership. Include it in conflict detection even outside the interval.
     for row in rows {
-        if row["_origin"].as_str().is_some_and(|o| origins.contains(o))
-            && (!["name", "target", "clock"]
-                .iter()
-                .all(|k| row[*k] == scope[*k])
-                || !row["time_ns"]
-                    .as_u64()
-                    .is_some_and(|t| (start..end).contains(&t)))
+        if row["_origin"]
+            .as_str()
+            .is_some_and(|o| origins.contains_key(o))
+            && membership(row) != Some(true)
         {
             unresolved = true;
+        }
+    }
+    // Closure fixes membership. A later report can contradict it but cannot
+    // add members to the closed recording or change an earlier view.
+    for id in v.dependents(recording)? {
+        let late = v.get(&id)?;
+        if late["late_for"] != recording || late["source"] != source {
+            continue;
+        }
+        if v.rows(&id, Some(source))?.iter().any(|row| {
+            match row["_origin"].as_str().and_then(|o| origins.get(o)) {
+                Some(original) => !hunin_analysis::same_report(original, row),
+                None => membership(row) != Some(false),
+            }
+        }) {
+            coverage["late_conflict"] = json!(true);
+            unresolved = true;
+            break;
         }
     }
     let mut result =

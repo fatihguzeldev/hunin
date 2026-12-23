@@ -60,6 +60,7 @@ def main():
         else:
             run("cargo", "test", "--workspace", "--locked")
         run(sys.executable, "tests/workspace.py", "Workspace", "-v")
+        run(sys.executable, "tests/delivery.py", "-v")
         run(sys.executable, "tests/knowledge.py", "-v")
         run(sys.executable, "tests/admission.py", "-v")
     else:
