@@ -339,6 +339,8 @@ impl Image {
         frame["arch"] = json!(object.arch);
         frame["build"] = json!(object.build);
         frame["mapping"] = json!(map.start);
+        frame["mapping_end"] = json!(map.end);
+        frame["mapping_offset"] = json!(map.offset);
         frame["file_offset"] = json!(offset);
         frame["virtual_address"] = json!(relative);
         let index = self
@@ -631,6 +633,7 @@ impl ImageSymbols {
                 .and_then(|pc| pc.checked_sub(caller as u64))
                 && self.resolve(frame, pc, None).is_some()
             {
+                frame["return_address"] = json!(caller);
                 resolved += 1;
             }
         }
@@ -662,7 +665,8 @@ impl ImageSymbols {
         }
     }
     fn frame(&self, address: u64, base: u64, caller: bool) -> Value {
-        let mut raw = json!({"address":format!("0x{address:x}"),"name":null});
+        let mut raw =
+            json!({"address":format!("0x{address:x}"),"name":null,"return_address":caller});
         if let Some(pc) = address.checked_sub(caller as u64) {
             self.resolve(&mut raw, pc, Some(base));
         }

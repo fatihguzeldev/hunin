@@ -2,12 +2,14 @@
 
 import ctypes
 import hashlib
+import json
 import os
 import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from workspace import Client
 
@@ -94,6 +96,66 @@ int main(void) {
 
     def debug(self, path):
         return self.root / (path.name + ".dSYM") / "Contents/Resources/DWARF" / path.name
+
+    def test_retained_debug_file_reinterprets_only_the_new_selection(self):
+        exe, lib = self.build("c")
+        if MAC:
+            debug = self.debug(lib)
+        else:
+            debug = self.root / "libhot.debug"
+            self.run_tool("objcopy", "--only-keep-debug", lib, debug)
+            self.run_tool("strip", "--strip-debug", lib)
+        source = "macos.unwind" if MAC else "linux.unwind"
+        plan = dict(argv=[str(exe)], cwd=str(self.root), inputs=[str(lib)], sources=[source],
+                    mode="prepared" if MAC else "launch", interval_ms=40)
+        rid = self.run_op("record", plan=plan, request="unwind")["id"]
+        item = self.wait(rid)
+        self.assertEqual(item["status"], "complete", item["summary"]["sources"])
+        (self.root / "started").unlink()
+        question = dict(id=rid, source=source, query=dict(op="ranking"))
+        version = self.run_op("query", **question)["revision"]
+        saved = self.run_op("save", title="initial", request="first", revision=version, **question)
+        before = self.run_op("get", id=saved["id"])["result"]
+        self.assertNotIn("arithmetic", [r["frame"].get("name") for r in before["rows"]])
+        receipt = self.run_op("import", request="debug", path=str(debug),
+                              format="macho-debug" if MAC else "elf-debug")
+        ref = dict(recording=receipt["id"], artifact=receipt["original"]["id"])
+        hold = debug.rename(self.root / "moved")
+        lib.unlink()
+        exe.unlink()
+        query = dict(op="ranking", symbols=ref)
+        preview = self.run_op("reevaluate", id=saved["id"], query=query)
+        answer = preview["answer"]
+        report = answer["result"]["symbolization"]
+        self.assertEqual(report["sha256"], hashlib.sha256(hold.read_bytes()).hexdigest())
+        self.assertGreater(report["resolved"], 0)
+        self.assertEqual(preview["changes"]["frame_mappings"], "changed")
+        self.assertEqual(answer["result"]["total"], before["result"]["total"])
+        hot = next(r["frame"] for r in answer["rows"] if r["frame"].get("name") == "arithmetic")
+        self.assertEqual(hot["prior_frame"]["address"], hot["address"])
+        self.assertEqual(hot["debug_sha256"], report["sha256"])
+        addr = hex(hot["virtual_address"])
+        if MAC:
+            check = self.run_tool("atos", "-o", hold, "-i", addr)
+        else:
+            check = self.run_tool("addr2line", "-f", "-i", "-e", hold, addr)
+        self.assertIn("arithmetic", check)
+        self.assertIn(":" + str(hot["line"]), check)
+        hold.unlink()
+        updated = self.run_op("save_reevaluation", id=saved["id"], query=query, title="resolved",
+                              request="second", revision=preview["revision"])
+        current = self.run_op("get", id=updated["id"])
+        self.assertIn(receipt["id"], current["links"])
+        self.assertEqual(current["recordings"], [rid])
+        self.assertEqual(current["result"]["rows"], answer["rows"])
+        self.assertEqual(self.run_op("get", id=saved["id"])["result"], before)
+        self.assertFalse((self.root / "started").exists())
+        allowed = {k: True for k in [rid, saved["id"], updated["id"]]}
+        policy = self.root / "policy.json"
+        policy.write_text(json.dumps(dict(project=self.identity, items=allowed)))
+        with patch.dict(os.environ, HUNIN_SCOPE_FILE=str(policy)):
+            self.run_op("reevaluate", id=saved["id"], query=query, reject=True)
+            self.run_op("get", id=updated["id"], reject=True)
 
     def exercise(self, language):
         exe, lib = self.build(language)

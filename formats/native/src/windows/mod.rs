@@ -11,8 +11,7 @@ mod events;
 mod io;
 #[cfg(any(windows, test))]
 mod pmc;
-#[cfg(any(windows, test))]
-mod symbols;
+pub(crate) mod symbols;
 #[cfg(any(windows, test))]
 mod trace;
 #[cfg(windows)]

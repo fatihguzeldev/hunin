@@ -350,6 +350,32 @@ fn query(v: &View, args: &Value, scope: Option<&Scope>, freeze: bool) -> Result<
         ensure!(rows.len() <= 500_000, "query work limit exceeded");
     }
     let item = &subjects[0];
+    let symbols = query.as_object_mut().and_then(|q| q.remove("symbols"));
+    let interpretation = if let Some(ref input) = symbols {
+        ensure!(
+            query["op"] != "exact_count" && input.as_object().is_some_and(|o| o.len() == 2),
+            "symbols requires a debug recording and artifact"
+        );
+        let owner = text(input, "recording")?;
+        let key = text(input, "artifact")?;
+        if let Some(scope) = scope {
+            ensure!(
+                scope.whole_item(owner)
+                    && scope.item(&pinned, owner).is_ok()
+                    && subjects
+                        .iter()
+                        .all(|s| s["id"].as_str().is_some_and(|id| scope.whole_item(id))),
+                "debug evidence unavailable"
+            );
+        }
+        let (meta, bytes) = pinned.original(owner, key)?;
+        let mut report = hunin_analysis::symbolize(&mut rows, text(&meta, "format")?, &bytes)?;
+        report["input"] = input.clone();
+        report["sha256"] = meta["sha256"].clone();
+        Some(report)
+    } else {
+        None
+    };
     let mut result = if query["op"] == "exact_count" {
         ensure!(
             subjects.len() == 1
@@ -365,6 +391,10 @@ fn query(v: &View, args: &Value, scope: Option<&Scope>, freeze: bool) -> Result<
         query["limit"] = json!(limit(args, query["limit"].as_u64().unwrap_or(100), 1000)?);
         hunin_analysis::query(&rows, &query)?
     };
+    if let Some(interpretation) = interpretation {
+        result["selection"]["symbols"] = interpretation["input"].clone();
+        result["symbolization"] = interpretation;
+    }
     let page = result
         .as_object_mut()
         .context("missing result")?
@@ -393,6 +423,11 @@ fn put_selection(c: &Change, args: &Value, revision: &str, answer: Value) -> Res
         "dependencies":dependencies,"source":args["source"],"artifact":args["artifact"],
         "view":revision,"query":args["query"],"method_version":answer["result"]["version"]
     });
+    if let Some(owner) = answer["result"]["symbolization"]["input"]["recording"].as_str()
+        && !links.iter().any(|id| id == owner)
+    {
+        links.push(owner.to_owned());
+    }
     if let Some(previous) = answer["changes"]["previous"].as_str() {
         links.push(previous.to_owned());
         selection["previous"] = json!(previous);

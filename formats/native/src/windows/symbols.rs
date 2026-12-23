@@ -66,9 +66,41 @@ fn guarded<T>(read: impl FnOnce() -> Result<T>) -> Result<T> {
         .map_err(|_| anyhow::anyhow!("malformed PDB"))?
 }
 
+pub(crate) fn identity(bytes: &[u8]) -> Result<String> {
+    ensure!(bytes.len() <= 32 << 20, "PDB input limit");
+    guarded(|| signature(bytes))
+}
+
+pub(crate) fn retained(rows: &mut [Value], bytes: &[u8]) -> Result<Value> {
+    let build = identity(bytes)?;
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    let binding = json!({"pdb_inputs":[{"sha256":hash}],"pdb_data":[STANDARD.encode(bytes)]});
+    let reports = project(rows, &binding, true);
+    let report = &reports[0];
+    ensure!(report["reason"].is_null(), "{}", report["reason"]);
+    ensure!(
+        report["resolved_offsets"].as_u64().is_some_and(|n| n > 0),
+        "no matching PDB locations"
+    );
+    Ok(
+        json!({"method":"PDB","build":build,"resolved_offsets":report["resolved_offsets"],
+        "basis":"reported PE CodeView GUID, age and relative address","version":1}),
+    )
+}
+
 /// Only bytes supplied by the capture owner are candidates. The path embedded
 /// in a module or stack is never a capability to open another file.
+#[cfg(any(windows, test))]
 pub(super) fn resolve(rows: &mut [Value], binding: &Value) -> Value {
+    project(rows, binding, false)
+}
+
+fn mapped(frame: &Value, offset: u32) -> bool {
+    matches!((frame["mapping"].as_u64(),frame["address"].as_u64()),
+        (Some(load),Some(address)) if address.checked_sub(load) == Some(offset as u64) && frame["generation"].is_u64())
+}
+
+fn project(rows: &mut [Value], binding: &Value, preserve: bool) -> Value {
     let mut reports = Vec::new();
     let mut requested = BTreeMap::<&str, BTreeSet<u32>>::new();
     for frame in rows
@@ -78,6 +110,9 @@ pub(super) fn resolve(rows: &mut [Value], binding: &Value) -> Value {
         if let Some(build) = frame["build"].as_str()
             && let Some(offset) = frame["offset"].as_u64().and_then(|n| u32::try_from(n).ok())
         {
+            if preserve && !mapped(frame, offset) {
+                continue;
+            }
             requested.entry(build).or_default().insert(offset);
         }
     }
@@ -160,12 +195,25 @@ pub(super) fn resolve(rows: &mut [Value], binding: &Value) -> Value {
             let Some(fields) = values.get(&offset) else {
                 continue;
             };
-            let size = serde_json::to_vec(fields).unwrap().len() + 256;
+            if preserve && !mapped(frame, offset) {
+                continue;
+            }
+            let size = serde_json::to_vec(fields).unwrap().len()
+                + 256
+                + if preserve {
+                    serde_json::to_vec(frame).unwrap().len()
+                } else {
+                    0
+                };
             let Some(remaining) = budget.checked_sub(size) else {
                 reports[*i]["reason"] = json!("PDB frame budget reached");
                 continue;
             };
             budget = remaining;
+            if preserve {
+                let prior = frame.clone();
+                frame["prior_frame"] = prior;
+            }
             frame
                 .as_object_mut()
                 .unwrap()

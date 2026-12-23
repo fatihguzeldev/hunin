@@ -11,6 +11,7 @@ mod statistics;
 mod time;
 mod timeline;
 use anyhow::{Context, Result, bail, ensure};
+pub use hunin_native_formats::symbols::symbolize;
 use select::reference;
 pub use select::{field, same_report, unit};
 use serde_json::{Value, json};
@@ -48,6 +49,9 @@ pub fn decode_bound(format: &str, bytes: &[u8], bindings: Option<&Value>) -> Res
         "eventpipe-json" => hunin_managed_formats::eventpipe(bytes)?,
         "chromium-trace" => browser::chromium(bytes)?,
         "firefox-profiler" => browser::firefox(bytes)?,
+        "elf-debug" | "macho-debug" | "pdb" => {
+            hunin_native_formats::symbols::inspect(format, bytes)?
+        }
         "pprof" => hunin_pprof::decode(bytes)?,
         "cpuprofile" => hunin_cpuprofile::decode_bound(bytes, bindings)?,
         "bun-sampling" => hunin_cpuprofile::sampling(bytes, bindings)?,

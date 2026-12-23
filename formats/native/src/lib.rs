@@ -5,6 +5,7 @@ pub mod gpu;
 pub mod instruments;
 pub mod metal;
 mod nsight;
+pub mod symbols;
 pub mod windows;
 use anyhow::{Context, Result, ensure};
 pub use nsight::{ncu, nsys};

@@ -16,7 +16,7 @@ pub struct Symbols {
     pub build: Option<String>,
     pub arch: String,
     pub sha256: String,
-    text: Option<(u64, u64)>,
+    pub(crate) text: Option<(u64, u64)>,
     executable: Vec<(u64, u64, u64)>,
 }
 
@@ -43,6 +43,10 @@ impl Symbols {
             });
         let pc = pcs.next()?;
         pcs.next().is_none().then_some(pc)
+    }
+
+    pub(crate) fn has_executable_data(&self) -> bool {
+        self.executable.iter().any(|(_, size, _)| *size != 0)
     }
 
     fn read(bytes: &[u8], format: BinaryFormat) -> Result<Self> {
