@@ -78,10 +78,14 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
         }
     }
     let mut db = Project::open(dir, effect != "read").with_context(|| {
-        format!(
-            "open project {}. use init to create a new project",
-            dir.display()
-        )
+        if dir.join("project.sqlite").exists() {
+            format!("open project {}", dir.display())
+        } else {
+            format!(
+                "open project {}. use init to create a new project",
+                dir.display()
+            )
+        }
     })?;
     check_identity(&db, &args)?;
     if let Some(policy) = &scope {

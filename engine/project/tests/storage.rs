@@ -198,3 +198,23 @@ fn quota_exhaustion_preserves_last_monitor_snapshot() -> Result<()> {
     assert_eq!(db.monitor("w")?, None);
     Ok(())
 }
+
+#[test]
+fn reader_sees_prior_revision_while_large_original_is_staged() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut writer = Project::init(root.path(), None)?;
+    let initial =
+        writer.change(|c| c.put(json!({"id":"session","kind":"recording","status":"active"})))?;
+    let committed = writer.change(|c| {
+        c.retain("session", "profile", "xml", &vec![23u8; 8 << 20])?;
+        let item = c.put(json!({"id":"session","kind":"recording","status":"complete"}))?;
+        let reader = Project::open(root.path(), false)?;
+        assert_eq!(reader.read(None, |v| v.get("session"))?, initial);
+        Ok(item)
+    })?;
+    assert_eq!(
+        Project::open(root.path(), false)?.read(None, |v| v.get("session"))?,
+        committed
+    );
+    Ok(())
+}

@@ -58,6 +58,15 @@ fn begin<'a>(db: &'a Connection, project: &'a str) -> Result<Change<'a>> {
     }))
 }
 
+// With a rollback journal, spilling dirty pages holds an exclusive lock
+// while a profile is still being decoded. Select buffering before BEGIN
+// (changing it inside the transaction is too late for the pager). Limit
+// this to bounded deliveries. Large removals can still spill to disk.
+fn transaction(db: &mut Connection, delivery: bool) -> Result<rusqlite::Transaction<'_>> {
+    db.pragma_update(None, "cache_spill", !delivery)?;
+    Ok(db.transaction_with_behavior(TransactionBehavior::Immediate)?)
+}
+
 impl Project {
     pub fn init(dir: &Path, quota: Option<i64>) -> Result<Self> {
         ensure!(quota.is_none_or(|v| v >= 0), "negative quota");
@@ -147,9 +156,7 @@ impl Project {
     fn write<T>(&mut self, finalizing: bool, f: impl FnOnce(&Change) -> Result<T>) -> Result<T> {
         let authority = self.authority.as_ref().context("read-only project")?;
         authority.check(&self.identity)?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = transaction(&mut self.db, !finalizing)?;
         let c = begin(&tx, &self.identity)?;
         let answer = f(&c)?;
         if !finalizing {
@@ -172,9 +179,10 @@ impl Project {
         let fp = digest(&serde_json::to_vec(args)?);
         let authority = self.authority.as_ref().context("read-only project")?;
         authority.check(&self.identity)?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = transaction(
+            &mut self.db,
+            matches!(op, "import" | "restore" | "contribute" | "save"),
+        )?;
         if let Some((prior, hash, result)) = tx
             .query_row(
                 "SELECT operation,fingerprint,receipt FROM receipts WHERE key=?",
