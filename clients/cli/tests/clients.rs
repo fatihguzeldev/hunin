@@ -298,3 +298,94 @@ fn delegated_tools_and_continuations_track_access_changes() {
     drop(rpc);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn transferred_eventpipe_task_evidence_has_the_same_scope_over_stdio() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let target = dir.path().join("target");
+    let file = dir.path().join("trace.json");
+    let bundle = dir.path().join("portable.hunin");
+    let events = [
+        (7, "TaskScheduled/Send", 21),
+        (8, "TaskExecute/Start", 22),
+        (0, "Thread/Sample", 22),
+        (9, "TaskExecute/Stop", 22),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (ty, name, thread))| {
+        let mut event = json!({"id":11+i,"event_id":ty,"name":name,
+                "process":77,"process_index":3,"thread":thread,"thread_index":thread-20,
+                "time_qpc":100*i,"time_ns":100*i,"uncertainty_ns":1,
+                "provider":"System.Threading.Tasks.TplEventSource",
+                "provider_guid":"2e5dba47-a3d2-4d16-8ee0-6671ffdcd7b5",
+                "payload":{"TaskID":9,"OriginatingTaskID":2}});
+        if ty == 0 {
+            event["provider"] = json!("Microsoft-DotNETCore-SampleProfiler");
+            event["provider_guid"] = json!("3c530d44-97ae-513a-1e6d-783e8f8e03a9");
+            event["payload"] = json!({"Type":"Waiting"});
+        }
+        event
+    })
+    .collect::<Vec<_>>();
+    std::fs::write(
+        &file,
+        json!({"format":"hunin-eventpipe-v1","traceevent":"4.0.0","frequency":1000000000,
+        "origin_qpc":0,"events_lost":0,"frames":[],"stacks":[],"events":events})
+        .to_string(),
+    )
+    .unwrap();
+    cli(&source, "init", json!({}));
+    let kept = cli(
+        &source,
+        "import",
+        json!({"request":"keep","path":file,"format":"eventpipe-json"}),
+    );
+    std::fs::remove_file(file).unwrap();
+    cli(
+        &source,
+        "export",
+        json!({"request":"pack","id":kept["id"],"path":bundle}),
+    );
+    cli(&target, "init", json!({}));
+    let copy = cli(
+        &target,
+        "restore",
+        json!({"request":"restore","path":bundle}),
+    );
+    std::fs::remove_file(bundle).unwrap();
+    let args = json!({"id":copy["id"],"query":{"op":"relations","to":{"task":9}}});
+    let expected = cli(&target, "query", args.clone());
+    let edges = expected["rows"].as_array().unwrap();
+    assert!(
+        edges
+            .iter()
+            .all(|r| r["scope"]["context"] == "etlx-process:3" && r["scope"]["pid"] == 77)
+    );
+    assert!(
+        edges
+            .iter()
+            .any(|r| r["link"]["authority"] == "observed" && r["link"]["from"]["task"] == 2)
+    );
+    assert!(edges.iter().any(|r| r["link"]["authority"] == "derived"
+        && r["link"]["from"]["worker"] == 22
+        && r["link"]["start_event"] == 12
+        && r["link"]["stop_event"] == 14));
+    let mut child = command(&target)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rpc = session(&mut child);
+    rpc(1, "initialize", json!({}));
+    let result = rpc(2, "tools/call", json!({"name":"query","arguments":args}));
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(result["structuredContent"], expected);
+    assert_eq!(
+        serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+        expected
+    );
+}
