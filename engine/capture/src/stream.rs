@@ -209,7 +209,7 @@ impl Source {
         row["received_ns"] = json!(now);
         if matches!(
             row["name"].as_str(),
-            Some("memory_end" | "calls_end" | "wall_end")
+            Some("memory_end" | "calls_end" | "wall_end" | "timeline_end")
         ) && row["complete"] == true
         {
             self.completed = true;
@@ -303,6 +303,9 @@ impl Source {
                     Err(e) => self.reject(e),
                 }
             }
+        }
+        if self.id == "safari.timeline" && !self.completed {
+            self.reject("missing or incomplete document timing snapshot");
         }
         if self.id == "linux.wall" && !self.completed {
             self.reject("missing or incomplete native sample summary");

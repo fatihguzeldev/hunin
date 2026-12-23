@@ -290,6 +290,22 @@ pub fn preview(plan: &Value) -> Result<Value> {
         plan.get("browser_script").is_none() || plan.get("browser_page").is_some(),
         "browser_script requires browser_page"
     );
+    if seen.contains("safari.timeline") {
+        ensure!(
+            mode == "prepared"
+                && args.len() == 2
+                && args[1] == "{page}"
+                && plan.get("browser_page").is_some()
+                && plan.get("env").is_none()
+                && plan.get("stdin").is_none()
+                && seen
+                    .iter()
+                    .all(|s| matches!(*s, "process" | "sdk" | "safari.timeline"))
+                && binding["peers"] == json!([])
+                && plan["descendants"] != true,
+            "Safari requires prepared mode, node and {{page}}, local browser_page and no unrelated inputs or process scopes"
+        );
+    }
     if plan.get("browser_page").is_some() {
         let required = |id: &str| {
             offers
@@ -297,11 +313,29 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 .any(|s| s["id"] == id && s["required"] == true && s["available"] == true)
         };
         ensure!(
-            required("sdk")
-                && (required("chromium.trace") || required("firefox.profile"))
+            (required("sdk") || !seen.contains("sdk"))
+                && (required("chromium.trace")
+                    || required("firefox.profile")
+                    || required("safari.timeline"))
                 && args.last() == Some(&"{page}"),
-            "browser_page requires sdk, one isolated browser profile and a final {{page}} argument"
+            "browser_page requires one isolated browser profile and a final {{page}} argument"
         );
+        binding["page_sdk"] = json!(required("sdk"));
+        if required("safari.timeline") {
+            let service =
+                sources::safari_service().context("Apple WebDriver service unavailable")?;
+            let mut tools = vec![file_binding(&service)?];
+            for path in [
+                "/usr/bin/safaridriver",
+                "/usr/sbin/lsof",
+                "/bin/ps",
+                "/Applications/Safari.app/Contents/MacOS/Safari",
+            ] {
+                tools.push(file_binding(Path::new(path))?);
+            }
+            binding["safari"] = json!({"tools":tools,"scope":"process means the Node WebDriver coordinator only. New visible Safari automation session, no existing documents. Does not change system settings.",
+                "effects":"Starts safaridriver on a temporary port. Runs lsof and ps to validate the Apple service. Requests navigation to the bound page once. Reads body.innerText and page performance entries at load. Deletes only its new automation session."});
+        }
         for key in ["browser_page", "browser_script"] {
             if let Some(path) = plan.get(key) {
                 let input =
@@ -314,7 +348,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
             }
         }
         binding["page_effect"] = json!(
-            "launch a private loopback listener for the bound page, SDK script and application events. No third party assets. Synchronous event delivery can delay the page."
+            "launch a private loopback listener for the bound page, SDK script and application events. No third party assets. Synchronous event delivery can delay the page. Without sdk, hunin.js provides a no-op observe function."
         );
     }
     let admissible = offers

@@ -51,7 +51,8 @@ pub(crate) struct Page {
     prefix: String,
     html: Vec<u8>,
     script: Option<Vec<u8>>,
-    writer: File,
+    writer: Option<File>,
+    safari: bool,
 }
 fn token() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -97,9 +98,14 @@ impl Page {
             prefix: format!("/{}/", token()?),
             html: input(page)?,
             script: binding.get("browser_script").map(input).transpose()?,
-            writer: fs::OpenOptions::new()
-                .append(true)
-                .open(dir.join("sdk.jsonl"))?,
+            writer: (binding["page_sdk"] == true)
+                .then(|| {
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(dir.join("sdk.jsonl"))
+                })
+                .transpose()?,
+            safari: binding.get("safari").is_some(),
         }))
     }
     pub fn url(&self) -> Result<String> {
@@ -181,13 +187,18 @@ impl Page {
             ("GET", "index.html") => ("text/html", self.html.as_slice()),
             ("GET", "hunin.js") => (
                 "text/javascript",
-                include_bytes!("../../sdk/browser/hunin.js").as_slice(),
+                if self.writer.is_some() {
+                    include_bytes!("../../sdk/browser/hunin.js").as_slice()
+                } else {
+                    b"globalThis.observe = () => {};".as_slice()
+                },
             ),
             ("GET", "probe.js") => (
                 "text/javascript",
                 self.script.as_deref().context("no script")?,
             ),
             ("POST", "events") if origin == Some(true) && content_type == Some(true) => {
+                let writer = self.writer.as_mut().context("SDK disabled")?;
                 let size = length
                     .filter(|&n| n <= 65536)
                     .context("invalid event size")?;
@@ -200,14 +211,18 @@ impl Page {
                 );
                 row["pid"] = json!(pid);
                 row["scope"] = json!("browser_document");
-                row["pid_scope"] = json!("browser launch, renderer unknown");
+                row["pid_scope"] = json!(if self.safari {
+                    "Node WebDriver coordinator only, renderer unknown"
+                } else {
+                    "browser launch, renderer unknown"
+                });
                 let mut line = serde_json::to_vec(&row)?;
                 line.push(b'\n');
                 ensure!(
-                    self.writer.metadata()?.len() + line.len() as u64 <= 16 * 1024 * 1024,
+                    writer.metadata()?.len() + line.len() as u64 <= 16 * 1024 * 1024,
                     "SDK stream full"
                 );
-                self.writer.write_all(&line)?;
+                writer.write_all(&line)?;
                 stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
                 return Ok(());
             }
@@ -266,7 +281,8 @@ mod tests {
             prefix: "/channel/".to_owned(),
             html: vec![],
             script: None,
-            writer: tempfile::tempfile().unwrap(),
+            writer: Some(tempfile::tempfile().unwrap()),
+            safari: false,
         }
     }
 

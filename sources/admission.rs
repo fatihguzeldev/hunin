@@ -20,7 +20,7 @@ fn executable_matches(id: &str, program: &str) -> bool {
         "python" => versioned("python") || versioned("pypy"),
         "ruby" => versioned("ruby"),
         "php" => versioned("php"),
-        "node" => versioned("node") || name == "nodejs",
+        "node" | "safari" => versioned("node") || name == "nodejs",
         "deno" => name == "deno",
         "bun" => name == "bun",
         "hotspot" => matches!(name, "java" | "javaw"),

@@ -25,6 +25,8 @@ pub const LANGUAGES: &[&str] = &[
     "linux-wall",
     "browser-typescript",
     "firefox-typescript",
+    "safari",
+    "safari-typescript",
 ];
 
 macro_rules! files {
@@ -53,8 +55,15 @@ pub fn sdk(language: &str) -> Result<Value> {
     }
     if matches!(
         language,
-        "chromium" | "firefox" | "browser" | "browser-typescript" | "firefox-typescript"
+        "chromium"
+            | "firefox"
+            | "browser"
+            | "browser-typescript"
+            | "firefox-typescript"
+            | "safari"
+            | "safari-typescript"
     ) {
+        let safari = language.starts_with("safari");
         let firefox = language.starts_with("firefox");
         let typescript = language.ends_with("-typescript");
         let mut bundle = files!(
@@ -82,7 +91,9 @@ pub fn sdk(language: &str) -> Result<Value> {
         } else {
             Value::Null
         };
-        let (argv, source) = if firefox {
+        let (argv, source) = if safari {
+            (json!(["node", "{page}"]), "safari.timeline")
+        } else if firefox {
             (
                 json!([
                     "firefox",
@@ -104,10 +115,14 @@ pub fn sdk(language: &str) -> Result<Value> {
                 "chromium.trace",
             )
         };
+        let mut checks = json!({"exit_code":0,"sdk":{"checksum":1777}});
+        if safari {
+            checks["stdout"] = json!("1777\n");
+        }
         return Ok(
             json!({"language":language,"version":1,"files":bundle,"build":build,
-            "plan":{"mode":"prepared","argv":argv,"browser_page":"probe.html","browser_script":"probe.js","preparation_ms":30000,"sources":["process","sdk",source],"checks":{"exit_code":0,"sdk":{"checksum":1777}}},
-            "instructions":"Use a new directory. Run build if present. Set argv[0] to the selected browser executable. The recording serves the page, generated script and embedded hunin.js only on a temporary loopback origin. Synchronous delivery can delay the page. Firefox writes a PNG, Chromium returns the DOM. Check the document checksum against 1777."}),
+            "plan":{"mode":"prepared","argv":argv,"browser_page":"probe.html","browser_script":"probe.js","preparation_ms":30000,"sources":["process","sdk",source],"checks":checks},
+            "instructions":if safari {"Run build if present in a new directory. Select Node 22 or later. Requires macOS Safari automation permission already enabled. Opens and closes only a fresh visible WebDriver session. Process metrics identify Node. Compare body.innerText on stdout and SDK checksum against 1777."} else {"Use a new directory. Run build if present. Set argv[0] to the selected browser executable. The recording serves the page, generated script and embedded hunin.js only on a temporary loopback origin. Synchronous delivery can delay the page. Firefox writes a PNG, Chromium returns the DOM. Check the document checksum against 1777."}}),
         );
     }
     if let Some(example) = crate::sources::gpu::example(language) {

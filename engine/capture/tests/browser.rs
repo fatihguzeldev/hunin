@@ -117,12 +117,15 @@ fn page_checks(inputs: [(&str, &str); 2]) {
         plan["cwd"] = json!(dir.path());
         plan["duration_ms"] = json!(30000);
         let mut events = vec![];
+        let mut timeline = vec![];
         let out = record(
             &plan,
             &preview(&plan).unwrap(),
             &mut |id, row| {
                 if id == "sdk" {
                     events.push(row);
+                } else if id == "safari.timeline" {
+                    timeline.push(row);
                 }
                 Ok(())
             },
@@ -140,5 +143,31 @@ fn page_checks(inputs: [(&str, &str); 2]) {
         assert!(events.iter().any(|e| e["scope"] == "browser_document"
             && e["value"] == 1777
             && e["context"].is_string()));
+        if language.starts_with("safari") {
+            assert!(
+                timeline
+                    .iter()
+                    .any(|entry| entry["scope"] == "automation_document"
+                        && entry["name"] == "resource"
+                        && entry["duration_ms"].is_number()),
+                "{timeline:?}"
+            );
+            assert_eq!(timeline.last().unwrap()["complete"], true);
+            assert_eq!(timeline.last().unwrap()["entries"], timeline.len() - 1);
+            assert_eq!(
+                out["execution"]["process_scope"],
+                "Node WebDriver coordinator only"
+            );
+        }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opens a new isolated visible Safari session. Requires existing automation permission and Node 22"]
+fn safari_page_sdk() {
+    page_checks([
+        ("safari", "HUNIN_SAFARI_NODE"),
+        ("safari-typescript", "HUNIN_SAFARI_NODE"),
+    ]);
 }

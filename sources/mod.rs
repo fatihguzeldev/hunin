@@ -1,4 +1,4 @@
-pub(crate) use browsers::page::Page;
+pub(crate) use browsers::{page::Page, safari_service};
 mod admission;
 pub(crate) use admission::Admission;
 mod browsers;
@@ -60,7 +60,9 @@ impl Provider {
                 gpu::prepare(self.id, cmd, dir, plan);
                 Ok(())
             }
-            "chromium.trace" | "firefox.profile" => browsers::prepare(self.id, cmd, dir, args),
+            "chromium.trace" | "firefox.profile" | "safari.timeline" => {
+                browsers::prepare(self.id, cmd, dir, args)
+            }
             _ => runtimes::prepare(self.id, cmd, dir, args, plan),
         }
     }

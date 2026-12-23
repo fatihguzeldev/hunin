@@ -172,6 +172,39 @@ fn signal(_status: Option<ExitStatus>) -> Option<i32> {
     }
 }
 
+fn terminate_owned(child: &mut std::process::Child, _binding: &Value) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if _binding.get("safari").is_some() {
+        // Let the coordinator DELETE only its own automation session. This
+        // unreaped PID cannot be reused, including between this check and kill.
+        return if unsafe { libc::kill(child.id() as i32, libc::SIGTERM) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        };
+    }
+    child.kill()
+}
+
+fn stop_owned(
+    child: &mut std::process::Child,
+    binding: &Value,
+) -> Result<(Option<ExitStatus>, Option<String>)> {
+    // Keep closure bounded if the coordinator is still cleaning up a session.
+    let error = terminate_owned(child, binding).err().map(|e| e.to_string());
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(1) {
+        if let Some(end) = child.try_wait()? {
+            return Ok((Some(end), error));
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    Ok((
+        None,
+        Some(error.unwrap_or_else(|| "owned exit unconfirmed".into())),
+    ))
+}
+
 pub fn record(
     plan: &Value,
     reviewed: &Value,
@@ -361,20 +394,7 @@ pub fn record(
                 && let Some(child) = child.as_mut()
             {
                 // Child owns the process handle (or an unreaped Unix child).
-                if let Err(e) = child.kill() {
-                    cleanup = Some(e.to_string());
-                }
-                let since = Instant::now();
-                while since.elapsed() < Duration::from_secs(1) {
-                    end = child.try_wait()?;
-                    if end.is_some() {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(2));
-                }
-                if end.is_none() {
-                    cleanup = Some("owned exit unconfirmed".into())
-                }
+                (end, cleanup) = stop_owned(child, &actual["binding"])?;
             }
             break reason;
         }
@@ -494,11 +514,7 @@ pub fn record(
                     continue;
                 }
                 let c = child.as_mut().unwrap();
-                if c.kill().is_ok() {
-                    end = Some(c.wait()?)
-                } else {
-                    cleanup = Some("owned exit unconfirmed".into())
-                }
+                (end, cleanup) = stop_owned(c, &actual["binding"])?;
                 break reason;
             }
             if preparation.elapsed() >= deadline {
@@ -508,11 +524,7 @@ pub fn record(
                 File::create_new(dir.join("go")).and_then(|mut f| f.write_all(b"release"));
             if release.is_err() {
                 let c = child.as_mut().unwrap();
-                if c.kill().is_ok() {
-                    end = Some(c.wait()?)
-                } else {
-                    cleanup = Some("owned exit unconfirmed".into())
-                }
+                (end, cleanup) = stop_owned(c, &actual["binding"])?;
                 break "release failed".into();
             }
             released = true;
@@ -539,6 +551,11 @@ pub fn record(
     }
     let mut execution = json!({"pid":pid,"target":target,"mode":actual["mode"],"started":true,"exited":exited,"exit_code":end.and_then(|s|s.code()),"signal":signal(end),"duration_ns":duration_ns,
         "duration_scope":"observation start through stop or observed exit","released":released,"released_ns":released_ns,"runtime":version,"stop_reason":reason,"cleanup_error":cleanup});
+    if actual["binding"].get("safari").is_some() {
+        execution["process_scope"] = json!("Node WebDriver coordinator only");
+        execution["stdout_scope"] =
+            json!("loaded automation document body.innerText followed by newline");
+    }
     if let Some(pipes) = outputs {
         for (name, pipe) in pipes {
             pipe.report(&mut execution, name, exited);
