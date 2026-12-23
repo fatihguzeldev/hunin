@@ -180,3 +180,19 @@ fn invalid_or_unknown_payload_layouts_do_not_produce_stack_candidates() {
     assert!(header(IMAGE, 10, 10).decode(&[0; 56]).is_err());
     assert!(header(THREAD, 36, 10).decode(&[0; 23]).is_err());
 }
+
+#[test]
+fn missing_or_rejected_images_do_not_hide_the_verified_process() {
+    let mut rows = fixture();
+    rows.retain(|r| r["kind"] != "windows.etw.image");
+    let result = project(rows, report(), &binding()).unwrap();
+    assert_eq!(sample(&result)["target"], "windows:10:filetime:20000");
+    assert!(sample(&result)["stack"][0]["build"].is_null());
+    let mut invalid = binding();
+    invalid["snapshot"]["images"][0]["base"] = json!("invalid");
+    let result = project(fixture(), report(), &invalid).unwrap();
+    assert!(sample(&result)["stack"][0]["build"].is_null());
+    let mut truncated = header(THREAD, 1, 10);
+    truncated.version = 3;
+    assert!(truncated.decode(&[0; 8]).is_err());
+}

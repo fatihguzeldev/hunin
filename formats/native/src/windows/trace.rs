@@ -171,16 +171,18 @@ struct Worker {
 
 fn snapshot(rows: &mut [Value], index: &Join, binding: &Value) -> Option<usize> {
     let pid = binding["root"]["pid"].as_u64()?;
+    let owner = index.processes.get(&pid)?;
     let snapshot = &binding["snapshot"];
     let (start, end) = (snapshot["start"].as_u64()?, snapshot["end"].as_u64()?);
-    let owner = index.processes.get(&pid)?;
-    let process = owner.at(start)?;
-    if start > end || owner.at(end) != Some(process) {
-        return None;
+    let process = owner.at(end)?;
+    let Some(images) = index.images.get(&pid) else {
+        return Some(process);
+    };
+    if start > end || owner.at(start) != Some(process) {
+        return Some(process);
     }
-    let images = index.images.get(&pid)?;
-    for image in snapshot["images"].as_array()? {
-        let Some(history) = images.get(&n(image, "base")) else {
+    for image in snapshot["images"].as_array().into_iter().flatten() {
+        let Some(history) = image["base"].as_u64().and_then(|base| images.get(&base)) else {
             continue;
         };
         let Some(i) = history.at(start) else { continue };
@@ -248,7 +250,8 @@ pub(super) fn project(
         .as_u64()
         .filter(|&n| n > 0)
         .context("missing QPC frequency")?;
-    let lost = report["events_lost"] != 0
+    let lost = binding["stop_metadata_unavailable"] == true
+        || report["events_lost"] != 0
         || report["buffers_lost"] != 0
         || report["malformed"] != 0
         || report["finalized"] != true
@@ -258,6 +261,10 @@ pub(super) fn project(
             .any(|&k| binding[k].as_u64().unwrap_or(0) > 0);
     report["lost"] = json!(lost);
     report["bindings"] = binding.clone();
+    let trace = binding["session"]
+        .as_str()
+        .or_else(|| report["trace_id"].as_str())
+        .unwrap_or("unknown");
     rows.sort_by_key(|r| n(r, "qpc"));
     let index = Join::index(&rows);
     let root = if lost {
@@ -304,9 +311,9 @@ pub(super) fn project(
                 row["target"] = if root == Some(w.process) {
                     binding["root"]["target"].clone()
                 } else {
-                    json!(format!("etw:{}:{}", w.pid, w.process))
+                    json!(format!("etw:{trace}:{}:{}", w.pid, w.process))
                 };
-                row["worker"] = json!(format!("etw:{}:{}", n(&row, "tid"), w.thread));
+                row["worker"] = json!(format!("etw:{trace}:{}:{}", n(&row, "tid"), w.thread));
             }
             if sample {
                 let matched = worker
@@ -326,7 +333,8 @@ pub(super) fn project(
             } else {
                 if let Some(w) = old {
                     row["old_pid"] = json!(w.pid);
-                    row["old_worker"] = json!(format!("etw:{}:{}", n(&row, "old_tid"), w.thread));
+                    row["old_worker"] =
+                        json!(format!("etw:{trace}:{}:{}", n(&row, "old_tid"), w.thread));
                 }
                 scheduler.observe(&mut row, worker, old, freq);
             }

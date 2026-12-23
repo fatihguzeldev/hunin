@@ -11,6 +11,7 @@ use std::{
 use windows_sys::Win32::System::Diagnostics::Etw::*;
 
 struct Consumer {
+    pointer_size: usize,
     rows: Vec<Value>,
     error: Option<String>,
     skipped: u64,
@@ -36,10 +37,13 @@ impl Consumer {
             provider: provider.as_u128(),
             opcode: h.EventDescriptor.Opcode,
             version: h.EventDescriptor.Version,
-            width: if h.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER as u16 != 0 {
-                4
-            } else {
-                8
+            width: match u32::from(h.Flags)
+                & (EVENT_HEADER_FLAG_32_BIT_HEADER | EVENT_HEADER_FLAG_64_BIT_HEADER)
+            {
+                EVENT_HEADER_FLAG_32_BIT_HEADER => 4,
+                EVENT_HEADER_FLAG_64_BIT_HEADER => 8,
+                0 => self.pointer_size,
+                _ => 0,
             },
             ticks: u64::try_from(h.TimeStamp).context("negative ETW QPC")?,
             pid: h.ProcessId,
@@ -109,6 +113,7 @@ pub fn etl(bytes: &[u8], bindings: Option<&Value>) -> Result<Vec<Value>> {
     std::fs::write(&path, bytes)?;
     let mut name: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut consumer = Consumer {
+        pointer_size: 0,
         rows: vec![],
         error: None,
         skipped: 0,
@@ -132,6 +137,7 @@ pub fn etl(bytes: &[u8], bindings: Option<&Value>) -> Result<Vec<Value>> {
     }
     let header = log.LogfileHeader;
     let detail = unsafe { header.Anonymous2.Anonymous };
+    consumer.pointer_size = detail.PointerSize as usize;
     let valid = header.ReservedFlags == 1
         && header.PerfFreq > 0
         && detail.PointerSize as usize == std::mem::size_of::<usize>();
@@ -150,7 +156,9 @@ pub fn etl(bytes: &[u8], bindings: Option<&Value>) -> Result<Vec<Value>> {
             io::Error::from_raw_os_error(status as i32)
         ));
     }
+    use sha2::{Digest, Sha256};
     let report = json!({"kind":"windows.etw.report","name":"ETL","scope":"system","clock":"QPC",
+        "trace_id":format!("{:x}",Sha256::digest(bytes)),
         "qpc_frequency":header.PerfFreq,"start_filetime":header.StartTime,"end_filetime":header.EndTime,
         "pointer_size":detail.PointerSize,"events_lost":detail.EventsLost,"buffers_lost":header.BuffersLost,
         "finalized":header.EndTime!=0,"malformed":consumer.malformed,"first_issue":consumer.first_issue,

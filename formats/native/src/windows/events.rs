@@ -59,7 +59,8 @@ impl Header {
             (THREAD, 1..=4) => {
                 ensure!((1..=4).contains(&v), "unsupported thread event");
                 let mut event = json!({"kind":"windows.etw.thread","name":boundary(op),"pid":d(0)?,"tid":d(4)?});
-                if v >= 3 && data.len() >= 16 + 7 * w {
+                if v >= 3 {
+                    ensure!(data.len() >= 16 + 7 * w, "truncated thread event");
                     event["affinity"] = json!(p(8 + 4 * w)?);
                     event["win32_start_address"] = json!(p(8 + 5 * w)?);
                     event["base_priority"] = json!(data[12 + 7 * w]);

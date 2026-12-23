@@ -145,12 +145,15 @@ impl Etw {
         self.bindings["root"] = json!({"pid":root.pid,"target":root.id()});
         let capture = || -> Result<Value> {
             let before = qpc()?;
-            let modules = images::snapshot(root)?;
+            let modules = images::snapshot(root);
             let after = qpc()?;
             root.verify(&super::sample(root.pid)?.instance)?;
-            Ok(
-                json!({"start":before,"end":after,"images":modules.into_values().collect::<Vec<_>>()}),
-            )
+            Ok(match modules {
+                Ok(modules) => {
+                    json!({"start":before,"end":after,"images":modules.into_values().collect::<Vec<_>>()})
+                }
+                Err(e) => json!({"start":before,"end":after,"unavailable":e.to_string()}),
+            })
         };
         self.bindings["snapshot"] =
             capture().unwrap_or_else(|e| json!({"unavailable":e.to_string()}));
@@ -190,7 +193,10 @@ impl Etw {
         source.enabled = false;
         if let Err(e) = self.stop() {
             source.reject(format!("{}: {e:#}", self.bindings["session"]));
-            return;
+            if !self.closed {
+                return;
+            }
+            self.bindings["stop_metadata_unavailable"] = json!(true);
         }
         let p = unsafe { &*self.properties.as_ptr().cast::<EVENT_TRACE_PROPERTIES>() };
         self.bindings["events_lost"] = json!(p.EventsLost);
