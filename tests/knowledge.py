@@ -1,0 +1,259 @@
+"""Pinned premises, competing interpretations and scoped workspace refresh."""
+
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from workspace import Client
+
+
+class Knowledge(Client):
+    def contribute(self, request, category, title, *links, **fields):
+        return self.run_op(
+            "knowledge",
+            request=request,
+            category=category,
+            title=title,
+            links=list(links),
+            **fields,
+        )
+
+    def edit(self, old, request, reason, **fields):
+        return self.run_op(
+            "knowledge",
+            request=request,
+            id=old["id"],
+            expected_version=old["version"],
+            reason=reason,
+            **fields,
+        )
+
+    def review(self, item):
+        return self.run_op("get", id=item["id"])["review"]["issues"]
+
+    def test_corrections_leave_historical_views_and_decisions_intact(self):
+        record = self.run_op("contribute", request="r", source="lab", rows=[{"value": 11}])
+        answer = self.run_op(
+            "save",
+            request="s",
+            id=record["id"],
+            title="median",
+            query={},
+            revision=record["revision"],
+        )
+        unverified = self.contribute("h", "finding", "probably the parser")
+        self.assertEqual(unverified["category"], "hypothesis")
+        finding = self.contribute("f", "finding", "delay in the parser", answer["id"], author="lab")
+        decision = self.contribute(
+            "d", "decision", "keep the old parser", finding["id"], notes="pending a second sample"
+        )
+        original = self.run_op("get", id=decision["id"])
+        self.assertEqual(original["versions"], {finding["id"]: finding["version"]})
+        self.assertIn("missing checks", [issue["issue"] for issue in self.review(decision)])
+        investigation = self.run_op(
+            "investigate", request="q", title="which parser?", links=[finding["id"]]
+        )
+        new = self.edit(finding, "f2", "wrong stage", title="delay in the queue", state="corrected")
+        error = self.edit(finding, "f3", "retry", title="concurrent proposal", reject=True)
+        self.assertIn("delay in the queue", error)
+        self.assertIn("concurrent proposal", error)
+        self.run_op(
+            "investigate",
+            request="q2",
+            id=investigation["id"],
+            title="which parser?",
+            expected_version=investigation["version"],
+            notes="review pending",
+        )
+        self.assertEqual(
+            self.run_op("get", id=investigation["id"])["versions"], original["versions"]
+        )
+        self.edit(new, "f4", "insufficient coverage", state="withdrawn")
+        latest = self.run_op("get", id=decision["id"])
+        self.assertEqual(latest["version"], original["version"])
+        self.assertEqual(latest["versions"], original["versions"])
+        self.assertEqual(
+            self.run_op("get", id=decision["id"], revision=decision["revision"]), original
+        )
+        self.assertTrue(
+            {"changed premise", "withdrawn"}.issubset({i["issue"] for i in self.review(decision)})
+        )
+        history = self.run_op("history", id=finding["id"])["items"]
+        self.assertEqual([v["author"] for v in history], [None, None, "lab"])
+        self.assertFalse(history[-1]["author_verified"])
+        related = self.run_op("related", id=finding["id"])
+        incoming = {
+            r["item"]["id"]: r["cited_version"]
+            for r in related["items"]
+            if r["direction"] == "incoming"
+        }
+        self.assertEqual(
+            incoming, {decision["id"]: finding["version"], investigation["id"]: finding["version"]}
+        )
+        self.assertEqual(len(self.run_op("get", id=answer["id"])["result"]["rows"]), 1)
+        self.contribute(
+            "bad",
+            "decision",
+            "invalid pin",
+            finding["id"],
+            versions={finding["id"]: decision["revision"]},
+            reject=True,
+        )
+        self.assertEqual(
+            self.run_op("status", search="which parser")["investigations"][0]["id"],
+            investigation["id"],
+        )
+
+    def test_open_disagreements_and_withdrawals_block_current_endorsement(self):
+        premise = self.contribute("p", "requirement", "must finish in 1 second")
+        substitute = self.contribute("a", "requirement", "2 seconds for batch work")
+        decision = self.contribute(
+            "d", "decision", "use the fast path", premise["id"], dependencies={"batch": False}
+        )
+        use = dict(
+            id=decision["id"], purpose="reuse", target="interactive", current={"batch": False}
+        )
+        self.assertEqual(self.run_op("relevance", **use)["assessment"], "supported")
+        conflict = self.contribute(
+            "x", "disagreement", "batch or interactive?", premise["id"], substitute["id"]
+        )
+        report = self.run_op("relevance", **use)
+        self.assertEqual(report["assessment"], "inconclusive")
+        self.assertIn("disagreement", [i["issue"] for i in report["review"]["issues"]])
+        self.assertEqual(
+            self.run_op("relevance", **{**use, "current": {"batch": True}})["assessment"], "changed"
+        )
+        self.edit(
+            conflict,
+            "bad",
+            "invalid choice",
+            state="resolved",
+            resolution=[decision["id"]],
+            reject=True,
+        )
+        self.edit(
+            conflict,
+            "resolution",
+            "confirmed interactive",
+            state="resolved",
+            resolution=[premise["id"], substitute["id"]],
+        )
+        self.assertEqual(self.run_op("relevance", **use)["assessment"], "supported")
+        self.edit(premise, "withdraw", "new latency budget", state="withdrawn")
+        self.assertEqual(self.run_op("relevance", **use)["assessment"], "inconclusive")
+
+    def test_refresh_pins_order_across_late_publications(self):
+        first = self.run_op(
+            "contribute", request="r", source="queue", close=False, rows=[{"time_ns": 90}]
+        )
+        record = first["id"]
+        question = self.run_op("investigate", request="q", title="which job?", links=[record])
+        last = self.run_op(
+            "contribute",
+            request="s",
+            source="queue",
+            id=record,
+            rows=[{"time_ns": 5}, {"time_ns": 4}],
+        )
+        args = {"from": first["revision"]}
+        whole = self.run_op("changes", **args)
+        page = self.run_op("changes", limit=1, **args)
+        self.run_op(
+            "investigate",
+            request="u",
+            title="which job?",
+            links=[],
+            id=question["id"],
+            expected_version=question["version"],
+        )
+        self.run_op("changes", reject=True, id=record, cursor=page["cursor"], **args)
+        self.run_op("changes", reject=True, **{"from": "unknown"})
+        collected = []
+        while True:
+            self.assertEqual(page["revision"], last["revision"])
+            collected.extend(page["items"])
+            if not page["cursor"]:
+                break
+            page = self.run_op("changes", limit=1, cursor=page["cursor"], **args)
+        self.assertEqual(collected, whole["items"])
+        self.assertEqual(
+            [change["kind"] for change in collected],
+            ["investigation", "recording", "observation", "observation"],
+        )
+        self.assertEqual([change["time_ns"] for change in collected[2:]], [5, 4])
+        self.assertEqual(collected[1]["status"], "complete")
+        self.assertEqual(
+            self.run_op("changes", **{"from": last["revision"]})["items"][0]["links"], []
+        )
+        self.assertEqual(self.run_op("changes", revision=first["revision"], **args)["items"], [])
+
+    def test_restricted_refresh_and_relevance_do_not_expose_hidden_contradictions(self):
+        policy = self.root / "policy.json"
+        premise = self.contribute("p", "requirement", "visible premise")
+        decision = self.contribute(
+            "d", "decision", "visible judgment", premise["id"], dependencies={"batch": False}
+        )
+        recording = self.run_op(
+            "contribute", request="q", source="queue", rows=[{"time_ns": 510}, {"time_ns": 999}]
+        )
+        grants = {
+            premise["id"]: True,
+            decision["id"]: True,
+            recording["id"]: {"sources": {"queue": ["value"]}},
+        }
+        policy.write_text(json.dumps({"project": self.identity, "items": grants}))
+        limited = {"HUNIN_SCOPE_FILE": str(policy)}
+        use = dict(
+            id=decision["id"], purpose="reuse", target="interactive", current={"batch": False}
+        )
+        args = {"from": premise["revision"]}
+        with patch.dict(os.environ, limited):
+            before = self.run_op("relevance", **use)
+            self.assertEqual(before["assessment"], "inconclusive")
+            changes = self.run_op("changes", **args)
+            self.assertEqual(
+                [item["kind"] for item in changes["items"]],
+                ["knowledge", "observation", "observation"],
+            )
+            self.assertNotIn("time_ns", str(changes))
+            cursor = self.run_op("changes", limit=1, **args)["cursor"]
+        hidden = self.contribute("x", "disagreement", "hidden premise", premise["id"])
+        with patch.dict(os.environ, limited):
+            after = self.run_op("relevance", **use)
+            for result in [before, after]:
+                result.pop("revision")
+            self.assertEqual(before, after)
+            self.assertEqual(self.run_op("status", search="hidden premise")["total"], 0)
+            self.assertEqual(self.run_op("changes", **args)["items"], changes["items"])
+            self.assertNotIn(hidden["id"], str(self.run_op("related", id=premise["id"])))
+            self.run_op("related", id=hidden["id"], reject=True)
+            grants.pop(decision["id"])
+            policy.write_text(json.dumps({"project": self.identity, "items": grants}))
+            self.run_op("changes", cursor=cursor, reject=True, **args)
+
+    def test_citations_require_access_to_the_original_premise(self):
+        private = self.contribute("private", "context", "internal build")
+        old = self.contribute("subject", "requirement", "budget", private["id"])
+        decision = self.contribute("choice", "decision", "confidential choice", old["id"])
+        new = self.edit(old, "revision", "applies to all builds", links=[])
+        policy = self.root / "policy.json"
+        grants = {old["id"]: True, decision["id"]: True}
+        policy.write_text(json.dumps({"project": self.identity, "items": grants}))
+        with patch.dict(os.environ, {"HUNIN_SCOPE_FILE": str(policy)}):
+            self.assertEqual(self.run_op("get", id=old["id"])["version"], new["version"])
+            self.run_op("get", id=old["id"], revision=old["version"], reject=True)
+            self.run_op("get", id=decision["id"], reject=True)
+            self.assertEqual(self.run_op("related", id=old["id"])["items"], [])
+            self.assertEqual(self.run_op("status", search="confidential")["total"], 0)
+            changes = self.run_op("changes", **{"from": private["version"]})
+            self.assertEqual([change["version"] for change in changes["items"]], [new["version"]])
+            grants[private["id"]] = True
+            policy.write_text(json.dumps({"project": self.identity, "items": grants}))
+            self.assertEqual(
+                self.run_op("get", id=decision["id"])["versions"][old["id"]], old["version"]
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
