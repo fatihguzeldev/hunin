@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from workspace import BIN
+from browser_matrix import prepare_browser, exercise_browser
 
 HOSTS = ("Linux", "Darwin", "Windows")
 RUNTIMES = (
@@ -110,10 +111,17 @@ def prepare(root, runtime, variant):
         )
     elif runtime == "csharp":
         files["Probe.cs"] = "System.Threading.Thread.Sleep(450);\n" + files["Probe.cs"]
+    if runtime in ("c", "cpp") and sys.platform == "linux":
+        files["calls.c"] = cli(root, "sdk", language="linux-calls")["files"]["calls.c"]
     for path, data in files.items():
         (root / path).write_text(data)
     if guide["build"]:
         build = guide["build"].copy()
+        if "calls.c" in files:
+            subprocess.run(
+                ["cc", "-c", "calls.c", "-o", "calls.o"], cwd=root, check=True, timeout=30
+            )
+            build += ["-rdynamic", "-finstrument-functions", "calls.o", "-ldl"]
         if runtime == "csharp":
             build += ["--disable-build-servers", "-p:UseSharedCompilation=false"]
         subprocess.run(build, cwd=root, timeout=90, capture_output=True, check=True)
@@ -135,7 +143,7 @@ def prepare(root, runtime, variant):
     metadata = dict(
         tool=shutil.which(tool),
         version=version,
-        build=guide["build"],
+        build=build if guide["build"] else None,
         sdk=guide["bundle_sha256"],
         inputs={name: hashlib.sha256(data.encode()).hexdigest() for name, data in files.items()},
     )
@@ -172,6 +180,8 @@ def exercise(root, runtime, mode, base):
             "java": "hotspot.jfr",
             "csharp": "coreclr.eventpipe",
         }.get(runtime)
+        if sys.platform == "linux" and runtime in ("c", "cpp"):
+            profile = "linux.calls"
         if profile is None and sys.platform == "darwin":
             profile = "macos.sample"
         if profile is None:
@@ -186,8 +196,8 @@ def exercise(root, runtime, mode, base):
             plan["function"] = "measured"
         if runtime == "php" and os.getenv("HUNIN_XDEBUG"):
             plan["xdebug"] = os.environ["HUNIN_XDEBUG"]
-        if runtime == "java" and os.getenv("JAVA_HOME"):
-            plan["jfr_tool"] = str(Path(os.environ["JAVA_HOME"]) / "bin/jfr")
+        if runtime == "java" and shutil.which("jfr"):
+            plan["jfr_tool"] = str(Path(shutil.which("jfr")).resolve())
         if runtime == "csharp" and os.getenv("HUNIN_TRACE_EXPORT"):
             plan["eventpipe_tool"] = os.environ["HUNIN_TRACE_EXPORT"]
     try:
@@ -268,16 +278,25 @@ def main():
         for variant in selected[0]["variants"]:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                if runtime in ("chromium", "firefox", "safari"):
-                    parser.error("use the isolated browser suite for browser workloads")
+                browser = runtime in ("chromium", "firefox")
+                if runtime == "safari":
+                    for row in selected:
+                        row["variants"][variant] = {
+                            "support": "missing implementation",
+                            "reason": "no isolated Safari driver",
+                        }
+                    continue
                 try:
                     cli(root, "init")
-                    base, metadata = prepare(root, runtime, variant)
-                    direct = subprocess.run(
-                        base["argv"], cwd=root, capture_output=True, timeout=30, check=True
-                    )
-                    if direct.stdout.strip() != b"1777":
-                        raise ValueError("independent control failed")
+                    if browser:
+                        base, metadata = prepare_browser(cli, root, runtime, variant)
+                    else:
+                        base, metadata = prepare(root, runtime, variant)
+                        direct = subprocess.run(
+                            base["argv"], cwd=root, capture_output=True, timeout=30, check=True
+                        )
+                        if direct.stdout.strip() != b"1777":
+                            raise ValueError("independent control failed")
                 except Exception as error:
                     for row in selected:
                         row["variants"][variant] = {"support": "blocked", "reason": str(error)}
@@ -285,7 +304,11 @@ def main():
                     continue
                 for row in selected:
                     try:
-                        evidence = exercise(root, runtime, row["mode"], base)
+                        evidence = (
+                            exercise_browser(cli, root, row["mode"], base)
+                            if browser
+                            else exercise(root, runtime, row["mode"], base)
+                        )
                     except Exception as error:
                         evidence = {"support": "failed verification", "reason": str(error)}
                     evidence["configuration"] = metadata
