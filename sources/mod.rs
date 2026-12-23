@@ -6,6 +6,7 @@ pub(crate) mod gpu;
 mod runtimes;
 use anyhow::Result;
 pub(crate) use runtimes::export::{conversion, convert};
+pub(crate) use runtimes::javascript;
 use serde_json::{Value, json};
 use std::{path::Path, process::Command};
 
@@ -50,6 +51,7 @@ impl Provider {
         dir: &Path,
         args: &mut Vec<String>,
         plan: &Value,
+        binding: &Value,
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
@@ -79,7 +81,7 @@ impl Provider {
             "chromium.trace" | "firefox.profile" | "safari.timeline" => {
                 browsers::prepare(self.id, cmd, dir, args)
             }
-            _ => runtimes::prepare(self.id, cmd, dir, args, plan),
+            _ => runtimes::prepare(self.id, cmd, dir, args, plan, binding),
         }
     }
 }

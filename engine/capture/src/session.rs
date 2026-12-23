@@ -65,7 +65,7 @@ fn launch_command(
     }
     for source in sources.iter().filter(|s| s.enabled) {
         let p = provider(&source.id).context("source disappeared")?;
-        p.prepare(&mut cmd, dir, &mut args, plan)?;
+        p.prepare(&mut cmd, dir, &mut args, plan, &actual["binding"])?;
         if p.hold {
             cmd.env("HUNIN_READY", dir.join("ready"))
                 .env("HUNIN_GO", dir.join("go"))
@@ -685,7 +685,7 @@ pub fn record(
     let results: Vec<_> = sources
         .into_iter()
         .map(|s| {
-            s.finish(dir, exited, ns(start), &mut |source, mut row| {
+            s.finish(dir, pid, exited, ns(start), &mut |source, mut row| {
                 if matches!(source, "chromium.trace" | "firefox.profile")
                     && let Some(artifact) = row.get_mut("artifact")
                     && let Some(bindings) = scripts.take()

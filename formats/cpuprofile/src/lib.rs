@@ -6,12 +6,38 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 pub fn decode(input: &[u8]) -> Result<Vec<Value>> {
+    decode_bound(input, None)
+}
+
+pub fn decode_bound(input: &[u8], binding: Option<&Value>) -> Result<Vec<Value>> {
     ensure!(
         input.len() <= 32 * 1024 * 1024,
         "profile exceeds byte limit"
     );
-    let profile: Value = serde_json::from_slice(input)?;
-    project(&profile, &mut (128usize * 1024 * 1024))
+    let mut profile: Value = serde_json::from_slice(input)?;
+    if let Some(scripts) = binding.and_then(|b| b.get("scripts")) {
+        ensure!(profile.is_object(), "invalid CPU profile");
+        profile["scripts"] = scripts.clone();
+    }
+    let mut rows = project(&profile, &mut (128usize * 1024 * 1024))?;
+    if let Some(info) = binding {
+        let thread = info["worker"].as_u64().context("missing isolate")?;
+        let context = format!("worker-{thread}");
+        if info["engine"] == "javascriptcore" {
+            rows[0]["decoder"] = json!("javascriptcore-cpuprofile-v1");
+        }
+        for row in &mut rows {
+            for key in ["pid", "runtime", "engine"] {
+                row[key] = info[key].clone();
+            }
+            row["worker"] = json!(thread.to_string());
+            row["context"] = json!(context);
+            if info["engine"] == "javascriptcore" && row.get("clock").is_some() {
+                row["clock"] = json!("javascriptcore.profile");
+            }
+        }
+    }
+    Ok(rows)
 }
 
 /// Decode a V8 profile with the enclosing trace's remaining expansion budget.

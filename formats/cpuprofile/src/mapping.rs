@@ -169,13 +169,16 @@ pub(crate) fn apply(
     }
     for script in scripts {
         let id = script["scriptId"].as_str().unwrap();
-        let Some(group) = grouped.get_mut(id) else {
-            continue;
-        };
+        let group = grouped.entry(id.to_owned()).or_default();
         let mut status = json!({"kind":"cpuprofile.script","scriptId":id,"url":script["url"],
              "method":"source-map-v3","authority":"producer-supplied binding","frames":group.len()});
+        status["execution_context"] = script["executionContextId"].clone();
         if bindings[id].is_none() {
             status["reason"] = json!("ambiguous script identity");
+        } else if let Some(reason) = script.get("reason") {
+            status["reason"] = reason.clone();
+            status["input_sha256"] = script["input_sha256"].clone();
+            status["engine_sha256"] = script["sha256"].clone();
         } else if let Err(error) = bind_script(script, group, &mut status, *remaining) {
             status["reason"] = json!(error.to_string());
         } else {

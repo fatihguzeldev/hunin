@@ -1,11 +1,15 @@
 import { Session } from 'node:inspector';
+import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { writeFileSync } from 'node:fs';
 
-const output = new URL('deno.cpuprofile', import.meta.url);
-if (Deno.permissions.querySync({ name: 'write', path: output }).state !== 'granted') {
+const output = name => new URL(name, import.meta.url);
+if (Deno.permissions.querySync({ name: 'write', path: output('0.cpuprofile') }).state !== 'granted') {
   throw Error('CPU profile output permission unavailable');
 }
 const session = new Session();
 session.connect();
+const loaded = scripts(session);
 function post(command) {
   return new Promise((resolve, reject) =>
     session.post(command, (error, result) => error ? reject(error) : resolve(result))
@@ -17,7 +21,7 @@ globalThis.addEventListener('beforeunload', async (event) => {
   event.preventDefault();
   try {
     const { profile } = await post('Profiler.stop');
-    Deno.writeTextFileSync(output, JSON.stringify(profile), { createNew: true });
+    publish(profile, 0, 'deno', Deno.pid, Deno.version.deno, loaded);
   } finally {
     session.disconnect();
   }

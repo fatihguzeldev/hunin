@@ -387,17 +387,35 @@ impl Source {
         }
         self.buf = buf.split_off(start);
     }
-    pub fn finish(mut self, dir: &Path, exited: bool, now: u64, emit: &mut Emit) -> Value {
+    pub fn finish(
+        mut self,
+        dir: &Path,
+        pid: u32,
+        exited: bool,
+        now: u64,
+        emit: &mut Emit,
+    ) -> Value {
         if self.enabled
             && let Some(Output::File(name, format)) = provider(&self.id).map(|p| p.output)
         {
             if !exited && self.id != "macos.sample" {
                 self.reject("exit-only output pending, instrumentation may continue")
+            } else if matches!(self.id.as_str(), "node.cpu" | "deno.cpu") {
+                crate::sources::javascript::profiles(&self.id.clone(), dir, pid, |result| {
+                    match result {
+                        Ok(row) => self.publish(row, now, emit),
+                        Err(error) => self.reject(format!("{error:#}")),
+                    }
+                });
             } else {
                 match original(&dir.join(name), 64 * 1024 * 1024) {
                     Ok((bytes, false)) if !bytes.is_empty() => {
                         let conversion = self.offer.get("conversion").cloned();
-                        self.publish(json!({"artifact":{"format":format,"base64":STANDARD.encode(&bytes),"raw_only":conversion.is_some()}}),now,emit);
+                        let mut row = json!({"artifact":{"format":format,"base64":STANDARD.encode(&bytes),"raw_only":conversion.is_some()}});
+                        if self.id == "bun.cpu" {
+                            row["artifact"]["bindings"] = json!({"engine":"javascriptcore","runtime":"bun","pid":pid,"worker":0});
+                        }
+                        self.publish(row, now, emit);
                         if let Some(spec) = conversion {
                             match crate::sources::convert(&spec,&bytes){
                                 Ok(data)=>self.publish(json!({"artifact":{"format":spec["format"],"base64":STANDARD.encode(data)}}),now,emit),
@@ -540,7 +558,7 @@ mod tests {
             gpu.drain(9, "p", 10, true, &mut |_, _| Ok(()));
             std::fs::write(dir.path().join("cuda.jsonl"), b"replacement").unwrap();
             let mut original = None;
-            let summary = gpu.finish(dir.path(), true, 11, &mut |_, row| {
+            let summary = gpu.finish(dir.path(), 1, true, 11, &mut |_, row| {
                 original = Some(STANDARD.decode(row["artifact"]["base64"].as_str().unwrap())?);
                 Ok(())
             });

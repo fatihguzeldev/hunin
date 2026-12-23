@@ -1,4 +1,5 @@
 pub(super) mod export;
+pub(crate) mod javascript;
 use super::{Output::*, PREPARED, Provider};
 use anyhow::{Result, bail};
 use serde_json::Value;
@@ -12,9 +13,9 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
         ("python.calls",Stream("calls.jsonl"),"named Python and native calls with timed caller edges on main and threading workers","runpy wrapper and sys.setprofile. 8192 timed events plus totals. Select function by code name in plan.function.",true),
         ("ruby.calls",Stream("ruby.jsonl"),"CRuby calls, returns, exceptions, thread lifetimes and fiber switches","TracePoint wrapper around load. Up to 8192 timed events plus totals. Select method with plan.function.",true),
         ("php.calls",Stream("php.jsonl"),"Zend function call count","Requires Xdebug develop mode with function monitor. Select function with plan.function.",true),
-        ("node.cpu",File("node.cpuprofile","cpuprofile"),"V8 isolate CPU samples","Node --cpu-prof, --cpu-prof-dir and --cpu-prof-name. Exclusive CPU profiler.",false),
-        ("deno.cpu",File("deno.cpuprofile","cpuprofile"),"Deno V8 isolate CPU samples","deno run --preload with node:inspector and beforeunload export. Requires explicit --allow-write --allow-sys=inspector. Explicit exit bypasses export.",false),
-        ("bun.cpu",File("node.cpuprofile","cpuprofile"),"JavaScriptCore CPU samples","Bun --cpu-prof, --cpu-prof-dir and --cpu-prof-name. Exclusive CPU profiler.",false),
+        ("node.cpu",File("0.cpuprofile","cpuprofile"),"V8 main and inherited worker isolate CPU samples","Node --require with node:inspector. Exclusive CPU profiler. Exports on isolate exit. May miss forcibly terminated workers. Debugger reads matching script inputs and retains declared source maps. 128 isolates, 64 MiB total.",false),
+        ("deno.cpu",File("0.cpuprofile","cpuprofile"),"Deno V8 main isolate CPU samples","deno run --preload with node:inspector and beforeunload export. Requires explicit --allow-write --allow-sys=inspector. Debugger reads matching script inputs and retains declared source maps. Explicit exit bypasses export.",false),
+        ("bun.cpu",File("bun.cpuprofile","cpuprofile"),"JavaScriptCore main VM CPU samples","Bun --cpu-prof, --cpu-prof-dir and --cpu-prof-name. Exclusive CPU profiler. Worker coverage and script builds unavailable.",false),
         ("hotspot.jfr",File("java.jfr","jfr"),"HotSpot runtime events","-XX:StartFlightRecording with profile settings and dumponexit. Select jfr_tool to convert execution and native method samples.",false),
         ("coreclr.eventpipe",File("clr.nettrace","nettrace"),"CoreCLR runtime events","DOTNET_EnableEventPipe and EventPipe output path. Select eventpipe_tool for a separate TraceExport conversion.",false),
     ].into_iter().map(|(id,output,scope,setup,hold)|Provider{id,output,scope,setup,hold,modes:PREPARED})
@@ -25,6 +26,7 @@ pub(super) fn prepare(
     dir: &Path,
     args: &mut Vec<String>,
     plan: &Value,
+    binding: &Value,
 ) -> Result<()> {
     let helper = match id {
         "go.cpu" => {
@@ -36,19 +38,23 @@ pub(super) fn prepare(
         "python.wall" | "python.calls" => Some(("python.py", include_str!("python.py"))),
         "ruby.calls" => Some(("ruby.rb", include_str!("ruby.rb"))),
         "php.calls" => Some(("php.php", include_str!("php.php"))),
-        "deno.cpu" => {
-            let preload = dir.join("deno.mjs");
-            std::fs::write(&preload, include_str!("deno.mjs"))?;
-            args.splice(1..1, ["--preload".into(), preload.display().to_string()]);
+        "node.cpu" | "deno.cpu" => {
+            javascript::prepare(
+                id,
+                dir,
+                args,
+                binding,
+                plan["inputs"].as_array().map_or(0, Vec::len),
+            )?;
             None
         }
-        "node.cpu" | "bun.cpu" => {
+        "bun.cpu" => {
             args.splice(
                 0..0,
                 [
                     "--cpu-prof".into(),
                     format!("--cpu-prof-dir={}", dir.display()),
-                    "--cpu-prof-name=node.cpuprofile".into(),
+                    "--cpu-prof-name=bun.cpuprofile".into(),
                 ],
             );
             None
