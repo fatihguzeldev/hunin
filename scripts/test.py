@@ -50,6 +50,7 @@ def main():
             "gui",
             "calls",
             "javascript",
+            "js-controls",
             "browser-network",
             "native-unwind",
             "instruments",
@@ -63,6 +64,7 @@ def main():
         print("gui         browser controls with HUNIN_CHROMIUM and playwright-core")
         print("calls       ordered interpreter and monitor controls")
         print("javascript  Node, Deno and Bun tasks, worker profiles, JS and TS locations")
+        print("js-controls  Node, Deno, Bun and headless browser timing and loss controls")
         print("browser-network  loopback HTTP with headless HUNIN_CHROMIUM and HUNIN_FIREFOX")
         print("native-unwind  optimized C, C++ and Rust stack controls with native unwind tables")
         print("instruments live Xcode attachment, system activity and Metal traces")
@@ -73,6 +75,7 @@ def main():
     if args.suite in {
         "calls",
         "javascript",
+        "js-controls",
         "browser-network",
         "native-unwind",
         "instruments",
