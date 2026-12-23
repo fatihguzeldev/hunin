@@ -38,7 +38,17 @@ fn count(v: &Value, key: &str, default: usize) -> Result<usize> {
 }
 
 fn validate_case(case: &Value, method: &Value) -> Result<()> {
-    validate_keys(case, &["plan", "name", "warmups", "replays", "preparation"])?;
+    validate_keys(
+        case,
+        &[
+            "plan",
+            "name",
+            "warmups",
+            "replays",
+            "preparation",
+            "external",
+        ],
+    )?;
     let plan = &case["plan"];
     ensure!(plan.is_object(), "case plan required");
     if let Some(sources) = method.get("required_sources") {
@@ -231,9 +241,49 @@ pub fn schedule(method: &Value) -> Result<Value> {
     for (i, name) in resolved.iter().enumerate() {
         let case = by_name[name];
         let warmups = count(case, "warmups", warmups)?;
-        attempts += 1 + warmups;
+        if let Some(external) = case.get("external") {
+            validate_keys(external, &["boundary", "timeout_ms"])?;
+            ensure!(
+                external["boundary"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+                    && external["timeout_ms"]
+                        .as_u64()
+                        .is_some_and(|v| (1..=86_400_000).contains(&v)),
+                "external operation needs a named boundary and finite timeout_ms"
+            );
+            let plan = &case["plan"];
+            ensure!(
+                plan["pid"].is_u64()
+                    && warmups == 0
+                    && plan.get("checks").is_none()
+                    && plan.get("duration_ms").is_none()
+                    && plan
+                        .get("sources")
+                        .is_none_or(|sources| sources.as_array().is_some_and(|ss| ss.iter().any(
+                            |s| s == "process" || s["id"] == "process" && s["optional"] != true
+                        ))),
+                "external operations need a borrowed target, mandatory process source and explicit boundaries"
+            );
+            ensure!(
+                method["comparison"]["method"]["independent"] != true,
+                "persistent operations cannot assume independent process starts"
+            );
+        } else {
+            attempts += 1 + warmups;
+        }
         let replay = count(case, "replays", count(method, "replays", 0)?)?;
-        device_executions += (1 + replay) * (1 + warmups);
+        if case.get("external").is_none() {
+            device_executions += (1 + replay) * (1 + warmups);
+        } else {
+            ensure!(replay == 0, "external operations cannot request replay");
+            if let Some(comparison) = method.get("comparison") {
+                ensure!(
+                    comparison["method"]["field"] == "external.interval_ns",
+                    "external operations measure the acknowledged interval"
+                );
+            }
+        }
         let pair = (cases.len() == 2
             && resolved
                 .chunks(2)
@@ -242,6 +292,10 @@ pub fn schedule(method: &Value) -> Result<Value> {
         .then_some(i / 2);
         let mut trial = json!({"position":i,"case":name,"pair":pair,"block":i/width,"warmups":warmups,
             "first_effect":if warmups>0{"warmup"}else{"capture"},"replays":replay,"plan":case["plan"]});
+        if let Some(external) = case.get("external") {
+            trial["external"] = external.clone();
+            trial["first_effect"] = json!("attach and wait for begin");
+        }
         preparation.resolve(case, &mut trial)?;
         remaining = remaining
             .checked_sub(serde_json::to_vec(&trial)?.len())
@@ -258,7 +312,7 @@ pub fn schedule(method: &Value) -> Result<Value> {
         "device execution budget exceeded"
     );
     let mut plan = json!({"version":1,"order":order,"seed":method["seed"],"random_method":"ChaCha8-v1",
-        "budget":budget,"max_launches":attempts,"device_executions":device_executions,"preparations":attempts-n,
+        "budget":budget,"max_launches":attempts,"device_executions":device_executions,"preparations":preparation.launches+trials.iter().map(|trial|trial["warmups"].as_u64().unwrap() as usize).sum::<usize>(),
         "checks":checks,"continue_on":method["continue_on"],"trials":trials,"stop_when":method["stop_when"]});
     if let Some(comparison) = method.get("comparison") {
         plan["comparison"] = declaration::bind(comparison, &plan)?;

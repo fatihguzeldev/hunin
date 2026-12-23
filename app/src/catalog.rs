@@ -21,6 +21,7 @@ operations! {
 "sdk","read","show the selected instrumentation source and preparation instructions","language","";
 "preview","read","resolve target identity, required sources, limits and effects without executing work","plan","";
 "record","execute","authorize one recording and return its id. reuse the same request after a lost reply","request plan","preview";
+"signal","control","acknowledge begin or finish for a waiting external operation. finish requires a participant report","request id trial boundary","report";
 "control","control","add_source or remove_source, pause or stop_admission between trials, cancel an owned trial, stop observation, terminate an owned launch or save a rolling interval [start_ns,end_ns)","request id action","start_ns end_ns source optional timeout_ms trial";
 "resume","execute","resume the same paused owner at the next unstarted position","request id expected_version","";
 "get","read","open a recording, selection, experiment, control or investigation by stable identity","id","revision";
@@ -67,6 +68,7 @@ fn property(key: &str) -> Value {
         "method" => {
             json!({"type":"object","description":"for execution supply cases [{name,plan}], order, repetitions, budget, optional warmups and checks. for comparisons specify the statistical method"})
         }
+        "boundary" => json!({"type":"string","enum":["begin","finish"]}),
         "action" => {
             json!({"enum":["stop","terminate","save","add_source","remove_source","pause","stop_admission","cancel"]})
         }
@@ -76,7 +78,7 @@ fn property(key: &str) -> Value {
         }
         "close" | "optional" => json!({"type":"boolean"}),
         "completion" | "loss" | "details" | "versions" | "current" | "dependencies" | "preview"
-        | "definition" => {
+        | "definition" | "report" => {
             json!({"type":"object"})
         }
         "request" => {

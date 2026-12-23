@@ -1,6 +1,7 @@
 //! A submitted request owns at most one worker. The request receipt never
 //! contains the private dispatch grant or raw environment supplied to a run.
 mod experiment;
+pub(crate) mod external;
 use super::*;
 use crate::rolling::Buffer;
 use hunin_project::{Change, id};
@@ -277,7 +278,7 @@ pub fn worker() -> Result<()> {
     let result = if input["experiment"] == true {
         worker.experiment(&input["review"])
     } else {
-        worker.record(owner, &input["plan"], &input["review"], None)
+        worker.record(owner, &input["plan"], &input["review"], None, None)
     };
     let outcome = result.unwrap_or_else(
         |error| json!({"status":"uncertain","error":format!("{error:#}"),"coverage":"unknown"}),
@@ -411,7 +412,10 @@ impl Worker<'_> {
         plan: &Value,
         review: &Value,
         deadline: Option<Instant>,
+        external: Option<&Value>,
     ) -> Result<Value> {
+        let announced = std::cell::Cell::new(false);
+        let initial = Instant::now();
         let buffer = RefCell::new(plan.get("rolling").map(Buffer::new).transpose()?);
         if let Some(b) = buffer.borrow_mut().as_mut() {
             b.configure(review);
@@ -446,13 +450,33 @@ impl Worker<'_> {
                         .borrow()
                         .update_monitor(self.owner, self.secret, &b.monitor())
                 } else {
-                    self.publish(recording, source, row)
+                    self.publish(recording, source, row)?;
+                    if let Some(spec) = external
+                        && source == "process"
+                        && !announced.get()
+                    {
+                        self.waiting(recording, spec)?;
+                        announced.set(true);
+                    }
+                    Ok(())
                 }
             },
             &mut || {
                 let cmd = self.control(buffer.borrow().as_ref(), Some(recording))?;
                 if cmd.is_none() && deadline.is_some_and(|d| Instant::now() >= d) {
                     return Ok(Some("stop".into()));
+                }
+                if cmd.is_none()
+                    && let Some(spec) = external
+                {
+                    if announced.get() {
+                        return self.boundary(recording);
+                    }
+                    if initial.elapsed()
+                        >= Duration::from_millis(spec["timeout_ms"].as_u64().unwrap())
+                    {
+                        return Ok(Some("stop".into()));
+                    }
                 }
                 Ok(cmd)
             },

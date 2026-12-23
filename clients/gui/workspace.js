@@ -190,6 +190,13 @@ function activeControls(item) {
   }
   if (item.origin !== 'local') return actions;
   if (item.kind === 'experiment') {
+    if (allowed('signal') && ['waiting','working'].includes(item.external?.state)) {
+      const ext=item.external, begin=ext.state==='waiting';
+      actions.append(element('p',ext.state+' · '+ext.definition.boundary),
+        button(begin?'begin operation':'report completion',()=>edit('signal',{
+          id:item.id,trial:ext.recording,boundary:begin?'begin':'finish',...(begin?{}:{report:{completed_work:null,outcome:null}})
+        })));
+    }
     if (!item.admission) {
       actions.append(button('pause after trial',() => edit('control',{id:item.id,action:'pause'})));
     }

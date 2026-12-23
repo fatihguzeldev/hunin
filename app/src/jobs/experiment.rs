@@ -152,8 +152,16 @@ impl Worker<'_> {
                         plan,
                         reviewed,
                         if preparing { deadline } else { None },
+                        if measuring {
+                            trial.get("external")
+                        } else {
+                            None
+                        },
                     )
                     .unwrap_or_else(|e| json!({"status":"uncertain","error":e.to_string()}));
+                if measuring && trial.get("external").is_some() {
+                    self.close_external(&recording, &mut summary)?;
+                }
                 let expired = preparing && deadline.is_some_and(|d| Instant::now() >= d);
                 if expired {
                     summary["status"] = json!("partial");
@@ -231,6 +239,9 @@ impl Worker<'_> {
                     c.put(item)?;
                     let mut exp = c.get(self.owner)?;
                     exp["history"] = json!(history);
+                    if exp["external"]["recording"] == recording {
+                        exp["external"] = summary["execution"]["external"].clone();
+                    }
                     if measuring || (!complete && !retry) {
                         exp["positions"][position]["status"] =
                             json!(if summary["status"] == "uncertain" {
@@ -268,7 +279,9 @@ impl Worker<'_> {
                         json!({"status":if summary["execution"]["exited"]==true || summary["execution"]["started"]==false{"stopped"}else{"uncertain"},"history":history,"next":position+1,"reason":"owned trial cancelled","cancelled_recording":recording}),
                     );
                 }
-                if summary["execution"]["stop_reason"] != "exit" {
+                if summary["execution"]["stop_reason"] != "exit"
+                    && summary["execution"]["stop_reason"] != "external completion"
+                {
                     return Ok(
                         json!({"status":if summary["status"]=="stopped"{"stopped"}else{"uncertain"},"history":history,"next":position+1,"reason":"trial did not reach a confirmed exit","recording":recording}),
                     );

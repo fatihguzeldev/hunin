@@ -428,6 +428,25 @@ pub fn compare_trials(a: &[Value], b: &[Value], method: &Value) -> Result<Value>
         a.len().saturating_add(b.len()) <= 500_000,
         "too many members"
     );
+    let mut targets = BTreeSet::new();
+    let mut shared_targets = BTreeSet::new();
+    for target in a
+        .iter()
+        .chain(b)
+        .filter_map(|r| r["shared_target"].as_str())
+    {
+        if !targets.insert(target) {
+            shared_targets.insert(target);
+        }
+    }
+    let mut adjusted;
+    let method = if shared_targets.is_empty() {
+        method
+    } else {
+        adjusted = method.clone();
+        adjusted["independent"] = json!(false);
+        &adjusted
+    };
     let required = key_list(method, "required_checks")?;
     let a = arm(a, method, "a", required)?;
     let b = arm(b, method, "b", required)?;
@@ -453,7 +472,7 @@ pub fn compare_trials(a: &[Value], b: &[Value], method: &Value) -> Result<Value>
     let comparable = incompatible.is_empty() && x.is_number() && y.is_number();
     let checked = a.checks && b.checks;
     let planned = method["planned"] == true && method["exclude_outliers"] != true;
-    let eligible = shared.is_empty() && a.complete && b.complete;
+    let eligible = shared_targets.is_empty() && shared.is_empty() && a.complete && b.complete;
     let qualified = comparable
         && eligible
         && planned
@@ -464,7 +483,7 @@ pub fn compare_trials(a: &[Value], b: &[Value], method: &Value) -> Result<Value>
         && unit.is_some();
     let mut out = json!({"a":a.report(),"b":b.report(),"method":method,"unit":unit,"version":1,
         "summary":summary,"comparable":comparable,"incompatible":incompatible,"checks_passed":checked,
-        "conditions":controls,"shared_recordings":shared,"descriptive_only":!qualified,
+        "conditions":controls,"shared_recordings":shared,"shared_targets":shared_targets,"descriptive_only":!qualified,
         "retrospective":!planned,"difference":null,"ratio":null,"percent_change":null,"decision":"inconclusive"});
     if !comparable {
         return Ok(out);

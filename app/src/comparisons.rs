@@ -317,6 +317,15 @@ fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result
         }
         return Ok(row);
     }
+    if let Some(external) = actual.get("external") {
+        row["shared_target"] = actual["target"].clone();
+        row["controls"]["external_boundary"] = external["definition"].clone();
+        if key == "external.interval_ns" {
+            row["unit"] = json!("ns");
+            row["boundary"] = json!("participant acknowledgements on observer clock");
+            row["completed_work"] = external["report"]["completed_work"].clone();
+        }
+    }
     if key == "duration_ns" {
         row["unit"] = json!("ns");
         row["boundary"] = actual

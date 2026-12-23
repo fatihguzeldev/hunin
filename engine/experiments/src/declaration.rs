@@ -59,7 +59,7 @@ pub(crate) fn bind(declaration: &Value, schedule: &Value) -> Result<Value> {
         "ns"
     };
     ensure!(
-        measured || method["field"] == "duration_ns",
+        measured || method["field"] == "duration_ns" || method["field"] == "external.interval_ns",
         "unsupported trial measurement"
     );
     ensure!(

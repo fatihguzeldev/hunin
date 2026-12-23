@@ -136,6 +136,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
                 "knowledge" => knowledge::write(c, &args),
                 "investigate" => knowledge::investigate(c, &args),
                 "resume" => jobs::resume(c, &args),
+                "signal" => jobs::external::signal(c, &args),
                 "control" => rolling::control(c, &args),
                 "remove" => c.remove(text(&args, "id")?, &args["preview"]),
                 "quota" => c.set_quota(quota(&args)?),
