@@ -328,6 +328,12 @@ function evidence(item) {
     for (const side of ['from','to']) bar.append(button('follow ' + side,() =>
       query({...selection,cursor:undefined,query:{op:'relations',node:item.link[side]}})));
   }
+  if (allowed('query') && item.kind === 'instruments.event' && item._artifact && item.stack_ref && !item.stack) {
+    bar.append(button('stack definition', () => query({
+      id:item._recording,artifact:item._artifact,revision:selection?.revision,
+      query:{op:'rows',where:{stack_ref:item.stack_ref,stack:{present:true}}}
+    })));
+  }
   if (allowed('original') && item._artifact) bar.append(button('original bytes', () => edit('original',
     {id:item._recording,artifact:item._artifact,revision:selection?.revision})));
   links.append(bar);

@@ -116,25 +116,37 @@ export function flame(container, rows, total, show, navigate) {
 
 // Keep field names in the key. A queue id and worker id can have the same value.
 const trackFields = ['_recording','_source','_generation','clock','clock_id','epoch',
-  'target','pid','thread','tid','worker','task','device','context','stream','pass','queue','kind','name'];
+  'execution','replay','clock_origin_ns','queue_id','target','pid','thread','tid','worker','task','device','context','stream','pass','queue','kind','name'];
 
 export function timeline(container, rows, show, select) {
   const tracks = new Map();
   let omitted = 0;
   for (const row of rows) {
-    const stamp = row.time_ns ?? row.start_ns ?? row.time ?? row.start;
-    if (stamp == null || !/^-?\d+$/.test(stamp)) {
+    const field = ['time_ns','start_ns','time','start','unix_ns','source_ns','unix_ms'].find(k => row[k] != null);
+    const ticks = field === 'time' || field === 'start';
+    const end = ticks ? row.end : row.end_ns;
+    if (!field || !/^-?\d+$/.test(row[field]) || (end != null && !/^-?\d+$/.test(end)) ||
+        (ticks ? row.end_ns : row.end) != null) {
+      omitted++;
+      continue;
+    }
+    const start = BigInt(row[field]) * (field === 'unix_ms' ? 1000000n : 1n);
+    if (end != null && BigInt(end) < start) {
       omitted++;
       continue;
     }
     const scope = Object.fromEntries(trackFields.filter(k => row[k] != null).map(k => [k,row[k]]));
-    const unit = row.time_ns != null || row.start_ns != null ? 'ns' : row.tick_unit ?? 'native ticks';
+    if (scope.clock == null && scope.clock_id == null) {
+      if (field.startsWith('unix_')) scope.clock_id = 'unix';
+      if (field === 'source_ns') scope.clock_id = 'producer-local';
+    }
+    const unit = ticks ? row.tick_unit ?? 'native ticks' : 'ns';
     const key = json({scope,unit});
     if (!tracks.has(key)) tracks.set(key, []);
-    tracks.get(key).push({start:BigInt(stamp), end:BigInt(row.end_ns ?? row.end ?? stamp), row});
+    tracks.get(key).push({start, end:BigInt(end ?? start), row});
   }
   container.append(element('p', 'independent axes · individual observations on this page · no interpolation. use the table for overlapping marks and untimed rows.'));
-  if (omitted) container.append(element('p', omitted + ' rows have no integral timestamp', 'warning'));
+  if (omitted) container.append(element('p', omitted + ' rows have missing or incompatible timestamps', 'warning'));
   for (const [key, marks] of tracks) {
     const {scope,unit} = parse(key);
     const label = Object.entries(scope).filter(([k]) => k !== '_generation').map(([k,v]) =>

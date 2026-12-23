@@ -311,3 +311,24 @@ test('an exact delivery count waits for a missing batch',async t => {
   await page.locator('#summary').getByText('exact true').waitFor();
   assert.deepEqual((await read()).rows,[{count:2}]);
 });
+
+test('timeline keeps producer ticks separate from scaled Unix time and reopens the selected interval', async t => {
+  const {cli,start,cleanup} = project();
+  cli('contribute',{request:'clocks',source:'independent',title:'two clocks',rows:[
+    {kind:'pulse',unix_ms:1760000000000},
+    {kind:'pulse',source_ns:19}
+  ]});
+  const {page,close} = await gui(start);
+  t.after(async () => { await close(); cleanup(); });
+  await page.locator('nav button').filter({hasText:'two clocks'}).click();
+  await page.locator('#revision').filter({hasText:'frozen'}).waitFor();
+  await page.selectOption('#view','timeline');
+  await page.click('#apply');
+  await page.getByLabel('observation at 1760000000000000000',{exact:true}).waitFor();
+  assert.equal(await page.locator('.mark').count(),2);
+  await page.getByLabel('observation at 19',{exact:true}).click();
+  await page.locator('#chart h3').filter({hasText:'producer-local'}).locator('xpath=following-sibling::div[contains(@class,"tools")][1]').getByText('inspect interval').click();
+  await page.locator('.mark').nth(1).waitFor({state:'detached'});
+  assert.equal(await page.locator('.mark').count(),1);
+  await page.getByLabel('observation at 19',{exact:true}).waitFor();
+});
