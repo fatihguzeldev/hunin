@@ -383,5 +383,149 @@ int main(void) {
         self.exercise("rust")
 
 
+@unittest.skipUnless(sys.platform in ("darwin", "linux"), "linked native profiler")
+class Combined(Client):
+    def build(self, language):
+        sdk = self.run_op("sdk", language=language)
+        helper = self.run_op("sdk", language="macos-unwind" if MAC else "linux-wall")
+        source = "unwind.c" if MAC else "wall.c"
+        # The fault is inside the disposable copy of the profiler, after
+        # arming. Keep the same executable and work under both conditions.
+        if MAC:
+            before = "sample(data, self);"
+            after = 'if (getenv("DROP")) data->error=KERN_FAILURE; else sample(data, self);'
+        else:
+            before = 'await_release("linux-wall-v1");'
+            after = before + '\n    if (getenv("DROP")) { close(sink); sink = -1; return; }'
+        self.assertEqual(helper["files"][source].count(before), 1)
+        files = sdk["files"]
+        files[source] = helper["files"][source].replace(before, after)
+        if language == "rust":
+            files["probe.rs"] = """
+use std::io::Write;
+fn mark(file:&str){
+    let mut f=std::fs::OpenOptions::new().append(true).create(true).open(file).unwrap();
+    writeln!(f,"{}",std::process::id()).unwrap();
+}
+#[unsafe(no_mangle)] #[inline(never)]
+pub extern "C" fn measured(){
+    mark("entries");
+    let start=std::time::Instant::now();
+    let mut n=0u64;
+    while start.elapsed().as_millis()<600 {
+        for _ in 0..250000 { n=std::hint::black_box(n.wrapping_add(1)); }
+    }
+}
+""" + files["probe.rs"].replace("let checksum", 'mark("starts"); measured(); let checksum')
+        else:
+            name = "probe.c" if language == "c" else "probe.cpp"
+            files[name] = """
+#include <time.h>
+#include <unistd.h>
+#include <stdio.h>
+static void mark(const char *path){
+    FILE *f=fopen(path,"a");
+    fprintf(f,"%d\\n",getpid());
+    fclose(f);
+}
+#ifdef __cplusplus
+extern "C"
+#endif
+__attribute__((noinline)) void measured(void) {
+    mark("entries");
+    clock_t start=clock();
+    volatile unsigned n=0;
+    while (clock()-start<CLOCKS_PER_SEC/2)
+        for(int j=0;j<250000;j++) n=n+1;
+}
+""" + files[name].replace("int checksum", 'mark("starts"); measured(); int checksum')
+        for name, contents in files.items():
+            (self.root / name).write_text(contents)
+        subprocess.run(helper["prepare"], check=True, cwd=self.root)
+        obj = helper["prepare"][-1]
+        flags = (
+            ["-Cforce-frame-pointers=yes", "-Clink-arg=" + obj]
+            if language == "rust"
+            else ["-fno-omit-frame-pointer", obj]
+        )
+        if not MAC and language == "rust":
+            flags.append("-Clink-arg=-lc")
+        subprocess.run(
+            [*sdk["build"], "-O" if language == "rust" else "-O2", *flags],
+            check=True,
+            cwd=self.root,
+        )
+        inputs = [*files, obj]
+        if MAC:
+            inputs.append("probe.dSYM/Contents/Resources/DWARF/probe")
+        return dict(
+            sdk["plan"],
+            cwd=str(self.root),
+            inputs=inputs,
+            interval_ms=20,
+            sources=["process", "sdk", "macos.unwind" if MAC else "linux.wall"],
+        )
+
+    def exercise(self, language):
+        plan = self.build(language)
+        pids = []
+        for loss in (False, True):
+            plan["env"] = {"DROP": "yes"} if loss else {}
+            review = self.run_op("preview", plan=plan)
+            self.assertTrue(review["admissible"])
+            rid = self.run_op(
+                "record", request="drop" if loss else "normal", plan=plan, preview=review
+            )["id"]
+            item = self.wait(rid)
+            result = item["summary"]
+            execution = result["execution"]
+            pids.append(str(execution["pid"]))
+            for path in ("starts", "entries"):
+                self.assertEqual((self.root / path).read_text().splitlines(), pids)
+            self.assertEqual(execution["exit_code"], 0)
+            self.assertEqual(execution["stdout"], "1777\n")
+            self.assertTrue(all(c["passed"] for c in result["checks"]))
+            process, sdk, code = result["sources"]
+            self.assertEqual([process["status"], sdk["status"]], ["complete"] * 2)
+            self.assertGreater(process["observations"], 2)
+            events = self.run_op("query", id=rid, source="sdk")["rows"]
+            self.assertEqual(
+                [(r["target"], r["value"]) for r in events if r["name"] == "checksum"],
+                [(execution["target"], 1777)],
+            )
+            samples = self.run_op("query", id=rid, source=code["id"], limit=1000)["rows"]
+            if loss:
+                self.assertEqual(item["status"], "partial", code)
+                self.assertIn(code["status"], ("partial", "failed"))
+                self.assertTrue(code["reason"])
+                self.assertFalse(any(r["kind"] == "sample" for r in samples))
+            else:
+                self.assertEqual(code["status"], "complete", code)
+                names = {
+                    site["name"]
+                    for row in samples
+                    for frame in row.get("stack", [])
+                    for site in [frame, *frame.get("inline_chain", [])]
+                    if site.get("name")
+                }
+                self.assertTrue(
+                    any(name.rsplit("::", 1)[-1] == "measured" for name in names), names
+                )
+            rows = self.run_op("query", id=rid, source="process")["rows"]
+            self.assertTrue(
+                {"cpu_time", "resident_memory"}
+                <= {r["name"] for r in rows if r["target"] == execution["target"]}
+            )
+
+    def test_c(self):
+        self.exercise("c")
+
+    def test_cpp(self):
+        self.exercise("cpp")
+
+    def test_rust(self):
+        self.exercise("rust")
+
+
 if __name__ == "__main__":
     unittest.main()
