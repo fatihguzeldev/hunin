@@ -52,6 +52,41 @@ fn wait(db: &Project, args: &Value, deadline: Instant) -> Result<Value> {
     }
 }
 
+fn heap_history(db: &Project, args: &Value) -> Result<Value> {
+    let mut result = hunin_capture::candidates(args)?;
+    let id = text(args, "node_heap_recording")?;
+    let history = db.read(None, |v| {
+        let recording = v.get(id)?;
+        let program = &recording["preview"]["binding"]["program"];
+        let source = recording["summary"]["sources"]
+            .as_array()
+            .and_then(|sources| sources.iter().find(|s| s["id"] == "node.memory"))
+            .context("recording has no Node memory source")?;
+        let inventory = &source["node_heap_inventory"];
+        ensure!(
+            recording["kind"] == "recording"
+                && recording["origin"] == "local"
+                && program["sha256"].is_string()
+                && inventory["fields"].is_array()
+                && inventory["executable"] == program["path"],
+            "no V8 field inventory bound to the directly launched Node executable"
+        );
+        Ok(
+            json!({"recording":id,"version":recording["version"],"program":program,
+            "status":source["status"],"inventory":inventory,
+            "scope":"historical main isolate. availability on the next launch is unknown"}),
+        )
+    })?;
+    result["sources"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["id"] == "node.memory")
+        .context("select node.memory to inspect its recording")?["heap_fields"]["observed"] =
+        history;
+    Ok(result)
+}
+
 pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     let effect = catalog::validate(op, &args)?;
     ensure!(
@@ -76,7 +111,9 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
         match op {
             "inspect" => return workspace::inspect(&args),
             "read_inspection" => return workspace::read_inspection(&args),
-            "discover" => return hunin_capture::candidates(&args),
+            "discover" if args.get("node_heap_recording").is_none() => {
+                return hunin_capture::candidates(&args);
+            }
             "sdk" => return hunin_capture::sdk(text(&args, "language")?),
             _ => {}
         }
@@ -118,6 +155,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     }
     if effect == "read" {
         let mut out = match op {
+            "discover" if args.get("node_heap_recording").is_some() => heap_history(&db, &args)?,
             "discover" => hunin_capture::candidates(&args)?,
             "sdk" => hunin_capture::sdk(text(&args, "language")?)?,
             "inspect" => workspace::inspect(&args)?,

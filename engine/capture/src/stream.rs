@@ -383,6 +383,10 @@ impl Source {
             row["program_sha256"] = self.offer["gpu"]["program_sha256"].clone();
             row["pass_count"] = self.offer["gpu"]["passes"].clone();
         }
+        if self.id == "node.memory" && name == "heap_inventory" {
+            self.offer["node_heap_inventory"] =
+                crate::sources::node_heap::inventory(&self.offer, &row)?;
+        }
         if let Some(id) = row.get("event_id") {
             ensure!(self.seen.insert(id.to_string()), "duplicate event identity")
         }
@@ -608,6 +612,20 @@ impl Source {
         }
         if self.enabled && self.id.ends_with(".memory") && !self.completed {
             self.reject("missing final allocation snapshot");
+        }
+        if self.enabled
+            && self.id == "node.memory"
+            && (self.offer["node_heap_inventory"].is_null()
+                || self.offer["node_heap_fields"]
+                    .as_array()
+                    .is_none_or(|names| {
+                        names.iter().any(|n| {
+                            !n.as_str()
+                                .is_some_and(|s| self.values.get(s).is_some_and(Value::is_number))
+                        })
+                    }))
+        {
+            self.reject("missing selected V8 heap readings or provider inventory");
         }
         if !self.unscheduled.is_empty() {
             self.offer["unscheduled_event_ids"] = json!(self.unscheduled);

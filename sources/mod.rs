@@ -8,6 +8,7 @@ mod runtimes;
 use anyhow::Result;
 pub(crate) use runtimes::export::{conversion, convert};
 pub(crate) use runtimes::javascript;
+pub(crate) use runtimes::node_heap;
 use serde_json::{Value, json};
 use std::{path::Path, process::Command};
 

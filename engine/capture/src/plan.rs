@@ -125,6 +125,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "checks"
                     | "rolling"
                     | "jfr_events"
+                    | "node_heap_fields"
                     | "eventpipe_providers"
                     | "jfr_tool"
                     | "eventpipe_tool"
@@ -343,6 +344,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
     );
     for (key, source) in [
         ("jfr_events", "hotspot.jfr"),
+        ("node_heap_fields", "node.memory"),
         ("eventpipe_providers", "coreclr.eventpipe"),
         ("jfr_tool", "hotspot.jfr"),
         ("eventpipe_tool", "coreclr.eventpipe"),
@@ -352,6 +354,9 @@ pub fn preview(plan: &Value) -> Result<Value> {
             plan.get(key).is_none() || seen.contains(source),
             "{key} requires {source}"
         );
+    }
+    if let Some(offer) = offers.iter_mut().find(|s| s["id"] == "node.memory") {
+        sources::node_heap::selection(plan, offer)?;
     }
     ensure!(
         plan.get("linux_events").is_none()

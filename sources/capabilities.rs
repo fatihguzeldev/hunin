@@ -250,7 +250,7 @@ impl Provider {
             "node.memory" => (
                 "node",
                 "allocation memory heap gc",
-                "",
+                "node_heap_fields interval_ms",
                 "heap sampling bytes and GC observations",
             ),
             "node.tasks" => ("node", "async task worker", "", "runtime hook events"),
@@ -353,6 +353,14 @@ impl Provider {
         }
         if self.id == "coreclr.eventpipe" {
             item["defaults"]["eventpipe_providers"] = super::runtimes::export::clr_defaults();
+        }
+        if self.id == "node.memory" {
+            item["heap_fields"] = json!({
+                "provider":"node:v8.getHeapStatistics",
+                "availability":"unknown until preparation. discover with node_heap_recording for a historical field list",
+                "selection":"node_heap_fields selects named readings from each snapshot. the default preserves the full statistics object and reports used_heap_size",
+                "additional_streams":["GC entries","sampled live allocations"],
+            });
         }
         if self.id == "windows.etw" {
             item["choices"] = json!({"etw_scope":["system"]});

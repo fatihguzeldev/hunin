@@ -5,10 +5,33 @@ const { PerformanceObserver, performance } = require('node:perf_hooks');
 const v8 = require('node:v8');
 const { isMainThread } = require('node:worker_threads');
 
+// Keep future provider fields selectable without inferring a unit by suffix.
+function describe(name) {
+  const bytes = ['total_heap_size', 'total_heap_size_executable', 'total_physical_size',
+    'total_available_size', 'used_heap_size', 'heap_size_limit', 'malloced_memory',
+    'peak_malloced_memory', 'external_memory', 'total_global_handles_size',
+    'used_global_handles_size', 'total_allocated_bytes'];
+  const count = ['number_of_native_contexts', 'number_of_detached_contexts'];
+  const unit = bytes.includes(name) ? 'bytes' : count.includes(name) ? 'count'
+    : name === 'does_zap_garbage' ? 'flag' : 'native';
+  const quantity = name === 'total_allocated_bytes' ? 'cumulative' : 'gauge';
+  const window = quantity === 'cumulative' ? 'since isolate creation'
+    : name === 'peak_malloced_memory' ? 'reported peak' : 'snapshot';
+  return {name, unit, quantity, window};
+}
+
 function collect() {
   const { HUNIN_STREAM: file, HUNIN_READY: ready, HUNIN_GO: go } = process.env;
   const deadline = performance.now() + Number(process.env.HUNIN_PREPARATION_MS);
   const session = new inspector.Session();
+  const fields = Object.keys(v8.getHeapStatistics()).sort();
+  const requested = JSON.parse(process.env.HUNIN_NODE_HEAP_FIELDS ?? 'null');
+  const missing = requested?.filter(name => !fields.includes(name)) ?? [];
+  const selected = requested ?? ['used_heap_size'];
+  const inventory = {
+    provider: 'node:v8.getHeapStatistics', node: process.version, v8: process.versions.v8,
+    executable: process.execPath, fields: fields.map(describe), selected,
+  };
   let finished = false;
   let sequence = 0;
 
@@ -21,8 +44,24 @@ function collect() {
   }
 
   function heap() {
+    const start = performance.now();
     const stats = v8.getHeapStatistics();
-    emit('gauge', 'used_heap_size', stats.used_heap_size, 'bytes', { stats });
+    const end = performance.now();
+    for (const name of selected) {
+      const value = stats[name];
+      const timing = {begin_source_ms: start, source_ms: end, clock: 'performance.now'};
+      if (!Number.isSafeInteger(value) || value < 0) {
+        emit('event', 'heap_value_unavailable', null, '', {
+          ...timing, native_field:name, complete:false,
+          reason:'value missing or outside exact JavaScript integer range',
+        });
+        continue;
+      }
+      const {unit, quantity, window} = describe(name);
+      emit(quantity === 'cumulative' ? 'metric' : 'gauge', name, value, unit, {
+        ...timing, native_field:name, quantity, window, stats: requested ? undefined : stats,
+      });
+    }
   }
 
   function gc(entries) {
@@ -38,6 +77,7 @@ function collect() {
   // Never rely on an eventual asynchronous inspector callback for this.
   let notice = process.version;
   try {
+    if (missing.length) throw Error('unavailable V8 heap field ' + missing[0]);
     session.connect();
     observer.observe({ entryTypes: ['gc'] });
     let armed = false;
@@ -49,7 +89,8 @@ function collect() {
     observer.disconnect();
     session.disconnect();
     if (process.env.HUNIN_OPTIONAL !== 'node.memory') throw error;
-    notice = '!node.memory heap sampling unavailable\n';
+    notice = missing.length ? '!node.memory unavailable V8 heap field ' + missing[0] + '\n'
+      : '!node.memory heap sampling unavailable\n';
   }
   if (fs.existsSync(go)) throw Error('stale recording gate');
   fs.writeFileSync(ready,notice,{flag:'wx'});
@@ -60,6 +101,7 @@ function collect() {
     Atomics.wait(delay,0,0,2);
   }
   if (notice !== process.version) return;
+  emit('event', 'heap_inventory', null, '', {inventory});
   heap();
   const timer = setInterval(heap, Number(process.env.HUNIN_INTERVAL_MS));
   timer.unref();

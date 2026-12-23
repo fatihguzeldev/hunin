@@ -1,5 +1,6 @@
 pub(super) mod export;
 pub(crate) mod javascript;
+pub(crate) mod node_heap;
 use super::{Output::*, PREPARED, Provider};
 use anyhow::{Result, bail};
 use serde_json::Value;
@@ -107,6 +108,9 @@ pub(super) fn prepare(
     if let Some((name, code)) = helper {
         std::fs::write(dir.join(name), code)?;
         if id == "node.memory" {
+            if let Some(fields) = plan.get("node_heap_fields") {
+                cmd.env("HUNIN_NODE_HEAP_FIELDS", fields.to_string());
+            }
             args.insert(0, format!("--require={}", dir.join(name).display()));
         } else {
             args.insert(0, dir.join(name).display().to_string());

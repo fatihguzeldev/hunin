@@ -124,6 +124,7 @@ def main():
         run(sys.executable, "tests/external.py", "-v")
         run(sys.executable, "tests/cpu_events.py", "-v")
         run(sys.executable, "tests/vm.py", "-v")
+        run(sys.executable, "tests/node_memory.py", "-v")
         run(sys.executable, "tests/test_report.py", "-v")
     else:
         case = CONTROLS[args.suite]
