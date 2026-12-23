@@ -10,6 +10,11 @@ regex = "1"
 csv = "1.4"
 uuid.workspace = true
 roxmltree = "0.21"
+pdb-addr2line = "0.12.1"
+msvc-demangler = "0.11"
+rustc-demangle = "0.1"
+base64.workspace = true
+sha2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tempfile.workspace = true
