@@ -73,12 +73,12 @@ python3 scripts/test.py default
 python3 scripts/test.py list
 python3 tests/matrix.py
 run_dir=$(mktemp -d target/check.XXXXXXXX)
-python3 tests/matrix.py --run python --repeat --retain "$run_dir/python"
+python3 tests/matrix.py --run python --controls --repeat --retain "$run_dir/python"
 python3 tests/matrix.py --verify "$run_dir/python"
 python3 tests/report.py "$run_dir/python/matrix.json" > "$run_dir/acceptance.json"
 ```
 
-the default suite uses the debug build. opt-in controls run real workloads. `tests/matrix.py` lists 46 host/runtime pairs across 184 mode entries with separate javascript and typescript variants. use `--run` only with installed toolchains. `--repeat` makes a second combined recording and compares saved operation durations after reopening both recordings. `--retain` keeps private projects, inputs, an attempt journal and the final report in a new directory. keep the same binary for `--verify`. it checks recording receipts and saved comparisons with read access. to keep just the journal use `--journal` with a fresh path.
+the default suite uses the debug build. opt-in controls run real workloads. `tests/matrix.py` lists 46 host/runtime pairs across 184 mode entries with separate javascript and typescript variants. use `--run` only with installed toolchains. for non-browser runtimes, `--controls` adds a file handshake to the fixture. the independent driver brackets three operations on the host clock and checks for at least one entirely between process reads. it also checks stale attach previews and changed or missing prepared inputs. `--verify` recomputes the brackets from the retained witness logs and process readings. `--repeat` makes a second combined recording and compares saved operation durations after reopening both recordings. `--retain` keeps private projects, inputs, an attempt journal and the final report in a new directory. keep the same binary for `--verify`. it checks recording receipts and saved comparisons with read access. to keep just the journal use `--journal` with a fresh path.
 
 `tests/report.py` keeps attempts in input order and separates alternate environments. smoke results demonstrate the checks in that configuration. full support also requires source attribution, negative controls, coverage and loss evidence.
 

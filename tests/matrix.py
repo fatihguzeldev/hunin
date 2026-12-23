@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 
+import between
 from workspace import BIN
 from repeated import compare_reopened, require
 from browser_matrix import prepare_browser, exercise_browser
@@ -124,7 +125,7 @@ def tool_version(tool, runtime):
 
 # Keep managed and interpreted targets alive over several sample periods.
 # The control transcript also checks the unchanged command outside Hunin.
-def prepare(root, runtime, variant):
+def prepare(root, runtime, variant, *, controls=False):
     guide = cli(root, "sdk", language=runtime)
     files = guide["files"]
     if runtime in WEB:
@@ -193,6 +194,8 @@ static class Fixture {
         files["calls.c"] = cli(root, "sdk", language="linux-calls")["files"]["calls.c"]
     if runtime == "rust" and sys.platform == "linux":
         files["wall.c"] = cli(root, "sdk", language="linux-wall")["files"]["wall.c"]
+    if controls:
+        between.instrument(runtime, files, guide["plan"]["argv"])
     for path, data in files.items():
         (root / path).write_bytes(data.encode())
     build = guide["build"]
@@ -308,11 +311,22 @@ def profile_evidence(root, handle, profile, execution):
     return evidence
 
 
-def exercise(root, runtime, mode, base, *, request=None):
+def rejected(root, request, review, plan, reason="reviewed inputs"):
+    try:
+        cli(root, "record", plan=plan, request=request, preview=review)
+    except RuntimeError as error:
+        require(reason in str(error), str(error))
+        return
+    raise ValueError("a stale preview started work")
+
+
+def exercise(root, runtime, mode, base, *, request=None, previous=None):
     plan = dict(base)
     plan["sources"] = ["process"]
     process = None
     profile = None
+    if previous:
+        between.reset(root)
     if mode == "launch":
         plan["mode"] = "launch"
         plan["checks"] = {"stdout": base["checks"]["stdout"], "exit_code": 0}
@@ -376,7 +390,14 @@ def exercise(root, runtime, mode, base, *, request=None):
         if runtime == "csharp" and os.getenv("HUNIN_TRACE_EXPORT"):
             plan["eventpipe_tool"] = os.environ["HUNIN_TRACE_EXPORT"]
     try:
-        if process and runtime in ("python", "pypy"):
+        if previous:
+            plan["interval_ms"] = between.PERIOD_MS
+            if process:
+                plan["duration_ms"] = 350
+                between.ready(root)
+                require(process.pid != previous["binding"]["target"]["pid"], "replacement PID reused")
+                rejected(root, "stale", previous, plan)
+        elif process and runtime in ("python", "pypy"):
             # A launcher may exec the real interpreter after Popen returns.
             deadline = time.monotonic() + 5
             while not (root / "python.ready").is_file():
@@ -386,7 +407,20 @@ def exercise(root, runtime, mode, base, *, request=None):
         review = cli(root, "preview", plan=plan)
         if not review["admissible"]:
             return {"support": "blocked", "sources": review["sources"]}
+        if previous and mode == "prepared":
+            fixture = root / plan["inputs"][0]
+            original = fixture.read_bytes()
+            try:
+                fixture.write_bytes(original + b"\n")
+                rejected(root, "modified", review, plan)
+                fixture.unlink()
+                rejected(root, "missing", review, plan, reason="cannot resolve input")
+                require(not (root / "entries").exists(), "unexpected work on stale inputs")
+            finally:
+                fixture.write_bytes(original)
         handle = cli(root, "record", plan=plan, request=request or mode, preview=review)["id"]
+        if previous:
+            log = between.release(root, request or mode)
         item = cli(root, "wait", id=handle, timeout_ms=30000)
         if process and process.poll() is not None:
             raise ValueError("target did not survive detach")
@@ -436,6 +470,16 @@ def exercise(root, runtime, mode, base, *, request=None):
         "execution": execution["target"],
         "pid": pid,
     }
+    if previous:
+        between.ready(root)
+        result["boundary"] = dict(
+            operations=log,
+            gaps=between.confirm(metrics, execution["clock_anchor"], log),
+            entries=(root / "entries").read_text().splitlines(),
+            previous_target=previous["binding"]["target"] if process else None,
+            stale_attach_rejected=bool(process),
+            changed_and_missing_inputs_rejected=mode == "prepared",
+        )
     if profile:
         if profile == "windows.etw":
             result["etw_scope"] = plan["etw_scope"]
@@ -500,6 +544,8 @@ def verify(directory):
                     require(handle not in seen, "duplicate recording")
                     seen.add(handle)
                     require(receipt(root, handle) == trial["receipt"], "recording receipt changed")
+                    if report.get("controls"):
+                        between.verify(cli, root, trial, row["mode"] if trial is evidence else "repeat")
             if paired:
                 saved = evidence["comparison"]
                 observed = compare_reopened(cli, root, evidence, evidence["repeat"], saved=saved)
@@ -512,6 +558,8 @@ def verify(directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--controls", action="store_true",
+                        help="independent inter-sample, stale attach and input controls on CLI workloads")
     parser.add_argument("--run", nargs="+", choices=RUNTIMES, default=[])
     parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
     parser.add_argument("--retain", type=Path, help="keep projects and evidence in a new directory")
@@ -529,6 +577,8 @@ def main():
         "--journal", type=Path, help="append each attempted mode to a new JSON Lines file"
     )
     args = parser.parse_args()
+    if args.controls and (not args.run or {"chromium", "safari", "firefox"}.intersection(args.run)):
+        parser.error("--controls requires non-browser runtimes")
     if args.require_passing and not args.run:
         parser.error("--require-passing requires --run")
     if args.verify:
@@ -587,8 +637,12 @@ def main():
                 browser = runtime in ("chromium", "firefox", "safari")
                 try:
                     cli(root, "init")
+                    previous = None
                     if browser:
                         base, metadata = prepare_browser(cli, root, runtime, variant)
+                    elif args.controls:
+                        base, metadata = prepare(root, runtime, variant, controls=True)
+                        previous = between.direct(cli, root, base)
                     else:
                         base, metadata = prepare(root, runtime, variant)
                         direct = subprocess.run(
@@ -607,7 +661,7 @@ def main():
                         evidence = (
                             exercise_browser(cli, root, row["mode"], base)
                             if browser
-                            else exercise(root, runtime, row["mode"], base)
+                            else exercise(root, runtime, row["mode"], base, previous=previous)
                         )
                     except Exception as error:
                         evidence = {"support": "failed verification", "reason": str(error)}
@@ -616,7 +670,7 @@ def main():
                             repeat = (
                                 exercise_browser(cli, root, "combined", base, request="repeat")
                                 if browser
-                                else exercise(root, runtime, "combined", base, request="repeat")
+                                else exercise(root, runtime, "combined", base, request="repeat", previous=previous)
                             )
                             evidence["repeat"] = repeat
                             evidence["comparison"] = compare_reopened(cli, root, evidence, repeat)
@@ -661,6 +715,7 @@ def main():
             "host": host,
             "uid": os.getuid() if hasattr(os, "getuid") else None,
             "repeat": args.repeat,
+            "controls": args.controls,
             "results": rows,
         },
         indent=2,

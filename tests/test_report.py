@@ -69,6 +69,18 @@ class Report(unittest.TestCase):
             self.assertEqual(os.environ["HUNIN_PERMISSIONS"], "read")
             read.assert_not_called()
 
+    def test_bracket_uses_read_intervals_and_entire_clock_uncertainty(self):
+        anchor = dict(host_ns=100, session_lower_ns=0, session_upper_ns=5, clock="CLOCK_MONOTONIC")
+        samples = [dict(name=metric, time_ns=t+5, read_start_ns=t, sampling_period_ns=100_000_000)
+                   for metric in ("cpu_time", "resident_memory") for t in (0, 35)]
+        log = [[110, 120, 13, 78], [124, 130, 21, 210], [131, 134, 34, 561]]
+        result = matrix.between.confirm(samples, anchor, log)
+        self.assertEqual([item["n"] for item in result], [13, 13])
+        with self.assertRaisesRegex(ValueError, "no bracket"):
+            matrix.between.confirm(samples, dict(anchor, session_upper_ns=15), log)
+        with self.assertRaisesRegex(ValueError, "wrong independent answer"):
+            matrix.between.confirm(samples, anchor, [[110, 120, 13, 79], *log[1:]])
+
     def test_reopening_must_verify_recordings_without_issuing_new_requests(self):
         rows = list(matrix.inventory())
         first = rows[0]["variants"]["default"]
