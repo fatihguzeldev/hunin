@@ -176,6 +176,9 @@ impl Page {
                 functions: vec![],
             });
         }
+        if let Some(mark) = binding["browser_wait"]["mark"].as_str() {
+            fs::write(dir.join("wait-mark"), mark)?;
+        }
         if binding["safari"]["process"] == true {
             fs::write(dir.join("identify-browser"), [])?;
         }

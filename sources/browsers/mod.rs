@@ -27,7 +27,7 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
             id: "firefox.profile",
             output: File("firefox.json", "firefox-profiler"),
             scope: "Gecko main thread and DOM workers visible in the startup to shutdown export",
-            setup: "MOZ_PROFILER_STARTUP with GeckoMain and DOM Worker thread filters, and shutdown export in a fresh profile. Gecko format support depends on version.",
+            setup: "MOZ_PROFILER_STARTUP at 4 ms with GeckoMain and DOM Worker thread filters, and shutdown export in a fresh profile. Gecko format support depends on version.",
             modes: PREPARED,
             hold: false,
         },
@@ -80,6 +80,7 @@ pub(super) fn prepare(
             std::fs::create_dir(dir.join("browser"))?;
             cmd.env("MOZ_PROFILER_STARTUP", "1")
                 .env("MOZ_PROFILER_STARTUP_FILTERS", "GeckoMain,DOM Worker")
+                .env("MOZ_PROFILER_STARTUP_INTERVAL", "4")
                 .env("MOZ_PROFILER_SHUTDOWN", dir.join("firefox.json"));
             args.splice(
                 0..0,
@@ -116,6 +117,17 @@ pub(crate) fn bind(
             || plan.get("browser_page").is_some(),
         "additional browser inputs require browser_page"
     );
+    if let Some(mark) = plan.get("browser_wait") {
+        ensure!(
+            mode == "prepared"
+                && seen.contains("safari.timeline")
+                && mark
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && s.len() <= 128),
+            "browser_wait requires a named Performance mark up to 128 bytes in prepared Safari"
+        );
+        binding["browser_wait"] = json!({"mark":mark,"effect":"poll the new document for the named mark for up to 10 seconds after load"});
+    }
     if let Some(value) = plan.get("browser_instrument") {
         let parser = Path::new(value.as_str().context("expected trusted Acorn path")?);
         ensure!(

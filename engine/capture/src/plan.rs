@@ -96,10 +96,13 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "eventpipe_tool"
                     | "xdebug"
                     | "gpu"
+                    | "etw_io"
                     | "etw_scope"
+                    | "instruments"
                     | "metal_set"
                     | "browser_page"
                     | "browser_script"
+                    | "browser_wait"
                     | "browser_worker"
                     | "browser_frame"
                     | "browser_instrument"
@@ -303,6 +306,15 @@ pub fn preview(plan: &Value) -> Result<Value> {
             || (plan["etw_scope"] == "system" && seen.contains("windows.etw")),
         "etw_scope=system requires windows.etw"
     );
+    if let Some(io) = plan.get("etw_io") {
+        ensure!(
+            io.is_boolean() && plan["etw_scope"]=="system",
+            "etw_io requires a boolean and etw_scope=system"
+        );
+    }
+    if let Some(offer) = offers.iter_mut().find(|o|o["id"]=="windows.etw") {
+        offer["etw_io"]=json!(plan["etw_io"]==true);
+    }
     ensure!(
         plan["etw_scope"] != "system"
             || !plan["redact_args"]
@@ -310,6 +322,26 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 .is_some_and(|a| !a.is_empty()),
         "system ETW retains raw command lines and cannot honor private argument indices"
     );
+    let instruments = if seen.contains("macos.instruments"){
+        let mode=match plan.get("instruments"){
+            None=>"time",
+            Some(v)=>v.as_str().context("expected Instruments mode")?,
+        };
+        ensure!(matches!(mode,"time"|"system"|"metal"),"unknown Instruments mode");
+        ensure!(!plan["redact_args"].as_array().is_some_and(|a|!a.is_empty()),"Instruments retains raw command lines");
+        let settings=json!({"mode":mode,"limit_ms":60000,"shared_activity":mode!="time","original":"trace bundle and exported XML"});
+        for source in offers.iter_mut().filter(|s|s["id"]=="macos.instruments"){
+            source["instruments"]=settings.clone();
+            #[cfg(target_os="macos")]
+            if source["available"]==true{
+                binding["xctrace"]=file_binding(&platforms::instruments::executable())?;
+            }
+        }
+        settings
+    }else{
+        ensure!(plan.get("instruments").is_none(),"instruments requires macos.instruments");
+        Value::Null
+    };
     if let Some(set) = plan.get("metal_set") {
         ensure!(
             seen.contains("metal.compute")
@@ -335,7 +367,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
     Ok(
         json!({"binding":binding,"admissible":admissible,"mode":mode,"sources":offers,"checks":plan["checks"],
         "interval_ms":millis(plan,"interval_ms",50)?,"duration_ms":millis(plan,"duration_ms",0)?,"preparation_ms":millis(plan,"preparation_ms",5000)?,
-        "effects":{"launches":if attach{0}else{1},"attach":attach,"stop":"detach without termination","terminate":if attach{"denied"}else{"launched root only"},"passes":passes,"gpu":gpu,
+        "effects":{"launches":if attach{0}else{1},"attach":attach,"stop":"detach without termination","terminate":if attach{"denied"}else{"launched root only"},"passes":passes,"gpu":gpu,"instruments":instruments,
         "stdio":"explicit stdin or EOF. stdout and stderr drained into bounded 1 MiB prefixes, up to 100 ms close wait per pipe. Inherited HUNIN_* transport variables removed","sensitive":["output","paths","workload records","native profiles"],"storage":"64 MiB per original, 16 MiB per stream. Producer disk usage unbounded.","clock":"recording relative monotonic nanoseconds. SDK source timestamps kept separately.","overhead":"unmeasured"}}),
     )
 }

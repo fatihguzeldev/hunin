@@ -112,6 +112,23 @@ async function start() {
         await delay(5);
     }
     await request('POST',route+'/url',{url:url.href},17000);
+    const wait = path.join(__dirname,'wait-mark');
+    if (fs.existsSync(wait)) {
+        const mark = fs.readFileSync(wait,'utf8');
+        const ready = await request('POST',route+'/execute/async',{
+            args:[url.href,mark], script:`
+                const [url, mark, done] = arguments;
+                const end = performance.now()+9000;
+                function check() {
+                    if (location.href!==url || performance.now()>=end) return done(false);
+                    if (performance.getEntriesByName(mark,'mark').length) return done(true);
+                    setTimeout(check,10);
+                }
+                check();
+            `
+        },11000);
+        ensure(ready===true,'Safari workload completion mark unavailable');
+    }
     const result = await request('POST',route+'/execute/sync',{
         args:[url.href], script:`
             if (location.href !== arguments[0] || document.readyState !== 'complete')
