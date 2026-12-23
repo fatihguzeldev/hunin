@@ -16,7 +16,18 @@ struct Rows {
     bytes: usize,
 }
 impl Rows {
-    fn push(&mut self, row: Value) -> Result<()> {
+    fn push(&mut self, mut row: Value) -> Result<()> {
+        let mut units = serde_json::Map::new();
+        for name in row.as_object().unwrap().keys() {
+            for (suffix, unit) in [("_bytes", "bytes"), ("_ns", "ns")] {
+                if name.ends_with(suffix) {
+                    units.insert(name.clone(), Value::from(unit));
+                }
+            }
+        }
+        if !units.is_empty() {
+            row["units"] = Value::Object(units);
+        }
         ensure!(
             self.rows.len() < 500_000,
             "managed profile record limit exceeded"

@@ -1,3 +1,4 @@
+mod runtime;
 use crate::{MAX_DEPTH, Rows};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -75,11 +76,25 @@ pub fn eventpipe(bytes: &[u8]) -> Result<Vec<Value>> {
                     && frame["source_line"].as_u64().is_some_and(|n| n > 0),
                 "invalid EventPipe source location"
             );
-            if data["source_binding"]["matched_pdb"] == true
+            let binding = &data["source_binding"];
+            let supported = binding.get("inputs").is_none_or(|values| {
+                frame["module_pdb_age"] == 1
+                    && frame["il_offset"].is_u64()
+                    && frame["module_pdb"].is_string()
+                    && values.as_array().is_some_and(|list| {
+                        list.iter()
+                            .filter(|p| p["id"] == frame["module_pdb"])
+                            .count()
+                            == 1
+                    })
+            });
+            if binding["matched_pdb"] == true
+                && supported
                 && frame["source_mapping"] == "matched portable-pdb il sequence point"
             {
                 projected["file"] = frame["source_file"].clone();
                 projected["line"] = frame["source_line"].clone();
+                projected["column"] = frame["source_column"].clone();
             }
         }
         let size = serde_json::to_vec(&projected)?.len();
@@ -122,10 +137,15 @@ pub fn eventpipe(bytes: &[u8]) -> Result<Vec<Value>> {
     }
     let mut seen = BTreeSet::new();
     let mut remaining = 128usize * 1024 * 1024;
-    for event in data["events"]
+    let events = data["events"]
         .as_array()
-        .context("missing EventPipe events")?
-    {
+        .context("missing EventPipe events")?;
+    let ordered = lost == 0
+        && events
+            .windows(2)
+            .all(|w| w[0]["time_qpc"].as_i64() <= w[1]["time_qpc"].as_i64());
+    let mut runtime = runtime::Runtime::default();
+    for event in events {
         let index = id(event)?;
         ensure!(seen.insert(index), "duplicate event index");
         let mut cursor = optional_id(&event["stack"])?;
@@ -145,10 +165,13 @@ pub fn eventpipe(bytes: &[u8]) -> Result<Vec<Value>> {
             "clock":"eventpipe.relative","time_ns":time,"time_qpc":event["time_qpc"],
             "uncertainty_ns":event["uncertainty_ns"],"pid":event["process"],"worker":event["thread"],
             "provider":event["provider"],"name":event["name"]});
+        runtime.project(event, &mut row, &mut stack, ordered);
         if event["provider"] == "Microsoft-DotNETCore-SampleProfiler"
             && event["name"] == "Thread/Sample"
         {
             row["kind"] = json!("eventpipe.sample");
+            row["sample_type"] = event["payload"]["Type"].clone();
+            row["truncated"] = event["truncated"].clone();
             row["stack"] = Value::Array(stack);
             row["unit"] = json!("count");
             row["value"] = json!(1);
@@ -160,6 +183,11 @@ pub fn eventpipe(bytes: &[u8]) -> Result<Vec<Value>> {
     for key in ["events", "frames", "stacks"] {
         data.as_object_mut().unwrap().remove(key);
     }
-    out.push(json!({"kind":"eventpipe.recording","decoder":"eventpipe-json-v1","native":data,"lost":lost>0}))?;
+    out.push(json!({"kind":"eventpipe.recording","decoder":"eventpipe-json-v2","native":data,"lost":lost>0,
+        "samples":"thread snapshots include waiting threads. no scheduled CPU time",
+        "stack_truncation":"unknown unless the recording reports it",
+        "lifetime_matching":ordered,
+        "generation":"method load event index, where live module, PDB, token and address agree",
+        "pause_scope":"execution engine suspended for GC until restart begins"}))?;
     Ok(out.rows)
 }
