@@ -39,13 +39,32 @@ def run(*command):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=["default", "list", "gui", *CONTROLS])
+    parser.add_argument(
+        "suite",
+        choices=["default", "list", "gui", "calls", "instruments", "gpu", *CONTROLS],
+    )
     args = parser.parse_args()
     if args.suite == "list":
         print("default     workspace, doctests and cross-process contracts")
         print("gui         browser controls with HUNIN_CHROMIUM and playwright-core")
+        print("calls       ordered interpreter and monitor controls")
+        print("instruments live Xcode attachment, system activity and Metal traces")
+        print("gpu         real Metal or opt-in NVIDIA pass analysis")
         for name, case in CONTROLS.items():
             print(f"{name:11} {case}")
+        return
+    if args.suite in {"calls", "instruments", "gpu"}:
+        if args.suite == "instruments" and sys.platform != "darwin":
+            parser.error("Instruments requires macOS")
+        if (
+            args.suite == "gpu"
+            and sys.platform != "darwin"
+            and not (shutil.which("nvcc") and os.environ.get("HUNIN_CUDA_TEST"))
+        ):
+            parser.error("CUDA requires nvcc and HUNIN_CUDA_TEST")
+        if not os.environ.get("HUNIN_BIN"):
+            run("cargo", "build", "--workspace", "--locked")
+        run(sys.executable, f"tests/{args.suite}.py", "-v")
         return
     if args.suite in {"default", "gui", "go"}:
         run("cargo", "build", "--workspace", "--locked")
@@ -76,7 +95,9 @@ def main():
         if args.suite == "go" and not shutil.which("go"):
             parser.error("Go must be present on PATH")
         if args.suite == "sdk" and not os.environ.get("HUNIN_TEST_SDK"):
-            parser.error("select installed languages via HUNIN_TEST_SDK, e.g. c,cpp,python")
+            parser.error(
+                "select installed languages via HUNIN_TEST_SDK, e.g. c,cpp,python"
+            )
         args_list = ["cargo", "test", "-p", "hunin-capture", "--locked", "--tests"]
         cases = subprocess.check_output(
             [*args_list, "--", "--list", "--ignored"], cwd=ROOT, text=True
