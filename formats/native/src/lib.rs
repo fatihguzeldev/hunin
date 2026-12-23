@@ -52,9 +52,18 @@ fn close(
 
 pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
     let text = std::str::from_utf8(bytes)?;
-    let (before, images) = text
-        .split_once("\nBinary Images:")
-        .context("missing binary images")?;
+    // A cold launch can produce a complete call graph with this explicit
+    // footer. Truncation without either footer is still a malformed report.
+    let (before, images, missing_images) = match text.split_once("\nBinary Images:") {
+        Some((head, images)) => (head, images, false),
+        None => (
+            text.trim_end()
+                .strip_suffix("\nBinary images description not available")
+                .context("missing binary images")?,
+            "",
+            true,
+        ),
+    };
     let (header, graph) = before
         .split_once("\nCall graph:")
         .context("missing call graph")?;
@@ -93,7 +102,11 @@ pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
         );
         rows.push(json!({"kind":"macos.sample.image","load":lo,"end":hi,"uuid":uuid,"path":item[4].trim()}));
     }
-    ensure!(!mappings.is_empty(), "no sample images");
+    if missing_images {
+        rows[0]["images_unavailable"] = json!("sample reported no binary image description");
+    } else {
+        ensure!(!mappings.is_empty(), "no sample images");
+    }
     let mut end = None;
     for (&lo, (hi, _)) in &mappings {
         ensure!(
@@ -204,6 +217,25 @@ pub fn sample(bytes: &[u8]) -> Result<Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicitly_missing_images_preserve_each_thread_block_without_a_build() {
+        let graph = "Report Version: 7\nCall graph:\n    2 Thread_1: Main Thread\n    + 2 _dyld_start  (in dyld) + 0  [0x1010]\n    3 Thread_1\n      3 measured  (in probe) + 8  [0x2020]  probe.c:4\n";
+        assert!(super::sample(graph.as_bytes()).is_err());
+        let report = format!("{graph}\nBinary images description not available\n\n");
+        let rows = super::sample(report.as_bytes()).unwrap();
+        assert!(rows[0]["images_unavailable"].is_string());
+        let frames = rows
+            .iter()
+            .filter(|r| r["kind"] == "macos.sample.aggregate")
+            .collect::<Vec<_>>();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1]["value"], 3);
+        assert_eq!(frames[1]["stack"][0]["name"], "measured");
+        assert_eq!(frames[1]["stack"][0]["line"], 4);
+        assert!(frames[1]["stack"][0]["build"].is_null());
+        assert!(frames[1]["stack"][0]["mapping"].is_null());
+    }
+
     #[test]
     fn stripped_image_offsets_are_not_function_offsets() {
         let input=b"Report Version: 7\nCall graph:\n    2 Thread_1\n    + 2 ???  (in deno)  load address 0x1000 + 0x20  [0x1020]\nBinary Images:\n  0x1000 - 0x2000 deno <AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE> /usr/bin/deno\n";
