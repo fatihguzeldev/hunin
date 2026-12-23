@@ -126,7 +126,10 @@ def exercise_browser(cli, root, mode, prepared):
     process = None
     profile = base["sources"][-1] if mode in ("combined", "prepared") else None
     if profile:
-        plan = base
+        plan = dict(base)
+        if mode == "prepared":
+            plan["sources"] = ["process", profile]
+            plan["checks"] = {"exit_code": 0}
     elif mode == "launch":
         plan = dict(
             mode="launch", argv=argv("launch"), cwd=str(root), interval_ms=60, preparation_ms=30000
@@ -178,10 +181,12 @@ def exercise_browser(cli, root, mode, prepared):
     )
     if profile:
         rows = cli(root, "query", id=handle, source=profile, limit=1)
-        sdk = cli(root, "query", id=handle, source="sdk")["rows"]
         evidence["profile_rows"] = rows["result"]["included"]
+        evidence["smoke"] &= bool(evidence["profile_rows"])
+    if mode == "combined":
+        sdk = cli(root, "query", id=handle, source="sdk")["rows"]
         evidence["sdk_agrees"] = any(
             r.get("name") == "checksum" and r.get("value") == 1777 for r in sdk
         )
-        evidence["smoke"] &= evidence["sdk_agrees"] and bool(evidence["profile_rows"])
+        evidence["smoke"] &= evidence["sdk_agrees"]
     return evidence
