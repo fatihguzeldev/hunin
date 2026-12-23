@@ -396,8 +396,22 @@ fn owned_exit_between_accounting_reads_is_not_a_lost_binding() {
 #[cfg(target_os = "linux")]
 #[test]
 fn elf_symbols_belong_to_the_observed_executable() {
-    let binary = std::env::current_exe().unwrap();
-    let plan = json!({"pid":std::process::id(),"sources":["linux.images"],"interval_ms":50,"duration_ms":500});
+    use sha2::{Digest, Sha256};
+    // A debug test runner can itself exceed the 64 MiB symbolization limit.
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("fixture");
+    let file = dir.path().join("fixture.c");
+    fs::write(&file, "#include <unistd.h>\nint known_work(void) {return usleep(180000);}\nint main(void) {return known_work();}\n").unwrap();
+    assert!(
+        Command::new("cc")
+            .arg(&file)
+            .arg("-o")
+            .arg(&binary)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let plan = json!({"argv":[binary],"sources":["linux.images"],"interval_ms":50});
     let (out, rows) = run(&plan);
     let row = &rows.first().unwrap_or_else(|| panic!("{out}")).1;
     assert!(
@@ -410,9 +424,24 @@ fn elf_symbols_belong_to_the_observed_executable() {
     assert!(
         row["elf"]["symbols"]
             .as_array()
-            .is_some_and(|s| !s.is_empty()),
+            .is_some_and(|s| s.iter().any(|sym| sym["name"] == "known_work")),
         "{out}"
     );
+    assert_eq!(
+        row["image_sha256"],
+        format!("{:x}", Sha256::digest(fs::read(&binary).unwrap()))
+    );
+    // Mapping discovery must survive when a file at the same path exceeds the limit.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&binary)
+        .unwrap()
+        .set_len((64 << 20) + 1)
+        .unwrap();
+    let (out, rows) = run(&plan);
+    let large = &rows.first().unwrap_or_else(|| panic!("{out}")).1;
+    assert_eq!(large["symbols_unavailable"], "image exceeds 64 MiB");
+    assert!(large.get("elf").is_none() && large.get("image_sha256").is_none());
 }
 
 #[cfg(unix)]
