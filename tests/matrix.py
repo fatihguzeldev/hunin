@@ -297,14 +297,7 @@ def main():
         for variant in selected[0]["variants"]:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                browser = runtime in ("chromium", "firefox")
-                if runtime == "safari":
-                    for row in selected:
-                        row["variants"][variant] = {
-                            "support": "missing implementation",
-                            "reason": "no isolated Safari driver",
-                        }
-                    continue
+                browser = runtime in ("chromium", "firefox", "safari")
                 try:
                     cli(root, "init")
                     if browser:
@@ -344,7 +337,7 @@ def main():
     assert len(rows) == 184 and len({(r["host"], r["runtime"]) for r in rows}) == 46
     for row in rows:
         for item in row["variants"].values():
-            if item["support"] == "unknown":
+            if item["support"] == "unknown" and "missing" not in item:
                 item["missing"] = (
                     "negative controls, code attribution and provider completeness"
                     if item.get("smoke")

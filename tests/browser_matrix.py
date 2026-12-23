@@ -12,6 +12,29 @@ def run(args, root):
 
 
 def prepare_browser(cli, root, runtime, variant):
+    if runtime == "safari":
+        node = Path(os.environ["HUNIN_SAFARI_NODE"]).resolve(strict=True)
+        lang = "safari-typescript" if variant == "ts" else "safari"
+        guide = cli(root, "sdk", language=lang)
+        for name, data in guide["files"].items():
+            if name == "probe." + variant:
+                data = (
+                    "const deadline=performance.now()+550;while(performance.now()<deadline){}\n"
+                    + data
+                )
+            (root / name).write_text(data)
+        if guide["build"]:
+            run(guide["build"], root)
+        plan = guide["plan"]
+        plan["argv"][0] = str(node)
+        plan.update(cwd=str(root), interval_ms=75)
+        version = run(["/usr/bin/safaridriver", "--version"], root).decode().strip()
+        return plan, dict(
+            tool=str(node),
+            version=version,
+            build=guide["build"],
+            script=hashlib.sha256((root / "probe.js").read_bytes()).hexdigest(),
+        )
     binary = Path(os.environ["HUNIN_" + runtime.upper()]).resolve(strict=True)
     chrome = runtime == "chromium"
     language = runtime if variant == "js" else ("browser" if chrome else runtime) + "-typescript"
@@ -70,6 +93,35 @@ def prepare_browser(cli, root, runtime, variant):
 
 
 def exercise_browser(cli, root, mode, prepared):
+    if isinstance(prepared, dict):
+        if mode in ("launch", "attach"):
+            return dict(
+                support="missing implementation",
+                reason="the isolated Safari timeline requires preparation",
+            )
+        plan = dict(prepared)
+        if mode == "prepared":
+            plan["sources"] = ["process", "safari.timeline"]
+            plan["checks"] = {"exit_code": 0, "stdout": "1777\n"}
+        review = cli(root, "preview", plan=plan)
+        handle = cli(root, "record", request=mode, plan=plan, preview=review)["id"]
+        item = cli(root, "wait", id=handle, timeout_ms=30000)
+        summary = item["summary"]
+        timeline = cli(root, "query", id=handle, source="safari.timeline", limit=1)
+        measured = timeline["result"]["included"]
+        agrees = summary["execution"]["stdout"] == "1777\n"
+        if mode == "combined":
+            sdk = cli(root, "query", id=handle, source="sdk")["rows"]
+            agrees &= any(r.get("name") == "checksum" and r.get("value") == 1777 for r in sdk)
+        return dict(
+            support="unknown",
+            application_output=agrees,
+            smoke=agrees and item["status"] == "complete" and measured > 0,
+            scope="Node coordinator and WebKit page timing only",
+            timeline_rows=measured,
+            missing="Safari process resource attribution and independent code samples",
+            sources=summary["sources"],
+        )
     base, argv, output, expected = prepared
     process = None
     profile = base["sources"][-1] if mode in ("combined", "prepared") else None
