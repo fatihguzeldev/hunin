@@ -61,15 +61,21 @@ fn validate_unit<'a>(
     requested: Option<&'a Value>,
 ) -> Result<Option<&'a Value>> {
     let mut seen = requested;
+    let mut unlabelled = false;
     for row in rows.iter().filter(|r| field(r, key).is_some()) {
         if let Some(unit) = unit(row, key) {
             ensure!(
                 seen.is_none_or(|v| v == unit),
                 "unit conflict for {key}, narrow the source"
             );
+            ensure!(
+                !unlabelled && unit.as_str().is_some_and(|u| !u.is_empty()),
+                "missing or invalid unit for {key}"
+            );
             seen = Some(unit);
         } else {
-            ensure!(requested.is_none(), "missing unit for {key}")
+            unlabelled = true;
+            ensure!(seen.is_none(), "missing unit for {key}")
         }
     }
     Ok(seen)
@@ -103,6 +109,28 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str) -> Result<Value> {
     if !rows.is_empty() && rows.iter().all(|r| field(r, key).is_none()) {
         bail!("unsupported field {key}")
     }
+    if let Some(first) = rows.first() {
+        for k in [
+            "name",
+            "scope",
+            "method",
+            "boundary",
+            "population",
+            "role",
+            "quantity",
+            "mapping",
+            "weighting",
+            "scale",
+        ] {
+            ensure!(
+                rows.iter().all(|r| r[k] == first[k]),
+                "incompatible {k}, narrow or group the selection"
+            );
+            if let Some(meaning) = first.get(k) {
+                result[k] = meaning.clone();
+            }
+        }
+    }
     if matches!(op, "change" | "rate") {
         result
             .as_object_mut()
@@ -128,28 +156,16 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str) -> Result<Value> {
         result["observed"] = json!(values);
         return Ok(result);
     }
-    if let Some(first) = rows.first() {
-        for k in [
-            "name",
-            "scope",
-            "method",
-            "boundary",
-            "population",
-            "denominator",
-            "role",
-        ] {
-            ensure!(
-                rows.iter().all(|r| r[k] == first[k]),
-                "incompatible {k}, narrow or group the selection"
-            );
-        }
+    if matches!(op, "total" | "ratio" | "share") {
+        ensure!(
+            !rows.iter().any(|r| r["additive"] == false
+                || matches!(r["quantity"].as_str(), Some("cumulative" | "gauge"))
+                || matches!(r["kind"].as_str(), Some("gauge" | "counter"))),
+            "quantity has no additive projection, select change, rate, or a distribution"
+        );
     }
     match op {
         "total" => {
-            ensure!(
-                !rows.iter().any(|r| r["additive"] == false),
-                "quantity has no additive projection"
-            );
             result["value"] = sum(&values)?;
             result["total"] = result["value"].clone();
         }
@@ -190,14 +206,40 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str) -> Result<Value> {
             let divisor = spec["denominator"]
                 .as_str()
                 .context("denominator field required")?;
+            let denom_unit = validate_unit(rows, divisor, None)?;
+            result["numerator_unit"] = json!(unit);
+            result["denominator_unit"] = json!(denom_unit);
+            result["unit"] = match (unit, denom_unit) {
+                (Some(x), Some(y)) if x == y => json!("1"),
+                (Some(x), Some(y)) => {
+                    json!(format!("{}/{}", x.as_str().unwrap(), y.as_str().unwrap()))
+                }
+                _ => Value::Null,
+            };
             if op == "share" {
-                ensure!(spec["subset"] == true, "share requires subset evidence")
+                ensure!(
+                    spec["subset"] == true && unit == denom_unit,
+                    "share requires compatible subset evidence"
+                )
             }
             let denom = rows
                 .iter()
                 .map(|r| field(r, divisor).context("missing denominator").cloned())
                 .collect::<Result<Vec<_>>>()?;
             ensure!(values.len() == denom.len(), "mismatched ratio population");
+            ensure!(
+                denom.iter().all(Value::is_number),
+                "non-numeric denominator"
+            );
+            if op == "share" {
+                ensure!(
+                    values
+                        .iter()
+                        .zip(&denom)
+                        .all(|(x, y)| !order(x, &json!(0)).is_lt() && !order(x, y).is_gt()),
+                    "impossible subset"
+                );
+            }
             let a = sum(&values)?;
             let b = sum(&denom)?;
             result["numerator"] = a.clone();
@@ -383,7 +425,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
         "expected rows or events population"
     );
     let (evidence, conflicts) = if population == "events" {
-        select::events(&selected.rows)
+        select::events(&selected.rows, rows, max_bytes)?
     } else {
         (selected.rows.clone(), vec![])
     };

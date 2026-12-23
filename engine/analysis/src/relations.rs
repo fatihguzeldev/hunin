@@ -65,11 +65,7 @@ pub(crate) fn operations(rows: &[&Value]) -> Result<Vec<Value>> {
 }
 
 fn duration(a: &Value, b: &Value) -> Result<Value> {
-    if time::clock(a) != time::clock(b)
-        || a["epoch"] != b["epoch"]
-        || a["reset"] == true
-        || b["reset"] == true
-    {
+    if !time::same_domain(a, b) || a["reset"] == true || b["reset"] == true {
         return Ok(json!({"reason":"unrelated clocks or epochs"}));
     }
     let Some((lo_start, hi_start)) = time::point_bounds(a)? else {

@@ -18,7 +18,11 @@ pub fn field<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
 pub(crate) fn unit<'a>(row: &'a Value, path: &str) -> Option<&'a Value> {
     field(&row["units"], path)
         .or_else(|| row["fields"].get(path)?.get("unit"))
-        .or_else(|| row.get("unit"))
+        .or_else(|| {
+            (path == "value" || path == "weight" && row.get("value").is_none())
+                .then(|| row.get("unit"))
+                .flatten()
+        })
         .filter(|v| !v.is_null())
 }
 
@@ -32,6 +36,8 @@ pub(crate) fn reference(row: &Value) -> Value {
         "_source",
         "_artifact",
         "_generation",
+        "_delivery",
+        "_index",
         "index",
         "event_id",
     ] {
@@ -80,6 +86,10 @@ pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
                     columns.len() < 100_000 && name.len() < 4096,
                     "field discovery limit reached"
                 );
+                ensure!(
+                    field(row, &name).is_some_and(|actual| std::ptr::eq(actual, v)),
+                    "ambiguous dotted field {name}, inspect the raw observation"
+                );
                 let key = (
                     row["_source"].to_string(),
                     name.clone(),
@@ -95,14 +105,42 @@ pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
         Ok(())
     }
     let mut columns = BTreeMap::new();
+    let mut totals = BTreeMap::<String, usize>::new();
     for row in rows {
-        visit(row, row, "", &mut columns)?
+        visit(row, row, "", &mut columns)?;
+        let source = row["_source"].to_string();
+        *totals.entry(source.clone()).or_default() += 1;
+        for key in ["units", "fields"] {
+            if let Some(declared) = row[key].as_object() {
+                for name in declared.keys() {
+                    if field(row, name).is_none() {
+                        ensure!(
+                            columns.len() < 100_000 && name.len() < 4096,
+                            "field discovery limit reached"
+                        );
+                        columns
+                            .entry((
+                                source.clone(),
+                                name.clone(),
+                                unit(row, name).unwrap_or(&Value::Null).to_string(),
+                            ))
+                            .or_default();
+                    }
+                }
+            }
+        }
+    }
+    let mut present = BTreeMap::<(String, String), usize>::new();
+    for ((source, path, _), column) in &columns {
+        *present.entry((source.clone(), path.clone())).or_default() += column.count;
     }
     columns
         .into_iter()
         .map(|((source, path, unit), c)| {
+            let n=totals[&source];
+            let absent=n.checked_sub(present[&(source.clone(),path.clone())]).context("ambiguous field")?;
             Ok(
-                json!({"source":serde_json::from_str::<Value>(&source)?,"path":path,"types":c.kinds,
+                json!({"source":serde_json::from_str::<Value>(&source)?,"path":path,"types":c.kinds,"source_rows":n,"absent":absent,
             "unit":serde_json::from_str::<Value>(&unit)?,"present":c.count,"null":c.nulls}),
             )
         })
@@ -110,7 +148,8 @@ pub(crate) fn discover(rows: &[&Value]) -> Result<Vec<Value>> {
 }
 
 fn criterion(row: &Value, path: &str, expected: &Value) -> Result<Option<bool>> {
-    let found = field(row, path);
+    let clock = (path == "clock_id" && time::has_timestamp(row)).then(|| time::clock(row));
+    let found = clock.as_ref().or_else(|| field(row, path));
     if let Some(options) = expected.as_array() {
         let mut answer = Some(false);
         for option in options {
@@ -188,6 +227,9 @@ fn either(a: Option<bool>, b: Option<bool>) -> Option<bool> {
 fn predicate(row: &Value, test: &Value) -> Result<Option<bool>> {
     let mut result = Some(true);
     for (k, v) in test.as_object().context("where must be an object")? {
+        if result == Some(false) {
+            break;
+        }
         let next = if k == "and" || k == "or" {
             let mut sub = Some(k == "and");
             for part in v
@@ -217,10 +259,12 @@ fn validate_where(rows: &[Value], condition: &Value) -> Result<()> {
                 validate_where(rows, sub)?
             }
         } else {
+            criterion(&Value::Null, key, value)?;
             ensure!(
                 rows.iter().any(|r| field(r, key).is_some()
                     || r["units"].get(key).is_some()
-                    || r["fields"].get(key).is_some()),
+                    || r["fields"].get(key).is_some()
+                    || key == "clock_id" && time::has_timestamp(r)),
                 "unsupported field {key}"
             );
         }
@@ -285,6 +329,7 @@ pub(crate) fn select<'a>(rows: &'a [Value], spec: &Value) -> Result<Selection<'a
         unknown: 0,
     };
     let mut timed = false;
+    let mut domain = None;
     let mut stacks = false;
     for row in rows {
         let mut keep = match test {
@@ -296,7 +341,14 @@ pub(crate) fn select<'a>(rows: &'a [Value], spec: &Value) -> Result<Selection<'a
             stacks |= stack.is_some();
             keep = both(keep, stack);
             if let Some(range) = interval {
-                timed |= time::tick(row)?.is_some() || row.get("time_bounds").is_some();
+                let timestamp = time::tick(row)?;
+                timed |= timestamp.is_some() || row.get("time_bounds").is_some();
+                if timestamp.is_some() && range.0 != range.1 && keep == Some(true) {
+                    ensure!(
+                        time::same_domain(domain.get_or_insert(row), row),
+                        "select one clock and epoch for an interval"
+                    );
+                }
                 keep = both(keep, time::contains(row, range, spec["contained"] == true)?);
             }
         }
@@ -321,40 +373,78 @@ pub(crate) fn select<'a>(rows: &'a [Value], spec: &Value) -> Result<Selection<'a
     Ok(selected)
 }
 
-pub(crate) fn events<'a>(rows: &[&'a Value]) -> (Vec<&'a Value>, Vec<Value>) {
-    let mut known = BTreeMap::<String, &Value>::new();
+fn origin(row: &Value) -> Option<String> {
+    if let Some(id) = row.get("_origin").filter(|v| !v.is_null()) {
+        Some(id.to_string())
+    } else if !row["event_id"].is_null()
+        && !row["_source"].is_null()
+        && !row["_generation"].is_null()
+    {
+        Some(json!([row["_source"], row["_generation"], row["event_id"]]).to_string())
+    } else {
+        None
+    }
+}
+
+fn payload(row: &Value) -> impl Iterator<Item = (&String, &Value)> {
+    row.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| !key.starts_with('_') && key.as_str() != "event_id")
+}
+
+/// Select event identities first. A predicate on a conflicting value may
+/// select just one report, but cannot settle the value of the event.
+pub(crate) fn events<'a>(
+    selected: &[&'a Value],
+    all: &[Value],
+    mut budget: usize,
+) -> Result<(Vec<&'a Value>, Vec<Value>)> {
+    let mut known = BTreeMap::new();
     let mut unique = vec![];
     let mut conflicts = vec![];
-    for &row in rows {
-        let origin = if let Some(id) = row.get("_origin").filter(|id| !id.is_null()) {
-            id.to_string()
-        } else if row.get("event_id").is_some()
-            && !row["_source"].is_null()
-            && !row["_generation"].is_null()
-        {
-            json!([row["_source"], row["_generation"], row["event_id"]]).to_string()
-        } else {
-            if row["overlap"] == "unknown" {
-                conflicts.push(json!({"reason":"uncertain overlap","row":reference(row)}));
-            }
-            unique.push(row);
-            continue;
-        };
-        if let Some(previous) = known.get(&origin) {
-            let payload = |r: &Value| {
-                let mut v = r.clone();
-                if let Some(obj) = v.as_object_mut() {
-                    obj.retain(|key, _| !key.starts_with('_') && key != "event_id");
-                }
-                v
+    let mut sessions = BTreeMap::new();
+    for &row in selected {
+        if let Some(id) = origin(row) {
+            let std::collections::btree_map::Entry::Vacant(slot) = known.entry(id) else {
+                continue;
             };
-            if payload(previous) != payload(row) {
+            slot.insert(row);
+        } else {
+            let session = row
+                .get("session")
+                .or_else(|| row.get("_generation"))
+                .filter(|s| !s.is_null());
+            let unproven = session.is_some_and(|s| {
+                let recording = sessions
+                    .entry(json!([row["_source"], s]).to_string())
+                    .or_insert(&row["_recording"]);
+                *recording != &row["_recording"]
+            });
+            if unproven || row["overlap"] == "unknown" {
+                let report = json!({"reason":"uncertain overlap","row":reference(row)});
+                budget = budget
+                    .checked_sub(serde_json::to_vec(&report)?.len())
+                    .context("conflict detail exceeds limit")?;
+                conflicts.push(report);
+            }
+        }
+        unique.push(row);
+    }
+    if !known.is_empty() {
+        for row in all {
+            let Some(previous) = origin(row).and_then(|id| known.get(&id).copied()) else {
+                continue;
+            };
+            if !std::ptr::eq(previous, row) && !payload(previous).eq(payload(row)) {
+                budget = budget
+                    .checked_sub(
+                        serde_json::to_vec(previous)?.len() + serde_json::to_vec(row)?.len() + 64,
+                    )
+                    .context("conflict detail exceeds limit, narrow the selection")?;
                 conflicts.push(json!({"reason":"conflicting reports","rows":[previous,row]}));
             }
-        } else {
-            known.insert(origin, row);
-            unique.push(row);
         }
     }
-    (unique, conflicts)
+    Ok((unique, conflicts))
 }

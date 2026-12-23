@@ -46,6 +46,10 @@ fn timestamp(row: &Value) -> Option<&'static str> {
     .find(|key| !row[*key].is_null())
 }
 
+pub(crate) fn has_timestamp(row: &Value) -> bool {
+    timestamp(row).is_some()
+}
+
 pub(crate) fn tick(row: &Value) -> Result<Option<i128>> {
     let Some(key) = timestamp(row) else {
         return Ok(None);
@@ -62,7 +66,12 @@ pub(crate) fn tick_unit(row: &Value) -> &'static str {
 }
 
 pub(crate) fn clock(row: &Value) -> Value {
-    if let Some(clock) = row.get("clock") {
+    if let Some(clock) = row
+        .get("clock_id")
+        .filter(|v| !v.is_null())
+        .or_else(|| row.get("clock"))
+        .filter(|v| !v.is_null())
+    {
         return clock.clone();
     }
     match timestamp(row) {
@@ -70,6 +79,20 @@ pub(crate) fn clock(row: &Value) -> Value {
         Some("source_ns") => json!("producer-local"),
         _ => Value::Null,
     }
+}
+
+pub(crate) fn same_domain(a: &Value, b: &Value) -> bool {
+    let shared_generation = !a["_generation"].is_null()
+        && a["_generation"] == b["_generation"]
+        && a["_source"] == b["_source"]
+        && !a["_origin"].is_null()
+        && !b["_origin"].is_null();
+    clock(a) == clock(b)
+        && tick_unit(a) == tick_unit(b)
+        && a["epoch"] == b["epoch"]
+        && a["clock_origin_ns"] == b["clock_origin_ns"]
+        && (a["_recording"] == b["_recording"] || shared_generation)
+        && (!clock(a).is_null() || a["_source"] == b["_source"])
 }
 
 pub(crate) fn point_bounds(row: &Value) -> Result<Option<(i128, i128)>> {
@@ -81,6 +104,10 @@ pub(crate) fn point_bounds(row: &Value) -> Result<Option<(i128, i128)>> {
     }
     let Some(t) = tick(row)? else { return Ok(None) };
     let uncertainty = read(row, &["alignment_uncertainty_ns", "uncertainty_ns"])?.unwrap_or(0);
+    ensure!(
+        uncertainty == 0 || tick_unit(row) == "ns",
+        "nanosecond uncertainty requires a nanosecond clock"
+    );
     ensure!(uncertainty >= 0, "negative time uncertainty");
     let resolution = if timestamp(row) == Some("unix_ms") {
         999_999
@@ -94,6 +121,11 @@ fn span(row: &Value) -> Result<Option<(i128, i128)>> {
     let Some(start) = tick(row)? else {
         return Ok(None);
     };
+    ensure!(
+        (row["end"].is_null() || tick_unit(row) == "ticks")
+            && (row["end_ns"].is_null() || tick_unit(row) == "ns"),
+        "incompatible span clock units"
+    );
     let end = read(row, &["end_ns", "end"])?;
     if end.is_none()
         && (row.get("end_ns").is_some() || row.get("end").is_some() || row["kind"] == "span")
@@ -140,13 +172,7 @@ pub(crate) fn occupancy(rows: &[&Value], spec: &Value) -> Result<Value> {
     let mut total = 0;
     let requested = bounds(spec)?;
     for row in rows {
-        ensure!(
-            clock(row) == clock(rows[0])
-                && row["epoch"] == rows[0]["epoch"]
-                && row["_recording"] == rows[0]["_recording"]
-                && tick_unit(row) == tick_unit(rows[0]),
-            "unrelated clocks or epochs"
-        );
+        ensure!(same_domain(row, rows[0]), "unrelated clocks or epochs");
         ensure!(
             point_bounds(row)?.is_none_or(|(a, b)| a == b),
             "uncertain times cannot yield precise occupancy"
@@ -192,10 +218,7 @@ pub(crate) fn change(rows: &[&Value], spec: &Value, key: &str) -> Result<Value> 
     let b = field(last, key).context("missing final reading")?;
     let mut out = json!({"from":a,"to":b,"interval":[number(t0)?,number(t1)?],"value":null,"change":null,"rate":null});
     for (_, row) in &points {
-        ensure!(
-            clock(first) == clock(row) && tick_unit(first) == tick_unit(row),
-            "incompatible counter clocks"
-        );
+        ensure!(same_domain(first, row), "incompatible counter clocks");
         for prop in [
             "clock",
             "epoch",
@@ -206,24 +229,89 @@ pub(crate) fn change(rows: &[&Value], spec: &Value, key: &str) -> Result<Value> 
             "unit",
             "_source",
             "_generation",
-            "_recording",
+            "worker",
+            "pid",
+            "tid",
+            "provider",
+            "selector",
+            "device",
+            "context",
+            "queue",
+            "stream",
+            "privilege_filter",
+            "scaled",
+            "definition",
+            "counter_width",
         ] {
             ensure!(first[prop] == row[prop], "mismatched counter {prop}");
         }
-        if row["reset"] == true || row["reset"] == "unknown" || row["continuous"] == false {
+        if row.get("reset").is_some_and(|r| r != false)
+            || row["continuous"] == false
+            || row["valid"] == false
+            || row["lost"] == true
+            || row["time_order"] == "nonmonotonic"
+        {
             out["reason"] = json!("counter continuity unknown");
             return Ok(out);
         }
     }
+    for w in points.windows(2) {
+        if let (Some((_, upper)), Some((lower, _))) = (point_bounds(w[0].1)?, point_bounds(w[1].1)?)
+            && upper >= lower
+        {
+            out["reason"] = json!("uncertain counter order");
+            return Ok(out);
+        }
+    }
+    out["clock"] = clock(first);
+    out["time_unit"] = json!(tick_unit(first));
     let counter = spec.get("counter").unwrap_or(spec);
-    let cumulative = counter.get("modulus").is_some()
-        || counter.get("extended").is_some()
+    let options = [
+        "modulus",
+        "wraps",
+        "continuous",
+        "max_increment",
+        "extended",
+    ];
+    if spec.get("counter").is_some() {
+        ensure!(
+            counter
+                .as_object()
+                .is_some_and(|obj| obj.keys().all(|k| options.contains(&k.as_str())))
+                && options.iter().all(|k| spec.get(*k).is_none()),
+            "expected a single counter definition"
+        );
+    }
+    for k in ["continuous", "extended"] {
+        ensure!(
+            counter.get(k).is_none_or(Value::is_boolean),
+            "expected boolean {k}"
+        );
+    }
+    for k in ["modulus", "wraps", "max_increment"] {
+        ensure!(
+            counter.get(k).is_none_or(Value::is_u64),
+            "invalid counter {k}"
+        );
+    }
+    ensure!(
+        counter["extended"] != true
+            || counter.get("modulus").is_none() && counter.get("wraps").is_none(),
+        "extended counter cannot also count wraps"
+    );
+    let cumulative = spec.get("counter").is_some()
+        || options.iter().any(|k| counter.get(*k).is_some())
+        || first["quantity"] == "cumulative"
         || first["kind"] == "counter";
     if cumulative
         && counter["continuous"] != true
         && !points.iter().all(|(_, r)| r["continuous"] == true)
     {
         out["reason"] = json!("counter continuity unproven");
+        return Ok(out);
+    }
+    if cumulative && counter["continuous"] == false {
+        out["reason"] = json!("counter continuity unknown");
         return Ok(out);
     }
     let delta = if cumulative && counter["extended"] != true {
@@ -277,6 +365,12 @@ pub(crate) fn change(rows: &[&Value], spec: &Value, key: &str) -> Result<Value> 
         }
         change
     };
+    if let Some(max) = counter.get("max_increment") {
+        ensure!(
+            !super::statistics::order(&delta, max).is_gt(),
+            "increment exceeds bound"
+        );
+    }
     out["change"] = delta.clone();
     if spec["op"] == "rate" {
         let scale = if tick_unit(first) == "ns" {
@@ -294,6 +388,10 @@ pub(crate) fn change(rows: &[&Value], spec: &Value, key: &str) -> Result<Value> 
         }
         out["rate"] = finite(numeric(&delta)? * scale / numeric(&number(t1 - t0)?)?)?;
         out["rate_unit"] = json!("per second");
+        if let Some(unit) = super::unit(first, key).and_then(Value::as_str) {
+            out["input_unit"] = json!(unit);
+            out["unit"] = json!(format!("{unit}/s"));
+        }
         out["value"] = out["rate"].clone();
     } else if spec["op"] == "change" {
         out["value"] = delta
