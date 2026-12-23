@@ -1,5 +1,7 @@
 //! Portable projections of exported managed-runtime recordings.
 //! No profiler, executable, environment lookup or target access is required.
+mod configuration;
+pub use configuration::configuration;
 mod eventpipe;
 mod jfr;
 pub use eventpipe::eventpipe;

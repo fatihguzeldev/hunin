@@ -7,3 +7,4 @@ edition.workspace = true
 anyhow.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 serde_json.workspace = true
+roxmltree = "0.21"

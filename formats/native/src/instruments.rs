@@ -377,3 +377,70 @@ fn unresolved_addresses_are_not_symbols_and_duration_bounds_are_checked() {
     assert_eq!(row["end_ns"], 26);
     assert!(decode(xml.replace(">17<", ">18446744073709551615<").as_bytes()).is_err());
 }
+
+/// Read the native inventory without extracting the bundle or running xctrace.
+/// Table numbers are one-based positions within a single run, even if several
+/// instances of the same schema carry different provider options.
+pub fn contents(bytes: &[u8]) -> Result<Vec<Value>> {
+    let doc = Document::parse_with_options(
+        std::str::from_utf8(bytes)?,
+        ParsingOptions {
+            nodes_limit: 200_000,
+            ..Default::default()
+        },
+    )?;
+    let root = doc.root_element();
+    ensure!(
+        root.has_tag_name("trace-toc"),
+        "expected Instruments table of contents"
+    );
+    let mut rows = vec![];
+    for (i, run) in root
+        .children()
+        .filter(|n| n.has_tag_name("run"))
+        .enumerate()
+    {
+        let mut details =
+            json!({"kind":"instruments.run","run_index":i+1,"number":run.attribute("number")});
+        for info in run.children().filter(|n| n.has_tag_name("info")) {
+            for field in info.children().filter(Node::is_element) {
+                let key = field.tag_name().name();
+                if key != "target"
+                    && let Some(text) = field.text()
+                {
+                    details["native"][key] = json!(text);
+                }
+            }
+        }
+        rows.push(details);
+        let data = run
+            .children()
+            .find(|n| n.has_tag_name("data"))
+            .context("missing trace data")?;
+        for (index, table) in data
+            .children()
+            .filter(|n| n.has_tag_name("table"))
+            .enumerate()
+        {
+            let mut row = json!({"kind":"instruments.provider","run_index":i+1,"table_index":index+1,
+                               "name":table.attribute("schema").context("unnamed trace table")?});
+            for field in table.attributes() {
+                row["native"][field.name()] = json!(field.value());
+            }
+            rows.push(row);
+        }
+    }
+    ensure!(!rows.is_empty(), "no Instruments runs");
+    Ok(rows)
+}
+#[test]
+fn native_tables_keep_different_settings_for_duplicate_schemas() {
+    let rows = contents(
+        br#"<trace-toc><run number="3"><data>
+    <table schema="pmc" counting-mode="a"/><table schema="pmc" counting-mode="b"/>
+    </data></run></trace-toc>"#,
+    )
+    .unwrap();
+    assert_eq!(rows[1]["table_index"], 1);
+    assert_eq!(rows[2]["native"]["counting-mode"], "b");
+}

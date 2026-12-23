@@ -34,6 +34,8 @@ pub fn decode_bound(format: &str, bytes: &[u8], bindings: Option<&Value>) -> Res
         "windows-etl" => {
             bail!("ETL conversion requires Windows. Recorded observations remain portable")
         }
+        "instruments-toc" => hunin_native_formats::instruments::contents(bytes)?,
+        "jfr-configuration" => hunin_managed_formats::configuration(bytes)?,
         "instruments-xml" => hunin_native_formats::instruments::decode(bytes)?,
         "metal-xml" => hunin_native_formats::metal::decode(bytes, bindings)?,
         "ncu-csv" => hunin_native_formats::ncu(bytes)?,
