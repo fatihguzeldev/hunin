@@ -124,3 +124,28 @@ fn terminal_write_stall_counts_only_confirmed_lifetime() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn stalled_writer_cannot_start_a_late_snapshot() -> anyhow::Result<()> {
+    let plan = json!({"pid":std::process::id(),"sources":["process","threads"],
+        "duration_ms":100,"interval_ms":10});
+    let mut blocked = false;
+    let summary = hunin_capture::record(
+        &plan,
+        &preview(&plan)?,
+        &mut |source, _| {
+            assert_eq!(source, "process");
+            if !blocked {
+                thread::sleep(Duration::from_millis(160));
+                blocked = true;
+            }
+            Ok(())
+        },
+        &mut || Ok(None),
+    )?;
+    assert!(blocked);
+    assert_eq!(summary["execution"]["stop_reason"], "duration");
+    assert_eq!(summary["sources"][1]["observations"], 0);
+    assert_eq!(summary["sources"][1]["status"], "failed");
+    Ok(())
+}

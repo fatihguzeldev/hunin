@@ -389,6 +389,7 @@ pub fn record_with_batches(
         return Ok(timeout());
     }
     let start = Instant::now();
+    let expired = || !duration.is_zero() && start.elapsed() >= duration;
     // The host timestamp was read between these two session-clock reads.
     // All compatible sources share the same bracket, including combined runs.
     let anchor = platforms::python_clock().map(|stamp| (stamp, ns(start)));
@@ -620,7 +621,7 @@ pub fn record_with_batches(
                 stop = Some("required source preparation failed".into());
             } else if !released && preparation.elapsed() >= deadline {
                 stop = Some("preparation timeout".into())
-            } else if !duration.is_zero() && start.elapsed() >= duration {
+            } else if expired() {
                 stop = Some("duration".into())
             }
         }
@@ -644,6 +645,9 @@ pub fn record_with_batches(
                 }
                 let mut lost = vec![];
                 for (&id, instance) in &mut instances {
+                    if expired() {
+                        break;
+                    }
                     let before = ns(start);
                     match platforms::sample(id).and_then(|s| {
                         instance.verify(&s.instance)?;
@@ -726,6 +730,11 @@ pub fn record_with_batches(
             if attach && !instances.contains_key(&pid) {
                 break "target lost".into();
             }
+            // A previous read or commit can consume the remaining interval.
+            // Return to the control check before arming any more probes.
+            if expired() {
+                continue;
+            }
             #[cfg(target_os = "linux")]
             if let Some(perf) = perf.as_mut() {
                 perf.poll(&mut sources, ns(start), &mut batch, emit, false);
@@ -735,6 +744,9 @@ pub fn record_with_batches(
                     .iter_mut()
                     .filter(|s| s.enabled && s.periodic() && s.id != "process")
                 {
+                    if expired() {
+                        continue 'observe;
+                    }
                     if !released && source.id == "macos.unwind"
                         || native_waiting && source.id == "linux.unwind"
                     {
@@ -895,9 +907,7 @@ pub fn record_with_batches(
                 (end, cleanup) = stop_owned(child.as_mut().unwrap(), &actual["binding"])?;
                 break format!("release authorization failed: {error}");
             }
-            if preparation.elapsed() >= deadline
-                || (!duration.is_zero() && start.elapsed() >= duration)
-            {
+            if preparation.elapsed() >= deadline || expired() {
                 continue;
             }
             if let Some(reason) = withdrawal {
@@ -906,9 +916,7 @@ pub fn record_with_batches(
                 helper.ready(ready_ns);
             }
             let release = File::create_new(dir.join("go")).and_then(|mut f| {
-                if preparation.elapsed() >= deadline
-                    || (!duration.is_zero() && start.elapsed() >= duration)
-                {
+                if preparation.elapsed() >= deadline || expired() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
                         "preparation expired",
