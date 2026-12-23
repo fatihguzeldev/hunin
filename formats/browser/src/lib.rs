@@ -1,6 +1,7 @@
 //! Native browser JSON exports. Timestamps stay in their source clock.
 //! A thread identifier or page label alone establishes no application attribution.
 mod gecko;
+mod network;
 mod profiles;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -26,6 +27,7 @@ pub fn chromium(bytes: &[u8]) -> Result<Vec<Value>> {
         .context("missing traceEvents array")?;
     ensure!(events.len() <= 500_000, "trace exceeds event limit");
     let mut rows = vec![];
+    let mut network = vec![];
     for (index, event) in events.iter().enumerate() {
         let phase = event["ph"].as_str().context("missing trace phase")?;
         let mut row = json!({"kind":"chromium.trace","decoder":"trace-event-v1","index":index,"native":event,
@@ -64,11 +66,20 @@ pub fn chromium(bytes: &[u8]) -> Result<Vec<Value>> {
             row["url"] = data["url"].clone();
             row["scope"] = json!("frame navigation");
         }
+        if let Some(marker) = network::chromium(&row, data) {
+            ensure!(
+                network.len() < 32_768,
+                "network marker expansion exceeds limit"
+            );
+            network.push(marker);
+        }
         rows.push(row);
     }
     if let Some(metadata) = input.get("metadata") {
         rows.push(json!({"kind":"chromium.metadata","native":metadata}));
     }
+    ensure!(rows.len() + network.len() <= 500_000, "too many trace rows");
+    rows.extend(network);
     profiles::append(events, &mut rows)?;
     Ok(rows)
 }

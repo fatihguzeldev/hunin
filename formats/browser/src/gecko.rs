@@ -70,6 +70,15 @@ pub(super) fn markers(
             Some(3) => row["time_ns"] = json!(time("endTime")?),
             _ => row["timing_unresolved"] = json!("unknown marker phase"),
         }
+        if let Ok(data) = col("data")
+            && let Some(marker) = super::network::gecko(&row, data, thread)
+        {
+            *remaining = remaining
+                .checked_sub(2048)
+                .context("network marker expansion exceeds limit")?;
+            rows.push(marker);
+        }
+        ensure!(rows.len() < 500_000, "too many Gecko rows");
         rows.push(row);
     }
     Ok(())

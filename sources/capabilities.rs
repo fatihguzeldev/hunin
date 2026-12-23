@@ -236,13 +236,13 @@ impl Provider {
                 "chromium",
                 "browser timeline worker frame cpu stack network",
                 "browser_page browser_script browser_worker browser_frame",
-                "trace clock and V8 sample times",
+                "trace clock, V8 sample times, resource timings and browser transfer counts",
             ),
             "firefox.profile" => (
                 "firefox",
-                "browser timeline worker frame stack sample",
+                "browser timeline worker frame stack sample network",
                 "browser_page browser_script browser_worker browser_frame",
-                "Gecko profiler time and counted stack samples",
+                "Gecko process clocks, counted stack samples and network markers per process",
             ),
             "safari.timeline" => (
                 "safari",
