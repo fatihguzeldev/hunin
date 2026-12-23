@@ -1,0 +1,312 @@
+//! Resolve members from a single authorized project view. Arithmetic and
+//! statistical eligibility stay in the experiments engine.
+use crate::{access::Scope, text, workspace};
+use anyhow::{Context, Result, ensure};
+use hunin_analysis::field;
+use hunin_project::{Change, View, id};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+struct Evidence {
+    items: BTreeMap<String, Value>,
+    links: BTreeSet<String>,
+    members: BTreeSet<String>,
+    observations: BTreeSet<String>,
+    inputs: Vec<Value>,
+    bytes: usize,
+}
+
+impl Evidence {
+    fn account(&mut self, value: &Value) -> Result<()> {
+        self.bytes += serde_json::to_vec(value)?.len();
+        ensure!(
+            self.bytes <= 32 * 1024 * 1024,
+            "comparison input exceeds 32 MiB"
+        );
+        Ok(())
+    }
+
+    fn load(&mut self, v: &View, scope: Option<&Scope>, id: &str) -> Result<()> {
+        if self.items.contains_key(id) {
+            return Ok(());
+        }
+        let item = match scope {
+            Some(policy) => policy.item(v, id)?,
+            None => workspace::get(v, id)?,
+        };
+        ensure!(
+            item.get("unavailable").is_none(),
+            "comparison evidence unavailable"
+        );
+        self.account(&item)?;
+        self.links.insert(id.to_owned());
+        for link in item["links"].as_array().context("missing evidence links")? {
+            self.links
+                .insert(link.as_str().context("invalid link")?.to_owned());
+        }
+        self.items.insert(id.to_owned(), item);
+        Ok(())
+    }
+
+    fn arm(
+        &mut self,
+        v: &View,
+        scope: Option<&Scope>,
+        args: &Value,
+        side: &str,
+        key: &str,
+    ) -> Result<Vec<Value>> {
+        let mut arm = vec![];
+        for input in args[side]
+            .as_array()
+            .context("expected comparison references")?
+        {
+            let selection = input.get("selection").is_some();
+            let (kind, allowed): (&str, &[&str]) = if selection {
+                ("selection", &["selection", "row"])
+            } else {
+                ("experiment", &["experiment", "case", "position"])
+            };
+            let id = text(input, kind)?;
+            ensure!(
+                input
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .all(|k| allowed.contains(&k.as_str())),
+                "unexpected member property"
+            );
+            self.load(v, scope, id)?;
+            let item = &self.items[id];
+            ensure!(item["kind"] == kind, "unexpected comparison member kind");
+            let start = arm.len();
+            let mut trace =
+                json!({"side":side,"reference":input,"version":item["version"],"start":start});
+            if selection {
+                trace["view"] = item["view"].clone();
+                trace["query"] = item["query"].clone();
+                trace["source"] = item["source"].clone();
+                trace["dependencies"] = item["dependencies"].clone();
+                arm.push(from_selection(item, input, key)?);
+            } else {
+                ensure!(
+                    !workspace::active(&item["status"]) && item["status"] != "uncertain",
+                    "experiment has unsettled work"
+                );
+                let case = text(input, "case")?;
+                let trials = item["preview"]["trials"]
+                    .as_array()
+                    .context("missing trial schedule")?;
+                for (i, trial) in trials.iter().enumerate() {
+                    if trial["case"] == case && input.get("position").is_none_or(|p| p == i) {
+                        arm.push(from_trial(item, trial, i, key)?);
+                    }
+                }
+                ensure!(arm.len() > start, "unknown scheduled case or position");
+                trace["status"] = item["status"].clone();
+                trace["reason"] = item["summary"]["reason"].clone();
+            }
+            trace["count"] = json!(arm.len() - start);
+            for member in &arm[start..] {
+                self.account(member)?;
+                ensure!(
+                    self.members.insert(member["_member"].to_string()),
+                    "attempted unit reused"
+                );
+                let mut observations = BTreeSet::new();
+                let references = member["refs"]
+                    .as_array()
+                    .filter(|_| member.get("_row").is_none());
+                for row in std::iter::once(member).chain(references.into_iter().flatten()) {
+                    if let Some(id) = row.get("_origin").or_else(|| row.get("_row")) {
+                        observations.insert(id.to_string());
+                    }
+                }
+                ensure!(
+                    observations.is_disjoint(&self.observations),
+                    "observation reused across comparison members"
+                );
+                self.observations.extend(observations);
+            }
+            self.account(&trace)?;
+            self.inputs.push(trace);
+        }
+        Ok(arm)
+    }
+}
+
+fn from_selection(item: &Value, input: &Value, key: &str) -> Result<Value> {
+    let answer = &item["result"];
+    let result = &answer["result"];
+    let rows = answer["rows"].as_array().context("missing frozen rows")?;
+    let index = match input.get("row") {
+        Some(v) => usize::try_from(v.as_u64().context("expected row number")?)?,
+        None => {
+            ensure!(rows.len() <= 1, "select a row from the saved answer");
+            0
+        }
+    };
+    let mut member = if rows.is_empty() && input.get("row").is_none() {
+        json!({"reason":result.get("reason").cloned().unwrap_or(json!("no selected row"))})
+    } else {
+        rows.get(index).context("saved row unavailable")?.clone()
+    };
+    ensure!(member.is_object(), "invalid saved answer");
+    member["_member"] = json!([item["id"], index]);
+    if member.get("_recording").is_none() {
+        member["_recording"] = item["input"].clone();
+    }
+    if let Some(unit) =
+        field(&member["units"], key).or_else(|| member["fields"].get(key)?.get("unit"))
+    {
+        member["unit"] = unit.clone();
+    } else if result["op"] == "count" {
+        member["unit"] = json!("count");
+    } else if member.get("unit").is_none() && !result["unit"].is_null() {
+        member["unit"] = result["unit"].clone();
+    }
+    let mut projection = json!({"op":result["op"],"version":result["version"],"population":result["population"],"field":key});
+    for option in [
+        "field",
+        "measure",
+        "denominator",
+        "weight_field",
+        "group_by",
+        "percentiles",
+    ] {
+        if let Some(definition) = result["selection"].get(option) {
+            projection["query"][option] = definition.clone();
+        }
+    }
+    member["_projection"] = projection;
+    if !answer["subjects"].as_array().is_some_and(|subjects| {
+        subjects.iter().all(|s| {
+            s["status"] == "complete"
+                && s["summary"]["coverage"] != "unknown"
+                && s["summary"]["coverage"] != "partial"
+        })
+    }) || answer["provisional"] == true
+        || result["partial_page"] == true
+        || result["conflicts"] != json!([])
+        || result["indeterminate"] != 0
+        || member["missing"].as_u64().unwrap_or(0) > 0
+    {
+        member["complete"] = json!(false);
+    }
+    if !item["dependencies"]
+        .as_object()
+        .is_none_or(|d| d.is_empty())
+    {
+        ensure!(
+            member.get("controls").is_none_or(Value::is_object),
+            "expected controls map"
+        );
+        member["controls"]["selection_dependencies"] = item["dependencies"].clone();
+    }
+    Ok(member)
+}
+
+fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result<Value> {
+    let attempt = &item["history"][position];
+    let actual = &attempt["actual"];
+    let mut row = json!({"_member":[item["id"],position],"trial_id":[item["id"],position],
+        "_projection":{"op":"trial","field":key,"version":item["preview"]["version"]},
+        "case":trial["case"],"position":position,"pair":trial["pair"],"block":trial["block"],
+        "controls":{"mode":trial["plan"]["mode"],"warmups":trial["warmups"],"sources":trial["plan"]["sources"]}});
+    ensure!(
+        row.get(key).is_none() && !key.starts_with('_'),
+        "select a measured trial field"
+    );
+    if attempt.is_null() {
+        row["status"] = json!("unstarted");
+        row["reason"] = item["summary"]["reason"].clone();
+        return Ok(row);
+    }
+    ensure!(
+        attempt["case"] == trial["case"] && attempt["position"] == position,
+        "trial schedule changed"
+    );
+    let recording = text(actual, "recording")?;
+    ensure!(
+        item["links"]
+            .as_array()
+            .is_some_and(|links| links.iter().any(|r| r == recording)),
+        "missing trial recording"
+    );
+    let mut checks = actual["checks"].as_array().cloned().unwrap_or_default();
+    for check in attempt["checks"].as_array().into_iter().flatten() {
+        let mut verdict = check.clone();
+        verdict["name"] = check["check"]["field"].clone();
+        checks.push(verdict);
+    }
+    row["_recording"] = json!(recording);
+    row["status"] = actual["status"].clone();
+    row["preparation"] = actual["preparation"].clone();
+    row["coverage"] = actual["measurement"].clone();
+    row["blockers"] = attempt["blockers"].clone();
+    if !actual["runtime"].is_null() {
+        row["controls"]["runtime"] = actual["runtime"].clone();
+    }
+    row["passed"] = json!(!checks.is_empty() && attempt["passed"] == true);
+    row["checks"] = json!(checks);
+    if key == "duration_ns" {
+        row["unit"] = json!("ns");
+        row["boundary"] = actual
+            .get("duration_scope")
+            .cloned()
+            .unwrap_or(json!("capture duration"));
+    }
+    if let Some(value) = field(actual, key) {
+        ensure!(
+            row.get(key).is_none(),
+            "field conflicts with trial metadata"
+        );
+        row[key] = value.clone();
+    }
+    Ok(row)
+}
+
+pub fn read(v: &View, args: &Value, scope: Option<&Scope>) -> Result<Value> {
+    let mut method = args["method"].clone();
+    ensure!(method.is_object(), "comparison method required");
+    let key = method
+        .get("field")
+        .map(|f| f.as_str().context("expected field name"))
+        .transpose()?
+        .unwrap_or("value");
+    let count = |side: &str| args[side].as_array().map_or(0, Vec::len);
+    ensure!(
+        count("a") + count("b") <= 1024,
+        "too many comparison references"
+    );
+    let mut evidence = Evidence::default();
+    let a = evidence.arm(v, scope, args, "a", key)?;
+    let b = evidence.arm(v, scope, args, "b", key)?;
+    // A method chosen after data collection is not a predeclared stopping
+    // or sampling rule, even when the execution order was predeclared.
+    method["planned"] = json!(false);
+    method["independent"] = json!(false);
+    let mut report = hunin_experiments::compare(&a, &b, &method)?;
+    report["requested_method"] = args["method"].clone();
+    report["basis"] = json!("retrospective membership and method");
+    report["view"] = json!(v.revision);
+    report["links"] = json!(evidence.links);
+    report["inputs"] = Value::Array(evidence.inputs);
+    ensure!(
+        serde_json::to_vec(&report)?.len() <= 16 * 1024 * 1024,
+        "comparison exceeds 16 MiB"
+    );
+    Ok(report)
+}
+
+pub fn save(c: &Change, args: &Value) -> Result<Value> {
+    let view = c.at(text(args, "revision")?)?;
+    let result = read(&view, args, None)?;
+    let item = c.put(
+        json!({"id":id(),"kind":"comparison","title":args["title"],"links":result["links"],
+        "view":view.revision,"dependencies":args.get("dependencies").cloned().unwrap_or(json!({})),
+        "method_version":1,"result":result}),
+    )?;
+    Ok(json!({"id":item["id"],"status":"saved"}))
+}

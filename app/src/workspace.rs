@@ -158,8 +158,8 @@ pub fn get(v: &View, id: &str) -> Result<Value> {
             .cloned()
             .collect();
         if !missing.is_empty() {
-            if item["kind"] == "selection" {
-                bail!("selection evidence unavailable");
+            if item["kind"] == "selection" || item["kind"] == "comparison" {
+                bail!("saved evidence unavailable");
             }
             item["unavailable"] = json!(missing);
         }
@@ -174,8 +174,9 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
     };
     let id = args["id"].as_str().unwrap_or_default();
     match op {
+        "compare_saved" => comparisons::read(v, args, scope),
         "status" => {
-            let mut out = json!({"recordings":[],"selections":[],"investigations":[],"experiments":[],"controls":[],"exports":[],"space":if scope.is_none(){v.space()?}else{Value::Null}});
+            let mut out = json!({"recordings":[],"comparisons":[],"selections":[],"investigations":[],"experiments":[],"controls":[],"exports":[],"space":if scope.is_none(){v.space()?}else{Value::Null}});
             let search = args["search"].as_str().unwrap_or_default().to_lowercase();
             let mut matching = vec![];
             for mut item in v.list()? {
@@ -185,7 +186,13 @@ pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result
                     };
                     item = filtered;
                 }
-                if item["kind"] == "selection" && v.get(text(&item, "input")?).is_err() {
+                if matches!(item["kind"].as_str(), Some("selection" | "comparison"))
+                    && item["links"]
+                        .as_array()
+                        .context("missing links")?
+                        .iter()
+                        .any(|link| v.get(link.as_str().unwrap_or_default()).is_err())
+                {
                     item.as_object_mut().unwrap().remove("result");
                     item["unavailable"] = json!(true);
                 }

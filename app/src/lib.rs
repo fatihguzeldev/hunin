@@ -10,6 +10,7 @@ use std::{
 
 mod access;
 mod catalog;
+mod comparisons;
 mod jobs;
 mod rolling;
 mod transfer;
@@ -128,6 +129,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
                 "import" => workspace::import(c, &args),
                 "restore" => transfer::restore(c, &args),
                 "contribute" => workspace::contribute(c, &args),
+                "save_comparison" => comparisons::save(c, &args),
                 "save" => workspace::save(c, &args),
                 "investigate" => workspace::investigate(c, &args),
                 "control" => rolling::control(c, &args),

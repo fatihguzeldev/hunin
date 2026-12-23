@@ -247,6 +247,7 @@ fn compatibility(rows: &[&Value], method: &Value) -> Vec<&'static str> {
         "mapping",
         "weighting",
         "quantity",
+        "_projection",
         "clock_unit",
         "role",
         "scale",

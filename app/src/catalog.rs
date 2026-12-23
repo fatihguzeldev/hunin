@@ -35,6 +35,8 @@ operations! {
 "investigate","write","create or update a question and linked evidence. updates require expected_version","request title","id links notes expected_version entries";
 "relevance","read","check a saved selection against current dependencies for a stated purpose and target","id purpose target current","revision";
 "history","read","read earlier versions of one item","id","revision limit offset";
+"compare_saved","read","compare selection rows or experiment positions at a fixed view","a b method","revision";
+"save_comparison","write","pin comparison inputs, result, method and exclusions","request a b method revision","title dependencies";
 "compare","read","evaluate retained values with an explicit comparison method. does not run trials","a b method","";
 "schedule","read","expand a trial method and preview all effects before execution","method","";
 "experiment","execute","execute an authorized finite schedule, including approved warmups and checks","request method","preview";
