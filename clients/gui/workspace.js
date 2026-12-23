@@ -700,10 +700,10 @@ function renderQuery(input,response) {
   table(rows);
 }
 
-async function query(input,back = false) {
+async function query(input,back = false,signal) {
   $('follow').checked = false;
   const turn = ++browsing;
-  const response = await api('query',input);
+  const response = await api('query',input,signal);
   if (turn !== browsing) return;
   notify();
   if (selection && !back) stack.push(selection);
@@ -806,7 +806,7 @@ function inspectFile(input,response,actions,rows) {
 async function execute(name,input,signal) {
   if (name === 'query' && input.id === selection?.id) {
     input.query ??= {};
-    return query(input);
+    return query(input,false,signal);
   }
   const turn = ++browsing;
   const response = await api(name,input,signal);
@@ -1057,16 +1057,44 @@ $('new-key').onclick = () => {
   $('arguments').value = json({...args,request:crypto.randomUUID()},true);
   $('arguments').oninput();
 };
-$('close').onclick = () => $('editor').close();
+let submission;
+function releaseEditor() {
+  submission = undefined;
+  $('submit').disabled = false;
+  $('operation').disabled = false;
+}
+function recoverRequest({name,input}) {
+  if (!input?.request || !$('waiting')) return;
+  const line = element('div',null,'tools');
+  line.append(element('span',name + ' · outcome unknown · request ' + input.request));
+  if (allowed('request')) line.append(button('look up request',() => execute('request',{request:input.request})));
+  line.append(button('review submitted inputs',() => edit(name,input)),button('dismiss',() => line.remove()));
+  $('waiting').append(line);
+}
+function leaveEditor() {
+  if (!submission) return;
+  // Closing the interaction cannot undo an effect already sent to the server.
+  submission.controller.abort();
+  recoverRequest(submission);
+  releaseEditor();
+}
+$('editor').oncancel = leaveEditor;
+$('close').onclick = () => { leaveEditor(); $('editor').close(); };
 $('command').onsubmit = async event => {
   event.preventDefault();
+  if (submission) return;
   const name = $('operation').value;
+  const job = submission = {name,controller:new AbortController()};
+  const {signal} = job.controller;
+  $('submit').disabled = true;
+  $('operation').disabled = true;
   try {
     const input = parse($('arguments').value);
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('expected a JSON object');
     if (typeof input?.title === 'string' && !input.title.trim()) throw Error('enter a title');
     if (name === 'remove') {
-      const impact = await api('remove_preview',{id:input.id,artifact:input.preview?.artifact});
+      const impact = await api('remove_preview',{id:input.id,artifact:input.preview?.artifact},signal);
+      if (signal.aborted) return;
       if (json(impact) !== json(input.preview)) {
         edit('remove',{...input,preview:impact,request:crypto.randomUUID()});
         throw Error('review the current removal impact and submit again');
@@ -1076,6 +1104,7 @@ $('command').onsubmit = async event => {
       'remove only the reviewed original bytes and keep decoded observations and saved results?' :
       'remove the reviewed item and invalidate the listed dependencies?')) return;
     if (name === 'wait') {
+      releaseEditor();
       $('editor').close();
       const pending = new AbortController();
       const line = element('div',null,'tools');
@@ -1091,17 +1120,21 @@ $('command').onsubmit = async event => {
       }
       return;
     }
-    $('submit').disabled = true;
-    $('operation').disabled = true;
-    if (input.request) notify('request ' + input.request + ' · use request to recover a lost reply');
-    await execute(name,input);
-    $('editor').close();
+    if (input.request && catalog.find(op => op.name === name).effect !== 'read') {
+      job.input = input;
+      notify('request ' + input.request + ' · use request to recover a lost reply');
+    }
+    await execute(name,input,signal);
+    if (submission === job) $('editor').close();
   } catch (error) {
-    $('issue').textContent = error.message;
+    if (signal.aborted) return;
+    // Fetch rejects with TypeError on transport failure. A truncated response
+    // can instead reach JSON parsing before the loss is detected.
+    if (error instanceof TypeError || error instanceof SyntaxError) recoverRequest(job);
+    if (submission === job) $('issue').textContent = error.message;
     notify(error.message,true);
   } finally {
-    $('submit').disabled = false;
-    $('operation').disabled = false;
+    if (submission === job) releaseEditor();
   }
 };
 window.addEventListener('error',e => notify(e.message,true));

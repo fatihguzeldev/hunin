@@ -124,6 +124,98 @@ test('a pending wait leaves rolling controls available for a borrowed process',a
   assert.ok(cli('query',{id:outcome.recording}).rows.length > 0);
 });
 
+test('closing a slow export preserves recovery and frees the next control dialog',{timeout:20000},async t => {
+  const {dir,cli,start,cleanup} = project();
+  const {id} = cli('contribute',{request:'one',source:'app',rows:[{name:'entry'}]});
+  const {page,close} = await gui(start);
+  t.after(async () => { await close(); cleanup(); });
+  let written,release,delivered;
+  const confirmed = new Promise(resolve => { written = resolve; });
+  const hold = new Promise(resolve => { release = resolve; });
+  const done = new Promise(resolve => { delivered = resolve; });
+  let exports = 0;
+  await page.route('**/api',async route => {
+    if (route.request().postDataJSON().operation !== 'export') return route.continue();
+    exports++;
+    const response = await route.fetch();
+    written(response.ok());
+    await hold;
+    try { await route.fulfill({response}); } finally { delivered(); }
+  });
+  const input = {id,request:'delayed-export',path:require('node:path').join(dir,'copy')};
+  await page.click('#operations');
+  await page.selectOption('#operation','export');
+  if (!await page.locator('#arguments').isVisible()) await page.click('#structured summary');
+  await page.fill('#arguments',JSON.stringify(input));
+  await page.click('#submit');
+  try {
+    assert.equal(await confirmed,true);
+    await page.keyboard.press('Escape');
+    assert.match(await page.textContent('#waiting'),/outcome unknown.*delayed-export/);
+    await page.click('#operations');
+    assert.equal(await page.locator('#operation').isEnabled(),true);
+    await page.selectOption('#operation','control');
+    assert.equal(await page.locator('#submit').isEnabled(),true);
+  } finally {
+    release();
+  }
+  await done;
+  assert.equal(await page.inputValue('#operation'),'control');
+  await page.click('#close');
+  await page.getByRole('button',{name:'review submitted inputs'}).click();
+  assert.deepEqual(JSON.parse(await page.inputValue('#arguments')),input);
+  await page.click('#close');
+  await page.getByRole('button',{name:'look up request'}).click();
+  await page.locator('#title').filter({hasText:'request'}).waitFor();
+  assert.equal(exports,1);
+});
+
+test('a large read cannot displace a stop sent to a borrowed target',{timeout:20000},async t => {
+  const {cli,start,cleanup} = project();
+  const source = cli('contribute',{request:'large',source:'app',title:'oversized reply',
+    rows:[{name:'entry',note:'abc'.repeat(40000)}]});
+  const {page,close} = await gui(start);
+  const {id} = cli('record',{request:'borrow',plan:{
+    mode:'attach',pid:process.pid,sources:['process'],duration_ms:30000
+  }});
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  t.after(async () => {
+    release();
+    if (cli('get',{id}).status === 'active') {
+      cli('control',{id,action:'stop',request:'cleanup'});
+      cli('wait',{id});
+    }
+    await close();
+    cleanup();
+  });
+  let reading;
+  const size = new Promise(resolve => { reading = resolve; });
+  await page.route('**/api',async route => {
+    const {operation,input} = route.request().postDataJSON();
+    if (operation !== 'query' || input.id !== source.id) return route.continue();
+    const response = await route.fetch();
+    reading((await response.body()).length);
+    await hold;
+    await route.fulfill({response});
+  });
+  await page.click('#refresh');
+  await page.locator('nav button').filter({hasText:'oversized reply'}).first().click();
+  assert.ok(await size > 100000);
+  await page.locator('#running').getByRole('button',{name:'stop observing'}).click();
+  const control = JSON.parse(await page.inputValue('#arguments'));
+  assert.equal(control.id,id);
+  await page.click('#submit');
+  await page.locator('#editor').waitFor({state:'hidden'});
+  assert.equal(cli('wait',{id}).status,'stopped');
+  const finished = page.waitForResponse(response =>
+    response.request().method()==='POST' && response.request().postDataJSON().operation==='query');
+  release();
+  await (await finished).finished();
+  assert.match(await page.textContent('#title'),/control/);
+  assert.equal(process.kill(process.pid,0),true);
+});
+
 test('changing delegated access clears a paused view without restarting the server',async t => {
   const {join} = require('node:path');
   const {writeFileSync} = require('node:fs');
