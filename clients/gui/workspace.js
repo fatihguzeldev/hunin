@@ -1,4 +1,5 @@
 import { button, element, flame, frameName, json, parse, timeline } from './charts.js';
+import {editorFields} from './forms.js';
 
 const $ = id => document.getElementById(id);
 const token = location.hash.slice(1) || sessionStorage.getItem('hunin');
@@ -6,29 +7,42 @@ if (location.hash) {
   history.replaceState(null, '', '/');
   sessionStorage.setItem('hunin', token);
 }
-let project, projectPath, catalog, subject, selection, page, latest;
+let project, projectPath, catalog, subject, selection, page, latest, scope, restricted;
 let browsing = 0;
 let reading = false;
 const stack = [];
 const active = item => ['active', 'accepted', 'running', 'pending'].includes(item?.status);
 const short = value => String(value ?? '').slice(0, 10);
-const nameOf = item => item.title ?? item.plan?.argv?.[0] ?? item.kind ?? item.id;
+const nameOf = item => {
+  if (item.title) return item.title;
+  if (item.kind === 'control') return item.action + ' · ' + short(item.owner);
+  if (item.plan?.pid) return 'attached pid ' + item.plan.pid;
+  if (item.case) return item.case + ' · trial ' + item.trial + (item.warmup ? ' · warmup' : '');
+  if (item.interval) return 'saved window · ' + item.interval.join('–') + ' ns';
+  return item.plan?.argv?.[0] ?? item.kind ?? item.id;
+};
 const show = (id, value) => { $(id).textContent = json(value, true); };
 const hide = (id, value) => { $(id).hidden = value; };
 
 function notify(text = '', error = false) {
+  if (!$('notice')) return;
   $('notice').textContent = text;
   $('notice').classList.toggle('error', error);
   hide('notice', !text);
 }
 
-async function api(operation, input = {}) {
+async function api(operation, input = {},signal) {
   const response = await fetch('/api', {
-    method:'POST',
+    method:'POST', signal,
     headers:{'Content-Type':'application/json',Authorization:'Bearer ' + token},
-    body:json({operation,input:{...input,project}})
+    body:json({operation,input:{...input,project},scope})
   });
-  if (response.status === 403) throw Error('reopen the private link printed by hunin gui');
+  if (response.status === 409 || response.status === 403) {
+    document.body.replaceChildren(element('p',response.status === 403 ? 'reopen the private link printed by hunin gui' :
+      'access changed or unavailable. reload to reopen the permitted workspace.'));
+    if (response.status === 409 && scope) location.reload();
+    throw Error('access unavailable');
+  }
   const result = parse(await response.text());
   if (!response.ok) throw Error(result.error);
   return result;
@@ -42,10 +56,24 @@ function link(name, onClick, description) {
 
 function navigation(status) {
   const nav = $('history');
+  const activeItems = frozenPage || restricted ? [] : [...status.recordings,...status.experiments].filter(active);
+  const running = $('running');
+  const focus = running.contains(document.activeElement) ? document.activeElement : null;
+  const oldId = focus?.closest('[data-id]')?.dataset.id;
+  running.replaceChildren();
+  if (activeItems.length) running.append(element('h3','active in this view'));
+  for (const item of activeItems) {
+    const line = element('div',null,'tools');
+    line.dataset.id = item.id;
+    const open = button(nameOf(item) + ' · ' + short(item.id),() => openItem(item.id));
+    line.append(open,element('small',item.status),activeControls(item));
+    running.append(line);
+    if (oldId === item.id) [...line.querySelectorAll('button')].find(b => b.textContent === focus.textContent)?.focus({preventScroll:true});
+  }
   const focused = nav.contains(document.activeElement) && document.activeElement.dataset.id;
   nav.replaceChildren();
   let empty = true;
-  for (const group of ['recordings','investigations','selections','experiments','controls']) {
+  for (const group of ['recordings','investigations','selections','experiments','controls','exports']) {
     const items = status[group] ?? [];
     if (!items.length) continue;
     empty = false;
@@ -81,6 +109,7 @@ async function refresh(offset,revision) {
       $('title').textContent = 'project overview';
       $('actions').replaceChildren(button('discover capabilities', () => execute('discover',{})),
         button('inspect a file', () => edit('inspect')),button('sdk guidance', () => edit('sdk')));
+      if (restricted) $('actions').replaceChildren();
       show('evidence',status.space ?? status);
       table(Object.entries(status).flatMap(([group,items]) => Array.isArray(items) ? items.map(item =>
         ({group,id:item.id,title:nameOf(item),status:item.status,version:item.version})) : []), r => openItem(r.id));
@@ -111,8 +140,18 @@ async function refresh(offset,revision) {
       if (active(item) && item.plan?.rolling) {
         const metrics = await api('monitor',{id});
         if (subject?.id === id) {
-          $('live').replaceChildren(element('p','live reading received ' + new Date().toLocaleTimeString()),
-            element('pre',json(metrics,true)));
+          rolling = {...metrics,id};
+          const time = new Date().toLocaleTimeString();
+          const live = $('live');
+          live.replaceChildren(element('p','received ' + time + ' · rolling history ' + metrics.first_ns + ' to ' + metrics.last_ns +
+            ' ns · ' + metrics.available_rows + ' rows · ' + metrics.evictions + ' evicted'));
+          for (const [name,row] of Object.entries(metrics.metrics)) {
+            live.append(element('strong', name + ' · ' + row.value + ' ' + row.unit),
+              element('small',row.scope + ' · ' + row.target + ' · observed at ' + row.time_ns + ' ns'));
+          }
+          const raw = element('details');
+          raw.append(element('summary','exact live metrics'),element('pre',json(metrics,true)));
+          live.append(raw);
         }
       } else {
         $('live').textContent = 'latest status · ' + item.status + ' · evidence below stays at the selected revision';
@@ -120,16 +159,38 @@ async function refresh(offset,revision) {
     }
   } catch (error) {
     notify(error.message,true);
-    if (!project && catalog) $('actions').replaceChildren(button('create project',() => edit('init')));
+    if (!project && catalog && !restricted) $('actions').replaceChildren(button('create project',() => edit('init')));
   } finally {
     reading = false;
   }
 }
 
+let rolling;
+function activeControls(item) {
+  const actions = element('div',null,'tools');
+  if (item.origin !== 'local') return actions;
+  for (const action of ['stop','terminate','save']) {
+    if (action === 'terminate' && (item.kind !== 'recording' || item.preview?.mode === 'attach')) continue;
+    if (action === 'save' && !item.plan?.rolling) continue;
+    const text = action === 'save' ? 'save window' : action === 'stop' ?
+      (item.kind === 'experiment' ? 'stop experiment' : 'stop observing') : 'terminate workload';
+    actions.append(button(text,() => {
+      const input = {id:item.id,action};
+      if (action === 'save' && rolling?.id === item.id && rolling.last_ns != null) {
+        input.start_ns = rolling.first_ns;
+        input.end_ns = BigInt(rolling.last_ns) + 1n;
+      }
+      edit('control',input);
+    }));
+  }
+  return actions;
+}
+
 function actions(item) {
   const bar = $('actions');
-  bar.replaceChildren(button('copy citation', () => copy({id:item.id,revision:item.version,project})),
-    button('history', () => execute('history',{id:item.id})),
+  bar.replaceChildren(button('copy citation', () => copy({id:item.id,revision:item.version,project})));
+  if (restricted) return;
+  bar.append(button('history', () => execute('history',{id:item.id})),
     button('review removal', () => execute('remove_preview',{id:item.id})));
   if (item.kind === 'investigation') {
     const {id,title,links,notes,entries,version} = item;
@@ -137,8 +198,9 @@ function actions(item) {
   } else {
     bar.append(button('link to a question', () => edit('investigate',{links:[item.id]})));
   }
-  if (item.kind === 'experiment' && active(item)) {
-    bar.append(button('stop experiment',() => edit('control',{id:item.id,action:'stop'})));
+  if (active(item)) {
+    bar.prepend(activeControls(item));
+    bar.append(button('wait',() => edit('wait',{id:item.id,timeout_ms:30000})));
   }
   if (item.kind === 'control') {
     bar.append(button('open owner',() => openItem(item.owner)));
@@ -146,14 +208,7 @@ function actions(item) {
   }
   if (item.kind === 'recording') {
     bar.append(button('export', () => edit('export',{id:item.id})));
-    if (active(item) && item.origin === 'local') {
-      for (const action of ['stop','terminate','save']) {
-        if (action === 'terminate' && item.preview?.mode === 'attach') continue;
-        if (action === 'save' && !item.plan?.rolling) continue;
-        bar.append(button(action === 'save' ? 'save window' : action, () =>
-          edit('control',{id:item.id,action,...(action === 'save' ? {start_ns:0,end_ns:0} : {})})));
-      }
-    }
+    if (item.plan) bar.append(button('recording plan', () => evidence(item.preview ?? item.plan)));
   }
 }
 
@@ -166,20 +221,27 @@ function evidence(item) {
   const links = $('links');
   links.replaceChildren();
   const bar = element('div',null,'tools');
+  const recording = item.actual?.recording ?? item.recording;
+  if (typeof recording === 'string') bar.append(button('open recording',() => openItem(recording)));
   if (item.experiment) bar.append(button('open experiment',() => openItem(item.experiment)));
   for (const id of Array.isArray(item.links) ? item.links : []) {
     if (typeof id === 'string') bar.append(button('open ' + short(id),() => openItem(id,item.versions?.[id])));
   }
-  for (const file of Array.isArray(item.originals) ? item.originals : []) {
+  for (const file of !restricted && Array.isArray(item.originals) ? item.originals : []) {
     bar.append(button('original · ' + file.format, () => edit('original',{id:item.id,artifact:file.id})));
   }
-  for (const ref of (Array.isArray(item.refs) ? item.refs : []).slice(0,8)) {
+  const references = Array.isArray(item.refs) ? item.refs : [item.input,item.origin];
+  for (const ref of references.slice(0,8)) {
     const row = ref?._row ?? ref?.row;
     const id = ref?._recording ?? ref?.recording ?? selection?.id;
     if (row && id) bar.append(button('observation ' + short(row), () =>
       query({id,revision:selection?.revision,query:{op:'rows',where:{_row:row}}})));
   }
-  if (item._artifact) bar.append(button('original bytes', () => edit('original',{id:item._recording,artifact:item._artifact})));
+  if (selection && item.link?.from && item.link?.to) {
+    for (const side of ['from','to']) bar.append(button('follow ' + side,() =>
+      query({...selection,cursor:undefined,query:{op:'relations',node:item.link[side]}})));
+  }
+  if (!restricted && item._artifact) bar.append(button('original bytes', () => edit('original',{id:item._recording,artifact:item._artifact})));
   links.append(bar);
 }
 
@@ -191,7 +253,7 @@ function table(rows,onSelect = evidence) {
     return;
   }
   const keys = Array.from(new Set(rows.flatMap(r => Object.keys(r))));
-  const priority = ['title','status','frame','self','inclusive','name','value','unit','kind','time_ns','_source','id'];
+  const priority = ['title','status','required','available','coverage','scope','frame','self','inclusive','name','value','unit','kind','time_ns','_source','id'];
   const order = k => priority.includes(k) ? priority.indexOf(k) : priority.length;
   const columns = keys.sort((a,b) => order(a)-order(b)).slice(0,9);
   const wrap = element('div',null,'scroll');
@@ -218,8 +280,11 @@ function table(rows,onSelect = evidence) {
 function clear() {
   for (const id of ['live','summary','results','chart','actions','links','evidence','raw']) $(id).replaceChildren();
   hide('inspect',true);
+  hide('copy-query',true);
+  $('measures').replaceChildren();
+  $('source').replaceChildren(new Option('all sources',''));
   $('follow').checked = false;
-  subject = selection = page = null;
+  subject = selection = page = rolling = null;
   stack.length = 0;
 }
 
@@ -235,7 +300,23 @@ async function openItem(id,revision) {
   show('raw',item);
   if (latest && !frozenPage) navigation(latest);
   const summary = $('summary');
-  summary.append(element('p','version ' + item.version),element('pre', json(item.summary ?? item.plan ?? item,true)));
+  summary.append(element('p','version ' + item.version));
+  if (item.kind === 'investigation') {
+    if (item.notes) summary.append(element('pre',item.notes));
+    if (item.entries) summary.append(element('pre',json(item.entries,true)));
+    if (item.unavailable) summary.append(element('p','missing evidence · ' + item.unavailable.join(', '),'warning'));
+    if (item.links.length) table(item.links.map(id => ({id,revision:item.versions[id]})),row => openItem(row.id,row.revision));
+  } else if (item.kind === 'experiment') {
+    summary.append(element('h3','trial order'),element('p','planned ' + item.preview.trials.length +
+      ' · recorded attempts, including warmups ' + item.links.length));
+    if (item.summary?.reason) summary.append(element('p',item.summary.reason,'warning'));
+    table(item.history ?? item.preview.trials);
+  } else if (item.kind === 'selection') {
+    summary.append(element('p','saved view ' + item.view + ' · method ' + item.method_version),
+      element('pre',json(item.query,true)));
+  } else {
+    summary.append(element('pre', json(item.summary ?? item.plan ?? item,true)));
+  }
   if (item.kind === 'recording') {
     hide('inspect',false);
     $('criteria').value = '{}';
@@ -253,11 +334,15 @@ async function openItem(id,revision) {
     }
   }
   if (item.kind === 'selection' && item.query) {
-    const source = item.input ?? item.links?.[0];
-    if (source) {
-      $('actions').append(button('reopen selection',() => query({id:source,revision:item.view,source:item.source ?? undefined,query:item.query})),
-        button('apply to latest',() => query({id:source,source:item.source ?? undefined,query:item.query})));
-    }
+    const input = {id:item.input,also:item.links.slice(1),source:item.source ?? undefined,query:item.query};
+    $('actions').append(button('reopen selection',async () => {
+      const turn = ++browsing;
+      const saved = await api('get',{id:item.id,revision:item.version});
+      if (turn === browsing) {
+        renderQuery({...input,revision:saved.view},saved.result);
+        $('summary').prepend(element('p','saved method version ' + saved.method_version + ' · ' + saved.title));
+      }
+    }),button('apply to latest',() => query(input)),button('check relevance',() => edit('relevance',{id:item.id})));
   }
 }
 
@@ -267,12 +352,26 @@ function renderQuery(input,response) {
   page = response;
   show('raw',response);
   hide('inspect',false);
+  hide('copy-query',false);
   hide('more',!response.cursor);
   $('previous').disabled = stack.length === 0;
   $('save').disabled = false;
   hide('following',!response.provisional);
   if (!response.provisional) $('follow').checked = false;
   $('revision').textContent = ($('follow').checked ? 'following · ' : 'frozen · ') + short(input.id) + ' / ' + short(response.revision);
+  const sources = new Set([...(response.summary?.sources ?? []).map(s => s.id),
+    ...rows.map(r => r._source),input.source]);
+  $('source').replaceChildren(new Option('all sources',''));
+  for (const id of sources) if (typeof id === 'string') $('source').append(new Option(id,id));
+  $('source').value = input.source ?? '';
+  const measures = new Set();
+  for (const row of rows) {
+    const weights = row.weights ?? row.sample_types;
+    if (Array.isArray(weights)) {
+      for (const weight of weights) if (weight?.type && weight?.unit) measures.add(weight.type + '/' + weight.unit);
+    }
+  }
+  if (measures.size) $('measures').replaceChildren(...[...measures].map(m => new Option(m,m)));
   $('view').value = input.query.op ?? 'rows';
   $('measure').value = input.query.measure ?? '';
   $('criteria').value = json(input.query,true);
@@ -285,7 +384,22 @@ function renderQuery(input,response) {
     summary.append(element('p','partial page · the chart and table show only the rows here','warning'));
   }
   if (response.provisional) summary.append(element('p','provisional · sources may still publish data','warning'));
+  if (response.subjects?.length > 1) {
+    for (const member of response.subjects) {
+      summary.append(button(short(member.id) + ' · ' + member.status,() => evidence(member)));
+    }
+  }
   if (response.summary) {
+    for (const source of response.summary.sources ?? []) {
+      const badge = button(source.id + ' · ' + source.status + ' · coverage ' + source.coverage,() => evidence(source));
+      if (source.status !== 'complete' || source.gaps?.length) badge.classList.add('warning');
+      summary.append(badge);
+    }
+    for (const check of response.summary.checks ?? []) {
+      summary.append(button(check.name + (check.passed ? ' · passed' : ' · failed'),() => evidence(check),
+        check.passed ? '' : 'warning'));
+    }
+    if (response.summary.coverage) summary.append(element('p','recording coverage · ' + response.summary.coverage));
     const detail = element('details');
     detail.append(element('summary','source outcomes and checks'),element('pre',json(response.summary,true)));
     detail.open = ['failed','partial','uncertain'].includes(response.status);
@@ -295,14 +409,17 @@ function renderQuery(input,response) {
   const chart = $('chart');
   chart.replaceChildren();
   if (input.query.op === 'timeline') {
-    timeline(chart,rows,evidence,(interval,row) => {
+    timeline(chart,rows,evidence,(interval,scope) => {
       const where = {...input.query.where};
-      for (const k of ['clock','epoch','_source','target']) if (row[k] != null) where[k] = row[k];
+      for (const [key,value] of Object.entries(scope)) {
+        if (typeof value !== 'object' && !Object.hasOwn(where,key)) where[key] = value;
+      }
       query({...selection,cursor:undefined,query:{...input.query,where,interval}});
     });
   }
   if (input.query.op === 'paths') {
-    flame(chart,rows,result.total,evidence,(op,row) => query({...selection,cursor:undefined,query:{...input.query,op,frame:row.frame}}));
+    const choose = flame(chart,rows,result.total,evidence,changes => query({...selection,cursor:undefined,query:{...input.query,...changes}}));
+    return table(rows,choose);
   }
   table(rows);
 }
@@ -323,48 +440,7 @@ function selectedQuery() {
   const measure = $('measure').value.trim();
   if (measure) query.measure = measure;
   else delete query.measure;
-  return {...selection,id:selection?.id ?? subject.id,query,cursor:undefined};
-}
-
-function editorFields(name, input) {
-  const fields = $('fields');
-  fields.replaceChildren();
-  const keys = {
-    investigate:['title','notes'],save:['title'],import:['path','format','title'],inspect:['path','format'],
-    status:['search'],request:['request'],sdk:['language'],get:['id'],export:['id','path']
-  }[name] ?? [];
-  function update(key,value) {
-    const data = parse($('arguments').value);
-    data[key] = value;
-    $('arguments').value = json(data,true);
-  }
-  for (const key of keys) {
-    const label = element('label',key);
-    const box = element('input');
-    box.value = input[key] ?? '';
-    box.oninput = () => update(key,box.value);
-    label.append(box);
-    fields.append(label);
-  }
-  if (name === 'investigate' && latest) {
-    const choices = element('fieldset');
-    choices.append(element('legend','link project evidence'));
-    const ids = new Set(input.links ?? []);
-    for (const item of [...latest.recordings,...latest.selections,...latest.experiments]) {
-      const label = element('label');
-      const box = element('input');
-      box.type = 'checkbox';
-      box.checked = ids.has(item.id);
-      box.onchange = () => {
-        if (box.checked) ids.add(item.id); else ids.delete(item.id);
-        update('links',[...ids]);
-      };
-      label.append(box, ' ' + nameOf(item) + ' · ' + short(item.id));
-      choices.append(label);
-    }
-    fields.append(choices);
-  }
-  $('key').textContent = input.request ? 'request ' + input.request : '';
+  return {...selection,id:selection?.id ?? subject.id,source:$('source').value || undefined,query,cursor:undefined};
 }
 
 function edit(name,initial = {}) {
@@ -383,10 +459,10 @@ function edit(name,initial = {}) {
   $('submit').textContent = op.effect === 'read' ? name : 'confirm ' + name;
   if (name === 'import') $('explanation').textContent += '. the full original is retained, including observations outside any filter';
   $('arguments').value = json(input,true);
-  editorFields(name,input);
-  $('structured').open = !$('fields').childElementCount || name === 'save';
+  editorFields(name,input,latest,() => api('discover'));
+  $('structured').open = !$('fields').childElementCount || ['save','control'].includes(name);
   if (name === 'control') {
-    const effects = {stop:'stop observing or end this experiment. the workload can continue.',
+    const effects = {stop:'stop observation or end the experiment. released work can continue. an owned program still in preparation may be terminated.',
       terminate:'terminate the owned workload and end observation.',
       save:'save this interval as a recording. collection continues.'};
     $('explanation').textContent = effects[input.action] ?? op.description;
@@ -397,9 +473,9 @@ function edit(name,initial = {}) {
   if (!$('editor').open) $('editor').showModal();
 }
 
-async function execute(name,input) {
+async function execute(name,input,signal) {
   const turn = ++browsing;
-  const response = await api(name,input);
+  const response = await api(name,input,signal);
   if (turn !== browsing) return;
   clear();
   if (name === 'init') {
@@ -416,7 +492,10 @@ async function execute(name,input) {
   show('raw',response);
   evidence(response);
   const actions = $('actions');
-  if (name === 'preview') actions.append(button('review launch', () => edit('record',{plan:input.plan,preview:response})));
+  if (name === 'preview') {
+    if (response.admissible) actions.append(button('review recording', () => edit('record',{plan:input.plan,preview:response})));
+    actions.append(button('edit plan',() => edit('preview',input)));
+  }
   if (name === 'schedule') actions.append(button('review experiment', () => edit('experiment',{method:input.method,preview:response})));
   if (name === 'remove_preview') actions.append(button('review removal', () => edit('remove',{id:input.id,preview:response})));
   if (name === 'inspect') {
@@ -432,9 +511,27 @@ async function execute(name,input) {
       edit('inspect',{...input,query:{...input.query,interval}}));
   }
   if (Array.isArray(rows)) {
-    table(rows);
-    if (input.query?.op === 'paths') flame($('chart'),rows,response.result?.total,evidence,(op,row) =>
-      edit('inspect',{...input,query:{...input.query,op,frame:row.frame}}));
+    const choose = input.query?.op === 'paths' ? flame($('chart'),rows,response.result?.total,evidence,changes =>
+      edit('inspect',{...input,query:{...input.query,...changes}})) : undefined;
+    table(rows,choose);
+  } else if (name === 'history') {
+    table(response.items, item => openItem(item.id,item.version));
+    if (response.next_offset != null) actions.append(button('next page',() =>
+      execute('history',{...input,revision:response.revision,offset:response.next_offset})));
+  } else if (name === 'discover') {
+    table(response.sources);
+    $('summary').append(element('p',response.effects),element('p',response.platform_checks),
+      element('p','unavailable · ' + response.unimplemented.join(', ')));
+    actions.append(button('running processes', () => table(response.targets.processes, item =>
+      edit('preview',{plan:{mode:'attach',pid:item.pid}}))),
+      button('sources',() => table(response.sources)),button('devices',() => evidence(response.gpu)));
+  } else if (name === 'preview') {
+    $('summary').append(element('h3',response.admissible ? 'available for review' : 'blocked'),
+      element('p',response.mode + ' · preparation deadline ' + response.preparation_ms + ' ms · interval ' + response.interval_ms + ' ms'),
+      element('pre',json(response.effects,true)));
+    table(response.sources);
+  } else if (name === 'schedule') {
+    table(response.trials);
   } else $('results').append(element('pre',json(response,true)));
   if (catalog.find(op => op.name === name).effect !== 'read') await refresh();
 }
@@ -445,6 +542,7 @@ $('open').onclick = () => {
   if (ref.startsWith('{')) {
     const citation = parse(ref);
     if (citation.project !== project) throw Error('this citation belongs to a different project');
+    if (citation.query) return execute('query',citation);
     return openItem(citation.id,citation.revision);
   }
   return openItem(ref);
@@ -460,7 +558,7 @@ $('follow').onchange = () => {
   $('revision').textContent = 'following · ' + short(selection.id) + ' / ' + short(selection.revision);
   refresh();
 };
-$('view').onchange = $('measure').oninput = () => {
+$('source').onchange = $('view').onchange = $('measure').oninput = () => {
   freeze();
   $('save').disabled = true;
 };
@@ -486,9 +584,10 @@ $('apply').onclick = () => query(selectedQuery());
 $('update').onclick = () => query({...selectedQuery(),revision:undefined});
 $('save').onclick = () => {
   freeze();
-  const {id,source,revision,query} = selection;
-  edit('save',{id,source,revision,query});
+  const {id,source,revision,query,also} = selection;
+  edit('save',{id,source,revision,query,also});
 };
+$('copy-query').onclick = () => copy({...selection,project});
 $('more').onclick = () => query({...selection,cursor:page.cursor});
 $('previous').onclick = () => query(stack.at(-1),true);
 $('operations').onclick = () => edit('status');
@@ -496,7 +595,7 @@ for (const b of document.querySelectorAll('[data-op]')) b.onclick = () => edit(b
 $('operation').onchange = () => edit($('operation').value);
 $('arguments').oninput = () => {
   try {
-    editorFields($('operation').value,parse($('arguments').value));
+    editorFields($('operation').value,parse($('arguments').value),latest,() => api('discover'));
   } catch {
     $('fields').replaceChildren();
     $('key').textContent = '';
@@ -523,6 +622,22 @@ $('command').onsubmit = async event => {
       }
     }
     if (name === 'remove' && !confirm('remove the reviewed material and invalidate the listed dependencies?')) return;
+    if (name === 'wait') {
+      $('editor').close();
+      const pending = new AbortController();
+      const line = element('div',null,'tools');
+      line.append(element('span','following ' + input.id),button('end wait',() => pending.abort()));
+      $('waiting').append(line);
+      try {
+        await execute(name,input,pending.signal);
+      } catch (e) {
+        if (!pending.signal.aborted) throw e;
+        notify('stopped following ' + input.id + '. work continues independently');
+      } finally {
+        line.remove();
+      }
+      return;
+    }
     $('submit').disabled = true;
     $('operation').disabled = true;
     if (input.request) notify('request ' + input.request + ' · use request to recover a lost reply');
@@ -540,8 +655,19 @@ window.addEventListener('error',e => notify(e.message,true));
 window.addEventListener('unhandledrejection',e => notify(e.reason.message,true));
 
 const info = await api('catalog');
+scope = info.scope;
+restricted = info.restricted;
 catalog = info.operations;
+if (restricted) {
+  hide('save',true);
+  for (const button of document.querySelectorAll('[data-op]')) button.hidden = true;
+  catalog = catalog.filter(op => op.effect === 'read');
+}
 projectPath = info.project;
 for (const op of catalog) $('operation').append(new Option(op.name + ' · ' + op.effect,op.name));
 await refresh();
-setInterval(() => { if ($('monitor').checked && !frozenPage && project) refresh(); },2500);
+setInterval(() => {
+  if (!$('monitor')) return;
+  if ($('monitor').checked && !frozenPage && project) refresh();
+  else if (restricted) api('check_access').catch(error => notify(error.message,true));
+},2500);

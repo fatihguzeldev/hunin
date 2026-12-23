@@ -54,6 +54,7 @@ nav small { font-size: .8rem; font-family: var(--mono) }
 #subject, #inspect { border-bottom: 1px solid var(--line); padding-bottom: 8px }
 #subject h2 { font-size: 1.35rem }
 #summary, #chart, #results { margin: 12px 0; overflow-wrap: anywhere }
+#summary button { margin: 4px 4px 0 0 }
 #summary strong { font: 600 1rem var(--mono); margin-right: 16px; display: inline-block }
 details { margin: 8px 0 }
 summary { color: var(--accent); font-weight: 550 }
@@ -95,3 +96,11 @@ dialog::backdrop { background: #07171466 }
   #project { min-width: 60% }
   #search { flex: 1 }
 }
+#waiting { padding: 0 16px }
+#running:not(:empty) { padding: 4px 8px; margin-bottom: 12px; border-left: 3px solid var(--accent); background: var(--paper) }
+#running .tools { margin: 4px 0 }
+#running h3 { margin-top: 0 }
+#live { overflow-wrap: anywhere }
+#fields > div > label { display: grid; gap: 4px; margin: 8px 0 }
+#fields > div { max-height: 240px; overflow-y: auto }
+#fields > div:focus-within { padding: 4px }

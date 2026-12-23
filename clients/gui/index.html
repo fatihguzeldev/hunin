@@ -17,6 +17,7 @@
     <button id="operations">all operations</button>
   </header>
   <p id="notice" role="status" hidden></p>
+  <div id="waiting"></div>
   <div id="layout">
     <aside>
       <div class="tools">
@@ -25,6 +26,7 @@
         <button data-op="investigate">new investigation</button>
         <button data-op="schedule">schedule</button>
       </div>
+      <section id="running" aria-label="active work"></section>
       <form id="find" class="tools">
         <input id="search" placeholder="question, target, exact id…" aria-label="search or open by id">
         <button>find</button>
@@ -40,11 +42,15 @@
       </div>
       <section id="inspect" hidden>
         <div class="tools">
+          <label>source <select id="source"><option value="">all sources</option></select></label>
           <label>view
             <select id="view">
               <option value="rows">observations</option>
               <option value="fields">fields</option>
               <option value="timeline">timeline</option>
+              <option value="operations">operations</option>
+              <option value="relations">relationships</option>
+              <option value="gpu">GPU observations</option>
               <option value="paths">flame graph</option>
               <option value="ranking">ranking</option>
               <option value="callers">callers</option>
@@ -55,13 +61,15 @@
               <option value="ratio">ratio</option>
               <option value="series">series</option>
               <option value="distribution">distribution</option>
+              <option value="weighted_mean">weighted mean</option>
               <option value="value">value</option>
               <option value="change">change</option>
               <option value="rate">rate</option>
               <option value="occupancy">occupancy</option>
             </select>
           </label>
-          <label>measure <input id="measure" placeholder="name or name/unit"></label>
+          <label>measure <input id="measure" list="measures" placeholder="type/unit"></label>
+          <datalist id="measures"></datalist>
           <button id="apply" class="primary">inspect</button>
           <button id="previous" disabled>back</button>
         </div>
@@ -75,6 +83,7 @@
           <button id="update">inspect latest</button>
           <label id="following"><input type="checkbox" id="follow"> follow publications</label>
           <button id="save">save selection</button>
+          <button id="copy-query" hidden>copy query</button>
           <button id="more" hidden>next page</button>
         </div>
       </section>

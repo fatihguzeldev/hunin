@@ -18,8 +18,8 @@ hunin [--project PATH] gui    serve a private local workspace until interrupted
 
 the default project is .hunin. create it explicitly with init. use - for JSON on stdin.
 redirected output is JSON. progress and request identifiers go to stderr.
-record returns after submission. --wait follows for up to 30 seconds. stopping a wait
-leaves work running. use wait with the returned id to keep following.
+record, experiment and control return after submission. --wait follows for up to 30
+seconds. ending a wait leaves work running. use wait with the id to keep following.
 keep the request id. after interruption, run hunin request '{"request":"ID"}' in the
 same project. never substitute a new identity to recover a lost reply.
 exit 0 means a read completed or an action was accepted. examine checks and coverage
@@ -74,8 +74,9 @@ fn parse(args: Vec<String>) -> Result<Options> {
         return Ok(options);
     }
     ensure!(
-        options.wait.is_none() || options.op == "record",
-        "--wait is for record. use wait to follow a known id"
+        options.wait.is_none()
+            || matches!(options.op.as_str(), "record" | "experiment" | "control"),
+        "--wait is for record, experiment or control. use wait to follow a known id"
     );
     if let Some(text) = input {
         options.input = if text == "-" {

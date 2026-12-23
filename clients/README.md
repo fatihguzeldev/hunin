@@ -30,10 +30,14 @@ hunin --project .hunin request '{"request":"demo-1"}'
 hunin --project .hunin query '{"id":"RECORDING_ID","query":{"op":"rows"}}'
 ```
 
-choose a fresh request identity for deliberate new work. keep it for recovery after a lost response. `record` returns after acceptance. `--wait` follows for up to 30 seconds, or specify `--wait-ms N` up to the app limit. exit 0 covers completed reads and accepted submissions. inspect the returned status, checks and coverage separately. exit 1 indicates failure, 2 invalid command syntax and 3 an expired wait or uncertain outcome.
+choose a fresh request identity for deliberate new work. keep it for recovery after a lost response. `record`, `experiment` and `control` return after acceptance. `--wait` follows for up to 30 seconds, or specify `--wait-ms N` up to the app limit. exit 0 covers completed reads and accepted submissions. inspect the returned status, checks and coverage separately. exit 1 indicates failure, 2 invalid command syntax and 3 an expired wait or uncertain outcome.
 
 configure an MCP client to run the absolute binary path with arguments `["--project","/absolute/project/path","mcp"]`. use `tools/list` for static discovery, `help` for one operation and `status` to browse. the text in tool results preserves exact integer digits even when a client rounds JSON numbers. use `read` or `original` for byte ranges. `read_response` pages large read results. it repeats the authorized read and verifies its digest on each page. a changing result requires a fixed revision or a fresh read.
 
 ## checks
 
 run `cargo test --locked -p hunin`. for the browser test, build the binary, make `playwright-core` available to node, set `HUNIN_CHROMIUM` to a Chromium executable and run `node --test clients/gui/test.cjs`. the test uses a temporary project and a local server.
+
+with Go on `PATH`, run `node --test --test-concurrency=1 clients/gui/test.cjs clients/gui/handoff.cjs` after building. the handoff test adds a test-only work log and finalization barrier to the generated Go example. it checks live process and SDK observations before profile delivery, keeps a selection and investigation in the browser, closes the GUI, then follows the references in a fresh MCP session. it compares the same query through the CLI and the retained weights against `go tool pprof -raw`. this checks agreement with the original instrument and a single entry into the measured loop.
+
+when the host delegates access with `HUNIN_SCOPE_FILE`, the GUI checks the current scope even with monitoring paused. a policy change clears the displayed workspace on the next check and reloads the permitted view. data already copied outside the workspace stays with its recipient.

@@ -130,15 +130,36 @@ fn cancelling_a_wait_does_not_stop_attached_work() {
     let project = dir.path();
     cli(project, "init", json!({}));
     let mut target = Command::new("sleep").arg("8").spawn().unwrap();
-    let recording = cli(
-        project,
-        "record",
-        json!({
-            "plan":{"mode":"attach","pid":target.id(),"sources":["process"],"duration_ms":4000},
-            "request":"observe"
-        }),
+    let input = json!({
+        "plan":{"mode":"attach","pid":target.id(),"sources":["process"],"duration_ms":4000},
+        "request":"observe"
+    });
+    let submission = command(project)
+        .args(["record", "--json", "--wait-ms", "0", &input.to_string()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        submission.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&submission.stderr)
     );
+    let recording: Value = serde_json::from_slice(&submission.stdout).unwrap();
+    assert_eq!(recording["timed_out"], true);
     let id = &recording["id"];
+    // Wait for a real sample before asking to stop an attached session.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while cli(project, "query", json!({"id":id,"limit":1}))["rows"]
+        .as_array()
+        .unwrap()
+        .is_empty()
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "attachment did not publish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let mut session = command(project)
         .arg("mcp")
         .stdin(Stdio::piped())
