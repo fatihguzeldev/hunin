@@ -1,0 +1,14 @@
+[package]
+name = "hunin-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+tempfile.workspace = true
+hunin-project = { path = "../engine/project" }
+hunin-analysis = { path = "../engine/analysis" }
+hunin-experiments = { path = "../engine/experiments" }
+hunin-capture = { path = "../engine/capture" }

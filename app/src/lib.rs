@@ -1,0 +1,127 @@
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use hunin_project::Project;
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+mod catalog;
+mod jobs;
+mod rolling;
+mod transfer;
+mod workspace;
+pub use catalog::catalog;
+pub use jobs::worker;
+
+fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args[key].as_str().with_context(|| format!("missing {key}"))
+}
+fn quota(args: &Value) -> Result<Option<i64>> {
+    args.get("quota_bytes")
+        .map(|q| q.as_i64().filter(|n| *n > 0).context("invalid quota"))
+        .transpose()
+}
+fn check_identity(db: &Project, args: &Value) -> Result<()> {
+    if let Some(project) = args.get("project") {
+        ensure!(*project == db.identity, "project changed");
+    }
+    Ok(())
+}
+fn wait(db: &Project, args: &Value) -> Result<Value> {
+    let start = Instant::now();
+    let timeout = Duration::from_millis(args["timeout_ms"].as_u64().unwrap_or(5000).min(60000));
+    loop {
+        let mut item = db.read(None, |v| workspace::get(v, text(args, "id")?))?;
+        if !workspace::active(&item["status"]) {
+            return Ok(item);
+        }
+        if start.elapsed() >= timeout {
+            item["timed_out"] = json!(true);
+            return Ok(item);
+        }
+        thread::sleep(Duration::from_millis(20).min(timeout.saturating_sub(start.elapsed())));
+    }
+}
+
+pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
+    let effect = catalog::validate(op, &args)?;
+    if let Ok(grants) = std::env::var("HUNIN_PERMISSIONS") {
+        ensure!(
+            grants.split(',').any(|s| s.trim() == effect),
+            "operation unavailable"
+        );
+    }
+    if op == "init" {
+        ensure!(
+            args.get("project").is_none(),
+            "initialization creates a fresh identity"
+        );
+        let db = Project::init(dir, quota(&args)?)?;
+        return db.read(None, |v| {
+            Ok(json!({"project":v.project,"revision":v.revision,"status":"created"}))
+        });
+    }
+    if args.get("project").is_none() {
+        match op {
+            "inspect" => return workspace::inspect(&args),
+            "discover" => return Ok(hunin_capture::discover()),
+            "sdk" => return hunin_capture::sdk(text(&args, "language")?),
+            _ => {}
+        }
+    }
+    let mut db = Project::open(dir, effect != "read").with_context(|| {
+        format!(
+            "open project {}. use init to create a new project",
+            dir.display()
+        )
+    })?;
+    check_identity(&db, &args)?;
+    if effect == "read" {
+        let mut out = match op {
+            "discover" => hunin_capture::discover(),
+            "sdk" => hunin_capture::sdk(text(&args, "language")?)?,
+            "inspect" => workspace::inspect(&args)?,
+            "preview" => jobs::preview(&args["plan"])?,
+            "schedule" => jobs::public(&jobs::schedule(&args["method"])?),
+            "compare" => hunin_experiments::compare(
+                args["a"].as_array().unwrap(),
+                args["b"].as_array().unwrap(),
+                &args["method"],
+            )?,
+            "wait" => wait(&db, &args)?,
+            "monitor" => db
+                .monitor(text(&args, "id")?)?
+                .context("no live monitoring data")?,
+            _ => db.read(args["revision"].as_str(), |v| {
+                let mut answer = workspace::browse(v, op, &args)?;
+                if answer.get("revision").is_none() && op != "remove_preview" {
+                    answer["revision"] = json!(v.revision);
+                }
+                Ok(answer)
+            })?,
+        };
+        out["project"] = json!(db.identity);
+        return Ok(out);
+    }
+    match op {
+        "record" | "experiment" => jobs::submit(&mut db, dir, op, &args),
+        "export" => transfer::export(&mut db, &args),
+        _ => Ok(db
+            .submit(op, &args, |c| match op {
+                "import" => workspace::import(c, &args),
+                "restore" => transfer::restore(c, &args),
+                "contribute" => workspace::contribute(c, &args),
+                "save" => workspace::save(c, &args),
+                "investigate" => workspace::investigate(c, &args),
+                "control" => rolling::control(c, &args),
+                "remove" => c.remove(text(&args, "id")?, &args["preview"]),
+                "quota" => c.set_quota(quota(&args)?),
+                "recover" => jobs::recover(dir, c, text(&args, "id")?),
+                _ => bail!("unsupported request"),
+            })?
+            .0),
+    }
+}

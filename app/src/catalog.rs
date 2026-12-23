@@ -1,0 +1,111 @@
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+
+struct Operation {
+    name: &'static str,
+    effect: &'static str,
+    description: &'static str,
+    required: &'static str,
+    optional: &'static str,
+}
+macro_rules! operations {
+    ($($name:literal,$effect:literal,$description:literal,$required:literal,$optional:literal;)+) => {
+        const OPERATIONS:&[Operation]=&[$(Operation{name:$name,effect:$effect,description:$description,required:$required,optional:$optional},)+];
+    }
+}
+operations! {
+"init","write","create a new project at the selected directory without replacing an existing store","","quota_bytes";
+"status","read","browse the current or a frozen project and its space limits","","revision search offset limit";
+"discover","read","list host capabilities and running processes without starting a probe","","";
+"sdk","read","show the selected instrumentation source and preparation instructions","language","";
+"preview","read","resolve target identity, required sources, limits and effects without executing work","plan","";
+"record","execute","authorize one recording and return its id. reuse the same request after a lost reply","request plan","preview";
+"control","control","stop observation, terminate an owned launch or save a rolling interval [start_ns,end_ns)","request id action","start_ns end_ns";
+"get","read","open a recording, selection, experiment, control or investigation by stable identity","id","revision";
+"wait","read","follow a known id for up to timeout_ms without cancelling its work","id","timeout_ms";
+"request","read","recover acceptance and latest status by the original request identity","request","";
+"monitor","read","read current metrics and available rolling bounds without saving a window","id","";
+"inspect","read","decode a local file without retaining it. use sha256 to bind a later import","path format","query limit";
+"import","write","keep verified original bytes and decode as pprof, cpuprofile, chromium-trace, firefox-profiler, json or jsonl","request path format","sha256 title";
+"contribute","write","publish external rows without launching a producer. omit id to start a new recording","request source rows","id delivery generation close title";
+"query","read","select evidence at a fixed revision. repeat the same query with cursor for another page","id","revision query limit cursor source";
+"read","read","read a JSON pointer as bounded UTF-8 bytes encoded in base64. specify row to address a raw observation","id pointer","revision offset limit row";
+"original","read","read verified original bytes as base64 at a byte offset","id artifact","offset limit revision";
+"save","write","save selection membership, calculation and references at a pinned recording revision","request id revision query title","source";
+"investigate","write","create or update a question and linked evidence. updates require expected_version","request title","id links notes expected_version entries";
+"history","read","read earlier versions of one item","id","revision limit offset";
+"compare","read","evaluate retained values with an explicit comparison method. does not run trials","a b method","";
+"schedule","read","expand a trial method and preview all effects before execution","method","";
+"experiment","execute","execute an authorized finite schedule, including approved warmups and checks","request method","preview";
+"export","export","write a verified original or portable recording to a new path. never replace a file","request id path","artifact revision";
+"restore","write","import a portable recording as evidence. no execution rights transfer","request path","sha256";
+"remove_preview","read","show the current dependencies and originals affected by removal","id","";
+"remove","remove","remove retained material only if the preview still matches the full impact","request id preview","";
+"quota","write","set the project byte limit","request quota_bytes","";
+"recover","control","settle interrupted ownership without retrying or signalling a process","request id","";
+}
+
+fn property(key: &str) -> Value {
+    match key {
+        "plan" => {
+            json!({"type":"object","description":"mode launch or prepared with argv, or attach with pid. use discover for source ids. rolling accepts max_rows and max_bytes.",
+          "properties":{"mode":{"enum":["launch","prepared","attach"]},"argv":{"type":"array","items":{"type":"string"}},"pid":{"type":"integer"},"sources":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","required":["id"],"properties":{"id":{"type":"string"},"optional":{"type":"boolean"}}}]}},"interval_ms":{"type":"integer"},"duration_ms":{"type":"integer"},"preparation_ms":{"type":"integer"},"checks":{"type":"object"},"env":{"type":"object"},"inputs":{"type":"array"},"cwd":{"type":"string"},"rolling":{"type":"object"}}})
+        }
+        "query" => {
+            json!({"type":"object","description":"op rows, fields, count, total, distribution, ranking, paths or timeline. select field, unit, where, group_by, interval, measure as applicable"})
+        }
+        "method" => {
+            json!({"type":"object","description":"for execution supply cases [{name,plan}], order, repetitions, budget, optional warmups and checks. for comparisons specify the statistical method"})
+        }
+        "action" => json!({"enum":["stop","terminate","save"]}),
+        "rows" | "links" | "entries" | "a" | "b" => json!({"type":"array"}),
+        "timeout_ms" | "start_ns" | "end_ns" | "quota_bytes" | "limit" | "offset" => {
+            json!({"type":"integer","minimum":0})
+        }
+        "close" => json!({"type":"boolean"}),
+        "preview" => json!({"type":"object"}),
+        "request" => {
+            json!({"type":"string","description":"choose a unique id before submission. retry only with identical arguments and the same id"})
+        }
+        _ => json!({"type":"string"}),
+    }
+}
+pub fn catalog() -> Value {
+    Value::Array(OPERATIONS.iter().map(|op|{
+        let mut properties=json!({"project":{"type":"string","description":"reject a replaced project when its identity differs"}});
+        for k in op.required.split_whitespace().chain(op.optional.split_whitespace()){
+            properties[k]=property(k);
+        }
+        json!({"name":op.name,"effect":op.effect,"description":op.description,"inputSchema":{"type":"object","properties":properties,"required":op.required.split_whitespace().collect::<Vec<_>>(),"additionalProperties":false}})
+    }).collect())
+}
+
+pub fn validate(name: &str, args: &Value) -> Result<&'static str> {
+    let op = OPERATIONS
+        .iter()
+        .find(|o| o.name == name)
+        .context("unknown operation")?;
+    for k in op.required.split_whitespace() {
+        ensure!(args.get(k).is_some(), "missing {k}");
+    }
+    for (k, v) in args.as_object().context("expected object")? {
+        ensure!(
+            k == "project"
+                || op
+                    .required
+                    .split_whitespace()
+                    .chain(op.optional.split_whitespace())
+                    .any(|s| s == k),
+            "unknown argument {k}"
+        );
+        let valid = match property(k)["type"].as_str() {
+            Some("integer") => v.is_u64(),
+            Some("object") => v.is_object(),
+            Some("array") => v.is_array(),
+            Some("boolean") => v.is_boolean(),
+            _ => v.is_string(),
+        };
+        ensure!(valid, "invalid {k}");
+    }
+    Ok(op.effect)
+}

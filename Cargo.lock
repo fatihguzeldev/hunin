@@ -202,6 +202,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hunin-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "hunin-analysis",
+ "hunin-capture",
+ "hunin-experiments",
+ "hunin-project",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hunin-browser-formats"
 version = "0.1.0"
 dependencies = [
