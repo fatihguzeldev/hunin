@@ -413,7 +413,8 @@ impl Source {
                 match original(&dir.join(name), 64 * 1024 * 1024) {
                     Ok((bytes, false)) if !bytes.is_empty() => {
                         let conversion = self.offer.get("conversion").cloned();
-                        let mut row = json!({"artifact":{"format":format,"base64":STANDARD.encode(&bytes),"raw_only":conversion.is_some()}});
+                        let raw_only = conversion.is_some() || matches!(format, "jfr" | "nettrace");
+                        let mut row = json!({"artifact":{"format":format,"base64":STANDARD.encode(&bytes),"raw_only":raw_only}});
                         if self.id == "bun.cpu" {
                             row["artifact"]["bindings"] = json!({"engine":"javascriptcore","runtime":"bun","pid":pid,"worker":0});
                         }
@@ -548,6 +549,23 @@ mod tests {
         .unwrap();
         assert!(!sdk.values.contains_key("checksum"));
         assert_eq!(sdk.failed, 1);
+    }
+    #[test]
+    fn managed_recordings_without_converters_are_retained_as_raw_bytes() {
+        for (id, file) in [
+            ("hotspot.jfr", "java.jfr"),
+            ("coreclr.eventpipe", "clr.nettrace"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = Source::start(&json!({"available":true,"id":id}), dir.path()).unwrap();
+            std::fs::write(dir.path().join(file), b"raw").unwrap();
+            let summary = source.finish(dir.path(), 1, true, 11, &mut |_, row| {
+                assert_eq!(row["artifact"]["raw_only"], true);
+                assert_eq!(row["artifact"]["base64"], STANDARD.encode(b"raw"));
+                Ok(())
+            });
+            assert_eq!(summary["status"], "complete");
+        }
     }
     #[test]
     fn gpu_requires_every_pass_and_preserves_the_original_stream() {
