@@ -234,6 +234,7 @@ fn events() -> impl Iterator<Item = Event> {
 pub(crate) fn inventory() -> Value {
     json!({"provider":"perf_event_open","scope":"leader_thread","privilege_filter":"user",
         "access":"not opened during discovery. the kernel checks each task and event",
+        "kernel_policy":pmu::policy(std::path::Path::new("/proc/sys/kernel")),
         "events":events().collect::<Vec<_>>(),"pmus":pmu::inventory(),"topology":topology::inventory(),
         "software_events":software().collect::<Vec<_>>(),
         "software_omitted":[

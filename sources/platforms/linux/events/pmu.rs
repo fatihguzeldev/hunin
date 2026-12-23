@@ -54,13 +54,37 @@ fn descriptor(path: &Path) -> Result<Value> {
     let formats = entries(&path.join("format"), &mut omitted);
     let aliases = entries(&path.join("events"), &mut omitted);
     let caps = entries(&path.join("caps"), &mut omitted);
-    let field = |name: &str| read(&path.join(name)).ok();
-    let mask = field("cpumask");
+    // Distinguish an absent mask from an inaccessible one. A denied or
+    // empty scope must not enable a PMU as an unrestricted CPU device.
+    let mut fields = json!({});
+    let mut scope_known = true;
+    for key in [
+        "cpumask",
+        "cpus",
+        "identifier",
+        "nr_addr_filters",
+        "perf_event_mux_interval_ms",
+    ] {
+        match read(&path.join(key)) {
+            Ok(value) if !value.is_empty() => fields[key] = json!(value),
+            Err(e)
+                if e.downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => {}
+            other => {
+                scope_known &= !matches!(key, "cpumask" | "cpus");
+                let reason = other
+                    .err()
+                    .map_or_else(|| "empty value".into(), |e| e.to_string());
+                omitted.push(format!("{key}: {reason}"));
+            }
+        }
+    }
     // Only a CPU PMU with per-task scope may receive a selector. In
     // particular, do not convert an uncore event to a system-wide read.
     let cpu = kind >= 4
         && kind != 5
-        && mask.is_none()
+        && scope_known
+        && fields["cpumask"].is_null()
         && (matches!(
             name,
             "cpu" | "cpu_core" | "cpu_atom" | "riscv_pmu" | "power"
@@ -69,10 +93,31 @@ fn descriptor(path: &Path) -> Result<Value> {
             || (name.starts_with("apple_") && name.ends_with("_pmu")));
     Ok(
         json!({"name":name,"event_type":kind,"format":formats,"events":aliases,
-        "caps":caps,"cpus":field("cpus"),"cpumask":mask,"identifier":field("identifier"),
-        "selectable":cpu,"omitted":omitted,
+        "caps":caps,"cpus":fields["cpus"],"cpumask":fields["cpumask"],"identifier":fields["identifier"],
+        "perf_event_mux_interval_ms":fields["perf_event_mux_interval_ms"],
+        "nr_addr_filters":fields["nr_addr_filters"],
+        "address_filters":"inventory only. no address-range filter installation",
+        "selectable":cpu,"scope_known":scope_known,"omitted":omitted,
         "scope":if cpu {"CPU PMU, task-bound probing only"}else if kind==SOFTWARE{"see software_events. no CPU PMU terms"}else{"inventory only, no per-task CPU PMU binding"}}),
     )
+}
+
+pub(super) fn policy(root: &Path) -> Value {
+    let mut view = json!({"provider":root,"meaning":"kernel settings only. credentials, sandbox and task access remain unchecked"});
+    for key in [
+        "perf_event_paranoid",
+        "perf_event_max_sample_rate",
+        "perf_event_max_stack",
+        "perf_event_max_contexts_per_stack",
+        "perf_event_mlock_kb",
+        "perf_cpu_time_max_percent",
+    ] {
+        match read(&root.join(key)).and_then(|s| Ok(s.parse::<i64>()?)) {
+            Ok(value) => view["values"][key] = json!(value),
+            Err(e) => view["unavailable"][key] = json!(e.to_string()),
+        }
+    }
+    view
 }
 
 pub(super) fn inventory() -> Value {
@@ -170,6 +215,9 @@ pub(super) fn bind(event: &mut Event, req: &Value, generic: bool) -> Result<()> 
 
 fn resolve(event: &mut Event, req: &Value, generic: bool, pmu: &Value) -> Result<()> {
     let name = pmu["name"].as_str().context("missing PMU name")?;
+    if pmu["scope_known"] == false {
+        return Err(io::Error::other(format!("cannot verify CPU scope for PMU {name}")).into());
+    }
     ensure!(
         pmu["selectable"] == true,
         "{name} has no supported per-task CPU PMU binding"
@@ -234,4 +282,34 @@ fn canonical_names_cannot_mask_an_unrelated_raw_selector() {
     let mut native = Event::new("cpu_clock".into(), 0, 0, Value::Null);
     resolve(&mut native, &json!({"terms":{"umask":7}}), false, &pmu).unwrap();
     assert_eq!((native.event_type, native.selector), (4, 0x73c));
+}
+
+#[test]
+fn discovery_exposes_settings_and_withholds_inaccessible_cpu_scope() {
+    let root = tempfile::tempdir().unwrap();
+    let cpu = root.path().join("cpu");
+    fs::create_dir(&cpu).unwrap();
+    for (key, value) in [
+        ("type", "4"),
+        ("nr_addr_filters", "2"),
+        ("perf_event_mux_interval_ms", "1"),
+    ] {
+        fs::write(cpu.join(key), value).unwrap();
+    }
+    let view = descriptor(&cpu).unwrap();
+    assert_eq!(view["selectable"], true);
+    assert_eq!(view["nr_addr_filters"], "2");
+    assert_eq!(view["perf_event_mux_interval_ms"], "1");
+    fs::create_dir(cpu.join("cpumask")).unwrap();
+    let view = descriptor(&cpu).unwrap();
+    assert_eq!(view["selectable"], false);
+    assert!(view["omitted"][0].as_str().unwrap().contains("cpumask"));
+    let error = resolve(&mut defaults()[0], &json!({}), true, &view).unwrap_err();
+    assert!(error.is::<io::Error>());
+    fs::write(root.path().join("perf_event_paranoid"), "-1\n").unwrap();
+    fs::write(root.path().join("perf_event_max_stack"), "unknown").unwrap();
+    let settings = policy(root.path());
+    assert_eq!(settings["values"]["perf_event_paranoid"], -1);
+    assert!(settings["unavailable"]["perf_event_max_stack"].is_string());
+    assert!(settings["unavailable"]["perf_event_mlock_kb"].is_string());
 }

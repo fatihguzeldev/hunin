@@ -108,6 +108,14 @@ class Hardware(Client):
         offer = self.run_op("discover", source="hardware")
         profile = offer["host"]["profile_sources"]
         self.assertEqual(len(profile["events"]), 10 + 7 * 3 * 2)
+        settings = profile["kernel_policy"]
+        for field in ("perf_event_paranoid", "perf_event_max_stack", "perf_event_mlock_kb"):
+            try:
+                value = int((Path("/proc/sys/kernel") / field).read_text())
+            except OSError:
+                self.assertTrue(settings["unavailable"][field])
+            else:
+                self.assertEqual(settings["values"][field], value)
         root = Path("/sys/bus/event_source/devices")
         if root.is_dir():
             for path in root.iterdir():
@@ -115,6 +123,9 @@ class Hardware(Client):
                     continue
                 native = profile["pmus"]["devices"][path.name]
                 self.assertEqual(native["event_type"], int((path / "type").read_text()))
+                for key in ("perf_event_mux_interval_ms", "nr_addr_filters"):
+                    if os.access(path / key, os.R_OK):
+                        self.assertEqual(native[key], (path / key).read_text().strip())
                 for kind in ("events", "format"):
                     for field in (path / kind).glob("*"):
                         if field.is_file() and os.access(field, os.R_OK):
