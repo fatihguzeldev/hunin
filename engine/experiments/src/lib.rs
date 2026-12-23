@@ -2,6 +2,7 @@
 //! dispatch, runs the approved capture and records its independent outcomes.
 mod compare;
 mod declaration;
+mod preparation;
 pub mod workload;
 use anyhow::{Context, Result, bail, ensure};
 pub use compare::{compare, compare_trials};
@@ -37,7 +38,7 @@ fn count(v: &Value, key: &str, default: usize) -> Result<usize> {
 }
 
 fn validate_case(case: &Value, method: &Value) -> Result<()> {
-    validate_keys(case, &["plan", "name", "warmups", "replays"])?;
+    validate_keys(case, &["plan", "name", "warmups", "replays", "preparation"])?;
     let plan = &case["plan"];
     ensure!(plan.is_object(), "case plan required");
     if let Some(sources) = method.get("required_sources") {
@@ -221,6 +222,7 @@ pub fn schedule(method: &Value) -> Result<Value> {
             );
         }
     }
+    let mut preparation = preparation::Preparation::default();
     let mut trials = vec![];
     let mut attempts = 0;
     let mut device_executions = 0;
@@ -238,13 +240,15 @@ pub fn schedule(method: &Value) -> Result<Value> {
                 .nth(i / 2)
                 .is_some_and(|p| p.len() == 2 && p[0] != p[1]))
         .then_some(i / 2);
-        let trial = json!({"position":i,"case":name,"pair":pair,"block":i/width,"warmups":warmups,
+        let mut trial = json!({"position":i,"case":name,"pair":pair,"block":i/width,"warmups":warmups,
             "first_effect":if warmups>0{"warmup"}else{"capture"},"replays":replay,"plan":case["plan"]});
+        preparation.resolve(case, &mut trial)?;
         remaining = remaining
             .checked_sub(serde_json::to_vec(&trial)?.len())
             .context("expanded schedule exceeds limit")?;
         trials.push(trial);
     }
+    attempts += preparation.launches;
     ensure!(
         attempts <= count(method, "max_launches", 10_000)?,
         "warmup and trial launch budget exceeded"

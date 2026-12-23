@@ -218,6 +218,12 @@ fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result
         "case":trial["case"],"position":position,"pair":trial["pair"],"block":trial["block"],
         "controls":{"mode":preview.get("mode").unwrap_or(&plan["mode"]),"warmups":trial["warmups"],
          "sources":plan.get("sources").cloned().unwrap_or_else(||json!(["process"]))}});
+    if let Some(prep) = trial.get("preparation").or_else(|| {
+        let source = usize::try_from(trial["prepared_by"].as_u64()?).ok()?;
+        item["preview"]["trials"].get(source)?.get("preparation")
+    }) {
+        row["controls"]["preparation"] = prep.clone();
+    }
     for name in ["program", "cwd", "inputs", "target", "peers"] {
         if let Some(binding) = preview["binding"].get(name) {
             row["controls"][name] = binding.clone();
@@ -285,6 +291,11 @@ fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result
     row["passed"] =
         json!(!checks.is_empty() && attempt["passed"] == true && actual["preparation"] == "passed");
     row["checks"] = json!(checks);
+    if actual.get("phase").is_some_and(|role| role != "measure") {
+        row["excluded"] = json!(true);
+        row["reason"] = json!("measurement never started");
+        return Ok(row);
+    }
     if key == "workload.elapsed_ns" || key == "workload.units_per_second" {
         let report = &actual["workload"];
         row["workload"] = report.clone();

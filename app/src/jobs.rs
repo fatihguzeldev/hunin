@@ -1,5 +1,6 @@
 //! A submitted request owns at most one worker. The request receipt never
 //! contains the private dispatch grant or raw environment supplied to a run.
+mod experiment;
 use super::*;
 use crate::rolling::Buffer;
 use hunin_project::{Change, id};
@@ -113,6 +114,18 @@ pub fn schedule(method: &Value) -> Result<Value> {
             "declare one replay for every additional authorized device pass"
         );
         trial["preview"] = prepared;
+        if let Some(phases) = trial["preparation"]["phases"].as_array() {
+            let mut bound = phases.clone();
+            for phase in &mut bound {
+                let checked = preview(&phase["plan"])?;
+                ensure!(
+                    checked["admissible"] == true && checked["effects"]["gpu"].is_null(),
+                    "unavailable or replaying preparation command"
+                );
+                phase["preview"] = checked;
+            }
+            trial["preparation"]["phases"] = json!(bound);
+        }
     }
     Ok(schedule)
 }
@@ -146,6 +159,7 @@ pub fn recover(dir: &Path, c: &Change, owner: &str) -> Result<Value> {
     c.release(owner)?;
     let status = if claimed { "uncertain" } else { "unstarted" };
     item["status"] = json!(status);
+    experiment::settle_positions(&mut item);
     item["recovery"] = json!({"execution":if claimed{"unconfirmed"}else{"not dispatched"},"retry":false,"coverage":"unknown"});
     if let Some(links) = item["links"].as_array() {
         for link in links {
@@ -199,6 +213,10 @@ pub fn submit(db: &mut Project, dir: &Path, op: &str, args: &Value) -> Result<Va
         let kind=if experiment{"experiment"}else{"recording"};
         c.reserve(&owner,&secret)?;
         let mut item = json!({"id":owner,"kind":kind,"origin":"local","plan":public(&args["plan"]),"method":public(&method),"request":args["request"],"preview":visible,"status":"accepted","links":[]});
+        if experiment {
+            item["positions"]=Value::Array(reviewed["trials"].as_array().unwrap().iter().map(|t|
+                json!({"id":id(),"position":t["position"],"case":t["case"],"status":"unstarted","recordings":[]})).collect());
+        }
         if let Some(key) = reviewed["method_reference"]["id"].as_str(){
             item["links"]=json!([key]);
             item["versions"]=json!({(key):reviewed["method_reference"]["version"]});
@@ -259,7 +277,7 @@ pub fn worker() -> Result<()> {
     let result = if input["experiment"] == true {
         worker.experiment(&input["review"])
     } else {
-        worker.record(owner, &input["plan"], &input["review"])
+        worker.record(owner, &input["plan"], &input["review"], None)
     };
     let outcome = result.unwrap_or_else(
         |error| json!({"status":"uncertain","error":format!("{error:#}"),"coverage":"unknown"}),
@@ -268,6 +286,7 @@ pub fn worker() -> Result<()> {
         c.authorized(owner, secret)?;
         let mut item = c.get(owner)?;
         item["status"] = outcome["status"].clone();
+        experiment::settle_positions(&mut item);
         item["summary"] = outcome;
         c.put(item)?;
         c.release(owner)
@@ -386,7 +405,13 @@ impl Worker<'_> {
         anyhow::bail!("control backlog exceeded before dispatch")
     }
 
-    fn record(&self, recording: &str, plan: &Value, review: &Value) -> Result<Value> {
+    fn record(
+        &self,
+        recording: &str,
+        plan: &Value,
+        review: &Value,
+        deadline: Option<Instant>,
+    ) -> Result<Value> {
         let buffer = RefCell::new(plan.get("rolling").map(Buffer::new).transpose()?);
         if let Some(b) = buffer.borrow_mut().as_mut() {
             b.configure(review);
@@ -424,192 +449,13 @@ impl Worker<'_> {
                     self.publish(recording, source, row)
                 }
             },
-            &mut || self.control(buffer.borrow().as_ref(), Some(recording)),
-        )
-    }
-
-    fn await_admission(&self, position: usize) -> Result<bool> {
-        let start = Instant::now();
-        loop {
-            if self.control(None, None)?.is_some() {
-                return Ok(false);
-            }
-            let state = self.db.borrow().read(None, |v| {
-                v.authorized(self.owner, self.secret)?;
-                v.get(self.owner)
-            })?;
-            match state["admission"].as_str() {
-                Some("stop_admission") => return Ok(false),
-                Some("pause" | "resume") => {
-                    let timeout = Duration::from_millis(
-                        state["pause_timeout_ms"]
-                            .as_u64()
-                            .context("missing pause deadline")?,
-                    );
-                    if start.elapsed() >= timeout {
-                        return Ok(false);
-                    }
-                    if state["status"] != "paused" || state["admission"] == "resume" {
-                        self.db.borrow_mut().finalize(|c| {
-                            c.authorized(self.owner, self.secret)?;
-                            let mut item = c.get(self.owner)?;
-                            if item["version"] == state["version"] {
-                                item["next"] = json!(position);
-                                if item["admission"] == "resume" {
-                                    item["admission"] = Value::Null;
-                                    item["status"] = json!("active");
-                                } else {
-                                    item["status"] = json!("paused");
-                                }
-                                c.put(item)?;
-                            }
-                            Ok(())
-                        })?;
-                    } else {
-                        thread::sleep(Duration::from_millis(30));
-                    }
+            &mut || {
+                let cmd = self.control(buffer.borrow().as_ref(), Some(recording))?;
+                if cmd.is_none() && deadline.is_some_and(|d| Instant::now() >= d) {
+                    return Ok(Some("stop".into()));
                 }
-                None => return Ok(true),
-                _ => bail!("unrecognized admission state"),
-            }
-        }
-    }
-
-    fn experiment(&self, schedule: &Value) -> Result<Value> {
-        let trials = schedule["trials"].as_array().context("expected trials")?;
-        let mut history = vec![];
-        for (position, trial) in trials.iter().enumerate() {
-            if let Err(error) = hunin_experiments::admit(schedule, &history) {
-                return Ok(
-                    json!({"status":"partial","history":history,"reason":error.to_string(),"next":position}),
-                );
-            }
-            let warmups = trial["warmups"].as_u64().unwrap_or_default();
-            for step in 0..=warmups {
-                let recording = id();
-                let plan = &trial["plan"];
-                let reviewed = &trial["preview"];
-                loop {
-                    if self.control(None, None)?.is_some() {
-                        return Ok(
-                            json!({"status":"stopped","history":history,"next":position,"step":step}),
-                        );
-                    }
-                    if step == 0 && !self.await_admission(position)? {
-                        return Ok(
-                            json!({"status":"stopped","history":history,"next":position,"unstarted_step":true,"reason":"admission stopped or pause expired"}),
-                        );
-                    }
-                    if !preview(plan).is_ok_and(|current| current == *reviewed) {
-                        return Ok(
-                            json!({"status":"partial","history":history,"next":position,"step":step,"attempted":position+usize::from(step>0),"reason":"binding changed before dispatch","unstarted_step":true}),
-                        );
-                    }
-                    // Reserve the slot and its first effect in the same write
-                    // that checks for a racing pause or stop.
-                    let admitted=self.db.borrow_mut().change(|c|{
-                        c.authorized(self.owner,self.secret)?;
-                        let mut experiment=c.get(self.owner)?;
-                        if c.control(self.owner)?.is_some() || (step==0 && !experiment["admission"].is_null()) {return Ok(false)}
-                        experiment["next"]=json!(position+1);
-                        experiment["links"].as_array_mut().context("missing schedule links")?.push(json!(recording));
-                        c.put(json!({"id":recording,"kind":"recording","origin":"trial","plan":public(plan),"preview":public(reviewed),"trial":position,"step":step,"warmup":step<warmups,"case":trial["case"],"experiment":self.owner,"status":"active"}))?;
-                        c.put(experiment)?;
-                        Ok(true)
-                    })?;
-                    if admitted {
-                        break;
-                    }
-                }
-                let summary = self
-                    .record(&recording, plan, reviewed)
-                    .unwrap_or_else(|e| json!({"status":"uncertain","error":e.to_string()}));
-                let complete = summary["status"] == "complete";
-                if step == warmups || !complete {
-                    let mut actual = summary["execution"].clone();
-                    if !actual.is_object() {
-                        actual = json!({});
-                    }
-                    actual["exit"] = actual["exit_code"].clone();
-                    actual["status"] = if complete {
-                        json!("completed")
-                    } else {
-                        summary["status"].clone()
-                    };
-                    actual["sources"] = summary["sources"].clone();
-                    actual["measurement"] = json!(if summary["sources"].as_array().is_some_and(
-                        |sources| sources
-                            .iter()
-                            .all(|s| s["required"] == false || s["status"] == "complete")
-                    ) {
-                        "complete"
-                    } else {
-                        "partial"
-                    });
-                    actual["preparation"] =
-                        json!(if step == warmups && actual["released"] == true {
-                            "passed"
-                        } else {
-                            "failed"
-                        });
-                    actual["checks"] = summary["checks"].clone();
-                    actual["recording"] = json!(recording);
-                    let comparison = &schedule["comparison"];
-                    if comparison["measurement"]["source"] == "sdk"
-                        && (trial["case"] == comparison["a"] || trial["case"] == comparison["b"])
-                    {
-                        let rows = self
-                            .db
-                            .borrow()
-                            .read(None, |v| v.rows(&recording, Some("sdk")))?;
-                        hunin_experiments::workload::observe(
-                            &comparison["method"],
-                            &rows,
-                            &mut actual,
-                        );
-                    }
-                    history.push(hunin_experiments::outcome(schedule, position, &actual)?);
-                }
-                self.db.borrow_mut().finalize(|c| {
-                    c.authorized(self.owner, self.secret)?;
-                    let mut item = c.get(&recording)?;
-                    item["status"] = summary["status"].clone();
-                    item["summary"] = summary.clone();
-                    c.put(item)?;
-                    let mut exp = c.get(self.owner)?;
-                    exp["history"] = json!(history);
-                    c.put(exp)?;
-                    Ok(())
-                })?;
-                // A failed output check cannot turn an operator's stop into
-                // an eligible "continue_on: failed" outcome.
-                if summary["execution"]["stop_reason"] == "stop" {
-                    return Ok(
-                        json!({"status":"stopped","history":history,"next":position+1,"reason":"observation stopped","stopped_recording":recording}),
-                    );
-                }
-                if summary["execution"]["stop_reason"] == "terminate" {
-                    return Ok(
-                        json!({"status":if summary["execution"]["exited"]==true || summary["execution"]["started"]==false{"stopped"}else{"uncertain"},"history":history,"next":position+1,"reason":"owned trial cancelled","cancelled_recording":recording}),
-                    );
-                }
-                if summary["execution"]["stop_reason"] != "exit" {
-                    return Ok(
-                        json!({"status":if summary["status"]=="stopped"{"stopped"}else{"uncertain"},"history":history,"next":position+1,"reason":"trial did not reach a confirmed exit","recording":recording}),
-                    );
-                }
-                if (!complete && step < warmups)
-                    || matches!(summary["status"].as_str(), Some("stopped" | "uncertain"))
-                {
-                    return Ok(
-                        json!({"status":summary["status"],"history":history,"next":position,"reason":"trial interrupted or preparation failed"}),
-                    );
-                }
-            }
-        }
-        let passed = history.iter().all(|h| h["passed"] == true);
-        Ok(
-            json!({"status":if passed{"complete"}else{"failed"},"schedule_complete":true,"history":history,"attempted":trials.len()}),
+                Ok(cmd)
+            },
         )
     }
 }

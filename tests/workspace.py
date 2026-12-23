@@ -29,7 +29,7 @@ class Client(unittest.TestCase):
         self.project = self.root / "store"
         self.identity = self.run_op("init")["project"]
 
-    def run_op(self, op, *, reject=False, **args):
+    def run_op(self, op, *, reject=False, expected_exit=0, **args):
         result = subprocess.run(
             [str(BIN), "--project", str(self.project), "--json", op, "-"],
             input=json.dumps(args),
@@ -40,7 +40,7 @@ class Client(unittest.TestCase):
         if reject:
             self.assertNotEqual(result.returncode, 0, result.stdout)
             return result.stderr
-        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(result.returncode, expected_exit, result.stderr + result.stdout)
         return json.loads(result.stdout)
 
     def wait(self, handle):
