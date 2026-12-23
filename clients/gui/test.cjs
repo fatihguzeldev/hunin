@@ -421,3 +421,27 @@ test('relationships follow one endpoint and temporal overlap stays separate',asy
   await page.getByText(/multiple candidate scopes/).first().waitFor();
   assert.equal((await raw()).rows.length,2);
 });
+
+test('search opens the matching field and observation at the searched revision',async t => {
+  const {cli,start,cleanup} = project();
+  const record = cli('contribute',{request:'search',source:'runtime',rows:[
+    {stack:[{name:'unrelated'}]},
+    {stack:[{name:'named function',file:'source.cpp'}]}
+  ]});
+  const {page,close} = await gui(start);
+  t.after(async () => {await close();cleanup();});
+  await page.locator('nav button[data-id="' + record.id + '"]').waitFor();
+  await page.uncheck('#monitor');
+  await page.fill('#search','named function');
+  await page.locator('#find').getByText('find',{exact:true}).click();
+  await page.locator('nav').getByText(/stack\/0\/name/).waitFor();
+  cli('contribute',{request:'later',source:'runtime',rows:[{name:'named function'}]});
+  await page.getByRole('button',{name:/read match /}).click();
+  await page.locator('#summary pre').getByText('named function').waitFor();
+  await page.getByRole('button',{name:/matching observation /}).click();
+  await page.locator('#results tr').filter({hasText:'named function'}).waitFor();
+  const result = JSON.parse(await page.textContent('#raw'));
+  assert.equal(result.revision,record.revision);
+  assert.equal(result.rows.length,1);
+  assert.equal(result.rows[0].stack[0].file,'source.cpp');
+});

@@ -75,32 +75,45 @@ function navigation(status) {
   const focused = nav.contains(document.activeElement) && document.activeElement.dataset.id;
   nav.replaceChildren();
   let empty = true;
+  if (search) nav.append(element('small',status.scope + ' · ' + status.total + ' matches at ' +
+    short(status.revision) + ' · ' + status.search_coverage));
   for (const group of ['recordings','investigations','knowledge','selections','comparisons','methods','experiments','controls','exports']) {
     const items = status[group] ?? [];
     if (!items.length) continue;
     empty = false;
     nav.append(element('h3',group));
     for (const item of items) {
-      const entry = link(nameOf(item), () => openItem(item.id,frozenPage),
+      const entry = link(nameOf(item), () => openItem(item.id,item.match ? status.revision : frozenPage),
         [item.category,item.state,item.status,item.review?.issues.length ? 'needs review' : '',short(item.id)].filter(Boolean).join(' · '));
       entry.dataset.id = item.id;
       entry.setAttribute('aria-current',String(item.id === subject?.id));
       nav.append(entry);
+      if (item.match) {
+        const {pointer,source,row,_generation} = item.match;
+        const label = [source,short(_generation),pointer].filter(Boolean).join(' · ');
+        entry.append(element('small',label));
+        if (row && allowed('query')) nav.append(button('matching observation ' + short(row), () =>
+          execute('query',{id:item.id,revision:status.revision,source,query:{where:{_row:row}}})));
+        if (allowed('read')) nav.append(button('read match ' + short(item.id), () =>
+          execute('read',{id:item.id,revision:status.revision,row,pointer})));
+      }
       if (item.id === focused) entry.focus({preventScroll:true});
     }
   }
   if (empty) nav.append(element('p', 'no matching work at this revision'));
-  if (status.next_offset != null) nav.append(button('more results', () => refresh(status.next_offset, status.revision)));
+  if (status.cursor) nav.append(button('more results', () => refresh(status.cursor,status.revision)));
   if (frozenPage) nav.append(button('first page', () => refresh()));
 }
 
 let search = '';
 let frozenPage;
-async function refresh(offset,revision) {
+async function refresh(cursor,revision) {
   if (reading || !allowed('status')) return;
   reading = true;
+  const requested = search;
   try {
-    const status = await api('status', {search:search || undefined,offset,revision});
+    const status = await api('status', {search:requested || undefined,cursor,revision});
+    if (requested !== search) return;
     project = status.project;
     if (!revision) latest = status;
     frozenPage = revision;
@@ -174,6 +187,7 @@ async function refresh(offset,revision) {
     if (!project && allowed('init')) $('actions').replaceChildren(button('create project',() => edit('init')));
   } finally {
     reading = false;
+    if (requested !== search) refresh();
   }
 }
 
@@ -692,6 +706,11 @@ async function execute(name,input,signal) {
   }
   if (name === 'remove_preview' && allowed('remove')) actions.append(button('review removal', () => edit('remove',{id:input.id,preview:response})));
   if (response.id && name !== 'remove' && allowed('get')) actions.append(button('open ' + short(response.id),() => openItem(response.id)));
+  if (['read','read_inspection'].includes(name) && response.offset === 0 && response.next_offset == null) {
+    const bytes = Uint8Array.from(atob(response.base64),ch => ch.charCodeAt(0));
+    $('summary').append(element('p',(input.pointer || 'whole observation') + ' · ' + response.size + ' bytes'),
+      element('pre',new TextDecoder().decode(bytes)));
+  }
   if (['read','read_inspection','original'].includes(name) && response.next_offset != null) {
     actions.append(button('next bytes',() => execute(name,{...input,revision:response.revision,offset:response.next_offset})));
   }

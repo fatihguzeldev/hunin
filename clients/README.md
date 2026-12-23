@@ -23,6 +23,8 @@ choose **discover capabilities** to filter sources by runtime, observation and s
 
 in prepared mode, selecting JFR or EventPipe shows the built-in defaults. supply the converter path to export after exit. choose event names and timing settings or provider names, keyword masks and levels. check the converter arguments and requested settings in the preview before confirming. custom selections can affect overhead and replace the default export filter.
 
+`status` searches the visible project items and their decoded observations at one revision. `match.pointer` identifies the first matching JSON key or value in each item. for an observation it also supplies `row` and `source`. use **matching observation** to open the cited row, or **read match** for the field itself. repeat the same search with `cursor` for the next page. after a grant or membership change that invalidates the cursor, start a fresh search.
+
 ## inspect a recording
 
 a `timeline` query returns `_timeline.track` on each mark. copy that object unchanged into `query.track` with a half-open `interval` in the track's time unit. this keeps the source generation, worker, task, device and clock identity, including composite identifiers. other predicates still apply. a track with `time_unit: "ticks"` uses the producer's scale. without a rate, those ticks cannot be converted to seconds.
