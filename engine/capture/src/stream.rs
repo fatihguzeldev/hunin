@@ -241,6 +241,8 @@ impl Source {
         };
         if let Some(gpu) = &mut self.gpu {
             gpu.event(&row)?;
+            row["program_sha256"] = self.offer["gpu"]["program_sha256"].clone();
+            row["pass_count"] = self.offer["gpu"]["passes"].clone();
         }
         if let Some(id) = row.get("event_id") {
             ensure!(self.seen.insert(id.to_string()), "duplicate event identity")
