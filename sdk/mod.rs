@@ -128,13 +128,15 @@ pub fn sdk(language: &str) -> Result<Value> {
     if let Some(example) = crate::sources::gpu::example(language) {
         return Ok(example);
     }
+    let executable = if cfg!(windows) { "probe.exe" } else { "probe" };
+    let command = format!("./{executable}");
     let (files, build, argv) = match language {
         "go" => (
             files!("go", "hunin.go", "cpu.go", "probe.go"),
             json!([
-                "go", "build", "-o", "probe", "hunin.go", "cpu.go", "probe.go"
+                "go", "build", "-o", executable, "hunin.go", "cpu.go", "probe.go"
             ]),
-            json!(["./probe"]),
+            json!([command]),
         ),
         "python" | "cpython" | "pypy" => (
             files!("python", "hunin.py", "probe.py"),
@@ -181,17 +183,24 @@ pub fn sdk(language: &str) -> Result<Value> {
         "c" | "cpp" | "c++" => {
             let mut bundle = files!("c", "hunin.h", "probe.c");
             let build = if language == "c" {
-                json!(["cc", "-g", "probe.c", "-o", "probe"])
+                json!(["cc", "-g", "probe.c", "-o", executable])
             } else {
                 bundle["probe.cpp"] = bundle.as_object_mut().unwrap().remove("probe.c").unwrap();
-                json!(["c++", "-g", "probe.cpp", "-o", "probe"])
+                json!(["c++", "-g", "probe.cpp", "-o", executable])
             };
-            (bundle, build, json!(["./probe"]))
+            (bundle, build, json!([command]))
         }
         "rust" => (
             files!("rust", "hunin.rs", "probe.rs"),
-            json!(["rustc", "--edition=2024", "-g", "probe.rs", "-o", "probe"]),
-            json!(["./probe"]),
+            json!([
+                "rustc",
+                "--edition=2024",
+                "-g",
+                "probe.rs",
+                "-o",
+                executable
+            ]),
+            json!([command]),
         ),
         "java" => (
             files!("java", "Hunin.java", "Probe.java"),

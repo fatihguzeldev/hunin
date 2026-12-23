@@ -107,7 +107,14 @@ fn go_profile_and_sdk_are_independent() {
     }
     let status = Command::new("go")
         .current_dir(dir.path())
-        .args(["build", "-o", "probe", "cpu.go", "hunin.go", "probe.go"])
+        .args(
+            sdk["build"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .skip(1)
+                .map(|s| s.as_str().unwrap()),
+        )
         .status()
         .unwrap();
     assert!(status.success());
