@@ -65,7 +65,7 @@ impl Observer {
     }
     pub fn close(&mut self, exited: bool) -> Result<()> {
         let start = Instant::now();
-        if !exited {
+        if !exited && !self.verified {
             self.instance.verify(&sample(self.instance.pid)?.instance)?;
         }
         while !self.poll()? {
