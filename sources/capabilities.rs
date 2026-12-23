@@ -122,6 +122,12 @@ impl Provider {
                 "interval_ms",
                 "wall snapshots of Python frames",
             ),
+            "python.cprofile" => (
+                "python pypy",
+                "calls aggregate caller",
+                "",
+                "cProfile self and inclusive seconds, no event clock",
+            ),
             "python.memory" => (
                 "python",
                 "allocation memory heap gc",

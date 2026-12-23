@@ -7,6 +7,7 @@ use std::{path::Path, process::Command};
 pub(super) fn providers() -> impl Iterator<Item = Provider> {
     [
         ("go.cpu",File("cpu.pprof","pprof"),"Go process CPU samples","Build cpu.go into the target and call ArmCPU before work. Exclusive runtime/pprof profiler, HUNIN_PPROF and file release gate.",true),
+        ("python.cprofile",File("aggregate.prof","cprofile"),"main thread call totals and caller aggregates","cProfile runpy wrapper. Python or PyPy script. Exit only, excludes workers. No occurrence timing.",false),
         ("python.memory",Stream("python-memory.jsonl"),"interpreter live allocations and GC callback intervals","CPython runpy + tracemalloc depth 16, up to 4096 sites, gc.callbacks. Includes helper activity and omits untraced allocators.",true),
         ("node.memory",Stream("node-memory.jsonl"),"main V8 isolate live heap samples and GC entries","--require preload, inspector HeapProfiler at 32768 bytes, perf_hooks and heap statistics. Allocations surviving at beforeExit include helper activity.",true),
         ("node.tasks",Stream("tasks.jsonl"),"runtime async resource events and observed worker creation","--require async_hooks preload in main and inheriting workers. Up to 8192 reports per isolate. Hooks and synchronous writes affect scheduling. Worker creation does not identify messages.",false),
@@ -35,6 +36,7 @@ pub(super) fn prepare(
             cmd.env("HUNIN_PPROF", dir.join("cpu.pprof"));
             None
         }
+        "python.cprofile" => Some(("profile_main.py", include_str!("profile_main.py"))),
         "python.memory" => Some(("python_memory.py", include_str!("python_memory.py"))),
         "node.memory" => Some(("node_memory.cjs", include_str!("node_memory.cjs"))),
         "python.wall" | "python.calls" => Some(("python.py", include_str!("python.py"))),

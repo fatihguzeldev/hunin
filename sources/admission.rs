@@ -85,7 +85,7 @@ impl Admission {
             return Some("missing plan.function");
         }
         if (matches!(id, "php.calls" | "ruby.calls" | "python.calls")
-            || matches!(id, "python.wall" | "python.memory"))
+            || matches!(id, "python.wall" | "python.memory" | "python.cprofile"))
             && args
                 .get(1)
                 .is_none_or(|a| a.starts_with('-') || !cwd.join(a).is_file())
