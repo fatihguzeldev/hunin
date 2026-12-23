@@ -59,7 +59,7 @@ fn unresolved(frame: &Value) -> bool {
 
 // The index borrows the already-authorized view before applying the user's
 // interval. Identical dictionary IDs in independent exports never alias.
-type StackKey<'a> = [&'a str; 4];
+type StackKey<'a> = [&'a str; 5];
 #[derive(Default)]
 pub(crate) struct Definitions<'a>(BTreeMap<StackKey<'a>, &'a [Value]>);
 
@@ -68,11 +68,21 @@ impl<'a> Definitions<'a> {
         if row["kind"] != "instruments.event" {
             return None;
         }
+        let id = row["stack_ref"].as_str()?;
+        // Inspect has exactly one input document. A stored observation
+        // must prove every part of its provenance, including after masking.
+        if ["_recording", "_source", "_artifact", "_generation"]
+            .iter()
+            .all(|k| row.get(k).is_none())
+        {
+            return Some(["", "", "", "", id]);
+        }
         Some([
-            row["_recording"].as_str().unwrap_or_default(),
-            row["_source"].as_str().unwrap_or_default(),
-            row["_artifact"].as_str().unwrap_or_default(),
-            row["stack_ref"].as_str()?,
+            row["_recording"].as_str()?,
+            row["_source"].as_str()?,
+            row["_artifact"].as_str()?,
+            row["_generation"].as_str()?,
+            id,
         ])
     }
     pub fn index(rows: &'a [Value]) -> Result<Self> {
@@ -123,7 +133,7 @@ pub(crate) fn analyze<'a>(
     for row in rows {
         let Some(stack) = definitions.get(row) else {
             ensure!(
-                Definitions::key(row).is_none(),
+                row["kind"] != "instruments.event" || row.get("stack_ref").is_none(),
                 "stack definition unavailable in this view"
             );
             unknown_loss |= row["lost"] == true;

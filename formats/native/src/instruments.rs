@@ -320,6 +320,13 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Value>> {
                 name != "time-profile" || row["value"].is_u64() && row["start_ns"].is_u64(),
                 "incomplete time sample"
             );
+            // A sample without frames still contributes its full unresolved weight.
+            if matches!(name, "time-profile" | "CountingModeSamples")
+                && row.get("stack").is_none()
+                && row.get("stack_ref").is_none()
+            {
+                row["stack"] = json!([]);
+            }
             if let (Some(start), Some(duration)) =
                 (row["start_ns"].as_u64(), row["duration_ns"].as_u64())
             {

@@ -83,15 +83,51 @@ fn instruments_resolves_backtraces_within_one_authorized_original_before_filteri
     assert_eq!(result["total"], 1);
     assert_eq!(result["rows"][0]["inclusive"], 1);
     assert_eq!(query(&rows, &json!({"op":"ranking"})).unwrap()["total"], 2);
-    for key in ["_artifact", "_recording", "_source"] {
+    for row in &mut rows {
+        for key in ["_artifact", "_recording", "_source", "_generation"] {
+            row[key] = json!("same");
+        }
+    }
+    assert_eq!(query(&rows, &selection).unwrap()["total"], 1);
+    for key in ["_artifact", "_recording", "_source", "_generation"] {
         rows[1][key] = json!("other");
         let unavailable = query(&rows, &selection).unwrap();
         assert_eq!(unavailable["indeterminate"], 1);
         assert_eq!(unavailable["included"], 0);
         assert_eq!(unavailable["rows"], json!([]));
-        assert!(query(&rows, &json!({"op":"ranking"})).is_err());
-        rows[1].as_object_mut().unwrap().remove(key);
+        assert!(query(&rows, &json!({"op":"ranking","population":"rows"})).is_err());
+        rows[1][key] = json!("same");
     }
     rows.push(rows[0].clone());
     assert!(query(&rows, &selection).is_err());
+}
+
+#[test]
+fn missing_instruments_samples_preserve_unresolved_weight() {
+    let xml=br#"<trace-query-result><node><schema name="time-profile">
+    <col><mnemonic>time</mnemonic></col><col><mnemonic>weight</mnemonic></col><col><mnemonic>stack</mnemonic></col></schema>
+    <row><sample-time>23</sample-time><weight id="1">1000</weight><tagged-backtrace id="2"><frame name="leaf"/></tagged-backtrace></row>
+    <row><sample-time>42</sample-time><weight ref="1"/><sentinel/></row></node></trace-query-result>"#;
+    for schema in ["time-profile", "CountingModeSamples"] {
+        let input = std::str::from_utf8(xml)
+            .unwrap()
+            .replace("time-profile", schema);
+        let rows = decode("instruments-xml", input.as_bytes()).unwrap();
+        let result = query(&rows, &json!({"op":"ranking"})).unwrap();
+        assert_eq!(result["samples"], 2);
+        assert_eq!(result["total"], 2000);
+        assert_eq!(result["unresolved"], 1000);
+    }
+}
+
+#[test]
+fn masked_original_cannot_resolve_an_independent_stack_reference() {
+    let rows = [
+        json!({"_recording":"r","_source":"s","kind":"instruments.event","stack_ref":"1","stack":["callee"],"value":1}),
+        json!({"_recording":"r","_source":"s","kind":"instruments.event","stack_ref":"1","value":1}),
+    ];
+    let filtered = query(&rows, &json!({"leaf":"callee"})).unwrap();
+    assert_eq!(filtered["included"], 1);
+    assert_eq!(filtered["indeterminate"], 1);
+    assert!(query(&rows, &json!({"op":"ranking"})).is_err());
 }
