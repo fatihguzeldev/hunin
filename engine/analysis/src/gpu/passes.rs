@@ -6,6 +6,13 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn dimensions(row: &Value) -> Value {
+    let mut attachments = row["color_attachments"].clone();
+    // Fresh render targets are expected on replay. Keep their descriptors.
+    for attachment in attachments.as_array_mut().into_iter().flatten() {
+        if let Some(fields) = attachment.as_object_mut() {
+            fields.remove("resource");
+        }
+    }
     json!([
         row["program_sha256"],
         row["workload_state"],
@@ -18,6 +25,11 @@ fn dimensions(row: &Value) -> Value {
         row["grid"],
         row["block"],
         row["requested_bytes"],
+        row["declared_draws"],
+        attachments,
+        row["tile_width"],
+        row["tile_height"],
+        row["additional_encoder"]["requested_bytes"],
         row["additional_encoder"]["pipeline_id"]
     ])
 }

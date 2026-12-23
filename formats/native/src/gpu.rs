@@ -78,6 +78,10 @@ fn metal(row: &Value) -> Result<Value> {
         "recommended_working_set_bytes",
         "sampling_effect",
         "clock_samples",
+        "tile_width",
+        "tile_height",
+        "color_attachments",
+        "declared_draws",
     ] {
         if let Some(value) = row.get(k) {
             result[k] = value.clone();
@@ -88,6 +92,9 @@ fn metal(row: &Value) -> Result<Value> {
     if row.get("submit_s").is_some() {
         result["host_commit_s"] = json!(seconds(row, "submit_s", "wait_begin_s")?);
         result["host_elapsed_s"] = json!(seconds(row, "submit_s", "wait_end_s")?);
+        result["commit_entry_to_device_start_s"] =
+            json!(seconds(row, "submit_s", "gpu_start_s").ok());
+        result["wait_cause"] = Value::Null;
     }
     if row["kernel_start_s"].as_f64().is_some_and(|v| v > 0.)
         && row["kernel_end_s"].as_f64().is_some_and(|v| v > 0.)
@@ -115,6 +122,7 @@ fn metal(row: &Value) -> Result<Value> {
             "thread_execution_width":next["thread_execution_width"],"max_threads":next["max_threads"],
             "static_threadgroup_bytes":next["static_threadgroup_bytes"]});
         metal_pairs(row, next, &mut projection);
+        transfer(next, &mut projection)?;
         result["additional_encoder"] = projection;
     }
     Ok(result)
@@ -300,6 +308,8 @@ fn transfer(row: &Value, result: &mut Value) -> Result<()> {
         "allocation_bytes",
         "lifetime",
         "memory_event",
+        "declared_resources",
+        "storage_mode",
     ] {
         if let Some(value) = row.get(key) {
             result["memory"][key] = value.clone();
@@ -445,6 +455,15 @@ pub fn project(row: &Value) -> Result<Option<Value>> {
         "driver",
         "runtime",
         "available_counter_sets",
+        "stage_sampling",
+        "tile_sampling",
+        "blit_sampling",
+        "dispatch_sampling",
+        "draw_sampling",
+        "selected",
+        "os",
+        "max_threadgroup_bytes",
+        "max_threads_per_threadgroup",
         "sm_count",
         "warp_size",
         "max_threads_per_sm",

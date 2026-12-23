@@ -1,13 +1,16 @@
 """Opt-in checks against prepared Metal or CUDA applications on the selected host."""
 
+import base64
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
+import time
 import unittest
 
-from workspace import Client
+from workspace import Client, ROOT
 
 
 class GPU(Client):
@@ -33,6 +36,37 @@ class GPU(Client):
             "query", id=rid, source=source, limit=1000, query={"op": "gpu"}, **options
         )
 
+    def with_competitor(self, plan):
+        competitor = self.root / "competitor"
+        subprocess.run(
+            ["swiftc", ROOT / "tests/fixtures/metal_competitor.swift", "-o", competitor],
+            check=True,
+            timeout=120,
+        )
+        with subprocess.Popen([competitor], cwd=self.root) as other:
+            try:
+                deadline = time.monotonic() + 8
+                while not (self.root / "ready").exists():
+                    self.assertIsNone(other.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                rid = self.record(plan, "mixed")
+            finally:
+                (self.root / "stop").touch()
+            self.assertEqual(other.wait(timeout=10), 0)
+        return rid, other.pid, json.loads((self.root / "intervals").read_text())
+
+    def check_image(self, checks, width):
+        self.assertEqual(checks["overlap_pixels"], width * 64)
+        self.assertEqual(checks["checked_pixels"], 4096)
+        self.assertEqual(checks["rgba8_word_sum"], 4096 * 0xFF0000FF + 64 * width * 0xFF00)
+
+    def check_counter_bytes(self, raw, result):
+        data = base64.b64decode(raw["counter_bytes"], validate=True)
+        words = [n for (n,) in struct.iter_unpack("<Q", data)]
+        self.assertEqual(words, raw["raw_uint64_samples"])
+        self.assertEqual(words, [p[k] for p in result["counter_pairs"] for k in ("start", "end")])
+
     @unittest.skipUnless(sys.platform == "darwin", "Apple Silicon required")
     def test_metal(self):
         observer = self.run_op("discover", mode="prepared")["gpu"]["metal"]
@@ -46,8 +80,12 @@ class GPU(Client):
         advertised = {d["registry_id"]: d for d in preview["observer_devices"]}
         self.assertEqual(advertised.keys(), devices.keys())
         self.assertEqual(preview["additional_executions"], 1)
-        rid = self.record(plan, "mixed")
+        rid, other, intervals = self.with_competitor(plan)
         report = self.query(rid, "metal.compute")
+        pids = {r["pid"] for r in report["rows"]}
+        self.assertEqual(len(pids), 1)
+        self.assertNotIn(other, pids)
+        stages = {}
         membership = report["result"]["pass_membership"]
         self.assertEqual(len(membership), 4)
         for group in membership:
@@ -58,7 +96,21 @@ class GPU(Client):
             commands = [r for r in rows if r["name"] == "gpu_execution"]
             self.assertEqual(len(commands), 4)
             self.assertEqual(len({r["queue_id"] for r in commands}), 2)
-            render = next(r for r in commands if r["operation"] == "render-1")["result"]
+            stages.update({r["command_buffer"]: r["result"] for r in commands})
+            draw = next(r for r in commands if r["operation"] == "render-1")
+            render = draw["result"]
+            self.assertTrue(all(render[k] > 0 for k in ("tile_width", "tile_height")))
+            self.assertEqual([d["scissor"] for d in render["declared_draws"]], [[0, 0, 64, 64]] * 2)
+            blit = next(r for r in commands if r["operation"] == "transfer-1")
+            self.assertEqual(blit["dependencies"][0]["command_buffer"], draw["command_buffer"])
+            self.assertEqual(
+                blit["result"]["memory"]["source_memory"]["resource"],
+                render["color_attachments"][0]["resource"],
+            )
+            self.assertIsNone(render["queue_delay"])
+            self.assertEqual(
+                render["additional_encoder"]["memory"]["requested"]["bytes"], 65536 * 8
+            )
             self.assertEqual([c["stage"] for c in render["counter_pairs"]], ["vertex", "fragment"])
             self.assertEqual(render["additional_encoder"]["counter_pairs"][0]["stage"], "compute")
             self.assertIsNone(render["draw_attribution"])
@@ -76,8 +128,49 @@ class GPU(Client):
             self.assertEqual(selected[field], devices[key][field])
         self.assertEqual(advertised[key]["advertised_by_pass"], [True, True])
         self.assertEqual([r["pass"] for r in native if r["name"] == "gpu_pass_end"], [0, 1])
+        target = [r for r in native if r["name"] == "gpu_execution"]
+        lo = min(r["gpu_start_s"] for r in target)
+        hi = max(r["gpu_end_s"] for r in target)
+        self.assertTrue(any(lo <= start < end <= hi for start, end in intervals))
+        for raw in target:
+            result = stages[raw["command_buffer"]]
+            self.check_counter_bytes(raw, result)
+            if "additional_encoder" in raw:
+                self.check_counter_bytes(raw["additional_encoder"], result["additional_encoder"])
+        for event in native:
+            if event["name"] == "gpu_pass_end":
+                self.check_image(event["checks"], 64)
         (self.root / "probe").unlink()
         self.assertEqual(self.query(rid, "metal.compute", revision=report["revision"]), report)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Apple Silicon required")
+    def test_metal_controls(self):
+        plan = self.build("metal")
+        for mode in ("baseline", "strided", "arithmetic", "small", "changed"):
+            with self.subTest(mode=mode):
+                plan["argv"] = ["./probe", mode]
+                rounds = 64 if mode == "arithmetic" else 0
+                first = 1777
+                for _ in range(rounds):
+                    first = (first * 1664525 + 1013904223) & 0xFFFFFFFF
+                plan["checks"]["stdout"] = f"{first}\n"
+                if mode == "changed":
+                    plan["gpu"] = dict(passes=[["timestamp"]] * 2, max_passes=2, allow_replay=True)
+                report = self.query(self.record(plan, mode), "metal.compute")
+                summaries = [r for r in report["rows"] if r["name"] == "gpu_pass_end"]
+                self.assertEqual(len(summaries), 2 if mode == "changed" else 1)
+                for end in summaries:
+                    self.assertEqual(
+                        end["workload_state"]["stride"], 17 if mode == "strided" else 1
+                    )
+                    self.assertEqual(end["workload_state"]["rounds"], rounds)
+                    self.assertEqual(end["checks"]["first"], first)
+                    self.check_image(end["checks"], 32 if mode == "small" or end["pass"] else 64)
+                if mode == "changed":
+                    groups = report["result"]["pass_membership"]
+                    self.assertEqual(len(groups), 4)
+                    self.assertEqual({g["status"] for g in groups}, {"withheld"})
+                    self.assertEqual(sum(r["name"] == "gpu_execution" for r in report["rows"]), 8)
 
     @unittest.skipUnless(
         shutil.which("nvcc") and os.environ.get("HUNIN_CUDA_TEST"), "CUDA 12.9 device required"

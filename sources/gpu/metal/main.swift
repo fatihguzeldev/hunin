@@ -3,15 +3,14 @@ import Metal
 
 func run() throws {
     let mode = CommandLine.arguments.dropFirst().first ?? "baseline"
-    guard ["baseline", "mixed", "small", "strided", "arithmetic"].contains(mode) else {
-        throw CaptureError.failed("expected baseline, mixed, small, strided or arithmetic")
+    guard ["baseline", "mixed", "small", "changed", "strided", "arithmetic"].contains(mode) else {
+        throw CaptureError.failed("expected baseline, mixed, small, changed, strided or arithmetic")
     }
     guard let device = MTLCreateSystemDefaultDevice(),
         let queue = device.makeCommandQueue(),
         let secondQueue = device.makeCommandQueue()
     else { throw CaptureError.unavailable("Metal device") }
-    let mixed = mode == "mixed" || mode == "small"
-    let width = mode == "small" ? 32 : 64
+    let mixed = mode == "mixed" || mode == "small" || mode == "changed"
     let count = 65536
     let rounds: UInt32 = mode == "arithmetic" ? 64 : 0
     let stride: UInt32 = mode == "strided" ? 17 : 1
@@ -31,7 +30,9 @@ func run() throws {
             vertex float4 triangle(uint id [[vertex_id]]) {
                 return float4(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0, 0.0, 1.0);
             }
-            fragment float4 solid() { return float4(1.0, 0.0, 0.0, 1.0); }
+            fragment float4 solid(constant uint &paint [[buffer(0)]]) {
+                return paint == 0u ? float4(1, 0, 0, 1) : float4(0, 1, 0, 1);
+            }
             """, options: nil)
     let desc = MTLComputePipelineDescriptor()
     desc.computeFunction = library.makeFunction(name: "add")
@@ -42,6 +43,9 @@ func run() throws {
     render.vertexFunction = library.makeFunction(name: "triangle")
     render.fragmentFunction = library.makeFunction(name: "solid")
     render.colorAttachments[0].pixelFormat = .rgba8Unorm
+    render.colorAttachments[0].isBlendingEnabled = true
+    render.colorAttachments[0].sourceRGBBlendFactor = .one
+    render.colorAttachments[0].destinationRGBBlendFactor = .one
     let renderPipeline = try device.makeRenderPipelineState(descriptor: render)
     let texture = MTLTextureDescriptor.texture2DDescriptor(
         pixelFormat: .rgba8Unorm,
@@ -63,6 +67,7 @@ func run() throws {
     }
     var checksum: UInt32 = 0
     for passIndex in 0..<capture.passCount {
+        let width = mode == "small" || (mode == "changed" && passIndex > 0) ? 32 : 64
         try capture.begin(
             pass: passIndex,
             workload: [
@@ -92,7 +97,7 @@ func run() throws {
             do {
                 try (i == 0 ? capture : second).compute(
                     pipeline, operation: "dispatch-\(i+1)",
-                    requestedBytes: count * 8
+                    requestedBytes: count * 8, resources: [work[i]]
                 ) { encoder in
                     encode(encoder, work[i])
                 }
@@ -106,18 +111,28 @@ func run() throws {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = color
         pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         pass.colorAttachments[0].storeAction = .store
-        try capture.render(
-            renderPipeline, pass: pass, operation: "render-1", compute: mixed ? pipeline : nil,
+        let widths = [64, width]
+        let draws: [[String: Any]] = widths.enumerated().map { i, w in
+            ["ordinal": i, "primitive": "triangle", "vertices": 3, "scissor": [0, 0, w, 64]]
+        }
+        let rendered = try capture.render(
+            renderPipeline, pass: pass, operation: "render-1", draws: draws,
+            compute: mixed ? pipeline : nil, computeBytes: mixed ? count * 8 : nil,
+            computeResources: mixed ? [work[2]] : [],
             thenEncode: { encode($0, work[2]) }
         ) { encoder in
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            encoder.setScissorRect(MTLScissorRect(x: 0, y: 0, width: width, height: 64))
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            for (i, w) in widths.enumerated() {
+                var paint = UInt32(i)
+                encoder.setFragmentBytes(&paint, length: 4, index: 0)
+                encoder.setScissorRect(MTLScissorRect(x: 0, y: 0, width: w, height: 64))
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
         }
         try capture.blit(
             operation: "transfer-1", requestedBytes: 64 * 64 * 4,
-            source: color, destination: destination
+            source: color, destination: destination, afterHostWait: rendered
         ) { encoder in
             encoder.copy(
                 from: color, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
@@ -126,7 +141,13 @@ func run() throws {
         }
         let image = UnsafeBufferPointer(
             start: destination.contents().assumingMemoryBound(to: UInt32.self), count: 64 * 64)
-        guard image.allSatisfy({ $0 == 0xff00_00ff }) else { throw CaptureError.failed("render mismatch") }
+        // Red + green must produce yellow exactly where the two draws overlap.
+        var imageSum: UInt64 = 0
+        for (i, pixel) in image.enumerated() {
+            let expected: UInt32 = i % 64 < width ? 0xff00_ffff : 0xff00_00ff
+            guard pixel == expected else { throw CaptureError.failed("render mismatch") }
+            imageSum += UInt64(pixel)
+        }
         for buffer in inputs {
             let values = buffer.contents().assumingMemoryBound(to: UInt32.self)
             for i in 0..<count {
@@ -140,6 +161,7 @@ func run() throws {
         try capture.finish(checks: [
             "all_elements": true, "first": checksum,
             "checked_elements": inputs.count * count, "checked_pixels": image.count,
+            "overlap_pixels": width * 64, "rgba8_word_sum": imageSum,
         ])
     }
     print(checksum)

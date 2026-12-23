@@ -114,6 +114,9 @@ final class HuninMetal {
                 ],
                 "stage_sampling": gpu.supportsCounterSampling(.atStageBoundary),
                 "draw_sampling": gpu.supportsCounterSampling(.atDrawBoundary),
+                "tile_sampling": gpu.supportsCounterSampling(.atTileDispatchBoundary),
+                "blit_sampling": gpu.supportsCounterSampling(.atBlitBoundary),
+                "dispatch_sampling": gpu.supportsCounterSampling(.atDispatchBoundary),
                 "available_counter_sets": (gpu.counterSets ?? []).map {
                     ["name": $0.name, "counters": $0.counters.map { $0.name }] as [String: Any]
                 },
@@ -163,9 +166,32 @@ final class HuninMetal {
         ])
     }
 
+    private func computeDetails(
+        _ pipeline: MTLComputePipelineState, _ resources: [MTLResource], _ bytes: Int?
+    ) throws -> [String: Any] {
+        var details: [String: Any] = [
+            "counter_scope": "compute_encoder",
+            "pipeline_id": session.identity(pipeline),
+            "pipeline": pipeline.label ?? "", "thread_execution_width": pipeline.threadExecutionWidth,
+            "max_threads": pipeline.maxTotalThreadsPerThreadgroup,
+            "static_threadgroup_bytes": pipeline.staticThreadgroupMemoryLength,
+        ]
+        if let bytes = bytes {
+            guard bytes >= 0 else { throw CaptureError.failed("invalid requested bytes") }
+            details["requested_bytes"] = bytes
+        }
+        if !resources.isEmpty {
+            details["declared_resources"] = resources.map { session.identity($0) }
+            if resources.allSatisfy({ $0.storageMode == .shared }) {
+                details["memory_event"] = "shared_access"
+            }
+        }
+        return details
+    }
+
     func compute(
         _ pipeline: MTLComputePipelineState, operation: String,
-        requestedBytes: Int = 0,
+        requestedBytes: Int? = nil, resources: [MTLResource] = [],
         encode: (MTLComputeCommandEncoder) -> Void
     ) throws {
         let pass = MTLComputePassDescriptor()
@@ -184,21 +210,18 @@ final class HuninMetal {
         encoder.endEncoding()
         try submit(
             command, operation: operation, type: "compute",
-            details: [
-                "requested_bytes": requestedBytes, "memory_event": "shared_access",
-                "pipeline_id": session.identity(pipeline),
-                "pipeline": pipeline.label ?? "", "thread_execution_width": pipeline.threadExecutionWidth,
-                "max_threads": pipeline.maxTotalThreadsPerThreadgroup,
-                "static_threadgroup_bytes": pipeline.staticThreadgroupMemoryLength,
-            ])
+            details: computeDetails(pipeline, resources, requestedBytes))
     }
 
+    @discardableResult
     func render(
         _ pipeline: MTLRenderPipelineState, pass: MTLRenderPassDescriptor, operation: String,
+        draws: [[String: Any]] = [],
         compute: MTLComputePipelineState? = nil,
+        computeBytes: Int? = nil, computeResources: [MTLResource] = [],
         thenEncode: ((MTLComputeCommandEncoder) -> Void)? = nil,
         encode: (MTLRenderCommandEncoder) -> Void
-    ) throws {
+    ) throws -> String? {
         // Keep the caller's descriptor untouched, including its existing counters.
         guard let copy = pass.copy() as? MTLRenderPassDescriptor else {
             throw CaptureError.failed("cannot copy render pass")
@@ -218,11 +241,25 @@ final class HuninMetal {
         command.label = operation
         encoder.setRenderPipelineState(pipeline)
         encode(encoder)
-        encoder.endEncoding()
         var details: [String: Any] = [
             "pipeline_id": session.identity(pipeline),
             "pipeline": pipeline.label ?? "", "stage_order": ["vertex", "fragment"],
+            "tile_width": encoder.tileWidth, "tile_height": encoder.tileHeight,
         ]
+        encoder.endEncoding()
+        if !draws.isEmpty { details["declared_draws"] = draws }
+        var targets: [[String: Any]] = []
+        for i in 0..<8 {
+            guard let color = copy.colorAttachments[i], let texture = color.texture else { continue }
+            targets.append([
+                "slot": i, "resource": session.identity(texture),
+                "texture_width": texture.width, "texture_height": texture.height,
+                "mip": color.level, "slice": color.slice, "sample_count": texture.sampleCount,
+                "pixel_format": texture.pixelFormat.rawValue, "storage_mode": texture.storageMode.rawValue,
+                "load_action": color.loadAction.rawValue, "store_action": color.storeAction.rawValue,
+            ])
+        }
+        details["color_attachments"] = targets
         if let compute = compute, let thenEncode = thenEncode {
             let computePass = MTLComputePassDescriptor()
             if let buffer = sample {
@@ -237,21 +274,15 @@ final class HuninMetal {
             next.setComputePipelineState(compute)
             thenEncode(next)
             next.endEncoding()
-            details["additional_encoder"] =
-                [
-                    "pipeline_id": session.identity(compute), "pipeline": compute.label ?? "",
-                    "counter_scope": "compute_encoder",
-                    "thread_execution_width": compute.threadExecutionWidth,
-                    "max_threads": compute.maxTotalThreadsPerThreadgroup,
-                    "static_threadgroup_bytes": compute.staticThreadgroupMemoryLength,
-                ] as [String: Any]
+            details["additional_encoder"] = try computeDetails(compute, computeResources, computeBytes)
         }
-        try submit(command, operation: operation, type: "render", details: details)
+        return try submit(command, operation: operation, type: "render", details: details)
     }
 
     func blit(
         operation: String, requestedBytes: Int,
         source: MTLResource? = nil, destination: MTLResource? = nil,
+        afterHostWait: String? = nil,
         encode: (MTLBlitCommandEncoder) -> Void
     ) throws {
         guard requestedBytes >= 0 else { throw CaptureError.failed("invalid requested bytes") }
@@ -269,6 +300,9 @@ final class HuninMetal {
         encode(encoder)
         encoder.endEncoding()
         var details: [String: Any] = ["requested_bytes": requestedBytes, "memory_event": "blit"]
+        if let previous = afterHostWait {
+            details["dependencies"] = [["command_buffer": previous, "ordering": "producer-declared host wait"]]
+        }
         for (role, resource) in [("source_memory", source), ("destination_memory", destination)] {
             if let resource = resource {
                 details[role] =
@@ -291,10 +325,11 @@ final class HuninMetal {
         return ["host_before_ns": begin, "host_after_ns": end, "cpu": pair.cpu, "gpu": pair.gpu]
     }
 
+    @discardableResult
     private func submit(
         _ command: MTLCommandBuffer, operation: String, type: String,
         details: [String: Any]
-    ) throws {
+    ) throws -> String? {
         // One sample buffer per instrument. Separate queues may overlap.
         submitLock.lock()
         defer { submitLock.unlock() }
@@ -305,7 +340,7 @@ final class HuninMetal {
         command.waitUntilCompleted()
         let completed = CACurrentMediaTime()
         guard command.status == .completed else { throw CaptureError.failed("command failed") }
-        guard let sample = sample, let before = before else { return }
+        guard let sample = sample, let before = before else { return nil }
         let after = sampleClocks()
         let primaryCount = type == "render" ? 4 : 2
         let data = (try? sample.resolveCounterRange(0..<primaryCount)) ?? Data()
@@ -381,5 +416,6 @@ final class HuninMetal {
             event["additional_encoder"] = extra
         }
         try session.write(event)
+        return invocation
     }
 }

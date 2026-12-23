@@ -188,6 +188,8 @@ fn metal_clock_endpoints_do_not_become_per_draw_time_or_traffic() {
     let answer = project(row);
     assert_eq!(answer["host_commit_s"], 0.5);
     assert_eq!(answer["host_wait_s"], 2.5);
+    assert_eq!(answer["commit_entry_to_device_start_s"], 2.);
+    assert!(answer["queue_delay"].is_null());
     assert_eq!(answer["counter_pairs"][0]["observed_tick_difference"], 21);
     assert_eq!(
         answer["requested_command_bandwidth"]["bytes_per_second"],
