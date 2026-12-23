@@ -14,7 +14,16 @@ use std::{
 // Startup settings and export filters must agree. JFR still records the other
 // profile-template events in the native file. Only selected events are printed.
 const JFR_DEFAULT: &str = "jdk.ExecutionSample,jdk.NativeMethodSample,jdk.ObjectAllocationSample,jdk.ThreadAllocationStatistics,jdk.GarbageCollection,jdk.GCHeapSummary,jdk.GCPhasePause,jdk.GCPhaseConcurrent,jdk.Compilation,jdk.Deoptimization,jdk.ThreadStart,jdk.ThreadEnd,jdk.JavaMonitorEnter,jdk.JavaMonitorWait,jdk.ThreadPark,jdk.ThreadSleep,jdk.FileRead,jdk.FileWrite,jdk.SocketRead,jdk.SocketWrite,jdk.DataLoss";
-const CLR_DEFAULT: &str = "Microsoft-DotNETCore-SampleProfiler:0xF00000000000:4,Microsoft-Windows-DotNETRuntime:0x100003801D:4";
+pub(in crate::sources) fn jfr_defaults() -> Value {
+    json!(JFR_DEFAULT.split(',').collect::<Vec<_>>())
+}
+
+pub(in crate::sources) fn clr_defaults() -> Value {
+    json!([
+        {"name":"Microsoft-DotNETCore-SampleProfiler","keywords":"0xF00000000000","level":4},
+        {"name":"Microsoft-Windows-DotNETRuntime","keywords":"0x100003801D","level":4}
+    ])
+}
 
 fn selection<'a>(plan: &'a Value, key: &str, tool: &str) -> Result<&'a [Value]> {
     let Some(items) = plan.get(key) else {
@@ -102,9 +111,13 @@ pub(super) fn jfr_settings(plan: &Value) -> Result<(String, String)> {
 
 pub(super) fn eventpipe_config(plan: &Value) -> Result<String> {
     let providers = selection(plan, "eventpipe_providers", "eventpipe_tool")?;
-    if providers.is_empty() {
-        return Ok(CLR_DEFAULT.into());
-    }
+    let defaults;
+    let providers = if providers.is_empty() {
+        defaults = clr_defaults();
+        defaults.as_array().expect("default EventPipe providers")
+    } else {
+        providers
+    };
     let mut names = std::collections::BTreeSet::new();
     let mut config = vec![];
     for item in providers {
@@ -334,6 +347,10 @@ mod tests {
 
     #[test]
     fn clr_selection_binds_tools_and_keywords() {
+        assert_eq!(
+            eventpipe_config(&json!({})).unwrap(),
+            "Microsoft-DotNETCore-SampleProfiler:0xF00000000000:4,Microsoft-Windows-DotNETRuntime:0x100003801D:4"
+        );
         let mut plan = json!({"eventpipe_providers":[{"name":"System.Threading.Tasks.TplEventSource","level":5,"keywords":"0xFFFFFFFFFFFFFFFF"}]});
         assert!(eventpipe_config(&plan).is_err());
         plan["eventpipe_tool"] = json!("TraceExport");

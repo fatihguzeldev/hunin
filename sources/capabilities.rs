@@ -243,6 +243,15 @@ impl Provider {
         if self.id == "macos.instruments" {
             item["choices"] = json!({"instruments":["time","system","metal","counters"]});
         }
+        if self.id == "hotspot.jfr" {
+            item["defaults"]["jfr_events"] = super::runtimes::export::jfr_defaults();
+            item["defaults"]["selection"] = json!(
+                "export filter with jfr_tool, profile template at startup. explicit selections also change startup settings"
+            );
+        }
+        if self.id == "coreclr.eventpipe" {
+            item["defaults"]["eventpipe_providers"] = super::runtimes::export::clr_defaults();
+        }
         if self.id == "windows.etw" {
             item["choices"] = json!({"etw_scope":["system"]});
         }

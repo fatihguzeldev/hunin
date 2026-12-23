@@ -10,6 +10,17 @@ from workspace import Client
 
 
 class Discovery(Client):
+    def test_managed_settings_are_defaults_not_an_exhaustive_list(self):
+        inventory = self.run_op("discover", mode="prepared")
+        sources = {item["id"]: item for item in inventory["sources"]}
+        jfr = sources["hotspot.jfr"]["defaults"]
+        self.assertIn("jdk.ExecutionSample", jfr["jfr_events"])
+        self.assertIn("jdk.DataLoss", jfr["jfr_events"])
+        self.assertIn("export filter", jfr["selection"])
+        clr = sources["coreclr.eventpipe"]["defaults"]
+        self.assertEqual(clr["eventpipe_providers"][1]["name"], "Microsoft-Windows-DotNETRuntime")
+        self.assertEqual(clr["eventpipe_providers"][1]["level"], 4)
+
     def test_select_by_observation_runtime_mode_and_recheck_at_preview(self):
         before = self.run_op("status")["revision"]
         goal = dict(observation="calls", runtime="python")
