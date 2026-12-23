@@ -168,6 +168,9 @@ pub fn sdk(language: &str) -> Result<Value> {
         ),
         "node" | "nodejs" | "javascript" | "typescript" | "deno" | "bun" => {
             let mut files = files!("javascript", "hunin.mjs", "probe.mjs");
+            if matches!(language, "deno" | "bun") {
+                files["worker-profile.mjs"] = json!(include_str!("javascript/worker-profile.mjs"));
+            }
             let argv = match language {
                 "deno" => json!([
                     "deno",

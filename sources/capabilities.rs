@@ -224,15 +224,15 @@ impl Provider {
             ),
             "deno.cpu" => (
                 "deno",
-                "cpu stack sample code",
+                "cpu stack sample code worker",
                 "inputs",
                 "V8 sample time deltas in microseconds",
             ),
             "bun.cpu" => (
                 "bun",
-                "cpu stack sample code",
+                "cpu stack sample code worker",
                 "inputs",
-                "JavaScriptCore CPU profile sample timing",
+                "JavaScriptCore main profile and worker sampling clocks",
             ),
             "hotspot.jfr" => (
                 "java",

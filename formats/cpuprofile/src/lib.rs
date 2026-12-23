@@ -1,6 +1,8 @@
 //! V8 CPU profiles contain samples of execution, not precise per-frame durations.
+mod jsc;
 mod mapping;
 use anyhow::{Context, Result, ensure};
+pub use jsc::sampling;
 pub use mapping::bind_script;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};

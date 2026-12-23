@@ -1,4 +1,4 @@
-//! A V8 profile belongs to one isolate. Discover workers through the launched
+//! A CPU profile belongs to one isolate. Discover workers through the launched
 //! runtime's registry and verify its reported identity and content before use.
 use crate::stream::original;
 use anyhow::{Context, Result, ensure};
@@ -123,7 +123,7 @@ pub(super) fn prepare(
     Ok(())
 }
 
-fn workers(dir: &Path, pid: u32) -> Result<BTreeSet<u32>> {
+fn workers(dir: &Path, pid: u32, node: bool) -> Result<BTreeSet<u32>> {
     let (data, truncated) = original(&dir.join("isolates.jsonl"), 64 << 10)?;
     ensure!(!truncated, "isolate registry exceeds budget");
     let mut ids = BTreeSet::new();
@@ -131,10 +131,18 @@ fn workers(dir: &Path, pid: u32) -> Result<BTreeSet<u32>> {
         let entry: Value = serde_json::from_str(line)?;
         ensure!(entry["pid"] == pid, "wrong isolate registry PID");
         let id = u32::try_from(entry["worker"].as_u64().context("missing worker id")?)?;
-        ids.insert(id);
+        // Node announces workers in both the parent and the preload.
+        let new = ids.insert(id);
+        ensure!(node || (id > 0 && new), "ambiguous worker registration");
         ensure!(ids.len() <= 128, "isolate count exceeds limit");
     }
-    ensure!(ids.contains(&0), "missing main isolate");
+    if !node {
+        ids.insert(0);
+    }
+    ensure!(
+        ids.contains(&0) && ids.len() <= 128,
+        "invalid main isolate registry"
+    );
     Ok(ids)
 }
 
@@ -149,20 +157,30 @@ fn read(path: &Path, remaining: &mut u64, max: u64) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn profiles(id: &str, dir: &Path, pid: u32, mut emit: impl FnMut(Result<Value>)) {
-    let (runtime, workers) = if id == "node.cpu" {
-        match workers(dir, pid) {
-            Ok(workers) => ("node", workers),
-            Err(error) => {
-                emit(Err(error));
-                ("node", BTreeSet::from([0]))
-            }
-        }
+    let runtime = id.trim_end_matches(".cpu");
+    let engine = if runtime == "bun" {
+        "javascriptcore"
     } else {
-        ("deno", BTreeSet::from([0]))
+        "v8"
+    };
+    let workers = match workers(dir, pid, runtime == "node") {
+        Ok(workers) => workers,
+        Err(error) => {
+            emit(Err(error));
+            BTreeSet::from([0])
+        }
     };
     let mut remaining = 64 << 20;
     for worker in workers {
         let result = (|| -> Result<()> {
+            if runtime == "bun" && worker == 0 {
+                let bytes = read(&dir.join("bun.cpuprofile"), &mut remaining, 32 << 20)?;
+                emit(Ok(
+                    json!({"artifact":{"format":"cpuprofile","base64":STANDARD.encode(bytes),
+                    "bindings":{"engine":engine,"runtime":runtime,"pid":pid,"worker":worker}}}),
+                ));
+                return Ok(());
+            }
             let raw = read(
                 &dir.join(format!("{worker}.json")),
                 &mut remaining,
@@ -171,7 +189,7 @@ pub(crate) fn profiles(id: &str, dir: &Path, pid: u32, mut emit: impl FnMut(Resu
             let meta: Value = serde_json::from_slice(&raw)?;
             ensure!(
                 meta["runtime"] == runtime
-                    && meta["engine"] == "v8"
+                    && meta["engine"] == engine
                     && meta["pid"] == pid
                     && meta["worker"] == worker,
                 "wrong profile identity"
@@ -185,8 +203,13 @@ pub(crate) fn profiles(id: &str, dir: &Path, pid: u32, mut emit: impl FnMut(Resu
                 meta["sha256"] == format!("{:x}", Sha256::digest(&bytes)),
                 "profile digest mismatch"
             );
+            let format = if runtime == "bun" {
+                "bun-sampling"
+            } else {
+                "cpuprofile"
+            };
             emit(Ok(
-                json!({"artifact":{"format":"cpuprofile","base64":STANDARD.encode(bytes),"bindings":meta}}),
+                json!({"artifact":{"format":format,"base64":STANDARD.encode(bytes),"bindings":meta}}),
             ));
             emit(Ok(
                 json!({"artifact":{"format":"cpuprofile-bindings","base64":STANDARD.encode(raw),"raw_only":true}}),
@@ -204,6 +227,29 @@ pub(crate) fn profiles(id: &str, dir: &Path, pid: u32, mut emit: impl FnMut(Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_or_duplicate_worker_cannot_register_as_the_main_vm() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        for bad in [
+            "{\"pid\":12,\"worker\":0}\n",
+            "{\"pid\":13,\"worker\":1}\n",
+            "{\"pid\":12,\"worker\":1}\n{\"pid\":12,\"worker\":1}\n",
+        ] {
+            fs::write(dir.join("isolates.jsonl"), bad)?;
+            fs::write(dir.join("bun.cpuprofile"), b"main")?;
+            let mut out = vec![];
+            profiles("bun.cpu", dir, 12, |row| out.push(row));
+            assert_eq!(out.len(), 2);
+            assert!(out[0].is_err());
+            assert_eq!(
+                out[1].as_ref().unwrap()["artifact"]["bindings"]["worker"],
+                0
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_foreign_or_unfinished_worker_cannot_replace_the_main_profile() -> Result<()> {

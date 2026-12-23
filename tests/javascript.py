@@ -15,6 +15,7 @@ function measured() {
   const deadline=performance.now()+90;
   while (performance.now()<deadline) {}
 }
+import {profileWorker} from './worker-profile.mjs';
 if (isMainThread) {
  await runTask('origin', async () => {
   await new Promise(resolve => setTimeout(resolve, 20));
@@ -26,7 +27,9 @@ if (isMainThread) {
   if (compress() > 0) console.log(1777);
  });
 } else {
- runTask('linked', () => {observe('start','local',null,'','same');measured();observe('end','local',null,'','same')}, workerData.token);
+ await profileWorker(() => runTask('linked', () => {
+  observe('start','local',null,'','same');measured();observe('end','local',null,'','same')
+ }, workerData.token));
  runTask('unlinked', () => observe('event','no_transfer'));
  globalThis.close?.();
 }
@@ -36,8 +39,9 @@ if (isMainThread) {
 class JavaScript(Client):
     def setUp(self):
         super().setUp()
-        sdk = self.run_op("sdk", language="node")
+        sdk = self.run_op("sdk", language="bun")
         (self.root / "hunin.mjs").write_text(sdk["files"]["hunin.mjs"])
+        (self.root / "worker-profile.mjs").write_text(sdk["files"]["worker-profile.mjs"])
         (self.root / "library.mjs").write_text("""
 import {gzipSync} from 'node:zlib';
 export function compress() {
@@ -52,7 +56,7 @@ export function compress() {
         if runtime == "deno":
             args.extend(["run", "--allow-write", "--allow-sys=inspector"])
             if tasks:
-                args.extend(["--allow-env=HUNIN_SDK", "--allow-read=."])
+                args.extend(["--allow-env=HUNIN_SDK,HUNIN_JS_PROFILE", "--allow-read=."])
         elif runtime == "node" and path.endswith("mts"):
             args.append("--experimental-strip-types")
         args.append(path)
@@ -93,7 +97,7 @@ export function compress() {
                     )
                     (self.root / path).write_text(script)
                     handle, item = self.capture(
-                        runtime, name, path, [path, "hunin.mjs"], tasks=True
+                        runtime, name, path, [path, "hunin.mjs", "worker-profile.mjs"], tasks=True
                     )
                     events = self.rows(handle, "sdk")
                     tasks = {e["label"]: e for e in events if e["name"] == "task_entry"}
@@ -127,7 +131,7 @@ export function compress() {
                         self.assertTrue(
                             self.rows(handle, runtime + ".tasks", where={"name": "async_before"})
                         )
-                    for worker in ["0", "1"] if runtime == "node" else ["0"]:
+                    for worker in ["0", tasks["linked"]["worker"]]:
                         sample = self.rows(
                             handle,
                             runtime + ".cpu",
@@ -139,14 +143,22 @@ export function compress() {
                         self.assertEqual(
                             sample["engine"], "javascriptcore" if runtime == "bun" else "v8"
                         )
-                        self.assertIn("delta_us", sample)
                         self.assertIn("time_ns", sample)
+                        if runtime == "bun" and worker != "0":
+                            self.assertEqual(sample["clock"], "javascriptcore.sampling")
+                            self.assertTrue(any(
+                                r.get("delta_ns", 0) > 0 for r in self.rows(
+                                    handle, runtime+".cpu", where={"worker": worker},
+                                    anywhere="measured")
+                            ))
+                        else:
+                            self.assertIn("delta_us", sample)
                         if runtime != "bun":
                             location = next(
                                 frame for frame in sample["stack"] if frame["name"] == "measured"
                             )
                             self.assertGreater(location["execution_context"], 0)
-                            if language == "mjs" or runtime == "node":
+                            if runtime == "node" or (language == "mjs" and worker == "0"):
                                 self.assertEqual(location["original"]["lineNumber"], 4)
                                 if language == "mts":
                                     self.assertEqual(

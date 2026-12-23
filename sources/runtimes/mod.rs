@@ -17,9 +17,9 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
         ("python.calls",Stream("calls.jsonl"),"named Python and native calls with timed caller edges on main and threading workers","runpy wrapper and sys.setprofile. Worker coverage requires threading.getprofile. 8192 timed events plus totals. Select function by code name in plan.function.",true),
         ("ruby.calls",Stream("ruby.jsonl"),"CRuby calls, returns, exceptions, thread lifetimes and fiber switches","TracePoint wrapper around load. Up to 8192 timed events plus totals. Select method with plan.function.",true),
         ("php.calls",Stream("php.jsonl"),"Zend function call count","Requires Xdebug develop mode with function monitor. Select function with plan.function.",true),
-        ("node.cpu",File("0.cpuprofile","cpuprofile"),"V8 main and inherited worker isolate CPU samples","Node --require with node:inspector. Exclusive CPU profiler. Exports on isolate exit. May miss forcibly terminated workers. Debugger reads matching script inputs and retains declared source maps. 128 isolates, 64 MiB total.",false),
-        ("deno.cpu",File("0.cpuprofile","cpuprofile"),"Deno V8 main isolate CPU samples","deno run --preload with node:inspector and beforeunload export. Requires explicit --allow-write --allow-sys=inspector. Debugger reads matching script inputs and retains declared source maps. Explicit exit bypasses export.",false),
-        ("bun.cpu",File("bun.cpuprofile","cpuprofile"),"JavaScriptCore main VM CPU samples","Bun --cpu-prof, --cpu-prof-dir and --cpu-prof-name. Exclusive CPU profiler. Worker coverage and script builds unavailable.",false),
+        ("node.cpu",File("0.cpuprofile","cpuprofile"),"V8 main and inherited worker isolate CPU samples","Node --require with node:inspector. Exclusive CPU profiler. Exports on isolate exit. Debugger records script identities, reads matching inputs, checks strip-mode TypeScript and retains declared source maps. 128 isolates, 64 MiB total.",false),
+        ("deno.cpu",File("0.cpuprofile","cpuprofile"),"Deno V8 samples on main isolate and explicitly instrumented workers","deno run --preload with node:inspector and beforeunload export. Requires explicit --allow-write --allow-sys=inspector. Debugger records script identities and retained matching scripts and maps. Worker SDK callback requires --allow-env=HUNIN_JS_PROFILE. Explicit exit bypasses export. 128 isolates, 64 MiB total.",false),
+        ("bun.cpu",File("bun.cpuprofile","cpuprofile"),"JavaScriptCore main VM and explicitly instrumented worker CPU samples","Bun --cpu-prof, --cpu-prof-dir and --cpu-prof-name. Exclusive profiler. Worker SDK uses HUNIN_JS_PROFILE and bun:jsc sampling which can continue to worker exit. Script builds unavailable. 128 isolates, 64 MiB total.",false),
         ("hotspot.jfr",File("java.jfr","jfr"),"HotSpot runtime events","-XX:StartFlightRecording with profile settings and dumponexit. Raw recording only unless jfr_tool is set. jfr_events enables named events and selects the JSON export, with zero thresholds for supported waits, I/O, loading and compilation.",false),
         ("coreclr.eventpipe",File("clr.nettrace","nettrace"),"CoreCLR runtime events","DOTNET_EnableEventPipe and EventPipe output path. Raw recording only unless eventpipe_tool is set. eventpipe_providers replaces the default provider set. TraceExport reads declared portable PDB inputs for managed source lines.",false),
     ].into_iter().map(|(id,output,scope,setup,hold)|Provider{id,output,scope,setup,hold,modes:PREPARED})
@@ -32,6 +32,10 @@ pub(super) fn prepare(
     plan: &Value,
     binding: &Value,
 ) -> Result<()> {
+    if matches!(id, "deno.cpu" | "bun.cpu") {
+        std::fs::write(dir.join("isolates.jsonl"), [])?;
+        cmd.env("HUNIN_JS_PROFILE", dir);
+    }
     let helper = match id {
         "go.cpu" => {
             cmd.env("HUNIN_PPROF", dir.join("cpu.pprof"));

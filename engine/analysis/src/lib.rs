@@ -50,6 +50,7 @@ pub fn decode_bound(format: &str, bytes: &[u8], bindings: Option<&Value>) -> Res
         "firefox-profiler" => browser::firefox(bytes)?,
         "pprof" => hunin_pprof::decode(bytes)?,
         "cpuprofile" => hunin_cpuprofile::decode_bound(bytes, bindings)?,
+        "bun-sampling" => hunin_cpuprofile::sampling(bytes, bindings)?,
         "json" => match serde_json::from_slice(bytes)? {
             Value::Array(values) => values,
             value => vec![value],

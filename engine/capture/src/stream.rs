@@ -493,7 +493,7 @@ impl Source {
             if !exited && self.id != "macos.sample" {
                 self.offer["pending_exit_output"] = json!(true);
                 self.reject("exit-only output pending, instrumentation may continue")
-            } else if matches!(self.id.as_str(), "node.cpu" | "deno.cpu") {
+            } else if matches!(self.id.as_str(), "node.cpu" | "deno.cpu" | "bun.cpu") {
                 crate::sources::javascript::profiles(&self.id.clone(), dir, pid, |result| {
                     match result {
                         Ok(row) => self.publish(row, now, emit),
@@ -505,10 +505,7 @@ impl Source {
                     Ok((bytes, false)) if !bytes.is_empty() => {
                         let conversion = self.offer.get("conversion").cloned();
                         let raw_only = conversion.is_some() || matches!(format, "jfr" | "nettrace");
-                        let mut row = json!({"artifact":{"format":format,"base64":STANDARD.encode(&bytes),"raw_only":raw_only}});
-                        if self.id == "bun.cpu" {
-                            row["artifact"]["bindings"] = json!({"engine":"javascriptcore","runtime":"bun","pid":pid,"worker":0});
-                        }
+                        let row = json!({"artifact":{"format":format,"base64":STANDARD.encode(&bytes),"raw_only":raw_only}});
                         self.publish(row, now, emit);
                         if let Some(spec) = conversion {
                             match crate::sources::convert(&spec,&bytes){
