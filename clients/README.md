@@ -96,3 +96,21 @@ run `cargo test --locked -p hunin`. after building the binary, run `python3 test
 with Go on `PATH`, run `node --test --test-concurrency=1 clients/gui/test.cjs clients/gui/handoff.cjs` after building. the handoff test adds a test-only work log and finalization barrier to the generated Go example. it checks live process and SDK observations before profile delivery, keeps a selection and investigation in the browser, closes the GUI, then follows the references in a fresh MCP session. it compares the same query through the CLI and the retained weights against `go tool pprof -raw`. this checks agreement with the original instrument and a single entry into the measured loop.
 
 when the host delegates access with `HUNIN_SCOPE_FILE`, the GUI checks the current scope even with monitoring paused. a policy change clears the displayed workspace on the next check and reloads the permitted view. data already copied outside the workspace stays with its recipient.
+
+## repeat an experiment
+
+`save_method` records the method without starting a process or running its preparation. supply `method` and a request id. to revise it, include `id` and `expected_version`. the returned `definition` can be passed directly to `save_method` in another project. it carries the method and calculation version. supply private inputs again before use.
+
+`schedule` accepts the method or the pair `method_id` and `method_version`. check the proposed order, preparation commands, warmups, upper bounds and outputs. send those same inputs and the returned `preview` to `experiment` with a fresh request id. a pinned version selects that revision even when a later edit exists.
+
+a case can include `preparation` with its own `timeout_ms`, a `reset` plan and a `ready` plan. the readiness probe must check an observable output. specify `max_probes` to bound attempts. use `scope` of `attempt`, `block`, `case` or `target` to control sharing. each command has a separate recording. inspect failed checks before authorizing any additional work.
+
+## measure work on a persistent target
+
+use a case with a `plan.pid`, a required process source and `external` containing a named `boundary` and a finite `timeout_ms`. this mode uses no warmup. the caller supplies the trigger and the completion report.
+
+1. after starting the experiment, wait for `get` to show `external.state` as `waiting`. take `trial` from `external.recording`.
+2. call `signal` with a request id, the experiment `id`, `trial` and `boundary` set to `begin`. wait for acknowledgement before issuing the work.
+3. call `signal` with a new request id for the same trial, `boundary` set to `finish` and a `report` containing `completed_work`, a boolean `outcome` and any fields required by the checks. verify the recorded result before continuing.
+
+`external.interval_ns` measures elapsed time between controller acknowledgements, including coordination costs. use checks against `external.report` for participant-reported results. comparisons on a shared process report the target and withhold independent-sample decisions. expiry, stop and target loss preserve the attempt without terminating the borrowed process.
