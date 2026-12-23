@@ -177,6 +177,9 @@ fn code_versions_follow_load_and_unload_not_address_or_method_name() {
         unrelated["events"][2]["process_index"] = index;
         assert!(versions(&unrelated)[0].is_null());
     }
+    let mut broken = data.clone();
+    broken["events"][3]["process_index"] = Value::Null;
+    assert!(versions(&broken)[1].is_null());
     data["events_lost"] = json!(1);
     assert!(versions(&data).iter().all(Value::is_null));
     data["events_lost"] = json!(0);
@@ -219,6 +222,10 @@ fn only_unbroken_gc_suspension_boundaries_can_measure_a_pause() {
         *missing.pointer_mut(path).unwrap() = value;
         assert!(decode(&missing)[6].get("pause_ns").is_none());
     }
+    let mut broken = data.clone();
+    broken["events"][2]["name"] = json!("GC/RestartEEStop");
+    broken["events"][2]["process_index"] = Value::Null;
+    assert!(decode(&broken)[6].get("pause_ns").is_none());
     data["events"][1]["time_ns"] = json!(0);
     data["events"][1]["time_qpc"] = json!(50);
     assert!(decode(&data)[6].get("pause_ns").is_none());

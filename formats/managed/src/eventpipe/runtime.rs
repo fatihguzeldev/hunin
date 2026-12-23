@@ -1,4 +1,4 @@
-use super::{Process, process};
+use super::process;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,7 +7,7 @@ const EMPTY: &str = "00000000-0000-0000-0000-000000000000";
 
 // A symbolized address alone cannot select a tier, ReJIT or module
 // generation. Require the exact loaded range and method in a live module.
-type ModuleKey = (Process, u64, u64);
+type ModuleKey = (u64, u64);
 struct Module {
     pdb: String,
     starts: BTreeSet<u64>,
@@ -28,10 +28,15 @@ enum Suspension {
 
 #[derive(Default)]
 pub(super) struct Runtime {
+    live: BTreeMap<u64, (u64, Lifetime)>,
+}
+
+#[derive(Default)]
+struct Lifetime {
     modules: BTreeMap<ModuleKey, Module>,
-    ranges: BTreeMap<(Process, u64), Code>,
-    ambiguous: BTreeSet<Process>,
-    suspensions: BTreeMap<(Process, u64), Suspension>,
+    ranges: BTreeMap<u64, Code>,
+    ambiguous: bool,
+    suspensions: BTreeMap<u64, Suspension>,
 }
 
 impl Runtime {
@@ -49,35 +54,67 @@ impl Runtime {
         if event["provider"] == CLR {
             details(name, p, row);
         }
-        let Some(owner) = process(event).filter(|_| ordered) else {
+        if !ordered {
+            return;
+        }
+        let gc = matches!(
+            name,
+            "GC/SuspendEEStart" | "GC/SuspendEEStop" | "GC/RestartEEStart" | "GC/RestartEEStop"
+        );
+        let code = matches!(
+            name,
+            "Loader/ModuleLoad"
+                | "Loader/ModuleUnload"
+                | "Method/LoadVerbose"
+                | "Method/Load"
+                | "Method/UnloadVerbose"
+                | "Method/Unload"
+        );
+        // A boundary without a lifetime could have retired any live match
+        // for this PID. Do not bridge the gap using its numeric ID alone.
+        let Some((pid, index)) = process(event) else {
+            if event["provider"] == CLR && (gc || code) {
+                if let Some(pid) = event["process"].as_u64().filter(|n| *n > 0) {
+                    self.live.remove(&pid);
+                } else {
+                    self.live.clear();
+                }
+            }
             return;
         };
+        let (prior, state) = self
+            .live
+            .entry(pid)
+            .or_insert_with(|| (index, Lifetime::default()));
+        if *prior != index {
+            *prior = index;
+            *state = Lifetime::default();
+        }
         let time = row["time_ns"].as_i64().unwrap();
         for frame in stack {
-            if let Some(version) = self.version(owner, time, frame) {
+            if let Some(version) = state.version(time, frame) {
                 frame["generation"] = json!(version);
             }
         }
-        if event["provider"] != CLR {
+        if event["provider"] != CLR || !(gc || code) {
             return;
         }
         let Some(clr) = p["ClrInstanceID"].as_u64() else {
+            *state = Lifetime::default();
             return;
         };
-        let id = event["id"].as_u64().unwrap();
-        match name {
-            "GC/SuspendEEStart" | "GC/SuspendEEStop" | "GC/RestartEEStart" | "GC/RestartEEStop" => {
-                self.suspend((owner, clr), name, p, row);
-            }
-            _ => {
-                if let Some(module) = p["ModuleID"].as_u64() {
-                    self.code((owner, clr, module), name, p, id, time);
-                }
-            }
+        if gc {
+            state.suspend(clr, name, p, row);
+        } else if let Some(module) = p["ModuleID"].as_u64() {
+            state.code((clr, module), name, p, event["id"].as_u64().unwrap(), time);
+        } else {
+            state.ambiguous = true;
         }
     }
+}
 
-    fn suspend(&mut self, key: (Process, u64), name: &str, p: &Value, row: &mut Value) {
+impl Lifetime {
+    fn suspend(&mut self, key: u64, name: &str, p: &Value, row: &mut Value) {
         let time = row["time_ns"].as_i64().unwrap();
         match name {
             "GC/SuspendEEStart" => {
@@ -111,12 +148,11 @@ impl Runtime {
     }
 
     fn code(&mut self, module: ModuleKey, name: &str, p: &Value, id: u64, time: i64) {
-        let process_key = module.0;
         match name {
             "Loader/ModuleLoad" | "Loader/ModuleUnload" => {
                 if let Some(old) = self.modules.remove(&module) {
                     for start in old.starts {
-                        self.ranges.remove(&(process_key, start));
+                        self.ranges.remove(&start);
                     }
                 }
                 if name == "Loader/ModuleLoad"
@@ -144,13 +180,10 @@ impl Runtime {
                 else {
                     return;
                 };
-                let prior = self
-                    .ranges
-                    .range((process_key, 0)..(process_key, end))
-                    .next_back();
+                let prior = self.ranges.range(..end).next_back();
                 if prior.is_some_and(|(_, r)| r.end > start) {
                     // Missing unload, overlapping code or unobserved reuse.
-                    self.ambiguous.insert(process_key);
+                    self.ambiguous = true;
                     return;
                 }
                 if let (Some(owner), Some(token)) = (
@@ -159,7 +192,7 @@ impl Runtime {
                 ) {
                     owner.starts.insert(start);
                     self.ranges.insert(
-                        (process_key, start),
+                        start,
                         Code {
                             end,
                             loaded_at: time,
@@ -173,13 +206,13 @@ impl Runtime {
             }
             "Method/UnloadVerbose" | "Method/Unload" => {
                 if let Some(start) = p["MethodStartAddress"].as_u64()
-                    && let Some(current) = self.ranges.get(&(process_key, start))
+                    && let Some(current) = self.ranges.get(&start)
                     && current.module == module
                     && p["MethodToken"] == current.token
                     && p["MethodID"].as_u64() == current.method
                     && let Some(owner) = self.modules.get_mut(&module)
                 {
-                    self.ranges.remove(&(process_key, start));
+                    self.ranges.remove(&start);
                     owner.starts.remove(&start);
                 }
             }
@@ -187,15 +220,12 @@ impl Runtime {
         }
     }
 
-    fn version(&self, process_key: Process, time: i64, frame: &Value) -> Option<u64> {
-        if self.ambiguous.contains(&process_key) {
+    fn version(&self, time: i64, frame: &Value) -> Option<u64> {
+        if self.ambiguous {
             return None;
         }
         let address = frame["address"].as_u64()?;
-        let (_, code) = self
-            .ranges
-            .range((process_key, 0)..=(process_key, address))
-            .next_back()?;
+        let (_, code) = self.ranges.range(..=address).next_back()?;
         let owner = self.modules.get(&code.module)?;
         (address < code.end
             && time > code.loaded_at
