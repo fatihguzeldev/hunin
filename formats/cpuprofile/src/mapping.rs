@@ -88,9 +88,10 @@ pub fn bind_script(
     for frame in frames.iter_mut() {
         frame["build"] = json!(build);
     }
+    let typescript = script["typescript_file"].as_str();
     if script.get("map").is_none()
         && !code.contains("sourceMappingURL=")
-        && let Some(file) = script["javascript_file"].as_str()
+        && let Some(file) = typescript.or_else(|| script["javascript_file"].as_str())
     {
         ensure!(
             file.len() <= 4096 && frames.len().saturating_mul(file.len() + 300) <= remaining,
@@ -101,10 +102,18 @@ pub fn bind_script(
             if frame["lineNumber"].is_u64() && frame["columnNumber"].is_u64() {
                 frame["original"] = json!({"file": file, "lineNumber": frame["lineNumber"],
                     "columnNumber": frame["columnNumber"]});
+                if typescript.is_some() {
+                    frame["original"]["sha256"] = script["input_sha256"].clone();
+                    frame["original"]["method"] = json!("node strip types");
+                }
                 matched += 1;
             }
         }
-        status["method"] = json!("matched JavaScript");
+        status["method"] = json!(if typescript.is_some() {
+            "node strip types"
+        } else {
+            "matched JavaScript"
+        });
         status["matched"] = json!(matched);
         return Ok(());
     }
@@ -173,9 +182,22 @@ pub(crate) fn apply(
         let mut status = json!({"kind":"cpuprofile.script","scriptId":id,"url":script["url"],
              "method":"source-map-v3","authority":"producer-supplied binding","frames":group.len()});
         status["execution_context"] = script["executionContextId"].clone();
+        if let Some(hash) = script.get("sha256") {
+            status["engine_sha256"] = hash.clone();
+        }
         if let Some(input) = script.get("input_sha256") {
             status["input_sha256"] = input.clone();
-            status["engine_sha256"] = script["sha256"].clone();
+        }
+        if bindings[id].is_some()
+            && script["executionContextId"].is_u64()
+            && group.iter().all(|frame| frame["url"] == script["url"])
+        {
+            for frame in group.iter_mut() {
+                frame["execution_context"] = script["executionContextId"].clone();
+                if script["sha256"].as_str().is_some_and(|h| h.len() == 64) {
+                    frame["engine_sha256"] = script["sha256"].clone();
+                }
+            }
         }
         if bindings[id].is_none() {
             status["reason"] = json!("ambiguous script identity");

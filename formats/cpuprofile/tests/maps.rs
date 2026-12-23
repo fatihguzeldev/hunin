@@ -1,5 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use hunin_cpuprofile::decode;
+use hunin_cpuprofile::{decode, decode_bound};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -57,4 +57,60 @@ fn embedded_map_is_bound_to_script_and_does_not_cross_generated_lines() {
     assert_eq!(decoded(&input)[3]["stack"][0]["original"]["file"], "app.ts");
     input["nodes"][0]["callFrame"]["lineNumber"] = json!(1);
     assert!(decoded(&input)[3]["stack"][0].get("original").is_none());
+}
+
+#[test]
+fn one_generated_line_can_span_two_original_modules() {
+    let mut input = profile();
+    let map = json!({"version":3,"mappings":"AAAAA,KCCEC","sources":["one.ts","two.ts"],
+        "names":["one","two"]})
+    .to_string();
+    input["scripts"][0]["map"] = json!(map);
+    input["scripts"][0]["map_sha256"] = json!(digest(&map));
+    for (column, file, line, original_column) in [(4, "one.ts", 0, 0), (5, "two.ts", 1, 2)] {
+        input["nodes"][0]["callFrame"]["columnNumber"] = json!(column);
+        let rows = decoded(&input);
+        let original = &rows.last().unwrap()["stack"][0]["original"];
+        assert_eq!(original["file"], file);
+        assert_eq!(original["lineNumber"], line);
+        assert_eq!(original["columnNumber"], original_column);
+    }
+}
+
+#[test]
+fn engine_context_depends_on_an_unambiguous_script_and_matching_url() {
+    let mut input = profile();
+    input["scripts"][0]["executionContextId"] = json!(41);
+    input["scripts"][0]["reason"] = json!("source not requested");
+    for challenge in ["ok", "renamed", "ambiguous"] {
+        let mut test = input.clone();
+        if challenge == "renamed" {
+            test["scripts"][0]["url"] = json!("other.js");
+        } else if challenge == "ambiguous" {
+            test["scripts"][0]["executionContextId"] = json!(42);
+            test["scripts"]
+                .as_array_mut()
+                .unwrap()
+                .push(input["scripts"][0].clone());
+        }
+        let rows = decoded(&test);
+        let frame = &rows.last().unwrap()["stack"][0];
+        assert!(frame.get("original").is_none());
+        assert_eq!(frame["execution_context"] == 41, challenge == "ok");
+        assert_eq!(frame.get("engine_sha256").is_some(), challenge == "ok");
+    }
+}
+
+#[test]
+fn javascriptcore_preserves_fractional_sample_start_and_missing_frames() {
+    let binding = json!({"runtime":"bun","engine":"javascriptcore","worker":0,"pid":73});
+    let input = json!({"startTime":1_798_020_654_634_960.5,"nodes":[{"id":1,"callFrame":{
+      "scriptId":"0","functionName":"","url":"","lineNumber":-1,"columnNumber":-1}}],
+      "samples":[1,1],"timeDeltas":[0,1111]});
+    let rows = decode_bound(&serde_json::to_vec(&input).unwrap(), Some(&binding)).unwrap();
+    assert_eq!(rows[2]["time_ns"], 1_798_020_654_634_960_500_i64);
+    assert_eq!(rows[3]["time_ns"], 1_798_020_654_636_071_500_i64);
+    assert_eq!(rows[3]["clock"], "javascriptcore.profile");
+    assert_eq!(rows[3]["stack"][0]["name"], "");
+    assert_eq!(rows[3]["stack"][0]["scope"], "engine");
 }

@@ -1,5 +1,6 @@
 """Exercise real runtime isolates and task links in isolated local projects."""
 
+import hashlib
 import shutil
 import subprocess
 import unittest
@@ -8,6 +9,7 @@ from workspace import Client
 
 PROGRAM = """import {Worker, isMainThread, workerData} from 'node:worker_threads';
 import {handoff, runTask, observe} from './hunin.mjs';
+import {compress} from './library.mjs';
 
 function measured() {
   const deadline=performance.now()+90;
@@ -21,7 +23,7 @@ if (isMainThread) {
   const worker = new Worker(new URL(import.meta.url), {type:'module', workerData:{token}});
   measured();
   await new Promise((resolve,reject)=>worker.once('exit',resolve).once('error',reject));
-  console.log(1777);
+  if (compress() > 0) console.log(1777);
  });
 } else {
  runTask('linked', () => {observe('start','local',null,'','same');measured();observe('end','local',null,'','same')}, workerData.token);
@@ -36,6 +38,14 @@ class JavaScript(Client):
         super().setUp()
         sdk = self.run_op("sdk", language="node")
         (self.root / "hunin.mjs").write_text(sdk["files"]["hunin.mjs"])
+        (self.root / "library.mjs").write_text("""
+import {gzipSync} from 'node:zlib';
+export function compress() {
+  let length = 0;
+  for (let i=0;i<3;i++) length += gzipSync(new Uint8Array(8*1024*1024)).length;
+  return length;
+}
+""")
 
     def capture(self, runtime, name, path, inputs, *, tasks=False, partial=False):
         args = [runtime]
@@ -97,6 +107,18 @@ class JavaScript(Client):
                         handle, "sdk", op="relations", node={"transfer": sent["transfer"]}
                     )
                     self.assertEqual({e["link"]["type"] for e in edges}, {"send", "receive"})
+                    native = self.rows(handle, runtime + ".cpu", anywhere="compress")
+                    self.assertTrue(any(
+                        any(f["name"] == "compress" and f["url"].endswith("/library.mjs")
+                            for f in row["stack"])
+                        and any("zlib" in f["url"] or f["name"] in ("gzipSync", "writeSync")
+                                for f in row["stack"])
+                        for row in native
+                    ))
+                    if runtime != "bun":
+                        loaded = next(f for f in native[0]["stack"] if f["name"] == "compress")
+                        self.assertIn("execution_context", loaded)
+                        self.assertNotIn("original", loaded)
                     if runtime != "bun":
                         timers = self.rows(
                             handle, runtime + ".tasks", where={"resource_type": "Timeout"}
@@ -118,11 +140,55 @@ class JavaScript(Client):
                             sample["engine"], "javascriptcore" if runtime == "bun" else "v8"
                         )
                         self.assertIn("delta_us", sample)
-                        if runtime != "bun" and language == "mjs":
+                        self.assertIn("time_ns", sample)
+                        if runtime != "bun":
                             location = next(
                                 frame for frame in sample["stack"] if frame["name"] == "measured"
                             )
-                            self.assertEqual(location["original"]["lineNumber"], 3)
+                            self.assertGreater(location["execution_context"], 0)
+                            if language == "mjs" or runtime == "node":
+                                self.assertEqual(location["original"]["lineNumber"], 4)
+                                if language == "mts":
+                                    self.assertEqual(
+                                        location["original"]["sha256"],
+                                        hashlib.sha256(script.encode()).hexdigest(),
+                                    )
+
+    def test_vm_replacement_cannot_inherit_a_mapping(self):
+        declared = self.root / "same.js"
+        declared.write_text("""function inner() {
+ const end=performance.now()+80;
+ while (performance.now()<end) {}
+ return 1777;
+}
+inner();
+""")
+        (self.root / "vm.mjs").write_text("""
+import vm from 'node:vm';
+import {readFileSync} from 'node:fs';
+const url = new URL('./same.js',import.meta.url);
+const code = readFileSync(url,'utf8');
+const a = vm.runInNewContext(code,{performance},{filename:url.href});
+const b = vm.runInNewContext(code.replace('1777','1778'),{performance},{filename:url.href});
+if (a+1===b) console.log(a);
+""")
+        handle, _ = self.capture("node", "vm", "vm.mjs", ["vm.mjs", declared.name])
+        reports = self.rows(handle, "node.cpu", where={"kind": "cpuprofile.script"})
+        scripts = [r for r in reports if r["url"].endswith("/same.js")]
+        self.assertEqual(len(scripts), 2)
+        self.assertEqual(len({s["execution_context"] for s in scripts}), 2)
+        self.assertEqual(len({s["engine_sha256"] for s in scripts}), 2)
+        expected = hashlib.sha256(declared.read_bytes()).hexdigest()
+        for script in scripts:
+            row = self.rows(
+                handle, "node.cpu", anywhere="inner", limit=1,
+                where={"stack.0.scope": "engine", "execution_context": script["execution_context"]},
+            )[0]
+            frame = next(f for f in row["stack"] if f["name"] == "inner")
+            self.assertEqual(frame["engine_sha256"], script["engine_sha256"])
+            self.assertEqual(frame["execution_context"], script["execution_context"])
+            self.assertEqual("original" in frame, script["engine_sha256"] == expected)
+            self.assertEqual("reason" in script, script["engine_sha256"] != expected)
 
     def test_terminated_worker_leaves_main_isolate_readable(self):
         path = "lost.mjs"

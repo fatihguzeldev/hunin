@@ -51,7 +51,7 @@ pub fn decode_bound(input: &[u8], binding: Option<&Value>) -> Result<Vec<Value>>
                         row[key] = value.clone();
                     }
                 }
-                if let Some(stack) = row["stack"].as_array_mut() {
+                if let Some(stack) = row.get_mut("stack").and_then(Value::as_array_mut) {
                     for frame in stack {
                         frame["id"] = json!([info["context"], frame["script_hash"], frame["id"]]);
                     }
@@ -78,6 +78,11 @@ pub fn decode_bound(input: &[u8], binding: Option<&Value>) -> Result<Vec<Value>>
         }
         let thread = info["worker"].as_u64().context("missing isolate")?;
         let context = format!("worker-{thread}");
+        for key in ["version", "omitted_scripts"] {
+            if let Some(value) = info.get(key) {
+                rows[0][key] = value.clone();
+            }
+        }
         if info["engine"] == "javascriptcore" {
             rows[0]["decoder"] = json!("javascriptcore-cpuprofile-v1");
         }
@@ -87,6 +92,20 @@ pub fn decode_bound(input: &[u8], binding: Option<&Value>) -> Result<Vec<Value>>
             }
             row["worker"] = json!(thread.to_string());
             row["context"] = json!(context);
+            if let Some(stack) = row.get_mut("stack").and_then(Value::as_array_mut) {
+                for frame in stack.iter_mut() {
+                    frame["generation"] = json!([info["pid"], thread, frame["execution_context"]]);
+                    if frame["scriptId"] == "0" && frame["url"] == "" {
+                        frame["scope"] = json!("engine");
+                    }
+                }
+                if let Some(id) = stack
+                    .last()
+                    .and_then(|frame| frame["execution_context"].as_u64())
+                {
+                    row["execution_context"] = json!(id);
+                }
+            }
             if info["engine"] == "javascriptcore" && row.get("clock").is_some() {
                 row["clock"] = json!("javascriptcore.profile");
             }
@@ -124,7 +143,13 @@ pub fn project(profile: &Value, remaining: &mut usize) -> Result<Vec<Value>> {
         let id = node["id"].as_u64().context("invalid node id")?;
         let mut frame = node["callFrame"].clone();
         ensure!(frame.is_object(), "missing callFrame");
-        for key in ["original", "build", "mapping"] {
+        for key in [
+            "original",
+            "build",
+            "mapping",
+            "execution_context",
+            "engine_sha256",
+        ] {
             frame.as_object_mut().unwrap().remove(key);
         }
         frame["name"] = frame["functionName"].clone();
@@ -173,7 +198,17 @@ pub fn project(profile: &Value, remaining: &mut usize) -> Result<Vec<Value>> {
         }
         done.extend(visited);
     }
-    let mut time = profile["startTime"].as_i64();
+    // JavaScriptCore exports epoch microseconds with fractional starts.
+    // Keep the fraction separate so scaling a large f64 cannot round the
+    // entire timestamp again. Accumulate deltas using integer arithmetic.
+    let start = &profile["startTime"];
+    let mut time = start.as_i64().map(|micros| (micros, 0));
+    if time.is_none()
+        && start.is_f64()
+        && let Some(v) = start.as_f64()
+    {
+        time = Some((v.trunc() as i64, (v.fract() * 1000.).round() as i64));
+    }
     mapping::apply(profile, &mut frames, &mut rows, remaining)?;
     for (i, sample) in samples.iter().enumerate() {
         let mut id = sample.as_u64().context("invalid sample id")?;
@@ -198,13 +233,17 @@ pub fn project(profile: &Value, remaining: &mut usize) -> Result<Vec<Value>> {
             if delta < 0 {
                 row["time_order"] = json!("nonmonotonic");
             }
-            if let Some(previous) = time {
+            if let Some((previous, nanos)) = time {
                 let next = previous
                     .checked_add(delta)
                     .context("profile time overflow")?;
-                row["time_ns"] = json!(next.checked_mul(1000).context("time conversion overflow")?);
+                row["time_ns"] = json!(
+                    next.checked_mul(1000)
+                        .and_then(|t| t.checked_add(nanos))
+                        .context("time conversion overflow")?
+                );
                 row["clock"] = json!("v8.monotonic");
-                time = Some(next);
+                time = Some((next, nanos));
             }
         }
         rows.push(row);

@@ -63,6 +63,18 @@ pub(super) fn prepare(
         let path = Path::new(file["path"].as_str().context("invalid script path")?);
         let mut item = file.clone();
         match path.extension().and_then(|ext| ext.to_str()) {
+            Some("cts" | "mts" | "ts")
+                if id == "node.cpu"
+                    && file["bytes"].as_u64().is_some_and(|n| n <= inline_budget) =>
+            {
+                let (bytes, truncated) = original(path, inline_budget)?;
+                ensure!(
+                    !truncated && file["sha256"] == format!("{:x}", Sha256::digest(&bytes)),
+                    "changed TypeScript input"
+                );
+                inline_budget -= bytes.len() as u64;
+                item["typescript"] = json!(std::str::from_utf8(&bytes)?);
+            }
             Some("map") => {
                 let (map, truncated) = original(path, remaining)?;
                 ensure!(

@@ -3,17 +3,37 @@
 function scripts(session) {
   const selected = new Map(inputs.map(file => [pathToFileURL(file.path).href, file]));
   const records = [];
-  if (!selected.size) return records;
   let remaining = 4 * 1024 * 1024;
+  let metadata = 2 * 1024 * 1024;
+  let omitted = 0;
   session.on('Debugger.scriptParsed', ({params}) => {
     const {scriptId, url, executionContextId, startLine, startColumn, hash, sourceMapURL} = params;
     const file = selected.get(url);
-    if (!file || file.map || records.length >= 1024) return;
-    const script = {scriptId, url, executionContextId, startLine, startColumn, sha256:hash,
-      input_sha256:file.sha256};
+    const cost = 300 + url.length * 4;
+    if (cost > metadata || records.length >= 4096) {
+      omitted++;
+      return;
+    }
+    metadata -= cost;
+    const script = {scriptId, url, executionContextId, startLine, startColumn, sha256:hash};
     records.push(script);
+    if (!file || file.map) {
+      script.reason = 'source not requested';
+      return;
+    }
+    script.input_sha256 = file.sha256;
     const stripped = file.inline && file.inline.sha256 === hash;
-    if (hash !== file.sha256 && !stripped) {
+    // Node's strip mode blanks type syntax without shifting code positions.
+    // Accept its locations only after reproducing precisely what V8 parsed.
+    let typescript = false;
+    if (file.typescript && typeof require === 'function' && !sourceMapURL) {
+      try {
+        const code = require('node:module').stripTypeScriptTypes(file.typescript,
+          {mode:'strip', sourceUrl:url});
+        typescript = digest(file.typescript) === file.sha256 && digest(code) === hash;
+      } catch {}
+    }
+    if (hash !== file.sha256 && !stripped && !typescript) {
       script.reason = 'engine script differs from declared bytes';
       return;
     }
@@ -25,6 +45,10 @@ function scripts(session) {
     session.post('Debugger.getScriptSource', {scriptId}, (error, response) => {
       if (error || !response?.scriptSource || hash !== digest(response.scriptSource)) return;
       script.source = response.scriptSource;
+      if (typescript) {
+        script.typescript_file = file.path;
+        return;
+      }
       if (stripped) {
         script.map = file.inline.map;
         script.map_sha256 = file.inline.map_sha256;
@@ -45,8 +69,12 @@ function scripts(session) {
       }
     });
   });
-  session.post('Debugger.enable', () => {});
-  return records;
+  session.post('Debugger.enable', error => { if (error) omitted++; });
+  return profile => {
+    const seen = new Set(profile.nodes.map(node => node.callFrame.scriptId));
+    const scripts = records.filter(s => s.input_sha256 || seen.has(s.scriptId));
+    return {scripts, omitted_scripts:omitted};
+  };
 }
 
 function digest(value) {
@@ -55,7 +83,7 @@ function digest(value) {
 
 function publish(profile, worker, runtime, pid, version, loaded) {
   const bytes = JSON.stringify(profile);
-  const info = {pid, worker, runtime, version, engine:'v8', sha256:digest(bytes), scripts:loaded};
+  const info = {pid, worker, runtime, version, engine:'v8', sha256:digest(bytes), ...loaded(profile)};
   writeFileSync(output(worker + '.cpuprofile'), bytes, {flag:'wx'});
   writeFileSync(output(worker + '.json'), JSON.stringify(info), {flag:'wx'});
 }
