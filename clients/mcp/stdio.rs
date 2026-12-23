@@ -40,7 +40,19 @@ fn tools() -> Result<Value> {
     Ok(json!({"tools":tools}))
 }
 
-// Each page repeats only a read through the app so revoked data never survives in a client cache.
+// Processes can start or exit between discovery pages. Keep only one
+// bounded host inventory for this connection. Project evidence, including
+// historical heap fields in discover, always goes back through the app.
+struct Inventory {
+    input: Value,
+    digest: String,
+    text: String,
+}
+
+fn host_inventory(name: &str, input: &Value) -> bool {
+    name == "discover" && input.get("node_heap_recording").is_none()
+}
+
 fn page(text: &str, offset: usize, limit: usize) -> Result<Value> {
     ensure!(
         (4..=PAGE).contains(&limit),
@@ -57,7 +69,11 @@ fn page(text: &str, offset: usize, limit: usize) -> Result<Value> {
     )
 }
 
-fn continuation(project: &Path, params: &Value) -> Result<Value> {
+fn continuation(
+    project: &Path,
+    params: &Value,
+    inventory: &Mutex<Option<Inventory>>,
+) -> Result<Value> {
     let name = params["operation"].as_str().context("expected operation")?;
     ensure!(
         crate::operation(name)?["effect"] == "read",
@@ -69,15 +85,33 @@ fn continuation(project: &Path, params: &Value) -> Result<Value> {
         .as_u64()
         .context("expected offset")?
         .try_into()?;
-    let limit = params.get("limit").map_or(Ok(PAGE as u64), |v| {
-        v.as_u64().context("expected integer limit")
-    })?;
+    let limit = params
+        .get("limit")
+        .map_or(Ok(PAGE as u64), |v| {
+            v.as_u64().context("expected integer limit")
+        })?
+        .try_into()?;
+    if host_inventory(name, input) {
+        // operation() above rechecks read permission and the current
+        // catalog. Preserve any explicit project identity guard too.
+        if let Some(id) = input.get("project") {
+            hunin_app::run(project, "status", json!({"project":id,"limit":1}))?;
+        }
+        let guard = inventory.lock().unwrap();
+        let snapshot = guard
+            .as_ref()
+            .filter(|s| params["digest"] == s.digest && input == &s.input)
+            .context(
+                "host inventory unavailable or arguments changed. repeat discover in this session",
+            )?;
+        return page(&snapshot.text, offset, limit);
+    }
     let text = hunin_app::run(project, name, input.clone())?.to_string();
     ensure!(
         params["digest"] == format!("{:x}", Sha256::digest(text.as_bytes())),
         "the result changed. start a fresh read or supply a fixed revision"
     );
-    page(&text, offset, limit.try_into()?)
+    page(&text, offset, limit)
 }
 
 // Surface checks and limitations before any large payload, even if the
@@ -107,13 +141,18 @@ fn qualifications(value: &Value) -> Value {
     })
 }
 
-fn call(project: &Path, name: &str, input: Value) -> Result<Value> {
+fn call(
+    project: &Path,
+    name: &str,
+    input: Value,
+    inventory: &Mutex<Option<Inventory>>,
+) -> Result<Value> {
     ensure!(input.is_object(), "expected an arguments object");
     match name {
         "help" => {
             return crate::operation(input["operation"].as_str().context("expected operation")?);
         }
-        "read_response" => return continuation(project, &input),
+        "read_response" => return continuation(project, &input, inventory),
         _ => {}
     }
     let info = crate::operation(name)?;
@@ -129,8 +168,9 @@ fn call(project: &Path, name: &str, input: Value) -> Result<Value> {
         "reason":"response too large. checks and qualifications may be omitted"
     });
     if info["effect"] == "read" {
+        let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
         truncated["next"] = json!({"name":"read_response","arguments":{
-            "operation":name,"digest":format!("{:x}", Sha256::digest(text.as_bytes())),
+            "operation":name,"digest":digest,
             "offset":0,"limit":PAGE}});
         let mut input = input;
         if info["inputSchema"]["properties"]["revision"].is_object()
@@ -140,6 +180,19 @@ fn call(project: &Path, name: &str, input: Value) -> Result<Value> {
         }
         if result["project"].is_string() {
             input["project"] = result["project"].clone();
+        }
+        if host_inventory(name, &input) {
+            ensure!(
+                text.len() as u64 <= MESSAGE,
+                "host inventory exceeds 8 MiB. select a runtime or source"
+            );
+            *inventory.lock().unwrap() = Some(Inventory {
+                input: input.clone(),
+                digest,
+                text,
+            });
+            truncated["snapshot"] =
+                json!("last large host discovery in this MCP session. refresh before attaching");
         }
         // A redacted plan cannot reproduce the original read.
         if input.to_string().len() <= PAGE / 2 && hunin_app::redact_inputs(&input) == input {
@@ -197,6 +250,7 @@ fn initialize(params: &Value) -> Value {
 
 pub fn serve(project: &Path) -> Result<()> {
     let pending = Mutex::new(HashMap::new());
+    let inventory = Mutex::new(None);
     let mut initialized = false;
     let mut stdin = io::stdin().lock();
     thread::scope(|scope| -> Result<()> {
@@ -272,11 +326,12 @@ pub fn serve(project: &Path) -> Result<()> {
                         calls.insert(id.clone(), false);
                     }
                     let pending = &pending;
+                    let inventory = &inventory;
                     let id = id.clone();
                     let name = name.to_owned();
                     let args = params.get("arguments").cloned().unwrap_or(json!({}));
                     scope.spawn(move || {
-                        let result = call(project, &name, args.clone());
+                        let result = call(project, &name, args.clone(), inventory);
                         if pending.lock().unwrap().remove(&id) == Some(false) {
                             let _ = send(reply(&id, tool_result(result, &name, &args)));
                         }
@@ -309,7 +364,12 @@ mod tests {
             "redact_args":[3],"env":{"KEY":"private-env"},"stdin":"private-stdin",
             "interval_ms":0
         }});
-        let error = tool_result(call(project, "preview", input.clone()), "preview", &input);
+        let inventory = Mutex::new(None);
+        let error = tool_result(
+            call(project, "preview", input.clone(), &inventory),
+            "preview",
+            &input,
+        );
         assert_eq!(error["isError"], true);
         assert!(!error.to_string().contains("private-"));
         assert_eq!(
@@ -322,13 +382,44 @@ mod tests {
         input["plan"]["cwd"] = json!(project);
         input["plan"]["inputs"] = json!(vec!["sample.exe"; 500]);
         assert!(input.to_string().len() < PAGE / 2);
-        let result = call(project, "preview", input.clone()).unwrap();
+        let result = call(project, "preview", input.clone(), &inventory).unwrap();
         assert_eq!(result["next"]["name"], "read_response");
         assert!(!result.to_string().contains("private-"));
         let mut next = result["next"]["arguments"].clone();
         assert!(next.get("arguments").is_none());
         next["arguments"] = input;
-        assert!(continuation(project, &next).is_ok());
+        assert!(continuation(project, &next, &inventory).is_ok());
+        assert!(inventory.into_inner().unwrap().is_none());
+    }
+
+    #[test]
+    fn host_inventory_pages_stay_in_one_session_and_project() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let project = dir.path();
+        let id = hunin_app::run(project, "init", json!({}))?["project"].clone();
+        let input = json!({"project":id,"runtime":"node"});
+        // A second enumeration could have different process lifetimes.
+        let text = json!({"targets":["old process".repeat(PAGE)]}).to_string();
+        let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+        let mut next =
+            json!({"operation":"discover","arguments":input,"digest":digest,"offset":PAGE});
+        let inventory = Mutex::new(Some(Inventory {
+            input,
+            digest,
+            text: text.clone(),
+        }));
+        let result = continuation(project, &next, &inventory)?;
+        assert_eq!(result["fragment"], text[PAGE..2 * PAGE]);
+        assert!(continuation(project, &next, &Mutex::new(None)).is_err());
+        let other = tempfile::tempdir()?;
+        hunin_app::run(other.path(), "init", json!({}))?;
+        assert!(continuation(other.path(), &next, &inventory).is_err());
+        next["arguments"]["runtime"] = json!("python");
+        assert!(continuation(project, &next, &inventory).is_err());
+        next["arguments"] =
+            json!({"runtime":"node","project":id,"node_heap_recording":"recording"});
+        assert!(!host_inventory("discover", &next["arguments"]));
+        Ok(())
     }
 
     #[test]
