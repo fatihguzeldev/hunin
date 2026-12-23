@@ -15,6 +15,10 @@ tempfile.workspace = true
 tungstenite = "0.28"
 hunin-native-formats = { path = "../../formats/native" }
 
+[target.'cfg(all(any(target_os="macos",target_os="linux"), any(target_arch="aarch64",target_arch="x86_64")))'.dependencies]
+framehop = { version = "0.17.3", default-features = false, features = ["std", "macho"] }
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "macho", "unaligned", "std"] }
+
 [target.'cfg(windows)'.dependencies]
 uuid.workspace = true
 windows-sys = { version = "0.61", features = [

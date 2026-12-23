@@ -455,6 +455,18 @@ pub fn record_with_lifecycle(
     let mut next = Duration::ZERO;
     let mut previous_tick = None;
     let mut snapshots = crate::changes::Snapshots::default();
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    if sources.iter().any(|s| s.enabled && s.id == "linux.unwind") {
+        let count = plan["inputs"].as_array().map_or(0, Vec::len);
+        snapshots.unwind.inputs = actual["binding"]["inputs"]
+            .as_array()
+            .and_then(|s| s.get(..count))
+            .unwrap_or_default()
+            .to_vec();
+    }
     #[cfg(target_os = "linux")]
     {
         snapshots.counters.events.selected = platforms::events::selection(plan)?;
@@ -573,7 +585,12 @@ pub fn record_with_lifecycle(
                                 }
                                 if matches!(
                                     row["name"].as_str(),
-                                    Some("io_incomplete" | "sockets_incomplete" | "vm_incomplete")
+                                    Some(
+                                        "io_incomplete"
+                                            | "sockets_incomplete"
+                                            | "vm_incomplete"
+                                            | "unwind_incomplete"
+                                    )
                                 ) {
                                     source.reject(
                                         row["reason"]

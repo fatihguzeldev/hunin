@@ -42,6 +42,9 @@ impl Provider {
             "chromium.page" => {
                 "explicit same-user loopback DevTools access to the selected page and loader, including permission to enable the debugger and V8 CPU profiler"
             }
+            "linux.unwind" => {
+                "permitted same-user ptrace and process_vm_readv access. Pauses selected threads. Access checked only during recording"
+            }
             "linux.perf" => "per-thread perf_event_open access checked on the target",
             "windows.etw" => "privileged kernel session; access and contention checked when arming",
             _ => "same-user target access and private output directory",
@@ -59,8 +62,8 @@ impl Provider {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
             | "macos.sockets" | "macos.vm" | "linux.host" | "linux.io" | "linux.perf"
-            | "linux.sockets" | "linux.images" | "linux.cgroup" | "windows.images"
-            | "windows.sockets" | "windows.etw" => Ok(()),
+            | "linux.unwind" | "linux.sockets" | "linux.images" | "linux.cgroup"
+            | "windows.images" | "windows.sockets" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -114,6 +117,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"linux.wall",output:Stream("linux-wall.jsonl"),modes:PREPARED,
             scope:"initial-thread wall samples by frame pointer, mapped ELF symbols, DWARF locations and raw addresses",
             setup:"Link wall.c into the target. Reserves SIGRTMIN+7. Uses a monotonic timer, process_vm_readv and frame pointers. Can interrupt syscalls. Up to 8192 samples, 64 frames each. Missing frame pointers, blocked signals and optimized frames limit visibility. Reads the loaded ELF and mapped libraries via procfs or reviewed inputs (64 MiB each budget), and build-matched .debug inputs (32 MiB).",hold:true
+        },
+        #[cfg(all(target_os="linux",any(target_arch="x86_64",target_arch="aarch64")))]
+        Provider{
+            id:"linux.unwind",output:Process,modes:MODES,hold:false,
+            scope:"wall stack snapshots of running and waiting native threads in the selected process",
+            setup:"Opt in to temporary ptrace stops, register and stack reads (64 KiB per thread, 64 threads, 128 frames). Can interrupt syscalls or conflict with a debugger. Walks verified ELF unwind tables with frame pointer fallback. Raw stack memory is discarded. Reads mapped images and explicit ELF and .debug inputs. No CPU or call count attribution."
         },
         #[cfg(target_os="linux")]
         Provider{

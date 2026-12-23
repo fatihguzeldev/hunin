@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 
 impl Provider {
     pub fn live_change(&self) -> bool {
-        matches!(self.output, Output::Process) && self.modes.contains(&"attach")
+        matches!(self.output, Output::Process)
+            && self.modes.contains(&"attach")
+            && self.id != "linux.unwind"
     }
     pub fn rolling(&self) -> bool {
         matches!(self.output, Output::Process)
@@ -85,6 +87,12 @@ impl Provider {
                 "code image module mapping build",
                 "interval_ms inputs",
                 "observed change only, not a load timestamp",
+            ),
+            "linux.unwind" => (
+                "*",
+                "wall stack sample worker unwind code",
+                "interval_ms inputs",
+                "thread wall samples with acquisition bounds and temporary thread stops",
             ),
             "linux.perf" => (
                 "*",

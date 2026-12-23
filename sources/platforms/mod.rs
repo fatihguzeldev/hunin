@@ -119,6 +119,12 @@ pub fn python_clock() -> Option<u64> {
 
 pub(crate) mod observer;
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub(crate) mod walk;
+
 pub(crate) mod counters;
 
 pub fn thread_rows(instance: &Instance) -> Result<Vec<Value>> {

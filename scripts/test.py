@@ -51,6 +51,7 @@ def main():
             "calls",
             "javascript",
             "browser-network",
+            "native-unwind",
             "instruments",
             "gpu",
             *CONTROLS,
@@ -63,12 +64,22 @@ def main():
         print("calls       ordered interpreter and monitor controls")
         print("javascript  Node, Deno and Bun tasks, worker profiles, JS and TS locations")
         print("browser-network  loopback HTTP with headless HUNIN_CHROMIUM and HUNIN_FIREFOX")
+        print("native-unwind  optimized C, C++ and Rust stack controls with native unwind tables")
         print("instruments live Xcode attachment, system activity and Metal traces")
         print("gpu         real Metal or opt-in NVIDIA pass analysis")
         for name, case in CONTROLS.items():
             print(f"{name:11} {case}")
         return
-    if args.suite in {"calls", "javascript", "browser-network", "instruments", "gpu"}:
+    if args.suite in {
+        "calls",
+        "javascript",
+        "browser-network",
+        "native-unwind",
+        "instruments",
+        "gpu",
+    }:
+        if args.suite == "native-unwind" and sys.platform != "linux":
+            parser.error("native-unwind requires Linux")
         if args.suite == "instruments" and sys.platform != "darwin":
             parser.error("Instruments requires macOS")
         if (

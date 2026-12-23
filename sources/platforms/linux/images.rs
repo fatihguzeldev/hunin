@@ -95,7 +95,7 @@ fn symbols(bytes: &[u8]) -> Result<Value> {
         json!({"machine":machine,"elf_type":u16_at(bytes,16)?,"symbols":entries,"truncated":truncated}),
     )
 }
-fn executable_maps(pid: u32) -> Result<Vec<String>> {
+pub(super) fn executable_maps(pid: u32) -> Result<Vec<String>> {
     let mut maps = String::new();
     fs::File::open(format!("/proc/{pid}/maps"))?
         .take(4 * 1024 * 1024 + 1)
@@ -623,11 +623,12 @@ impl ImageSymbols {
         };
         let mut resolved = 0;
         for (index, frame) in stack.iter_mut().rev().enumerate() {
+            let caller = frame["return_address"].as_bool().unwrap_or(index != 0);
             if let Some(pc) = frame["address"]
                 .as_str()
                 .and_then(|s| s.strip_prefix("0x"))
                 .and_then(|s| u64::from_str_radix(s, 16).ok())
-                .and_then(|pc| pc.checked_sub((index != 0) as u64))
+                .and_then(|pc| pc.checked_sub(caller as u64))
                 && self.resolve(frame, pc, None).is_some()
             {
                 resolved += 1;
@@ -686,5 +687,81 @@ impl ImageSymbols {
             "pid":args[0],"worker":args[0],"scope":"initial_thread","source_ns":args[1],
             "load_bias":args[2],"truncated":args[3]!=0,"stack":stack,"debug_input_issue":self.debug_issue}),
         )
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+impl ImageSymbols {
+    // Retain only sections needed to walk real executable PT_LOAD ranges.
+    // Re-read the original, already checked handles and verify their digests.
+    pub(super) fn walker(&self) -> Result<super::walk::Walker> {
+        use object::{Object, ObjectSegment, SegmentFlags};
+        use std::os::unix::fs::FileExt;
+        let mut walker = super::walk::Walker::default();
+        let mut budget = 128_u64 << 20;
+        let mut register = |image: &Image, bytes: &[u8]| -> Result<()> {
+            ensure!(
+                format!("{:x}", Sha256::digest(bytes)) == image.object.sha256,
+                "ELF changed during unwind binding"
+            );
+            let file = object::File::parse(bytes)?;
+            for segment in file.segments() {
+                if !matches!(segment.flags(),SegmentFlags::Elf{p_flags} if p_flags & object::elf::PF_X != 0)
+                {
+                    continue;
+                }
+                let (offset, size) = segment.file_range();
+                let end = offset
+                    .checked_add(size)
+                    .context("ELF file range overflow")?;
+                for map in &image.mapped {
+                    let begin = map.offset.max(offset);
+                    let stop = end.min(
+                        map.offset
+                            .checked_add(map.end - map.start)
+                            .context("mapping overflow")?,
+                    );
+                    if stop <= begin {
+                        continue;
+                    }
+                    let actual = map.start + (begin - map.offset);
+                    let relative = segment
+                        .address()
+                        .checked_add(begin - offset)
+                        .context("ELF address overflow")?;
+                    let base = actual.checked_sub(relative).context("invalid load bias")?;
+                    budget = budget
+                        .checked_sub(bytes.len() as u64)
+                        .context("unwind image byte budget exceeded")?;
+                    walker.add(
+                        &image.image,
+                        &file,
+                        actual..actual + (stop - begin),
+                        base,
+                        0,
+                    )?;
+                }
+            }
+            Ok(())
+        };
+        let root = self.root.as_ref().context("missing unwind target")?;
+        let (_, bytes) = read_image(
+            root.pid,
+            root.image_id
+                .as_deref()
+                .context("missing executable identity")?,
+        )?;
+        register(self.main.as_ref().context("missing executable")?, &bytes)?;
+        for lib in &self.libraries {
+            let mut bytes = vec![0; lib.opened.len() as usize];
+            lib.file.read_exact_at(&mut bytes, 0)?;
+            register(&lib.image, &bytes)?;
+        }
+        Ok(walker)
+    }
+
+    pub(super) fn unwind_current(&mut self) -> bool {
+        let count = self.libraries.len();
+        self.current() && self.libraries.len() == count
     }
 }

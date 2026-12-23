@@ -29,6 +29,11 @@ pub(crate) fn refuse_before_release(command: &str, emit: &mut Emit) -> Result<()
 #[derive(Default)]
 pub(crate) struct Snapshots {
     pub counters: Counters,
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub unwind: platforms::unwind::Unwind,
     #[cfg(target_os = "linux")]
     images: platforms::images::Images,
     #[cfg(windows)]
@@ -39,6 +44,11 @@ impl Snapshots {
         match id {
             "threads" => platforms::thread_rows(root),
             "hardware" => self.counters.read(root),
+            #[cfg(all(
+                target_os = "linux",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            "linux.unwind" => self.unwind.read(root),
             #[cfg(target_os = "macos")]
             "macos.sockets" => platforms::sockets::rows(root),
             #[cfg(target_os = "macos")]

@@ -7,6 +7,8 @@ pub(crate) mod images;
 pub(crate) mod io;
 pub(crate) mod perf;
 pub(crate) mod sockets;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(crate) mod unwind;
 use std::{fs, os::unix::fs::MetadataExt};
 
 pub const RESIDENT: &str = "linux.proc.stat.rss_pages (approximate)";
