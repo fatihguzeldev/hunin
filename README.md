@@ -73,11 +73,14 @@ python3 scripts/test.py default
 python3 scripts/test.py list
 python3 tests/matrix.py
 run_dir=$(mktemp -d target/check.XXXXXXXX)
-python3 tests/matrix.py --run python --repeat --journal "$run_dir/attempts.jsonl" > "$run_dir/python.json"
-python3 tests/report.py "$run_dir/python.json" > "$run_dir/acceptance.json"
+python3 tests/matrix.py --run python --repeat --retain "$run_dir/python"
+python3 tests/matrix.py --verify "$run_dir/python"
+python3 tests/report.py "$run_dir/python/matrix.json" > "$run_dir/acceptance.json"
 ```
 
-the default suite uses the debug build. opt-in controls run real workloads. `tests/matrix.py` lists 46 host/runtime pairs across 184 mode entries with separate javascript and typescript variants. use `--run` only with installed toolchains. `--repeat` makes a second combined recording and compares saved operation durations after reopening both recordings. use a fresh journal path to preserve attempts even if the suite stops early. `tests/report.py` keeps attempts in input order and separates alternate environments. smoke results demonstrate the checks in that configuration. full support also requires source attribution, negative controls, coverage and loss evidence.
+the default suite uses the debug build. opt-in controls run real workloads. `tests/matrix.py` lists 46 host/runtime pairs across 184 mode entries with separate javascript and typescript variants. use `--run` only with installed toolchains. `--repeat` makes a second combined recording and compares saved operation durations after reopening both recordings. `--retain` keeps private projects, inputs, an attempt journal and the final report in a new directory. keep the same binary for `--verify`. it checks recording receipts and saved comparisons with read access. to keep just the journal use `--journal` with a fresh path.
+
+`tests/report.py` keeps attempts in input order and separates alternate environments. smoke results demonstrate the checks in that configuration. full support also requires source attribution, negative controls, coverage and loss evidence.
 
 - use `HUNIN_CHROMIUM` and `HUNIN_FIREFOX` for headless browser controls. the separate safari suite uses a visible WebDriver session. it requires prior automation permission and `HUNIN_SAFARI_NODE`.
 - linux perf access depends on kernel policy and container permissions. for native windows controls use a developer command prompt with the compiler and matching pdb files. `HUNIN_TEST_ETW=system` opts into system-wide ETW tracing. use it only with authorization to record other processes.

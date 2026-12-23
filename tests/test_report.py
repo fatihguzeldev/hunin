@@ -44,6 +44,35 @@ class Report(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "interpreter"):
             collect([(path, None)])
 
+    def test_reopening_must_verify_recordings_without_issuing_new_requests(self):
+        rows = list(matrix.inventory())
+        first = rows[0]["variants"]["default"]
+        first.update(recording="abc", receipt="changed", smoke=True)
+        manifest = dict(host=rows[0]["host"], results=rows, binary=hashlib.sha256(b"bin").hexdigest())
+        file = self.root / "matrix.json"
+        file.write_text(json.dumps(manifest))
+        binary = self.root / "bin"
+        binary.write_bytes(b"bin")
+        item = {"version": "v", "status": "complete", "summary": {}, "originals": []}
+        with (
+            patch.dict(os.environ),
+            patch("matrix.BIN", binary),
+            patch("matrix.cli", side_effect=[{"revision": "v"}, item]) as read,
+            self.assertRaisesRegex(ValueError, "receipt changed"),
+        ):
+            matrix.verify(self.root)
+        self.assertEqual([call.args[1] for call in read.call_args_list], ["status", "get"])
+        rows[0]["runtime"] = "../another"
+        file.write_text(json.dumps(manifest))
+        with (
+            patch.dict(os.environ),
+            patch("matrix.BIN", binary),
+            patch("matrix.cli") as read,
+            self.assertRaisesRegex(ValueError, "unexpected matrix entry"),
+        ):
+            matrix.verify(self.root)
+        read.assert_not_called()
+
     def test_all_attempts_keep_their_configuration(self):
         blocked = self.control("normal", support="blocked")
         other = self.control("alternative", smoke=True, configuration={"implementation": "CPython"})

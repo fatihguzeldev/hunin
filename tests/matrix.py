@@ -5,6 +5,7 @@ This opts into tracing all local processes and retaining the ETL during the chec
 """
 
 import argparse
+from contextlib import nullcontext
 import json
 import hashlib
 import shutil
@@ -17,7 +18,7 @@ import tempfile
 import time
 
 from workspace import BIN
-from repeated import compare_reopened
+from repeated import compare_reopened, require
 from browser_matrix import prepare_browser, exercise_browser
 
 HOSTS = ("Linux", "Darwin", "Windows")
@@ -456,10 +457,57 @@ def exercise(root, runtime, mode, base, *, request=None):
     return result
 
 
+def receipt(root, recording):
+    item = cli(root, "get", id=recording)
+    details = {key: item[key] for key in ("version", "status", "summary", "originals")}
+    return hashlib.sha256(json.dumps(details, sort_keys=True).encode()).hexdigest()
+
+
+def verify(directory):
+    # Never take executables, CLI operations or project paths from a report.
+    os.environ["HUNIN_PERMISSIONS"] = "read"
+    folder = directory.resolve(strict=True)
+    report = json.loads((folder / "matrix.json").read_text(encoding="utf8"))
+    require(report["binary"] == hashlib.sha256(BIN.read_bytes()).hexdigest(), "wrong Hunin build")
+    seen = set()
+    comparisons = 0
+    for row, expected in zip(report["results"], inventory(), strict=True):
+        require(
+            all(row[k] == expected[k] for k in ("host", "runtime", "mode"))
+            and row["variants"].keys() == expected["variants"].keys(),
+            "unexpected matrix entry",
+        )
+        for variant, evidence in row["variants"].items():
+            if "recording" not in evidence:
+                require(not evidence.get("smoke"), "missing recording")
+                continue
+            require(row["host"] == report["host"], "unexpected recording host")
+            root = folder / f'{row["runtime"]}-{variant}'
+            require(root.resolve() == root and not (root / "project").is_symlink(), "moved project")
+            before = cli(root, "status")["revision"]
+            for trial in (evidence, evidence.get("repeat", {})):
+                if "recording" in trial:
+                    handle = trial["recording"]
+                    require(handle not in seen, "duplicate recording")
+                    seen.add(handle)
+                    require(receipt(root, handle) == trial["receipt"], "recording receipt changed")
+            if "comparison" in evidence:
+                saved = evidence["comparison"]
+                require(isinstance(saved, dict), "missing comparison details")
+                observed = compare_reopened(cli, root, evidence, evidence["repeat"], saved=saved)
+                require(saved == observed, "changed saved operation comparison")
+                comparisons += 1
+            require(cli(root, "status")["revision"] == before, "verification changed the project")
+    require(seen, "no retained recordings")
+    print(json.dumps({"receipts": len(seen), "comparisons": comparisons, "matched": True}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", nargs="+", choices=RUNTIMES, default=[])
     parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
+    parser.add_argument("--retain", type=Path, help="keep projects and evidence in a new directory")
+    parser.add_argument("--verify", type=Path, help="reopen retained receipts and comparisons read-only")
     parser.add_argument(
         "--repeat",
         action="store_true",
@@ -469,6 +517,17 @@ def main():
         "--journal", type=Path, help="append each attempted mode to a new JSON Lines file"
     )
     args = parser.parse_args()
+    if args.verify:
+        if args.run or args.retain or args.journal or args.repeat or args.modes != MODES:
+            parser.error("--verify cannot be combined with capture options")
+        return verify(args.verify)
+    if args.retain:
+        if not args.run:
+            parser.error("--retain requires --run")
+        args.retain = args.retain.resolve()
+        args.retain.mkdir(mode=0o700, exist_ok=False)
+        if not args.journal:
+            args.journal = args.retain / "attempts.jsonl"
     if args.repeat and "combined" not in args.modes:
         parser.error("--repeat requires combined mode")
     if args.journal:
@@ -503,7 +562,13 @@ def main():
         if not selected:
             parser.error("no matching host")
         for variant in selected[0]["variants"]:
-            with tempfile.TemporaryDirectory() as tmp:
+            if args.retain:
+                destination = args.retain / f"{runtime}-{variant}"
+                destination.mkdir(mode=0o700)
+                location = nullcontext(destination)
+            else:
+                location = tempfile.TemporaryDirectory()
+            with location as tmp:
                 root = Path(tmp)
                 browser = runtime in ("chromium", "firefox", "safari")
                 try:
@@ -546,6 +611,14 @@ def main():
                             evidence["smoke"] = False
                             evidence["repeat_error"] = str(error)
                     evidence["configuration"] = metadata
+                    if args.retain:
+                        for trial in (evidence, evidence.get("repeat", {})):
+                            if "recording" in trial:
+                                try:
+                                    trial["receipt"] = receipt(root, trial["recording"])
+                                except Exception as error:
+                                    evidence["receipt_error"] = str(error)
+                                    evidence["smoke"] = False
                     if evidence.get("smoke") is False:
                         evidence["support"] = "failed verification"
                     row["variants"][variant] = evidence
@@ -566,19 +639,22 @@ def main():
                     if item.get("smoke")
                     else "unexercised configuration"
                 )
-    print(
-        json.dumps(
-            {
-                "binary": binary,
-                "os": platform.platform(),
-                "arch": platform.machine(),
-                "host": host,
-                "uid": os.getuid() if hasattr(os, "getuid") else None,
-                "results": rows,
-            },
-            indent=2,
-        )
+    report = json.dumps(
+        {
+            "binary": binary,
+            "os": platform.platform(),
+            "arch": platform.machine(),
+            "host": host,
+            "uid": os.getuid() if hasattr(os, "getuid") else None,
+            "results": rows,
+        },
+        indent=2,
     )
+    if args.retain:
+        require(binary == hashlib.sha256(BIN.read_bytes()).hexdigest(), "Hunin changed during capture")
+        with (args.retain / "matrix.json").open("x", encoding="utf8") as f:
+            print(report, file=f)
+    print(report)
 
 
 if __name__ == "__main__":

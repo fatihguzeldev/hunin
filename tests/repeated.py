@@ -6,24 +6,29 @@ def require(condition, detail):
         raise ValueError(detail)
 
 
-def compare_reopened(cli, root, first, second):
+def compare_reopened(cli, root, first, second, *, saved=None):
     handles = [first["recording"], second["recording"]]
     require(handles[0] != handles[1], "recording was replayed instead of executed")
     members = []
     observations = []
-    for handle in handles:
-        item = cli(root, "get", id=handle)
+    for index, handle in enumerate(handles):
+        at = {} if saved is None else {"revision": saved["observations"][index]["revision"]}
+        item = cli(root, "get", id=handle, **at)
         snapshot = item["revision"]
         options = dict(id=handle, revision=snapshot, source="sdk")
-        saved = cli(
-            root,
-            "save",
-            request="pin-" + handle,
-            title="measured work",
-            query={"op": "operations", "where": {"kind": ["start", "end"], "operation": "work-1"}},
-            **options,
+        query = {"op": "operations", "where": {"kind": ["start", "end"], "operation": "work-1"}}
+        if saved is None:
+            selection = cli(
+                root, "save", request="pin-" + handle, title="measured work", query=query, **options
+            )["id"]
+        else:
+            selection = saved["observations"][index]["selection"]
+        frozen = cli(root, "get", id=selection)
+        require(
+            frozen["input"] == handle and frozen["view"] == snapshot
+            and frozen["query"] == query and frozen["source"] == "sdk",
+            "saved operation selection changed",
         )
-        frozen = cli(root, "get", id=saved["id"])
         rows = frozen["result"]["rows"]
         require(len(rows) == 1, "expected one measured occurrence")
         op = rows[0]
@@ -48,12 +53,12 @@ def compare_reopened(cli, root, first, second):
             originals.append(
                 {k: original.get(k) for k in ("format", "sha256", "size", "interpretation")}
             )
-        members.append([{"selection": saved["id"]}])
+        members.append([{"selection": selection}])
         observations.append(
             {
                 "recording": handle,
                 "revision": snapshot,
-                "selection": saved["id"],
+                "selection": selection,
                 "duration_ns": op["duration"],
                 "clock": op["clock"],
                 "boundaries": op["refs"],
