@@ -267,7 +267,19 @@ use this only with an authorized browser already listening for DevTools on IPv4 
 
 preview checks the selected process and plan without contacting DevTools. recording checks the same-user listener and accepted connection against the process lifetime before sending a handshake to that page. on macos this uses `/usr/sbin/lsof`. use 100 to 30000 ms, allowing time for the checks. the recorder never enumerates tabs, navigates, evaluates code, changes browser flags or terminates the browser. enabling the debugger and profiler can slow or pause work and interact with existing debugging clients. keep the port and recording private. other contexts can appear transiently in protocol messages.
 
-`browser.attached` identifies the frame, loader and unique default execution context. the retained CPU profile is filtered. it includes only script nodes in that context and samples ending at those nodes. ancestor paths can be incomplete. sample deltas span the interval between retained samples in the V8 clock. script URLs and function names can be sensitive. workers, nested frames and other worlds are excluded. any separately requested process measurements still cover the shared browser process.
+by default the profile covers the top document’s default execution context. keep `target` and `loader` bound to that document when adding one of these selections to `browser_context`. each additional id uses 32 uppercase hexadecimal characters.
+
+| additional fields | observed scope |
+| --- | --- |
+| `frame` and `frame_loader` | one nested document visible in the page’s DevTools frame tree. use the child’s `id` and `loaderId`. every ancestor loader must still match at stop. a frame in a separate DevTools target can be unavailable. |
+| `worker` | one dedicated worker by its existing target id. the page’s worker session must report that id. a worker from another tab is rejected. |
+| `follow_workers: true` | the top document and up to eight existing or newly reported dedicated workers, each with its own profile. a lost worker can leave the others usable. |
+
+either worker choice enables automatic attachment to dedicated workers through that page’s DevTools session. it does not hold new workers waiting for a debugger. sibling metadata can arrive, but only selected workers receive profiling commands. a worker may originate in a child frame. its creating frame stays unknown. shared workers, service workers and workers not reported by the page are outside this scope.
+
+`browser.attached` records the execution lifetime and browser version. document profiles keep script leaves attributable to that frame and its exclusive resources. V8 can reuse one script id when multiple frames load the same URL. the recorder checks the resource tree before and after arming and again at stop. it excludes shared resources and scripts without a matching resource, including late additions. navigation or a detached frame can invalidate that check. script URLs and function names can be sensitive.
+
+the `cpuprofile` header gives included and excluded sample counts and the recording-relative times when available. `started_ns` and `stopped_ns` mark responses to profiler commands. the samples retain their own V8 clock. deltas span retained samples, and ancestor paths can be incomplete. early worker execution can precede discovery. check `browser.context_gap`, `browser.worker_gap` and the source status for incomplete profiles. separately requested process measurements still cover the shared browser process.
 
 to resolve generated positions, supply local paths in `inputs`, for example `["dist/main.js","dist/main.js.map"]`. the recorder matches the engine script hash to the declared bytes. it accepts inline maps or an explicitly supplied sibling map named in the final source map directive. a separate map must name the generated file in its `file` field. its association comes from those declarations. no script or map is fetched. use at most 64 script and map inputs. up to 4 MiB of matched bytes, including embedded sources, can be retained. missing, changed or ambiguous inputs leave generated positions and a reason on the script row.
 
