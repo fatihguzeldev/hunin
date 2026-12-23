@@ -85,6 +85,11 @@ pub(super) fn status(v: &View, args: &Value, scope: Option<&Scope>) -> Result<Va
     };
     let v = &pinned;
     let needle = args["search"].as_str().unwrap_or_default().to_lowercase();
+    let active_only = args
+        .get("active_only")
+        .map(|flag| flag.as_bool().context("expected active_only boolean"))
+        .transpose()?
+        .unwrap_or(false);
     let limit = limit(args, 100, 1000)? as u64;
     let mut out = json!({"recordings":[],"knowledge":[],"comparisons":[],"selections":[],"investigations":[],
         "experiments":[],"methods":[],"controls":[],"exports":[],"space":if scope.is_none(){v.space()?}else{Value::Null},
@@ -101,12 +106,24 @@ pub(super) fn status(v: &View, args: &Value, scope: Option<&Scope>) -> Result<Va
             scope.map(|p| &p.fingerprint),
         ),
     )?;
+    if active_only {
+        identity.update(b"active_only");
+        out["active_only"] = json!(true);
+    }
     v.visit_items(|mut item| {
         if let Some(policy) = scope {
             let Ok(filtered) = policy.item(v, text(&item, "id")?) else {
                 return Ok(());
             };
             item = filtered;
+        }
+        // A source-only grant may expose rows without authorizing disclosure
+        // of the owner's current status. Filter the authorized projection.
+        if active_only
+            && (!matches!(item["kind"].as_str(), Some("recording" | "experiment"))
+                || !active(&item["status"]))
+        {
+            return Ok(());
         }
         if matches!(item["kind"].as_str(), Some("selection" | "comparison")) {
             for link in item["links"].as_array().context("missing links")? {

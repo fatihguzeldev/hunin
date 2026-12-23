@@ -16,7 +16,7 @@ macro_rules! operations {
 operations! {
 "init","write","create a new project at the selected directory without replacing an existing store","","quota_bytes";
 "space","read","show current filesystem capacity, quota, retained bytes and pending owners","","";
-"status","read","browse the current or a frozen project. search visible fields and observations. reuse cursor with the same search for the next page","","revision search offset limit cursor";
+"status","read","browse a current or frozen project. active_only selects recordings and experiments active at that revision. reuse cursor with the same search and filter for the next page","","revision search active_only offset limit cursor";
 "discover","read","list candidates and alternatives without starting a probe. node_heap_recording shows observed fields from one prior Node build","","observation runtime mode source node_heap_recording";
 "sdk","read","show the selected instrumentation source and preparation instructions","language","";
 "preview","read","resolve target identity, required sources, limits and effects without executing work","plan","";
@@ -125,7 +125,7 @@ fn property(key: &str) -> Value {
         | "offset" => {
             json!({"type":"integer","minimum":0})
         }
-        "close" | "optional" => json!({"type":"boolean"}),
+        "close" | "optional" | "active_only" => json!({"type":"boolean"}),
         "premises" | "completion" | "loss" | "details" | "versions" | "current"
         | "dependencies" | "preview" | "definition" | "report" => {
             json!({"type":"object"})
