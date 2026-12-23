@@ -82,7 +82,7 @@ fn validate_unit<'a>(
     Ok(seen)
 }
 
-fn reduce(rows: &[&Value], spec: &Value, op: &str) -> Result<Value> {
+fn reduce(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> Result<Value> {
     let key = spec["field"].as_str().unwrap_or("value");
     let mut result =
         json!({"refs":rows.iter().map(|r|reference(r)).collect::<Vec<_>>(),"count":rows.len()});
@@ -174,7 +174,20 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str) -> Result<Value> {
             result["total"] = result["value"].clone();
         }
         "distribution" => {
-            let summary = distribution(&values, spec)?;
+            let incomplete = if !membership_known {
+                Some("indeterminate sample membership")
+            } else if values.len() != rows.len() {
+                Some("missing sample values")
+            } else if rows.iter().any(|r| {
+                r["complete"] == false
+                    || r["lost"] == true
+                    || r["dropped"].as_u64().is_some_and(|n| n > 0)
+            }) {
+                Some("incomplete sample collection")
+            } else {
+                None
+            };
+            let summary = statistics::describe(&values, spec, incomplete)?;
             result
                 .as_object_mut()
                 .unwrap()
@@ -259,9 +272,9 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str) -> Result<Value> {
     Ok(result)
 }
 
-fn grouped(rows: &[&Value], spec: &Value, op: &str) -> Result<Vec<Value>> {
+fn grouped(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> Result<Vec<Value>> {
     let Some(group) = spec.get("group_by") else {
-        return Ok(vec![reduce(rows, spec, op)?]);
+        return Ok(vec![reduce(rows, spec, op, membership_known)?]);
     };
     let keys = if let Some(key) = group.as_str() {
         vec![key]
@@ -310,7 +323,7 @@ fn grouped(rows: &[&Value], spec: &Value, op: &str) -> Result<Vec<Value>> {
     groups
         .into_values()
         .map(|(key, items)| {
-            let mut result = reduce(&items, spec, op)?;
+            let mut result = reduce(&items, spec, op, membership_known)?;
             result["group"] = key;
             Ok(result)
         })
@@ -453,7 +466,12 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
         result["reason"] = json!("unresolved event identity or conflicting reports");
         vec![]
     } else if spec.get("group_by").is_some() {
-        grouped(&evidence, spec, if op == "rows" { "count" } else { op })?
+        grouped(
+            &evidence,
+            spec,
+            if op == "rows" { "count" } else { op },
+            selected.unknown == 0,
+        )?
     } else {
         match op {
             "rows" | "series" => evidence.into_iter().cloned().collect(),
@@ -509,7 +527,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             "paths" | "ranking" | "callers" | "callees" => {
                 stacks::analyze(&evidence, &selected.rejected, spec, &mut result)?
             }
-            _ => grouped(&evidence, spec, op)?,
+            _ => grouped(&evidence, spec, op, selected.unknown == 0)?,
         }
     };
     if let Some(key) = spec.get("sort") {

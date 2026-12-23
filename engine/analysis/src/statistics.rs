@@ -87,27 +87,62 @@ fn quotient(n: i128, count: usize) -> Result<Value> {
     finite(x)
 }
 
-fn rank(values: &[Value], p: f64) -> Result<&Value> {
+// Use the decimal percentile a client can read back. A binary64 product
+// can cross an integral rank (e.g. 64.4% of 250) before ceil is applied.
+fn rank(n: usize, p: f64) -> Result<usize> {
     ensure!(p > 0. && p <= 100., "percentile must be in (0, 100]");
-    let rank = (values.len() as f64 * p / 100.).ceil() as usize;
-    values
-        .get(rank.saturating_sub(1))
-        .context("percentile outside population")
+    let decimal = format!("{p:e}");
+    let (digits, power) = decimal
+        .split_once('e')
+        .context("expected decimal exponent")?;
+    let scale = 2 - power.parse::<i32>()?
+        + digits
+            .split_once('.')
+            .map_or(0, |(_, frac)| frac.len() as i32);
+    // At most 17 significant digits times a usize fits in u128. A larger
+    // denominator than u128 can hold therefore always selects rank one.
+    let numerator = digits.replace('.', "").parse::<u128>()? * n as u128;
+    Ok(10u128
+        .checked_pow(scale as u32)
+        .map_or(1, |denominator| numerator.div_ceil(denominator) as usize))
 }
 
 /// All reductions run on the full population before pagination.
 pub fn distribution(values: &[Value], method: &Value) -> Result<Value> {
+    describe(values, method, None)
+}
+
+pub(super) fn describe(
+    values: &[Value],
+    method: &Value,
+    incomplete: Option<&str>,
+) -> Result<Value> {
     let n = values.len();
     ensure!(
         values.iter().all(Value::is_number),
         "distribution requires numeric values"
     );
     let mut summary = json!({"count":n,"values":values,"sum":sum(values)?,"min":null,"max":null,"mean":null,"median":null,"sample_stddev":null,"percentiles":{},"percentile_method":"nearest-rank"});
+    let mut sorted = values.to_vec();
+    sorted.sort_by(order);
+    if let Some(ps) = method.get("percentiles") {
+        let ps = ps.as_array().context("expected percentiles array")?;
+        for p in ps {
+            let k = rank(n, numeric(p)?)?;
+            if n != 0 {
+                summary["percentiles"][p.to_string()] = sorted[k - 1].clone();
+            }
+        }
+        summary["rank_method"] = json!("ceil(decimal percentile × count / 100), one-based");
+    }
+    if let Some(level) = method.get("confidence") {
+        summary["interval"] = median_interval(&sorted, numeric(level)?, method, incomplete)?;
+    }
+    let iqr = method.get("iqr").map(numeric).transpose()?;
+    ensure!(iqr.is_none_or(|m| m >= 0.), "negative IQR multiplier");
     if n == 0 {
         return Ok(summary);
     }
-    let mut sorted = values.to_vec();
-    sorted.sort_by(order);
     summary["min"] = sorted[0].clone();
     summary["max"] = sorted[n - 1].clone();
     let sum = &summary["sum"];
@@ -136,16 +171,9 @@ pub fn distribution(values: &[Value], method: &Value) -> Result<Value> {
         let squares = distances.iter().map(|x| (x - mean).powi(2)).sum::<f64>();
         summary["sample_stddev"] = finite((squares / (n - 1) as f64).sqrt())?;
     }
-    if let Some(ps) = method.get("percentiles") {
-        for p in ps.as_array().context("expected percentiles array")? {
-            summary["percentiles"][p.to_string()] = rank(&sorted, numeric(p)?)?.clone();
-        }
-    }
-    if let Some(m) = method.get("iqr") {
-        let multiplier = numeric(m)?;
-        ensure!(multiplier >= 0., "negative IQR multiplier");
-        let q1 = rank(&sorted, 25.)?;
-        let q3 = rank(&sorted, 75.)?;
+    if let Some(multiplier) = iqr {
+        let q1 = &sorted[rank(n, 25.)? - 1];
+        let q3 = &sorted[rank(n, 75.)? - 1];
         let width = (numeric(q3)? - numeric(q1)?) * multiplier;
         let lo = finite(numeric(q1)? - width)?;
         let hi = finite(numeric(q3)? + width)?;
@@ -157,49 +185,127 @@ pub fn distribution(values: &[Value], method: &Value) -> Result<Value> {
             .collect::<Vec<_>>();
         summary["iqr"] = json!({"q1":q1,"q3":q3,"lower":lo,"upper":hi,"multiplier":multiplier,"flagged_indices":flags});
     }
-    if let Some(level) = method.get("confidence") {
-        summary["interval"] = median_interval(&sorted, numeric(level)?, method)?;
-    }
     Ok(summary)
 }
 
-fn median_interval(sorted: &[Value], level: f64, method: &Value) -> Result<Value> {
+// For n <= 120, every intermediate C(n, k) * (n - k) fits in u128.
+// Rounding the requested binary64 level up in units of 2^-n lets an
+// attainable equality pass and rejects the very next representable level.
+fn exact_interval(n: usize, level: f64) -> Option<(usize, [f64; 2])> {
+    let total = 1u128 << n;
+    let threshold = (level * total as f64).ceil() as u128;
+    let mut mass = 1u128;
+    let mut included = total;
+    let mut best = None;
+    for k in 1..=n / 2 {
+        included -= 2 * mass;
+        if included < threshold {
+            break;
+        }
+        let rounded = included as f64;
+        let p = rounded / total as f64;
+        let coverage = match (rounded as u128).cmp(&included) {
+            Ordering::Equal => [p, p],
+            Ordering::Greater => [p.next_down(), p],
+            Ordering::Less => [p, p.next_up()],
+        };
+        best = Some((k, coverage));
+        mass = mass * (n + 1 - k) as u128 / k as u128;
+    }
+    best
+}
+
+// Beyond u128 use masses relative to the mode. Enclose each operation
+// with outward rounding so a tiny tail or an ambiguous threshold can't
+// promote an unsupported rank. Each prefix contains the two-sided tail.
+fn bounded_interval(n: usize, level: f64) -> Option<(usize, [f64; 2])> {
+    let mid = n / 2;
+    let mut tails = vec![[0., 0.]; mid];
+    let [mut lower, mut upper] = [1.0f64; 2];
+    for i in (1..=mid).rev() {
+        let denominator = (n + 1 - i) as f64;
+        lower = ((lower * i as f64).next_down() / denominator)
+            .next_down()
+            .max(0.);
+        upper = ((upper * i as f64).next_up() / denominator).next_up();
+        tails[i - 1] = [2. * lower, 2. * upper];
+    }
+    let [mut lo, mut hi] = [0.0f64; 2];
+    for tail in &mut tails {
+        lo = (lo + tail[0]).next_down().max(0.);
+        hi = (hi + tail[1]).next_up();
+        *tail = [lo, hi];
+    }
+    let modes = if n.is_multiple_of(2) { 1. } else { 2. };
+    let min_mass = (modes + lo).next_down();
+    let max_mass = (modes + hi).next_up();
+    let mut best = None;
+    for (index, [low, high]) in tails.into_iter().enumerate() {
+        let min_coverage = (1. - (high / min_mass).next_up()).next_down().max(0.);
+        let max_coverage = (1. - (low / max_mass).next_down()).next_up().min(1.);
+        if max_coverage < level {
+            break;
+        }
+        if min_coverage < level {
+            return None;
+        }
+        best = Some((index + 1, [min_coverage, max_coverage]));
+    }
+    best
+}
+
+fn median_interval(
+    sorted: &[Value],
+    level: f64,
+    method: &Value,
+    incomplete: Option<&str>,
+) -> Result<Value> {
     ensure!(
         level > 0. && level < 1.,
         "confidence must be between zero and one"
     );
+    for key in ["independent", "adaptive", "exclude_outliers"] {
+        ensure!(
+            method.get(key).is_none_or(Value::is_boolean),
+            "expected boolean {key}"
+        );
+    }
+    if let Some(resolution) = method.get("resolution") {
+        ensure!(numeric(resolution)? > 0., "expected positive resolution");
+    }
     let n = sorted.len();
     let ties = sorted.windows(2).any(|w| order(&w[0], &w[1]).is_eq());
     let mut result = json!({"method":"binomial-median-v1","confidence":level,"count":n,"ties":ties,
-        "coverage_kind":"lower bound with mass at the median","resolution":method["resolution"],
-        "assumptions":"fixed sample of independent observations with a common median","bounds":null});
-    if method["independent"] != true
+        "quantity":"population median","unit_of_independence":"observation",
+        "coverage_kind":"exact for continuous draws with half the probability on each side, lower bound with mass at the median",
+        "resolution":method["resolution"],
+        "assumptions":"fixed sample of independent draws from one population with a common median","bounds":null});
+    if let Some(reason) = incomplete {
+        result["reason"] = json!(reason);
+    } else if method["independent"] != true
         || method["adaptive"] == true
         || method["exclude_outliers"] == true
     {
         result["reason"] = json!("fixed independent sample not established");
-        return Ok(result);
-    }
-    // Generate relative binomial masses from the mode, avoiding 2^-n underflow.
-    let mid = n / 2;
-    let mut mass = vec![1.; mid + 1];
-    for i in (1..=mid).rev() {
-        mass[i - 1] = mass[i] * i as f64 / (n + 1 - i) as f64;
-    }
-    let normalizer = 2. * mass.iter().sum::<f64>() - if n.is_multiple_of(2) { 1. } else { 0. };
-    let mut tail = 0.;
-    for (index, weight) in mass.into_iter().take(mid).enumerate() {
-        tail += weight;
-        let coverage = 1. - 2. * tail / normalizer;
-        if coverage < level {
-            break;
+    } else {
+        let interval = if n <= 120 {
+            result["arithmetic"] = json!("exact binomial counts, binary64 confidence level");
+            exact_interval(n, level)
+        } else {
+            result["arithmetic"] = json!("relative binomial masses with outward binary64 rounding");
+            bounded_interval(n, level)
+        };
+        if let Some((k, coverage)) = interval {
+            result["rank"] = json!(k);
+            result["bounds"] = json!([sorted[k - 1], sorted[n - k]]);
+            result["coverage"] = json!(coverage[0]);
+            result["coverage_bounds"] = json!(coverage);
+            result["coverage_reporting"] = json!("lower endpoint of numerical bounds");
+        } else if n > 120 {
+            result["reason"] = json!("numerical bounds cannot establish the largest eligible rank");
+        } else {
+            result["reason"] = json!("insufficient evidence for finite interval");
         }
-        result["rank"] = json!(index + 1);
-        result["bounds"] = json!([sorted[index], sorted[n - index - 1]]);
-        result["coverage"] = json!(coverage);
-    }
-    if result["bounds"].is_null() {
-        result["reason"] = json!("insufficient evidence for finite interval")
     }
     Ok(result)
 }
