@@ -13,6 +13,10 @@ pub fn discover() -> Value {
     inventory["sdk_languages"] = json!(crate::bindings::LANGUAGES);
     inventory["host"] = json!({"os":env::consts::OS,"architecture":env::consts::ARCH,"logical_parallelism":std::thread::available_parallelism().ok().map(|n|n.get()),"ci":env::var_os("CI").is_some()});
     inventory["targets"] = platforms::targets();
+    #[cfg(target_os = "linux")]
+    {
+        inventory["host"]["profile_sources"] = platforms::events::inventory();
+    }
     #[cfg(windows)]
     {
         inventory["host"]["profile_sources"] = platforms::profiles::discover();
@@ -102,6 +106,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "eventpipe_tool"
                     | "xdebug"
                     | "gpu"
+                    | "linux_events"
                     | "etw_io"
                     | "etw_scope"
                     | "instruments"
@@ -303,6 +308,15 @@ pub fn preview(plan: &Value) -> Result<Value> {
             plan.get(key).is_none() || seen.contains(source),
             "{key} requires {source}"
         );
+    }
+    ensure!(
+        plan.get("linux_events").is_none()
+            || (cfg!(target_os = "linux") && seen.contains("hardware")),
+        "linux_events requires hardware on Linux"
+    );
+    #[cfg(target_os = "linux")]
+    if let Some(offer) = offers.iter_mut().find(|o| o["id"] == "hardware") {
+        offer["events"] = json!(platforms::events::selection(plan)?);
     }
     if let Some(path) = plan.get("xdebug") {
         let extension = Path::new(path.as_str().context("expected absolute Xdebug path")?);

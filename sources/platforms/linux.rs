@@ -1,6 +1,7 @@
 use super::*;
 use anyhow::{Context, bail};
 pub(crate) mod cgroup;
+pub(crate) mod events;
 pub(crate) mod images;
 pub(crate) mod perf;
 use std::{fs, os::unix::fs::MetadataExt};
