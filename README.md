@@ -13,6 +13,7 @@ cargo build --workspace --locked
 export PATH="$PWD/target/debug:$PATH"
 hunin --project .hunin init
 hunin --project .hunin discover
+hunin --project .hunin discover '{"runtime":"python","mode":"prepared","observation":"calls"}'
 input='{"plan":{"argv":["python3","-c","print(sum(range(10000000)))"],"sources":["process"],"interval_ms":10,"checks":{"exit_code":0,"stdout":"49999995000000\n"}}}'
 hunin --project .hunin preview "$input"
 hunin --project .hunin record --request sum-1 --wait "$input"
@@ -36,6 +37,7 @@ run the clients separately. `gui` prints a private loopback link and serves unti
 
 ## recording and experiments
 
+- `discover` lists matching sources, blocked alternatives and supported settings without attaching. inspect `plan_fields`, `defaults` and `choices` where provided. `live_change` identifies sources that can join or leave a running target. use `control` with `add_source` or `remove_source` and check the effective time and generation. a source added later cannot recover earlier observations.
 - `monitor` reads the latest readings of a rolling session. it includes per-source time bounds, evictions, known gaps and the age since the worker received a metric. receipt age uses a host monotonic clock. it cannot establish the age of an earlier event inside a producer. `control` with action `save` copies the retained members of a half-open interval into a recording. unsaved history expires. only saved intervals can be queried.
 - `schedule` previews a chosen method. `experiment` runs the finite schedule. declare cases, checks, warmups, repetitions and permitted differences. use `compare_saved` for existing observations. a profiling run describes the observed configuration. use matched unprofiled controls to assess the unprofiled application.
 - for fixed work, select `workload.elapsed_ns` and declare `completed_work`. for fixed duration, use `workload.units_per_second` and `budget_ns`. require the sdk in prepared mode and include a stdout or stderr check in `required_checks`. emit exactly one custom sdk event named `workload` with `completed_work`, `elapsed_ns` and, for throughput, `budget_ns`. hunin checks the declared output independently. the application reports work and time. see [the executable controls](tests/experiments.py).
@@ -44,7 +46,9 @@ run the clients separately. `gui` prints a private loopback link and serves unti
 
 use a private directory on a local filesystem. `project.sqlite` holds evidence, history and request receipts. `dispatch.sqlite` guards against repeating an effect after rollback of the project database. keep both files. new projects verify both file identities when reopened for writing. older journals verify only the project file at open. restoring both files in place can bypass this guard. copied stores lack live authority. export a closed recording and restore it into another project to transfer evidence. restoring a recording does not grant control over its original target.
 
-`space` reports in-use and reusable pages, original payloads, the current filesystem sample and pending owners. the project quota covers in-use project pages. cleanup and final status writes can exceed it. working files, journals and outputs written by external programs need additional space. portable json bundles are limited to 64 MiB. a retained original can also be exported separately.
+`space` reports in-use and reusable pages, original payloads, the current filesystem sample and pending owners. the project quota covers in-use project pages. cleanup and final status writes can exceed it. working files, journals and outputs written by external programs need additional space.
+
+export uses json for small recordings and a streaming format for large ones. `restore` recognizes either encoding. json bundles have a 64 MiB limit. streamed recordings can contain up to 1,000,000 observations and 10,000 originals within 2 GiB. each original is limited to 64 MiB and can also be exported separately. pass the export's `sha256` to `restore` to check the whole file against that receipt. the recipient can inspect both delivery into the new project and historical source outcomes.
 
 treat the project, mcp connection, gui link, profiles and exported files as sensitive. full access allows local execution. set `HUNIN_PERMISSIONS` to a comma-separated subset of `read,write,execute,control,export,remove`. removal also requires read access. read permission includes host discovery and local file inspection. for delegated project reads, set `HUNIN_SCOPE_FILE` to a trusted file outside the project. a grant can allow a whole item or selected fields from one source.
 
@@ -68,10 +72,15 @@ these restrictions apply to hunin requests. protect direct filesystem and proces
 python3 scripts/test.py default
 python3 scripts/test.py list
 python3 tests/matrix.py
-python3 tests/matrix.py --run python > target/python-controls.json
-python3 tests/report.py target/python-controls.json > target/acceptance.json
+run_dir=$(mktemp -d target/check.XXXXXXXX)
+python3 tests/matrix.py --run python --repeat --journal "$run_dir/attempts.jsonl" > "$run_dir/python.json"
+python3 tests/report.py "$run_dir/python.json" > "$run_dir/acceptance.json"
 ```
 
-the default suite uses the debug build. opt-in controls run real workloads. `tests/matrix.py` lists 46 host/runtime pairs across 184 mode entries with separate javascript and typescript variants. use `--run` only with installed toolchains. `tests/report.py` keeps all attempts in input order and separates alternate environments. smoke results demonstrate the checks in that configuration. full support also requires source attribution, negative controls, coverage and loss evidence. `python3 tests/cost.py` measures a bounded local workload including a rolling reader stall. run it on an idle host for time comparisons.
+the default suite uses the debug build. opt-in controls run real workloads. `tests/matrix.py` lists 46 host/runtime pairs across 184 mode entries with separate javascript and typescript variants. use `--run` only with installed toolchains. `--repeat` makes a second combined recording and compares saved operation durations after reopening both recordings. use a fresh journal path to preserve attempts even if the suite stops early. `tests/report.py` keeps attempts in input order and separates alternate environments. smoke results demonstrate the checks in that configuration. full support also requires source attribution, negative controls, coverage and loss evidence.
 
-current limits include incomplete cross-platform attribution, browser context and worker coverage, native stack unwinding, scheduler and device evidence. safari collection requires preparation. its process readings belong to the node coordinator. the gpu helpers and offline readers cover selected measurements. device replay and achieved occupancy remain unavailable. windows execution and nvidia hardware require separate live validation.
+- use `HUNIN_CHROMIUM` and `HUNIN_FIREFOX` for headless browser controls. the separate safari suite uses a visible WebDriver session. it requires prior automation permission and `HUNIN_SAFARI_NODE`.
+- linux perf access depends on kernel policy and container permissions. for native windows controls use a developer command prompt with the compiler and matching pdb files. `HUNIN_TEST_ETW=system` opts into system-wide ETW tracing. use it only with authorization to record other processes.
+- run `python3 tests/portable.py` for large transfers. the [cost controls](tests/cost/README.md) retain workload logs and project evidence for independent reopening. use an idle host for time comparisons.
+
+coverage still varies by provider and build. general stack unwinding, late image changes, scheduler evidence, browser contexts and device metrics have gaps. gpu counter passes require explicit settings and replay approval where applicable. validate windows execution and nvidia measurements on their respective hosts.
