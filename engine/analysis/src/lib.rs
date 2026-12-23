@@ -9,6 +9,7 @@ mod select;
 mod stacks;
 mod statistics;
 mod time;
+mod timeline;
 use anyhow::{Context, Result, bail, ensure};
 use select::reference;
 pub use select::{field, same_report, unit};
@@ -565,6 +566,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
                     | "unit"
                     | "measure"
                     | "interval"
+                    | "track"
                     | "contained"
                     | "anywhere"
                     | "leaf"
@@ -665,7 +667,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
     } else {
         (selected.rows.clone(), vec![])
     };
-    let version = if matches!(op, "change" | "rate" | "ratio" | "share") {
+    let version = if matches!(op, "change" | "rate" | "ratio" | "share" | "timeline") {
         2
     } else {
         1
@@ -696,7 +698,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
         }
     };
     let inline = (!freeze).then_some(max_bytes);
-    let mut reference_total = None;
+    let mut prepaged_total = None;
     let mut output = if !conflicts.is_empty() && !raw {
         result["reason"] = json!("unresolved event identity or conflicting reports");
         vec![]
@@ -714,7 +716,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             "rows" | "series" => evidence.into_iter().cloned().collect(),
             "references" if spec.get("sort").is_none() => {
                 // Membership is already in publication order. Project only this page.
-                reference_total = Some(evidence.len());
+                prepaged_total = Some(evidence.len());
                 evidence
                     .iter()
                     .skip(offset)
@@ -726,45 +728,25 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             "timeline" => {
                 let mut timed = Vec::new();
                 for row in &evidence {
-                    if let Some(t) = time::tick(row)? {
-                        timed.push((
-                            json!([
-                                row["_recording"],
-                                time::clock(row),
-                                row["epoch"],
-                                row["target"],
-                                row["_source"],
-                                row["device"],
-                                row["stream"],
-                                row["queue_id"],
-                                row["pass"],
-                                row["execution"],
-                                row["replay"],
-                                row["worker"]
-                            ])
-                            .to_string(),
-                            t,
-                            *row,
-                        ))
+                    if let Some(bounds) = time::point_bounds(row)? {
+                        let sort_time = time::tick(row)?.unwrap_or(bounds.0);
+                        timed.push((timeline::track(row).to_string(), sort_time, *row, bounds));
                     }
                 }
                 result["untimed"] = json!(evidence.len() - timed.len());
                 timed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                let interval = time::bounds(spec)?;
+                let (skip, take) = if spec.get("sort").is_none() {
+                    prepaged_total = Some(timed.len());
+                    (offset, limit)
+                } else {
+                    (0, timed.len())
+                };
                 timed
                     .into_iter()
-                    .map(|(_, stamp, row)| {
-                        let mut point = row.clone();
-                        if row["clock"].is_null() && row["clock_id"].is_null() {
-                            point["clock_id"] = time::clock(row);
-                        }
-                        if row["time_ns"].is_null()
-                            && row["start_ns"].is_null()
-                            && time::tick_unit(row) == "ns"
-                        {
-                            point["time_ns"] = statistics::number(stamp)?;
-                        }
-                        Ok(point)
-                    })
+                    .skip(skip)
+                    .take(take)
+                    .map(|(_, _, row, bounds)| timeline::project(row, bounds, interval))
                     .collect::<Result<_>>()?
             }
             "fields" => select::discover(&evidence)?,
@@ -803,7 +785,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             }
         });
     }
-    let total = reference_total.unwrap_or(output.len());
+    let total = prepaged_total.unwrap_or(output.len());
     ensure!(offset <= total, "offset outside selection");
     let mut page = Vec::new();
     let mut remaining = if freeze {
@@ -813,7 +795,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
     } else {
         max_bytes
     };
-    let skip = if reference_total.is_some() { 0 } else { offset };
+    let skip = if prepaged_total.is_some() { 0 } else { offset };
     for row in output.into_iter().skip(skip).take(limit) {
         let Some(left) = remaining.checked_sub(serde_json::to_vec(&row)?.len() + 1) else {
             ensure!(

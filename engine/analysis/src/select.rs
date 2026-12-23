@@ -348,6 +348,10 @@ pub(crate) fn select<'a>(
     defs: &super::stacks::Definitions<'a>,
 ) -> Result<Selection<'a>> {
     let interval = time::bounds(spec)?;
+    let track = spec.get("track");
+    if let Some(track) = track {
+        super::timeline::validate(track)?;
+    }
     let test = spec.get("where");
     if let Some(v) = test {
         validate_where(rows, v)?
@@ -361,6 +365,10 @@ pub(crate) fn select<'a>(
     let mut domain = None;
     let mut stacks = false;
     for row in rows {
+        if track.is_some_and(|track| !super::timeline::matches(row, track)) {
+            selected.rejected.push(row);
+            continue;
+        }
         let mut keep = match test {
             Some(test) => predicate(row, test)?,
             None => Some(true),
@@ -370,9 +378,9 @@ pub(crate) fn select<'a>(
             stacks |= stack.is_some();
             keep = both(keep, stack);
             if let Some(range) = interval {
-                let timestamp = time::tick(row)?;
-                timed |= timestamp.is_some() || row.get("time_bounds").is_some();
-                if timestamp.is_some() && range.0 != range.1 && keep == Some(true) {
+                let has_time = time::has_timestamp(row);
+                timed |= has_time;
+                if has_time && range.0 != range.1 && keep == Some(true) {
                     ensure!(
                         time::same_domain(domain.get_or_insert(row), row),
                         "select one clock and epoch for an interval"

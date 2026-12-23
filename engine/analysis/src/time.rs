@@ -48,7 +48,7 @@ fn timestamp(row: &Value) -> Option<&'static str> {
 }
 
 pub(crate) fn has_timestamp(row: &Value) -> bool {
-    timestamp(row).is_some()
+    timestamp(row).is_some() || row.get("time_bounds").is_some()
 }
 
 pub(crate) fn tick(row: &Value) -> Result<Option<i128>> {
@@ -61,7 +61,7 @@ pub(crate) fn tick(row: &Value) -> Result<Option<i128>> {
 
 pub(crate) fn tick_unit(row: &Value) -> &'static str {
     match timestamp(row) {
-        Some("time" | "start") => "ticks",
+        Some("time" | "start") | None => "ticks",
         _ => "ns",
     }
 }
@@ -88,7 +88,22 @@ pub(crate) fn same_domain(a: &Value, b: &Value) -> bool {
         && a["_source"] == b["_source"]
         && !a["_origin"].is_null()
         && !b["_origin"].is_null();
-    clock(a) == clock(b)
+    let domain = clock(a);
+    domain == clock(b)
+        && (domain != "producer-local"
+            || [
+                "_source",
+                "_generation",
+                "producer",
+                "worker",
+                "context",
+                "target",
+            ]
+            .iter()
+            .all(|key| a[*key] == b[*key]))
+        && a["time_origin_ms"] == b["time_origin_ms"]
+        && a["tick_unit"] == b["tick_unit"]
+        && a["ticks_per_second"] == b["ticks_per_second"]
         && tick_unit(a) == tick_unit(b)
         && a["epoch"] == b["epoch"]
         && a["pass"] == b["pass"]
@@ -96,7 +111,7 @@ pub(crate) fn same_domain(a: &Value, b: &Value) -> bool {
         && a["replay"] == b["replay"]
         && a["clock_origin_ns"] == b["clock_origin_ns"]
         && (a["_recording"] == b["_recording"] || shared_generation)
-        && (!clock(a).is_null() || a["_source"] == b["_source"])
+        && (!domain.is_null() || a["_source"] == b["_source"])
 }
 
 /// Inclusive bounds in the row's clock, retaining explicit mapping uncertainty.
@@ -130,7 +145,7 @@ pub fn point_bounds(row: &Value) -> Result<Option<(i128, i128)>> {
     Ok(Some((t - uncertainty, t + uncertainty + resolution)))
 }
 
-fn span(row: &Value) -> Result<Option<(i128, i128)>> {
+pub(super) fn span(row: &Value) -> Result<Option<(i128, i128)>> {
     let Some(start) = tick(row)? else {
         return Ok(None);
     };

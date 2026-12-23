@@ -64,7 +64,7 @@ fn projected_query(fields: &Value, query: &Value) -> Result<()> {
     ensure!(
         matches!(op, "rows" | "fields" | "references" | "series" | "count")
             && query.get("population").is_none_or(|v| v == "rows")
-            && ["interval", "path", "anywhere", "leaf"]
+            && ["interval", "track", "path", "anywhere", "leaf"]
                 .iter()
                 .all(|key| query.get(*key).is_none()),
         "this calculation requires complete source access. select a permitted whole source, inspect the visible rows or count reported rows"
