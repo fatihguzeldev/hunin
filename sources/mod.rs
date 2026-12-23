@@ -1,5 +1,6 @@
 pub(crate) use browsers::page::Page;
 mod admission;
+pub(crate) mod capabilities;
 pub(crate) use admission::Admission;
 pub(crate) mod browsers;
 pub(crate) mod gpu;
@@ -30,6 +31,7 @@ pub(crate) struct Provider {
 impl Provider {
     pub fn describe(&self) -> Value {
         let (delivery, format) = match self.output {
+            Output::File(_, fmt) if self.id == "macos.sample" => ("observer_close", fmt),
             Output::File(_, fmt) => ("exit", fmt),
             Output::Stream(_) => ("during_work", "jsonl"),
             #[cfg(any(windows, target_os = "macos"))]
@@ -175,7 +177,7 @@ pub(crate) fn provider(id: &str) -> Option<Provider> {
     registered().find(|p| p.id == id)
 }
 pub(crate) fn inventory() -> Value {
-    json!({"sources":registered().map(|p|p.describe()).collect::<Vec<_>>(),"gpu":gpu::inventory(),
+    json!({"sources":registered().map(|p|p.candidate()).collect::<Vec<_>>(),"gpu":gpu::inventory(),
         "unimplemented":["full provider enumeration","scheduler wakeup causality","general DWARF unwind","full device counters","managed task attribution","browser context attachment","shared library symbolization"],
         "platform_checks":"actual per-target access is checked at binding"})
 }

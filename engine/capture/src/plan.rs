@@ -9,9 +9,13 @@ use std::{
 };
 
 pub fn discover() -> Value {
+    candidates(&json!({})).expect("unfiltered inventory")
+}
+pub fn candidates(args: &Value) -> Result<Value> {
     let mut inventory = sources::inventory();
     inventory["sdk_languages"] = json!(crate::bindings::LANGUAGES);
     inventory["host"] = json!({"os":env::consts::OS,"architecture":env::consts::ARCH,"logical_parallelism":std::thread::available_parallelism().ok().map(|n|n.get()),"ci":env::var_os("CI").is_some()});
+    inventory["host"]["system"] = platforms::environment::details();
     inventory["targets"] = platforms::targets();
     #[cfg(target_os = "linux")]
     {
@@ -22,7 +26,8 @@ pub fn discover() -> Value {
         inventory["host"]["profile_sources"] = platforms::profiles::discover();
     }
     inventory["effects"] = json!("passive OS process inspection only");
-    inventory
+    sources::capabilities::select(&mut inventory, args)?;
+    Ok(inventory)
 }
 pub(crate) fn file_binding(path: &Path) -> Result<Value> {
     let path = path
@@ -151,6 +156,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
     ensure!(cwd.is_dir(), "invalid working directory");
     let mut binding =
         json!({"plan_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(plan)?)),"cwd":cwd});
+    binding["host_system"] = platforms::environment::details();
     if let Some(vars) = plan.get("env") {
         for (key, v) in vars.as_object().context("invalid env")? {
             ensure!(

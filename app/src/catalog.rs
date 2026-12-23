@@ -17,7 +17,7 @@ operations! {
 "init","write","create a new project at the selected directory without replacing an existing store","","quota_bytes";
 "space","read","show current filesystem capacity, quota, retained bytes and pending owners","","";
 "status","read","browse the current or a frozen project and its space limits","","revision search offset limit";
-"discover","read","list host capabilities and running processes without starting a probe","","";
+"discover","read","list candidates and alternatives for an observation, runtime and start mode without starting a probe","","observation runtime mode source";
 "sdk","read","show the selected instrumentation source and preparation instructions","language","";
 "preview","read","resolve target identity, required sources, limits and effects without executing work","plan","";
 "record","execute","authorize one recording and return its id. reuse the same request after a lost reply","request plan","preview";

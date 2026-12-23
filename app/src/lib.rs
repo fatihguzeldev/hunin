@@ -72,7 +72,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     if scope.is_none() && args.get("project").is_none() {
         match op {
             "inspect" => return workspace::inspect(&args),
-            "discover" => return Ok(hunin_capture::discover()),
+            "discover" => return hunin_capture::candidates(&args),
             "sdk" => return hunin_capture::sdk(text(&args, "language")?),
             _ => {}
         }
@@ -106,7 +106,7 @@ pub fn run(dir: &Path, op: &str, args: Value) -> Result<Value> {
     }
     if effect == "read" {
         let mut out = match op {
-            "discover" => hunin_capture::discover(),
+            "discover" => hunin_capture::candidates(&args)?,
             "sdk" => hunin_capture::sdk(text(&args, "language")?)?,
             "inspect" => workspace::inspect(&args)?,
             "preview" => jobs::preview(&args["plan"])?,

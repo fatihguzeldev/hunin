@@ -9,6 +9,42 @@ import unittest
 from workspace import Client
 
 
+class Discovery(Client):
+    def test_select_by_observation_runtime_mode_and_recheck_at_preview(self):
+        before = self.run_op("status")["revision"]
+        goal = dict(observation="calls", runtime="python")
+        attach = self.run_op("discover", mode="attach", **goal)
+        self.assertIn("build", attach["host"]["system"])
+        self.assertEqual(attach["sources"], [])
+        blocked = next(s for s in attach["alternatives"] if s["id"] == "python.calls")
+        self.assertIn("mode", blocked["reason"])
+        prepared = self.run_op("discover", mode="prepared", **goal)
+        choices = {s["id"]: s for s in prepared["sources"]}
+        self.assertIn("function", choices["python.calls"]["plan_fields"])
+        self.assertNotIn("php.calls", choices)
+        self.assertFalse(choices["python.calls"]["rolling"])
+        native = self.run_op("discover", runtime="pypy", observation="memory")
+        self.assertIn("process", [s["id"] for s in native["sources"]])
+        self.assertNotIn("python.memory", [s["id"] for s in native["sources"]])
+        self.run_op("discover", runtime="unknown", reject=True)
+        self.run_op("discover", mode="auto", reject=True)
+        self.assertEqual(before, self.run_op("status")["revision"])
+        work = self.root / "never.py"
+        work.write_text("open('unwanted', 'w').close()")
+        review = self.run_op(
+            "preview",
+            plan={
+                "argv": [sys.executable, str(work)],
+                "cwd": str(self.root),
+                "sources": ["python.calls"],
+                "mode": "prepared",
+            },
+        )
+        self.assertFalse(review["admissible"])
+        self.assertEqual(review["binding"]["host_system"], attach["host"]["system"])
+        self.assertFalse((self.root / "unwanted").exists())
+
+
 @unittest.skipIf(os.name == "nt", "posix shell control")
 class Admission(Client):
     def start(self, label, allow_failure=False):

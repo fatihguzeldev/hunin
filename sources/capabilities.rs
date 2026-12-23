@@ -1,0 +1,325 @@
+//! Passive descriptions only. Reachability, program identity, hook conflicts
+//! and actual device access are checked separately at preview and acquisition.
+use super::{Output, Provider};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+impl Provider {
+    pub fn rolling(&self) -> bool {
+        matches!(self.output, Output::Process)
+            || matches!(self.id, "python.wall" | "python.memory" | "linux.perf")
+    }
+    pub fn host_blocker(&self) -> Option<&'static str> {
+        #[cfg(target_os = "linux")]
+        if self.id == "linux.cgroup" && !crate::platforms::cgroup::mounted() {
+            return Some("visible cgroup v2 root unavailable");
+        }
+        #[cfg(target_os = "macos")]
+        if self.id == "macos.instruments" && !crate::platforms::instruments::executable().is_file()
+        {
+            return Some("missing Xcode xctrace executable");
+        }
+        if self.id == "macos.sample" && !std::path::Path::new("/usr/bin/sample").is_file() {
+            return Some("missing /usr/bin/sample");
+        }
+        super::gpu::unavailable(self.id)
+    }
+    pub fn candidate(&self) -> Value {
+        let mut item = self.describe();
+
+        let (runtimes, observations, options, time) = match self.id {
+            "process" => (
+                "*",
+                "cpu cpu_time resident_memory memory process",
+                "interval_ms",
+                "monotonic acquisition window in ns, CPU cumulative ns, resident bytes",
+            ),
+            "threads" => (
+                "*",
+                "cpu thread_cpu_time scheduling worker",
+                "interval_ms",
+                "monotonic snapshots of cumulative thread CPU ns",
+            ),
+            "hardware" => (
+                "*",
+                "cpu hardware counter cycles",
+                "interval_ms",
+                "periodic cumulative counts, independently scheduled where applicable",
+            ),
+            "linux.io" => (
+                "*",
+                "io file wait syscall thread descriptor",
+                "interval_ms",
+                "procfs snapshots and cumulative task accounting",
+            ),
+            "linux.host" => (
+                "*",
+                "cpu host frequency quota affinity namespace",
+                "interval_ms",
+                "kernel CPU ticks and cpufreq snapshots in kHz",
+            ),
+            "linux.cgroup" => (
+                "*",
+                "cpu cgroup quota throttling memory",
+                "interval_ms",
+                "group accounting snapshots under cgroup v2",
+            ),
+            "linux.images" | "windows.images" => (
+                "*",
+                "code image module mapping build",
+                "interval_ms inputs",
+                "observed change only, not a load timestamp",
+            ),
+            "linux.perf" => (
+                "*",
+                "cpu stack sample scheduling switch",
+                "interval_ms inputs",
+                "task clock sampling period and kernel event timestamps",
+            ),
+            "linux.wall" => (
+                "c cpp rust",
+                "wall stack sample",
+                "interval_ms inputs",
+                "monotonic timer sampling",
+            ),
+            "linux.calls" => (
+                "c cpp",
+                "calls stack instrumentation",
+                "inputs",
+                "instrumented entries, counts",
+            ),
+            "macos.sample" => (
+                "*",
+                "wall stack sample",
+                "inputs",
+                "5 ms aggregate stack counts, no sample timestamps",
+            ),
+            "macos.instruments" => (
+                "*",
+                "cpu stack sample hardware counter scheduling thread io network file gpu memory fault",
+                "instruments preparation_ms",
+                "Instruments run clock in ns, nominal sampling weights, separate event durations",
+            ),
+            "windows.etw" => (
+                "*",
+                "cpu stack sample scheduling thread process module io network file",
+                "etw_scope etw_io inputs",
+                "ETW session timestamps and provider events",
+            ),
+            "sdk" => (
+                "*",
+                "operation application custom value counter event check",
+                "checks",
+                "producer clock and receipt time, units per declaration",
+            ),
+            "python.wall" => (
+                "python pypy",
+                "wall stack sample worker",
+                "interval_ms",
+                "wall snapshots of Python frames",
+            ),
+            "python.memory" => (
+                "python",
+                "allocation memory heap gc",
+                "interval_ms",
+                "traced bytes and GC callback intervals",
+            ),
+            "python.calls" => (
+                "python pypy",
+                "calls function count stack thread",
+                "function",
+                "timed profile hooks and call counts",
+            ),
+            "ruby.calls" => (
+                "ruby",
+                "calls function count exception fiber thread",
+                "function",
+                "TracePoint transitions and call counts",
+            ),
+            "php.calls" => (
+                "php",
+                "calls function count memory",
+                "function xdebug",
+                "Xdebug monitor interval, exact named calls on completion",
+            ),
+            "go.cpu" => (
+                "go",
+                "cpu stack sample code",
+                "inputs",
+                "pprof sample value types, weights and profile interval",
+            ),
+            "node.memory" => (
+                "node",
+                "allocation memory heap gc",
+                "",
+                "heap sampling bytes and GC observations",
+            ),
+            "node.tasks" => ("node", "async task worker", "", "runtime hook events"),
+            "deno.tasks" => ("deno", "async task", "", "runtime hook events"),
+            "node.cpu" => (
+                "node",
+                "cpu stack sample code worker",
+                "inputs",
+                "V8 sample time deltas in microseconds",
+            ),
+            "deno.cpu" => (
+                "deno",
+                "cpu stack sample code",
+                "inputs",
+                "V8 sample time deltas in microseconds",
+            ),
+            "bun.cpu" => (
+                "bun",
+                "cpu stack sample code",
+                "inputs",
+                "JavaScriptCore CPU profile sample timing",
+            ),
+            "hotspot.jfr" => (
+                "java",
+                "cpu stack sample code thread gc allocation runtime io",
+                "jfr_events jfr_tool",
+                "JFR event times, durations and sample populations",
+            ),
+            "coreclr.eventpipe" => (
+                "csharp",
+                "cpu stack sample code thread gc runtime task",
+                "eventpipe_providers eventpipe_tool inputs",
+                "EventPipe events and sample ticks",
+            ),
+            "chromium.trace" => (
+                "chromium",
+                "browser timeline worker frame cpu stack network",
+                "browser_page browser_script browser_worker browser_frame",
+                "trace clock and V8 sample times",
+            ),
+            "firefox.profile" => (
+                "firefox",
+                "browser timeline worker frame stack sample",
+                "browser_page browser_script browser_worker browser_frame",
+                "Gecko profiler time and counted stack samples",
+            ),
+            "safari.timeline" => (
+                "safari",
+                "browser timeline worker frame operation calls",
+                "browser_page browser_script browser_worker browser_frame browser_instrument browser_wait",
+                "Performance entries and optional instrumented function entries",
+            ),
+            "cuda.events" => (
+                "*",
+                "gpu cuda kernel transfer allocation queue hardware counter replay",
+                "gpu",
+                "CUPTI activity timing and per-pass metrics",
+            ),
+            "metal.compute" => (
+                "*",
+                "gpu metal compute render queue hardware counter replay",
+                "gpu metal_set",
+                "paired device and host readings and per-stage counters",
+            ),
+            _ => ("*", "", "", "source-defined"),
+        };
+        let list = |v: &str| json!(v.split_whitespace().collect::<Vec<_>>());
+        item["runtimes"] = list(runtimes);
+        item["observations"] = list(observations);
+        item["plan_fields"] = list(options);
+        item["timing"] = json!(time);
+        item["rolling"] = json!(self.rolling());
+        item["host_blocker"] = json!(self.host_blocker());
+        item["access"] = json!("unverified until collection");
+        if self.id == "hardware" && cfg!(target_os = "linux") {
+            item["plan_fields"] = json!(["interval_ms", "linux_events"]);
+        }
+        if self.id == "macos.instruments" {
+            item["choices"] = json!({"instruments":["time","system","metal","counters"]});
+        }
+        if self.id == "windows.etw" {
+            item["choices"] = json!({"etw_scope":["system"]});
+        }
+        item
+    }
+}
+
+pub(crate) fn select(inventory: &mut Value, args: &Value) -> Result<()> {
+    let mut tags = BTreeSet::new();
+    let mut runtimes = BTreeSet::new();
+    let mut matching = Vec::new();
+    let mut alternatives = Vec::new();
+    let observation = args
+        .get("observation")
+        .map(|v| v.as_str().context("expected observation"))
+        .transpose()?;
+    let runtime = args
+        .get("runtime")
+        .map(|v| v.as_str().context("expected runtime"))
+        .transpose()?;
+    let mode = args
+        .get("mode")
+        .map(|v| v.as_str().context("expected mode"))
+        .transpose()?;
+    ensure!(
+        mode.is_none_or(|m| matches!(m, "attach" | "prepared" | "launch")),
+        "expected attach, prepared or launch"
+    );
+    for item in inventory["sources"]
+        .as_array()
+        .context("invalid inventory")?
+    {
+        let supported = |k: &str, id: &str| {
+            item[k]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|s| s == id))
+        };
+        for value in item["observations"].as_array().unwrap() {
+            tags.insert(value.as_str().unwrap().to_owned());
+        }
+        for value in item["runtimes"].as_array().unwrap() {
+            if value != "*" {
+                runtimes.insert(value.as_str().unwrap().to_owned());
+            }
+        }
+        if observation.is_some_and(|v| !supported("observations", v))
+            || runtime.is_some_and(|v| !supported("runtimes", "*") && !supported("runtimes", v))
+            || args
+                .get("source")
+                .is_some_and(|source| item["id"] != *source)
+        {
+            continue;
+        }
+        if mode.is_some_and(|v| !supported("modes", v)) || !item["host_blocker"].is_null() {
+            let mut alternative = item.clone();
+            alternative["reason"] = item["host_blocker"]
+                .as_str()
+                .map_or_else(|| json!("different start mode required"), |s| json!(s));
+            alternatives.push(alternative);
+        } else {
+            matching.push(item.clone());
+        }
+    }
+    runtimes.extend(["c", "cpp", "rust"].map(String::from));
+    ensure!(
+        runtime.is_none_or(|s| runtimes.contains(s)),
+        "runtime not in this inventory"
+    );
+    inventory["observations"] = json!(tags);
+    inventory["runtimes"] = json!(runtimes);
+    inventory["sources"] = json!(matching);
+    inventory["alternatives"] = json!(alternatives);
+    Ok(())
+}
+
+#[test]
+fn each_registered_source_exposes_searchable_observations_and_its_own_admission_rules() {
+    let mut ids = BTreeSet::new();
+    for provider in super::registered() {
+        assert!(ids.insert(provider.id));
+        let entry = provider.candidate();
+        assert!(
+            !entry["observations"].as_array().unwrap().is_empty(),
+            "{}",
+            provider.id
+        );
+        assert_eq!(entry["rolling"], provider.rolling());
+        assert_eq!(entry["host_blocker"], json!(provider.host_blocker()));
+    }
+}

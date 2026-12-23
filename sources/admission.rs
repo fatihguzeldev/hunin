@@ -1,4 +1,4 @@
-use super::{Output, Provider, gpu};
+use super::{Output, Provider};
 use serde_json::Value;
 use std::path::Path;
 
@@ -57,31 +57,17 @@ impl Admission {
         if !provider.modes.contains(&mode) {
             return Some("source requires prepared mode");
         }
-        if plan.get("rolling").is_some()
-            && !matches!(provider.output, Output::Process)
-            && !matches!(id, "python.wall" | "python.memory" | "linux.perf")
-        {
+        if plan.get("rolling").is_some() && !provider.rolling() {
             return Some("source has no supported rolling clock or only exports at exit");
         }
         if !executable_matches(id, binding["program"]["path"].as_str().unwrap_or_default()) {
             return Some("resolved executable name does not match selected runtime");
         }
-        #[cfg(target_os = "linux")]
-        if id == "linux.cgroup" && !crate::platforms::cgroup::mounted() {
-            return Some("visible cgroup v2 root unavailable");
+        if let Some(reason) = provider.host_blocker() {
+            return Some(reason);
         }
         if id == "windows.etw" && plan["etw_scope"] != "system" {
             return Some("requires etw_scope=system for machine-wide capture and ETL retention");
-        }
-        #[cfg(target_os = "macos")]
-        if id == "macos.instruments" && !crate::platforms::instruments::executable().is_file() {
-            return Some("missing Xcode xctrace executable");
-        }
-        if id == "macos.sample" && !Path::new("/usr/bin/sample").is_file() {
-            return Some("missing /usr/bin/sample");
-        }
-        if let Some(reason) = gpu::unavailable(id) {
-            return Some(reason);
         }
         if matches!(id, "php.calls" | "ruby.calls" | "python.calls")
             && plan["function"]
