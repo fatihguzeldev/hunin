@@ -8,11 +8,14 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::*;
 #[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "macos")]
 pub(crate) mod instruments;
 #[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
 pub(crate) use macos::*;
+#[cfg(any(windows, test))]
+#[path = "windows/profiles.rs"]
+pub(crate) mod profiles;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

@@ -13,6 +13,10 @@ pub fn discover() -> Value {
     inventory["sdk_languages"] = json!(crate::bindings::LANGUAGES);
     inventory["host"] = json!({"os":env::consts::OS,"architecture":env::consts::ARCH,"logical_parallelism":std::thread::available_parallelism().ok().map(|n|n.get()),"ci":env::var_os("CI").is_some()});
     inventory["targets"] = platforms::targets();
+    #[cfg(windows)]
+    {
+        inventory["host"]["profile_sources"] = platforms::profiles::discover();
+    }
     inventory["effects"] = json!("passive OS process inspection only");
     inventory
 }
