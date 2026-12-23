@@ -1,5 +1,6 @@
 //! Native browser JSON exports. Timestamps stay in their source clock.
 //! A thread identifier or page label alone establishes no application attribution.
+mod profiles;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
@@ -42,6 +43,7 @@ pub fn chromium(bytes: &[u8]) -> Result<Vec<Value>> {
         }
         rows.push(row);
     }
+    profiles::append(events, &mut rows)?;
     Ok(rows)
 }
 
@@ -54,6 +56,42 @@ fn index(value: &Value) -> Result<usize> {
 fn cell<'a>(table: &Value, row: &'a Value, key: &str) -> Result<&'a Value> {
     row.get(index(&table["schema"][key])?)
         .with_context(|| format!("missing Gecko column {key}"))
+}
+
+fn gecko_frame(table: &Value, frame: &Value, worker: &str, frame_id: usize, name: &str) -> Value {
+    let mut out = json!({"id":[worker,frame_id],"frame_index":frame_id});
+    if name
+        .strip_prefix("0x")
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        out["address"] = json!(name);
+    } else {
+        out["name"] = json!(name);
+    }
+    for key in [
+        "innerWindowID",
+        "line",
+        "column",
+        "implementation",
+        "category",
+        "subcategory",
+    ] {
+        if let Ok(value) = cell(table, frame, key)
+            && value.is_u64()
+        {
+            out[key] = value.clone();
+        }
+    }
+    // A script location and source id in a window can recur in the frame
+    // table for each sampled PC. Keep each native position navigable.
+    if let Some((location, source)) = name.strip_suffix(']').and_then(|s| s.rsplit_once('['))
+        && source.parse::<u64>().is_ok()
+        && location.contains("://")
+        && out["innerWindowID"].as_u64().is_some_and(|n| n != 0)
+    {
+        out["id"] = json!([worker, out["innerWindowID"], name]);
+    }
+    out
 }
 
 pub fn firefox(bytes: &[u8]) -> Result<Vec<Value>> {
@@ -121,9 +159,9 @@ pub fn firefox(bytes: &[u8]) -> Result<Vec<Value>> {
                         .and_then(Value::as_str)
                         .context("missing frame location")?;
                     remaining = remaining
-                        .checked_sub(name.len() + 128)
+                        .checked_sub(name.len() * 2 + 256)
                         .context("Gecko frame expansion exceeds limit")?;
-                    stack.push(json!({"id":[worker,frame_id],"name":name}));
+                    stack.push(gecko_frame(frames, frame, &worker, frame_id, name));
                     id = cell(stacks, link, "prefix")?;
                 }
                 stack.reverse();

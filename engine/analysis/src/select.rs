@@ -230,6 +230,10 @@ fn validate_where(rows: &[Value], condition: &Value) -> Result<()> {
 
 pub(crate) fn frame_matches(frame: &Value, needle: &Value) -> bool {
     frame == needle
+        || (needle.get("id").is_some_and(|id| !id.is_null())
+            && ["id", "build", "mapping", "generation"]
+                .iter()
+                .all(|k| needle[*k] == frame[*k]))
         || (!needle.is_null()
             && (frame.get("name") == Some(needle) || frame.get("id") == Some(needle)))
 }

@@ -1,4 +1,5 @@
 //! V8 CPU profiles contain samples of execution, not precise per-frame durations.
+mod mapping;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -9,13 +10,25 @@ pub fn decode(input: &[u8]) -> Result<Vec<Value>> {
         "profile exceeds byte limit"
     );
     let profile: Value = serde_json::from_slice(input)?;
+    project(&profile, &mut (128usize * 1024 * 1024))
+}
+
+/// Decode a V8 profile with the enclosing trace's remaining expansion budget.
+pub fn project(profile: &Value, remaining: &mut usize) -> Result<Vec<Value>> {
     let nodes = profile["nodes"]
         .as_array()
         .context("missing profile nodes")?;
     let samples = profile["samples"]
         .as_array()
         .context("missing profile samples")?;
-    let deltas = profile["timeDeltas"].as_array();
+    ensure!(
+        nodes.len() + samples.len() <= 499_999,
+        "profile exceeds record limit"
+    );
+    let deltas = profile
+        .get("timeDeltas")
+        .map(|d| d.as_array().context("invalid timing column"))
+        .transpose()?;
     ensure!(
         deltas.is_none_or(|d| d.len() == samples.len()),
         "sample timing cardinality mismatch"
@@ -29,6 +42,9 @@ pub fn decode(input: &[u8]) -> Result<Vec<Value>> {
         let id = node["id"].as_u64().context("invalid node id")?;
         let mut frame = node["callFrame"].clone();
         ensure!(frame.is_object(), "missing callFrame");
+        for key in ["original", "build", "mapping"] {
+            frame.as_object_mut().unwrap().remove(key);
+        }
         frame["name"] = frame["functionName"].clone();
         frame["file"] = frame["url"].clone();
         frame["id"] = json!([
@@ -39,6 +55,13 @@ pub fn decode(input: &[u8]) -> Result<Vec<Value>> {
             frame["functionName"]
         ]);
         ensure!(frames.insert(id, frame).is_none(), "duplicate node id");
+        if let Some(parent) = node.get("parent") {
+            let parent = parent.as_u64().context("invalid parent id")?;
+            ensure!(
+                parents.insert(id, parent).is_none_or(|v| v == parent),
+                "ambiguous parent"
+            );
+        }
         for child in node["children"].as_array().into_iter().flatten() {
             ensure!(
                 parents
@@ -50,7 +73,9 @@ pub fn decode(input: &[u8]) -> Result<Vec<Value>> {
         rows.push(json!({"kind":"cpuprofile.node","node":node}));
     }
     ensure!(
-        parents.keys().all(|id| frames.contains_key(id)),
+        parents
+            .iter()
+            .all(|(id, p)| frames.contains_key(id) && frames.contains_key(p)),
         "missing child"
     );
     let mut done = HashSet::new();
@@ -67,14 +92,14 @@ pub fn decode(input: &[u8]) -> Result<Vec<Value>> {
         done.extend(visited);
     }
     let mut time = profile["startTime"].as_i64();
-    let mut remaining = 128usize * 1024 * 1024;
+    mapping::apply(profile, &mut frames, &mut rows, remaining)?;
     for (i, sample) in samples.iter().enumerate() {
         let mut id = sample.as_u64().context("invalid sample id")?;
         let mut stack = vec![];
         loop {
             ensure!(stack.len() < 4096, "stack depth exceeds limit");
             let frame = frames.get(&id).context("missing sample node")?;
-            remaining = remaining
+            *remaining = remaining
                 .checked_sub(serde_json::to_vec(frame)?.len())
                 .context("profile expansion exceeds limit")?;
             stack.push(frame);
@@ -88,6 +113,9 @@ pub fn decode(input: &[u8]) -> Result<Vec<Value>> {
         if let Some(d) = deltas {
             let delta = d[i].as_i64().context("invalid delta")?;
             row["delta_us"] = json!(delta);
+            if delta < 0 {
+                row["time_order"] = json!("nonmonotonic");
+            }
             if let Some(previous) = time {
                 let next = previous
                     .checked_add(delta)

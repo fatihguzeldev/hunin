@@ -73,6 +73,7 @@ pub(crate) fn analyze(
     let mut total = json!(0);
     let mut missing = json!(0);
     let mut lost = json!(0);
+    let mut unknown_loss = false;
     let mut truncated = json!(0);
     let mut filtered = json!(0);
     let mut budget = 128usize * 1024 * 1024;
@@ -80,10 +81,15 @@ pub(crate) fn analyze(
     let mut count = 0;
     for row in rows {
         let Some(stack) = row["stack"].as_array() else {
+            unknown_loss |= row["lost"] == true;
             continue;
         };
         let origin = json!([
-            row["_recording"],
+            if row["_origin"].is_null() || row["_generation"].is_null() {
+                &row["_recording"]
+            } else {
+                &Value::Null
+            },
             row["_source"],
             row["_generation"],
             row["_artifact"]
@@ -107,6 +113,7 @@ pub(crate) fn analyze(
         }
         let mut seen = BTreeSet::new();
         let mut path = vec![];
+        let mut prefix = vec![];
         let mut cost = 0;
         let mut source = reference(row);
         for (i, frame) in stack.iter().enumerate() {
@@ -140,23 +147,25 @@ pub(crate) fn analyze(
                 }
                 _ => bail!("unsupported stack operation"),
             };
-            source["position"] = json!(i);
-            budget = budget
-                .checked_sub(serde_json::to_vec(&source)?.len() + key_cost(frame)?)
-                .context("stack result exceeds limit")?;
-            let entry = result.entry(identity).or_insert_with(|| {
-                let mut row = json!({"frame":frame,"self":0,"inclusive":0,"refs":[]});
-                if op == "paths" {
-                    row["stack"] = json!(&stack[..=i])
-                }
-                row
-            });
-            entry["inclusive"] = add(&entry["inclusive"], &value)?;
             let leaf = if op == "ranking" {
                 stack.last().is_some_and(|f| identity_matches(f, frame))
             } else {
                 i + 1 == stack.len()
             };
+            source["position"] = json!(if leaf { stack.len() - 1 } else { i });
+            budget = budget
+                .checked_sub(serde_json::to_vec(&source)?.len() + key_cost(frame)?)
+                .context("stack result exceeds limit")?;
+            let entry = result
+                .entry(identity)
+                .or_insert_with(|| json!({"frame":frame,"self":0,"inclusive":0,"refs":[]}));
+            if op == "paths" {
+                prefix.push(entry["frame"].clone());
+                if entry.get("stack").is_none() {
+                    entry["stack"] = Value::Array(prefix.clone());
+                }
+            }
+            entry["inclusive"] = add(&entry["inclusive"], &value)?;
             if leaf && !unresolved(frame) {
                 entry["self"] = add(&entry["self"], &value)?
             }
@@ -178,7 +187,10 @@ pub(crate) fn analyze(
     output["total"] = total;
     output["samples"] = json!(count);
     output["unresolved"] = missing;
-    output["lost"] = lost;
+    output["lost"] = if unknown_loss { Value::Null } else { lost };
+    if unknown_loss {
+        output["loss_reason"] = json!("source reported loss without a measured weight");
+    }
     output["truncated_weight"] = truncated;
     output["filtered_weight"] = if unknown_filter {
         Value::Null
