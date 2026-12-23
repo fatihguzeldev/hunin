@@ -115,7 +115,11 @@ test('one Go execution survives a GUI → MCP → CLI handoff', {timeout:60000},
     assert.equal(cli('query',{id:live.id,source:'go.cpu'}).rows.length,0);
     const metrics = cli('query',{id:live.id,source:'process'});
     assert.ok(metrics.provisional && metrics.rows.length > 0);
-    assert.deepEqual(live.rows.map(row => row.name),['work','work','checksum']);
+    assert.deepEqual(live.rows.map(row => [row.kind,row.name]),[
+      ['start','work'],['end','work'],['custom','batch'],['value','checksum']
+    ]);
+    assert.deepEqual(live.rows[2].value,{items:1});
+    assert.equal(live.rows[2].fields['value.items'].unit,'count');
     assert.equal(live.rows.at(-1).value,1777);
     assert.equal(metrics.rows[0].pid,live.rows.at(-1).pid);
   } finally {
