@@ -318,15 +318,18 @@ impl View<'_> {
     }
 
     pub fn get(&self, id: &str) -> Result<Value> {
-        let item: Value = self
-            .db
+        self.find(id)?.context("item unavailable")
+    }
+
+    pub fn find(&self, id: &str) -> Result<Option<Value>> {
+        self.db
             .query_row(
                 "SELECT body FROM history WHERE id=? AND rev<=? ORDER BY rev DESC LIMIT 1",
                 params![id, self.seq],
                 |r| r.get(0),
             )
-            .context("item unavailable")?;
-        Ok(item)
+            .optional()
+            .context("cannot read project item")
     }
 
     pub fn visit_items(&self, mut visit: impl FnMut(Value) -> Result<()>) -> Result<()> {

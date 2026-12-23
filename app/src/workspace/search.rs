@@ -108,15 +108,14 @@ pub(super) fn status(v: &View, args: &Value, scope: Option<&Scope>) -> Result<Va
             };
             item = filtered;
         }
-        if matches!(item["kind"].as_str(), Some("selection" | "comparison"))
-            && item["links"]
-                .as_array()
-                .context("missing links")?
-                .iter()
-                .any(|link| v.get(link.as_str().unwrap_or_default()).is_err())
-        {
-            item.as_object_mut().unwrap().remove("result");
-            item["unavailable"] = json!(true);
+        if matches!(item["kind"].as_str(), Some("selection" | "comparison")) {
+            for link in item["links"].as_array().context("missing links")? {
+                if v.find(link.as_str().context("invalid link")?)?.is_none() {
+                    item.as_object_mut().unwrap().remove("result");
+                    item["unavailable"] = json!(true);
+                    break;
+                }
+            }
         }
         let on_page = total >= offset && total - offset < limit;
         if !needle.is_empty() || on_page {

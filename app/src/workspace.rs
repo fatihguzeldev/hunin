@@ -175,11 +175,12 @@ pub fn get(v: &View, id: &str) -> Result<Value> {
         item["originals"] = json!(v.originals(id)?);
     }
     if let Some(links) = item["links"].as_array() {
-        let missing: Vec<_> = links
-            .iter()
-            .filter(|target| v.get(target.as_str().unwrap_or_default()).is_err())
-            .cloned()
-            .collect();
+        let mut missing = vec![];
+        for target in links {
+            if v.find(target.as_str().context("invalid link")?)?.is_none() {
+                missing.push(target);
+            }
+        }
         if !missing.is_empty() {
             if item["kind"] == "selection" || item["kind"] == "comparison" {
                 bail!("saved evidence unavailable");
