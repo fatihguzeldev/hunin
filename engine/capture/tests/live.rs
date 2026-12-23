@@ -244,6 +244,26 @@ fn installed_bundles() {
         }
         plan["cwd"] = json!(dir.path());
         let (out, events) = run(&plan);
+        let signals: Vec<_> = events
+            .iter()
+            .filter(|(id, _)| id == "sdk")
+            .map(|(_, e)| e)
+            .collect();
+        assert_eq!(signals.len(), 4, "{language} {out}");
+        for (i, kind) in ["start", "end", "custom", "value"].iter().enumerate() {
+            assert_eq!(signals[i]["kind"], *kind, "{language}");
+            assert_eq!(signals[i]["sequence"], i + 1);
+            assert!(signals[i]["source_ns"].is_number());
+            assert!(signals[i]["clock"].is_string());
+            assert_eq!(signals[i]["producer"], signals[0]["producer"]);
+        }
+        assert_eq!(signals[0]["operation"], "work-1");
+        assert_eq!(signals[1]["operation"], "work-1");
+        assert_eq!(
+            signals[2]["fields"]["value.items"],
+            json!({"unit":"count","meaning":"completed items"})
+        );
+        assert_eq!(signals[2]["value"]["items"], 1);
         assert!(
             out["checks"]
                 .as_array()

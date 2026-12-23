@@ -31,6 +31,11 @@ func main() {
 	observe("start", "work", nil, "")
 	checksum := measuredLoop(start.Add(400 * time.Millisecond))
 	observe("end", "work", time.Since(start).Nanoseconds(), "ns")
+	if err := ObserveWith("custom", "batch", map[string]int{"items": 1}, "", "work-1", SignalContext{
+		Fields: map[string]any{"value.items": map[string]string{"unit": "count", "meaning": "completed items"}},
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 	observe("value", "checksum", checksum, "count")
 	fmt.Println(checksum)
 	if err = finish(); err != nil {

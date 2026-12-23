@@ -32,6 +32,8 @@ pub(crate) struct Source {
     open: BTreeSet<String>,
     seen: BTreeSet<String>,
     sequence: BTreeMap<String, u64>,
+    missing_sequence_numbers: u64,
+    rejected_boundaries: Vec<Value>,
     overflow: bool,
     #[cfg(target_os = "linux")]
     pub symbols: crate::platforms::images::MainSymbols,
@@ -90,6 +92,8 @@ impl Source {
             open: BTreeSet::new(),
             seen: BTreeSet::new(),
             sequence: BTreeMap::new(),
+            missing_sequence_numbers: 0,
+            rejected_boundaries: vec![],
             overflow: false,
             #[cfg(target_os = "linux")]
             symbols: Default::default(),
@@ -179,6 +183,9 @@ impl Source {
                 && row.get("time_ns").is_none(),
             "reserved event field"
         );
+        if self.id == "sdk" {
+            crate::bindings::observation::validate(&mut row)?;
+        }
         let name = row["name"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -206,10 +213,17 @@ impl Source {
             .transpose()?;
         if let Some(seq) = sequence {
             ensure!(seq > previous, "duplicate or out of order sequence");
+        }
+        if let Some(local) = row
+            .get("event_id")
+            .cloned()
+            .or_else(|| sequence.map(Value::from))
+        {
             row["event_id"] = if producer.is_empty() {
-                json!(seq)
+                local
             } else {
-                json!([producer, seq]).to_string().into()
+                row["producer_event_id"] = local.clone();
+                json!([producer, local]).to_string().into()
             };
         }
         let kind = row["kind"].as_str().context("missing event kind")?;
@@ -219,15 +233,18 @@ impl Source {
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .context("missing operation ID")?;
-                let key = if producer.is_empty() {
-                    id.to_owned()
-                } else {
-                    json!([producer, id]).to_string()
-                };
-                if kind == "start" {
-                    ensure!(!self.open.contains(&key), "duplicate operation start")
-                } else {
-                    ensure!(self.open.contains(&key), "unmatched operation end")
+                let key = json!([producer, row["context"], row["task"], id]).to_string();
+                if self.open.contains(&key) == (kind == "start") {
+                    let reason = if kind == "start" {
+                        "duplicate operation start"
+                    } else {
+                        "unmatched operation end"
+                    };
+                    if self.rejected_boundaries.len() < 32 {
+                        self.rejected_boundaries.push(json!({"reason":reason,"operation":id,"name":name,
+                            "producer":producer,"context":row["context"],"task":row["task"],"sequence":sequence}));
+                    }
+                    anyhow::bail!(reason);
                 }
                 Some((key, kind == "start"))
             }
@@ -268,6 +285,9 @@ impl Source {
         }
         if let Some(seq) = sequence {
             if seq != previous + 1 {
+                self.missing_sequence_numbers = self
+                    .missing_sequence_numbers
+                    .saturating_add(seq - previous - 1);
                 self.reject("producer sequence gap")
             }
             self.sequence.insert(producer, seq);
@@ -500,6 +520,14 @@ impl Source {
         outcome["omitted_gaps"] = json!(self.omitted_gaps);
         outcome["missed_intervals"] = json!(self.missed);
         outcome["open_operations"] = json!(self.open);
+        if self.id == "sdk" {
+            outcome["stream_byte_limit"] = json!(STREAM_LIMIT);
+            outcome["bytes_read"] = json!(STREAM_LIMIT - self.remaining);
+            outcome["truncated"] = json!(self.overflow);
+            outcome["missing_sequence_numbers"] = json!(self.missing_sequence_numbers);
+            outcome["rejected_boundary_examples"] = json!(self.rejected_boundaries);
+            outcome["undelivered_tail"] = json!("unknown");
+        }
         outcome
     }
 }

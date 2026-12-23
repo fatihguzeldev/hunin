@@ -8,5 +8,11 @@ def measured_work():
 observe("start", "work", operation="work-1")
 checksum = measured_work()
 observe("end", "work", operation="work-1")
+observe(
+    "custom",
+    "batch",
+    {"items": 1},
+    fields={"value.items": {"unit": "count", "meaning": "completed items"}},
+)
 observe("value", "checksum", checksum, "count")
 print(checksum)

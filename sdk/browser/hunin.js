@@ -3,10 +3,12 @@
   const slot = Symbol.for('hunin.browser.context');
   const context = globalThis[slot] ??= crypto.randomUUID();
   const context_kind = typeof document === 'undefined' ? 'worker' : top === globalThis ? 'page' : 'frame';
-  let sequence = 0;
-  globalThis.observe = (kind, name, value = null, unit = '', operation = '') => {
+  const seq = Symbol.for('hunin.browser.sequence');
+  globalThis[seq] ??= 0;
+  globalThis.observe = (kind, name, value = null, unit = '', operation = '', { fields, links, task } = {}) => {
     const row = {
-      context, context_kind, sequence: ++sequence, kind, name, value, unit, operation,
+      context, context_kind, sequence: ++globalThis[seq], kind, name, value, unit, operation,
+      fields, links, task,
       source_ms: performance.now(), origin_ms: performance.timeOrigin,
     };
     const request = new XMLHttpRequest();

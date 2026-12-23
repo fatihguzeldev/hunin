@@ -2,6 +2,7 @@
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+pub(crate) mod observation;
 
 pub const LANGUAGES: &[&str] = &[
     "go",

@@ -161,6 +161,9 @@ fn page_checks(inputs: [(&str, &str); 2]) {
         assert!(events.iter().any(|e| e["scope"] == "browser_document"
             && e["value"] == 1777
             && e["context"].is_string()));
+        assert!(events.iter().any(|e| e["kind"] == "custom"
+            && e["value"]["items"] == 1
+            && e["fields"]["value.items"]["unit"] == "count"));
         if language.starts_with("safari") {
             assert!(
                 timeline

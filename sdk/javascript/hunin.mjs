@@ -5,6 +5,7 @@ import { AsyncLocalStorage, executionAsyncId } from 'node:async_hooks';
 import { threadId } from 'node:worker_threads';
 
 const context = 'worker-' + threadId;
+const producer = randomUUID();
 const tasks = new AsyncLocalStorage();
 let sequence = 0;
 
@@ -16,7 +17,7 @@ function emit(kind, name, fields) {
     kind, name, ...fields,
     pid: process.pid,
     worker: String(threadId),
-    producer: context,
+    producer,
     context,
     task: tasks.getStore(),
     runtime_task: asyncId > 0 ? context + '/async-' + asyncId : undefined,
@@ -29,8 +30,8 @@ function emit(kind, name, fields) {
   appendFileSync(path, JSON.stringify(row) + '\n');
 }
 
-export function observe(kind, name, value = null, unit = '', operation = '') {
-  emit(kind, name, { value, unit, operation });
+export function observe(kind, name, value = null, unit = '', operation = '', { fields, links } = {}) {
+  emit(kind, name, { value, unit, operation, fields, links });
 }
 
 // Pass the returned string in the application's message. A matching name or
