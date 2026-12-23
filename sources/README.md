@@ -61,10 +61,10 @@ the `chromium`, `firefox` and `safari` bundles contain a document and script. ty
 
 | id | setup and effects |
 | --- | --- |
-| `chromium.trace` | chromium startup tracing in a fresh user-data directory. traces may include unrelated browser activity. the example dumps the dom. |
+| `chromium.trace` | chromium startup tracing in a fresh user-data directory. records the devtools timeline, loading, user timing and v8 with cpu sampling. traces may include unrelated browser activity. the example dumps the dom. |
 | `firefox.profile` | firefox with a fresh profile and gecko profiler shutdown export. decoding depends on the format version. the example writes a screenshot in the working directory. |
 | `safari.timeline` | use `["node","{page}"]` on macos with node 22 or later and existing safari automation permission. opens one visible webdriver session. the helper launches `/usr/bin/safaridriver`, checks the apple listener with `lsof` and `ps`, reads `body.innerText` and up to 4096 buffered performance entries at load, then requests deletion of that session. the shared safari app can stay open. process rows describe the node coordinator. timing entries cannot attribute javascript cpu and earlier evictions may be unknown. |
-| `metal.compute` | use `metal` with swift on apple silicon. the helper waits for each compute, render or blit command buffer. stage counters default to timestamps. select another exposed counter set by its exact `metal_set` name. read raw samples with the reported device and stage order. |
+| `metal.compute` | use `metal` with swift on apple silicon. the helper waits for each compute, render or blit command buffer and takes two paired timestamp readings. stage timing estimates have unbounded drift. stage counters default to timestamps. select another exposed counter set by its exact `metal_set` name. read raw samples with the reported device and stage order. |
 | `cuda.events` | use `cuda` with `nvcc`, a compatible driver and device. cuda events synchronize the measured stream. the launch constraints describe theoretical limits. live device access must be verified on that host. |
 
 ## retention and interpretation

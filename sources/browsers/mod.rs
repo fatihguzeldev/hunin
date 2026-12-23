@@ -16,7 +16,7 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
             id: "chromium.trace",
             output: File("trace.json", "chromium-trace"),
             scope: "browser startup trace including unrelated contexts",
-            setup: "Chromium --trace-startup with JSON output and isolated user data. Retains trace events.",
+            setup: "Chromium startup tracing of DevTools timeline, loading, User Timing and V8 with CPU sampling. Isolated user data and JSON output.",
             modes: PREPARED,
             hold: false,
         },
@@ -62,7 +62,11 @@ pub(super) fn prepare(
             .splice(
                 0..0,
                 [
-                    "--trace-startup".into(),
+                    concat!(
+                        "--trace-startup=devtools.timeline,loading,blink.user_timing,v8,",
+                        "disabled-by-default-v8.cpu_profiler,disabled-by-default-devtools.timeline"
+                    )
+                    .into(),
                     "--trace-startup-format=json".into(),
                     format!("--trace-startup-file={}", dir.join("trace.json").display()),
                     format!("--user-data-dir={}", dir.join("browser").display()),
