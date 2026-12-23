@@ -34,6 +34,7 @@ pub(crate) struct Source {
     completed: bool,
     pub values: BTreeMap<String, Value>,
     gaps: Vec<Value>,
+    omitted_gaps: u64,
     missed: u64,
 }
 pub(crate) fn original(path: &Path, max: u64) -> Result<(Vec<u8>, bool)> {
@@ -88,6 +89,7 @@ impl Source {
             completed: false,
             values: BTreeMap::new(),
             gaps: vec![],
+            omitted_gaps: 0,
             missed: 0,
         })
     }
@@ -112,10 +114,12 @@ impl Source {
         let missed = (current - previous) / period;
         if missed >= 2 {
             self.missed += missed - 1;
-            if self.gaps.len() < 256 {
-                self.gaps
-                    .push(json!({"after_ns":previous,"before_ns":current,"missed":missed-1}))
+            if self.gaps.len() == 256 {
+                self.gaps.pop();
+                self.omitted_gaps += 1;
             }
+            self.gaps
+                .push(json!({"after_ns":previous,"before_ns":current,"missed":missed-1}));
             self.reason.get_or_insert_with(|| "sampling gap".into());
         }
     }
@@ -423,6 +427,7 @@ impl Source {
             "unknown"
         });
         outcome["gaps"] = json!(self.gaps);
+        outcome["omitted_gaps"] = json!(self.omitted_gaps);
         outcome["missed_intervals"] = json!(self.missed);
         outcome["open_operations"] = json!(self.open);
         outcome
@@ -434,6 +439,22 @@ mod tests {
     use super::*;
     fn source(dir: &Path) -> Source {
         Source::start(&json!({"available":true,"required":true,"id":"sdk"}), dir).unwrap()
+    }
+    #[test]
+    fn latest_gap_advances_after_the_history_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut periodic = source(dir.path());
+        periodic.offer["delivery"] = json!("periodic");
+        for n in 0..300 {
+            periodic.gap(2 * n, 2 * n + 2, 1);
+        }
+        assert_eq!(periodic.gaps.len(), 256);
+        assert_eq!(periodic.omitted_gaps, 44);
+        periodic.publish(json!({}), 601, &mut |_, row| {
+            assert_eq!(row["sampling_last_gap"]["before_ns"], 600);
+            assert_eq!(row["sampling_missed_intervals"], 300);
+            Ok(())
+        });
     }
     #[test]
     fn independent_writers_and_failed_deliveries() {

@@ -15,7 +15,6 @@ pub struct Buffer {
     max_bytes: usize,
     max_rows: usize,
     evicted: u64,
-    lost_until: Option<u64>,
     metrics: Value,
     windows: BTreeMap<String, Window>,
     interval_ns: Option<u64>,
@@ -114,7 +113,6 @@ impl Buffer {
             max_bytes: bound("max_bytes", 8 << 20, 64 << 20)?,
             used: 0,
             evicted: 0,
-            lost_until: None,
             entries: VecDeque::new(),
             metrics: json!({}),
             windows: BTreeMap::new(),
@@ -167,7 +165,6 @@ impl Buffer {
             let old = self.entries.pop_front().context("inconsistent buffer")?;
             self.used -= old.size;
             self.windows.get_mut(&old.source).unwrap().evict(old.time);
-            self.lost_until = Some(self.lost_until.unwrap_or(0).max(old.time));
             self.evicted += 1;
         }
         let window = self.windows.entry(source.to_owned()).or_default();
@@ -239,15 +236,25 @@ impl Buffer {
             kept += 1;
         }
         ensure!(kept > 0, "no observations retained in this interval");
-        let coverage = if self.lost_until.is_some_and(|t| t >= start) {
+        let empty = Window::default();
+        let actual: BTreeMap<_, _> = self
+            .windows
+            .iter()
+            .map(|(key, w)| {
+                (
+                    key,
+                    w.selection(included.get(key.as_str()).unwrap_or(&empty), start, end),
+                )
+            })
+            .collect();
+        let coverage = if actual
+            .values()
+            .any(|source| source["coverage"] == "partial")
+        {
             "partial"
         } else {
             "unknown"
         };
-        let actual: BTreeMap<_, _> = included
-            .iter()
-            .map(|(key, w)| (key, w.describe()))
-            .collect();
         item["status"] = json!("partial");
         item["summary"] = json!({"selected_sources":actual,"delivery":"complete","coverage":coverage,"rows":kept,"evictions":self.evicted,"interval":[start,end],"source_plan":c.get(owner)?["plan"]});
         c.put(item)?;
