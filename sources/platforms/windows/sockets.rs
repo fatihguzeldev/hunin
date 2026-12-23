@@ -82,7 +82,7 @@ impl Table {
             let peer =
                 remote.filter(|v| code != Some(2) && (port(v) != 0 || !addr(v).is_unspecified()));
             rows.push(json!({
-                "kind":"event","name":"socket_endpoint","scope":"endpoint",
+                "kind":"event","name":"socket_endpoint","scope":"endpoint","additive":false,
                 "provider":if code.is_some() {"GetExtendedTcpTable"}else{"GetExtendedUdpTable"},
                 "owner_pid":pid,"family":if v6 {"ipv6"}else{"ipv4"},
                 "protocol":if code.is_some() {"tcp"}else{"udp"},
@@ -195,6 +195,7 @@ pub(crate) fn rows(root: &super::Instance) -> Result<Vec<Value>> {
     let incomplete = !unavailable.is_empty() || omitted != 0;
     rows.push(json!({"kind":"event","scope":"process",
         "name":if incomplete{"sockets_incomplete"}else{"socket_snapshot"},
+        "quantity":"gauge","units":{"observed_endpoints":"endpoints","omitted_endpoints":"endpoints"},
         "observed_endpoints":rows.len(),"omitted_endpoints":omitted,
         "unavailable_tables":unavailable,
         "reason":incomplete.then_some("incomplete IP Helper endpoint tables"),
@@ -262,7 +263,7 @@ mod tests {
         assert!(rows[2]["remote_address"].is_null() && rows[2]["state"].is_null());
         assert!(
             rows.iter()
-                .all(|r| r.get("quantity").is_none() && r.get("value").is_none())
+                .all(|r| r["additive"] == false && r.get("value").is_none())
         );
     }
 

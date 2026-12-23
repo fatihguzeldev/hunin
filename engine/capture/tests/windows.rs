@@ -55,6 +55,12 @@ fn selected_loopback_bindings_are_passive_and_have_no_queue_or_traffic_claims() 
                 .unwrap()
                 .contains("private-test-data")
         );
+        let summary = rows
+            .iter()
+            .find(|r| r["name"] == "socket_snapshot" || r["name"] == "sockets_incomplete")
+            .unwrap();
+        assert_eq!(summary["quantity"], "gauge");
+        assert_eq!(summary["units"]["observed_endpoints"], "endpoints");
         let endpoints = rows
             .iter()
             .filter(|r| r["name"] == "socket_endpoint")
