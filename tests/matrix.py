@@ -125,7 +125,7 @@ def tool_version(tool, runtime):
 
 # Keep managed and interpreted targets alive over several sample periods.
 # The control transcript also checks the unchanged command outside Hunin.
-def prepare(root, runtime, variant, *, controls=False):
+def prepare(root, runtime, variant, *, controls=False, customize=None):
     guide = cli(root, "sdk", language=runtime)
     files = guide["files"]
     if runtime in WEB:
@@ -194,6 +194,8 @@ static class Fixture {
         files["calls.c"] = cli(root, "sdk", language="linux-calls")["files"]["calls.c"]
     if runtime == "rust" and sys.platform == "linux":
         files["wall.c"] = cli(root, "sdk", language="linux-wall")["files"]["wall.c"]
+    if customize:
+        customize(runtime, files, guide["plan"]["argv"])
     if controls:
         between.instrument(runtime, files, guide["plan"]["argv"])
     for path, data in files.items():
