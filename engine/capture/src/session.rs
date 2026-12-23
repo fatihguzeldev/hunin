@@ -572,8 +572,6 @@ pub fn record_with_lifecycle(
                                 if source.id == "threads" {
                                     row["scope"] = json!("thread")
                                 }
-                                row["read_start_ns"] = json!(before);
-                                row["time_ns"] = json!(at);
                                 if matches!(
                                     row["name"].as_str(),
                                     Some("io_incomplete" | "sockets_incomplete" | "vm_incomplete")
@@ -592,7 +590,7 @@ pub fn record_with_lifecycle(
                                 if row["name"] == "thread_unavailable" {
                                     source.reject("partial thread enumeration");
                                 }
-                                source.publish(row, at, emit)
+                                source.publish_snapshot(row, before, at, emit)
                             }
                         }
                     }
@@ -614,11 +612,18 @@ pub fn record_with_lifecycle(
                             if instance.image != s.instance.image
                                 || instance.image_id != s.instance.image_id
                             {
-                                source.publish(json!({"kind":"event","name":"image_changed","target":instance.id(),"time_ns":at,"pid":id,
-                                "previous_image":instance.image,"previous_image_id":instance.image_id,"image":s.instance.image,"image_id":s.instance.image_id,"boundary":"first observed with new image"}),at,emit);
+                                source.publish_snapshot(
+                                    json!({"kind":"event","name":"image_changed","target":instance.id(),"pid":id,
+                                        "previous_image":instance.image,"previous_image_id":instance.image_id,
+                                        "image":s.instance.image,"image_id":s.instance.image_id,
+                                        "boundary":"first observed with new image"}),
+                                    before,
+                                    at,
+                                    emit,
+                                );
                                 *instance = s.instance.clone();
                             }
-                            for mut row in s.rows(before, at) {
+                            for mut row in s.rows() {
                                 if actual["binding"].get("safari").is_some() {
                                     row["process_role"] = json!(if id == pid {
                                         "WebDriver coordinator"
@@ -626,7 +631,7 @@ pub fn record_with_lifecycle(
                                         "shared Safari application, excludes WebContent"
                                     });
                                 }
-                                source.publish(row, at, emit)
+                                source.publish_snapshot(row, before, at, emit)
                             }
                         }
                         Err(e) => {

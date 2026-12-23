@@ -135,6 +135,13 @@ impl Source {
             self.reason.get_or_insert_with(|| "sampling gap".into());
         }
     }
+    pub fn publish_snapshot(&mut self, mut row: Value, before: u64, at: u64, emit: &mut Emit) {
+        // The OS can observe each field at any point during the read.
+        row["read_start_ns"] = json!(before);
+        row["time_ns"] = json!(at);
+        row["time_bounds"] = json!([before, at]);
+        self.publish(row, at, emit)
+    }
     pub fn publish(&mut self, row: Value, at: u64, emit: &mut Emit) {
         if let Err(error) = self.try_publish(row, at, emit) {
             self.reject(error);

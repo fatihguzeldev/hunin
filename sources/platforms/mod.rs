@@ -52,9 +52,9 @@ pub(crate) struct Sample {
     pub native: Value,
 }
 impl Sample {
-    pub fn rows(&self, start: u64, end: u64) -> [Value; 2] {
+    pub fn rows(&self) -> [Value; 2] {
         let i = &self.instance;
-        let mut cpu = json!({"kind":"metric","name":"cpu_time","unit":"ns","quantity":"cumulative","value":self.user_ns+self.kernel_ns,"time_ns":end,"read_start_ns":start,"target":i.id(),"pid":i.pid,"parent_pid":i.parent,"scope":"process","image":i.image,"image_id":i.image_id});
+        let mut cpu = json!({"kind":"metric","name":"cpu_time","unit":"ns","quantity":"cumulative","value":self.user_ns+self.kernel_ns,"target":i.id(),"pid":i.pid,"parent_pid":i.parent,"scope":"process","image":i.image,"image_id":i.image_id});
         let mut memory = cpu.clone();
         cpu["user_ns"] = json!(self.user_ns);
         cpu["kernel_ns"] = json!(self.kernel_ns);
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn process_snapshot_preserves_accounting_and_native_units() {
         let sample = super::sample(std::process::id()).unwrap();
-        let rows = sample.rows(1, 2);
+        let rows = sample.rows();
         let cpu = &rows[0];
         assert_eq!(cpu["units"]["kernel_ns"], "ns");
         assert_eq!(

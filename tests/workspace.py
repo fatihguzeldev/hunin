@@ -50,6 +50,47 @@ class Client(unittest.TestCase):
 
 
 class Workspace(Client):
+    def test_snapshot_time_bounds(self):
+        plan = dict(pid=os.getpid(), sources=["process", "threads"], duration_ms=300, interval_ms=40)
+        rid = self.run_op("record", request="bounds", plan=plan)["id"]
+        report = self.wait(rid)
+        for source in plan["sources"]:
+            rows = self.run_op("query", id=rid, source=source)["rows"]
+            self.assertTrue(rows, report["summary"])
+            for row in rows:
+                self.assertEqual(row["time_bounds"], [row["read_start_ns"], row["time_ns"]])
+
+        def readings(**query):
+            return self.run_op(
+                "query", id=rid, source="process", query=dict(where={"name": "cpu_time"}, **query)
+            )
+
+        points = readings()["rows"]
+        self.assertGreater(len(points), 1)
+        first, last = points[0], points[-1]
+        start, end = first["time_bounds"]
+        self.assertLess(start, end)
+        self.assertEqual(readings(interval=[start, end + 1])["rows"], [first])
+        for interval in ([end, end + 1], [start, end]):
+            result = readings(interval=interval)["result"]
+            self.assertEqual(result["included"], 0)
+            self.assertEqual(result["indeterminate"], 1)
+
+        counter = dict(continuous=True, extended=True)
+        rate = readings(op="rate", counter=counter)["rows"][0]
+        self.assertIsNone(rate["rate"])
+        self.assertEqual(rate["change"], last["value"] - first["value"])
+        self.assertEqual(
+            rate["duration_bounds"], [last["read_start_ns"] - end, last["time_ns"] - start]
+        )
+
+        # A read_start_ns field alone never changed the meaning of an imported timestamp.
+        legacy = dict(name="cpu_time", read_start_ns=10, time_ns=20)
+        old = self.run_op("contribute", request="old", source="legacy", rows=[legacy])["id"]
+        selected = self.run_op("query", id=old, query=dict(interval=[20, 21]))["rows"]
+        self.assertEqual(len(selected), 1)
+        self.assertNotIn("time_bounds", selected[0])
+
     def test_work_between_periodic_samples(self):
         guide = self.run_op("sdk", language="python")
         (self.root / "hunin.py").write_text(guide["files"]["hunin.py"])
