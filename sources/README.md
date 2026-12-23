@@ -62,19 +62,23 @@ the following sources require `prepared` mode. use `sdk` with the language in th
 
 ### macOS thread stacks
 
-request the `macos-unwind` sdk, compile `unwind.c` using the supplied `prepare` command and link `unwind.o` directly into a native, thin Mach-O executable. the sdk includes a Rust example. for C and C++, keep the object files until `dsymutil` has generated the dSYM. include the actual DWARF file and any libraries you want resolved, for example
+request the `macos-unwind` sdk, compile `unwind.c` using the supplied `prepare` command and link `unwind.o` directly into the program. the sdk includes a Rust example. for a universal C or C++ program use `-arch arm64 -arch x86_64` when compiling both the program and the helper and when linking. keep the object files until `dsymutil` has generated the dSYM. include the actual DWARF file and any libraries you want resolved, for example
 
 ```json
 {"mode":"prepared","argv":["./probe"],"sources":["process","macos.unwind"],"inputs":["probe.dSYM/Contents/Resources/DWARF/probe","libwork.dylib","libwork.dylib.dSYM/Contents/Resources/DWARF/libwork.dylib"]}
 ```
 
-preview checks the executable and helper marker without starting work. the linked helper uses a private, immediately unlinked shared memory channel set up for that launch. it closes the inherited descriptor and prevents inheritance of the mapping. its observer thread briefly suspends each other thread and copies registers and up to 64 KiB from the stack mapping before resuming it. the helper can affect scheduling and application latency. it requires no signals or external task port. `macos.sample` remains available separately for aggregate attachment to a running program.
+preview checks the helper marker in every executable slice without starting work. each slice needs a distinct architecture and UUID. the running image must match the native arm64 or x86-64 slice. before releasing the program, hunin checks the helper PID, process lifetime and running image UUID. it cannot unwind a translated process.
+
+the linked helper uses a private, immediately unlinked shared memory channel set up for that launch. it closes the inherited descriptor and prevents inheritance of the mapping. its observer thread briefly suspends each other thread and copies registers and up to 64 KiB from the stack mapping before resuming it. the helper can affect scheduling and application latency. it requires no signals or external task port. `macos.sample` remains available separately for aggregate attachment to a running program.
 
 the recording retains addresses, thread identities, observed Mach run states from before suspension and acquisition windows. stack memory and registers are discarded. these are wall observations, including waiting threads. they do not establish CPU time or invocation counts. the walker uses compact unwind or DWARF and can fall back to frame pointers. an unverified image stops the walk, including system libraries outside the selected inputs. inspect `unwind_gap` on truncated stacks and `unwind_incomplete` for missed threads and mapping or symbol failures.
 
 each request covers up to 64 threads and 128 frames each. dyld callbacks track up to 1024 images. a mapping change during acquisition invalidates that batch. the walker binds up to 16 mapping generations. resolution matches the running executable, loaded UUIDs, reviewed SHA-256 digests and dSYM architectures. up to 64 reviewed binaries totaling 64 MiB and 32 MiB of dSYM files are read. `python3 scripts/test.py native-unwind` checks optimized C, C++ and Rust callers and an inlined library function against `dwarfdump` and `atos`.
 
-the same test checks address reuse on macOS and Linux. it unloads an optimized library, loads a second build at the same path and checks that the loader reused the address. the callers in the executable identify each phase independently. each stack and the combined ranking must identify the matching library.
+selected Mach-O libraries and bundles may be thin or universal. include the executable file inside a framework or plugin, including extensionless files or `.node` modules. the loader's path alone never authorizes reads. `image_sha256` and `debug_sha256` identify entire inputs. for universal inputs `image_slice` and `debug_slice` retain the selected offset, size and SHA-256. matching dSYMs also work with `macos.sample` and retained `macho-debug` imports.
+
+the same test checks address reuse on macOS and Linux. it unloads an optimized library, loads a second build at the same path and checks that the loader reused the address. the callers in the executable identify each phase independently. each stack and the combined ranking must identify the matching library. on macOS the test also checks universal plugins against `lipo` and rejects mismatched architectures, UUIDs and an executable missing its helper in one slice.
 
 in a stack query, `lost: null` means a reported gap or discard has no measured loss weight. `loss_ref` identifies the report and `known_lost_weight` preserves any measured portion. a frame filter cannot establish which stack a missing observation would have contained. an earlier sampling gap outside the requested interval does not recur when a later snapshot repeats the cumulative missed count.
 

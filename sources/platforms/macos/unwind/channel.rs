@@ -134,9 +134,17 @@ impl Channel {
         self.decode(pid)
     }
 
+    pub fn verify_owner(&self, pid: u32) -> Result<()> {
+        ensure!(
+            self.at(1).load(Relaxed) == u64::from(pid),
+            "stack helper process changed"
+        );
+        Ok(())
+    }
+
     fn decode(&self, pid: u32) -> Result<Batch> {
+        self.verify_owner(pid)?;
         let word = |i| self.at(i).load(Relaxed);
-        ensure!(word(1) == u64::from(pid), "stack helper process changed");
         ensure!(
             word(7) == 0,
             "Mach thread enumeration or resume failed ({})",

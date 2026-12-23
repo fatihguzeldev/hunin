@@ -181,7 +181,7 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         Provider{
             id:"macos.unwind",output:Process,modes:PREPARED,hold:true,
             scope:"wall stack samples of selected program threads except the linked observer",
-            setup:"Link the macos-unwind SDK object into a native thin Mach-O executable. Temporary thread suspensions, 64 threads, 64 KiB per stack, 128 frames. Private ephemeral memory. Explicitly include libraries and matching dSYM DWARF files in inputs. Samples do not count CPU or calls."
+            setup:"Link the macos-unwind SDK object into every Mach-O executable slice. Requires native execution. Temporary thread suspensions, 64 threads, 64 KiB per stack, 128 frames. Private ephemeral memory. Explicitly include libraries and matching dSYM DWARF files in inputs. Samples do not count CPU or calls."
         },
         #[cfg(target_os="macos")]
         Provider{

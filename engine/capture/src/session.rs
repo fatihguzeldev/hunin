@@ -908,6 +908,17 @@ pub fn record_with_batches(
             if preparation.elapsed() >= deadline {
                 continue;
             }
+            #[cfg(target_os = "macos")]
+            if let Some(unwind) = snapshots.unwind.as_ref()
+                && let Err(error) = instances
+                    .get(&pid)
+                    .context("missing stack helper lifetime")
+                    .and_then(|root| unwind.ready(root, &message))
+            {
+                (end, cleanup) = stop_owned(child.as_mut().unwrap(), &actual["binding"])?;
+                helper.reject(&error);
+                break format!("stack helper unavailable: {error}");
+            }
             if actual["binding"]["safari"]["process"] == true && safari.is_none() {
                 match crate::sources::browsers::safari_target(dir) {
                     Ok(browser) => {

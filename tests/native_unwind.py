@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -102,12 +103,67 @@ int main(void) {
         return self.root / (path.name + ".dSYM") / "Contents/Resources/DWARF" / path.name
 
     def test_reload_keeps_builds_separate_when_an_address_is_reused(self):
+        self.reload_images(universal=False)
+
+    @unittest.skipUnless(MAC, "Mach-O universal bundles")
+    def test_universal_plugins_and_debug_files_at_a_reused_address(self):
+        plan, question = self.reload_images(universal=True)
+        # Offer the first image with only the second build's dSYM, plus
+        # foreign slices carrying deliberately duplicated native UUIDs.
+        first = self.root / "first.so"
+        other = self.root / "other.so"
+        arch = os.uname().machine
+        foreign = "x86_64" if arch == "arm64" else "arm64"
+
+        def foreign_copy(source, destination):
+            self.run_tool("lipo", source, "-thin", foreign, "-output", destination)
+            uuids = {}
+            for line in self.run_tool("dwarfdump", "--uuid", source).splitlines():
+                _, token, cpu, _ = line.split(maxsplit=3)
+                uuids[cpu.strip("()")] = uuid.UUID(token).bytes
+            data = destination.read_bytes()
+            self.assertEqual(data.count(uuids[foreign]), 1)
+            destination.write_bytes(data.replace(uuids[foreign], uuids[arch]))
+
+        image = self.root / "wrong.node"
+        debug = self.debug(first).with_name("wrong.dwarf")
+        foreign_copy(other, image)
+        foreign_copy(self.debug(first), debug)
+        wrong = self.run_op("import", request="foreign", path=str(debug), format="macho-debug")
+        ref = dict(recording=wrong["id"], artifact=wrong["original"]["id"])
+        reason = self.run_op("query", **question, query=dict(op="ranking", symbols=ref), reject=True)
+        self.assertIn("no frame matches", reason)
+        inputs = [self.root / "Plugin", self.debug(other), image, debug, Path(__file__).resolve()]
+        plan["inputs"] = list(map(str, inputs))
+        rid = self.run_op("record", request="foreign-inputs", plan=plan)["id"]
+        item = self.wait(rid)
+        self.assertTrue(all(c["passed"] for c in item["summary"]["checks"]))
+        rows = self.run_op("query", **(question | {"id": rid}))["rows"]
+        issues = {r["input"]: r["reason"] for r in rows if "input" in r}
+        self.assertEqual(issues, {
+            str(image.resolve()): "no matching Mach-O architecture",
+            str(debug.resolve()): "no matching Mach-O architecture",
+            str(self.debug(other).resolve()): "dSYM build or architecture mismatch",
+        })
+        shared = [
+            f for r in rows for f in r.get("stack", []) if f.get("image_role") == "shared_object"
+        ]
+        self.assertTrue(shared)
+        self.assertEqual(
+            {f["image_sha256"] for f in shared}, {hashlib.sha256(first.read_bytes()).hexdigest()}
+        )
+        self.assertTrue(all("debug_sha256" not in f and f.get("line") is None for f in shared))
+
+    def reload_images(self, *, universal):
         fixture = FIXTURE.with_name("reload.c")
         inputs, builds = [], {}
+        arches = ["-arch", "arm64", "-arch", "x86_64"] if universal else []
+        shared = ("-bundle" if universal else "-dynamiclib") if MAC else "-shared"
         for stem, name, value in [("first", "alpha_spin", 1000), ("other", "bravo_spin", 777)]:
             lib = self.root / (stem + ".so")
             self.run_tool(
                 "cc",
+                *arches,
                 *OPTIMIZED,
                 "-fPIC",
                 f"-DHOT={name}",
@@ -117,8 +173,12 @@ int main(void) {
                 "-o",
                 stem + ".o",
             )
-            self.run_tool("cc", "-dynamiclib" if MAC else "-shared", stem + ".o", "-o", lib)
-            inputs.append(str(lib))
+            self.run_tool("cc", *arches, shared, stem + ".o", "-o", lib)
+            selected = lib
+            if universal:
+                selected = self.root / ("Plugin" if stem == "first" else "addon.node")
+                os.link(lib, selected)
+            inputs.append(str(selected))
             if MAC:
                 self.run_tool("dsymutil", lib)
                 inputs.append(str(self.debug(lib)))
@@ -126,10 +186,10 @@ int main(void) {
         if MAC:
             sdk = self.run_op("sdk", language="macos-unwind")
             (self.root / "unwind.c").write_text(sdk["files"]["unwind.c"])
-            self.run_tool(*sdk["prepare"])
+            self.run_tool(*sdk["prepare"], *arches)
         exe = self.root / "work"
-        self.run_tool("cc", *OPTIMIZED, "-c", fixture, "-o", "main.o")
-        self.run_tool("cc", "main.o", "unwind.o" if MAC else "-ldl", "-o", exe)
+        self.run_tool("cc", *arches, *OPTIMIZED, "-c", fixture, "-o", "main.o")
+        self.run_tool("cc", *arches, "main.o", "unwind.o" if MAC else "-ldl", "-o", exe)
         if MAC:
             self.run_tool("dsymutil", exe)
             inputs.append(str(self.debug(exe)))
@@ -146,6 +206,18 @@ int main(void) {
         offer = self.run_op("preview", plan=plan)
         self.assertTrue(offer["admissible"], offer["sources"])
         log = self.root / "loaded"
+        if universal:
+            arch = os.uname().machine
+            foreign = "x86_64" if arch == "arm64" else "arm64"
+            self.run_tool("lipo", exe, "-thin", arch, "-output", "native")
+            self.run_tool("cc", "-arch", foreign, "main.o", "-o", "unlinked")
+            mixed = self.root / "mixed"
+            self.run_tool("lipo", "-create", "native", "unlinked", "-output", mixed)
+            bad = plan | {"argv": [str(mixed)]}
+            refused = self.run_op("preview", plan=bad)
+            self.assertFalse(refused["admissible"])
+            self.assertIn("every slice", refused["sources"][0]["reason"])
+            self.run_op("record", request="mixed", plan=bad, reject=True)
         self.assertFalse(log.exists())
         self.assertEqual(self.run_tool(exe), "1777\n")
         log.unlink()
@@ -176,6 +248,32 @@ int main(void) {
             current = [f for f in frames if f["name"] == name]
             self.assertTrue(current, item["summary"]["sources"])
             positions.append({f["mapping_generation"] for f in current})
+            if universal:
+                frame = current[0]
+                caller = next(
+                    f for row in rows for f in row.get("stack", []) if f.get("name") == name.replace("_spin", "_phase")
+                )
+                self.assertEqual(caller["image_sha256"], hashlib.sha256(exe.read_bytes()).hexdigest())
+                self.assertIn("image_slice", caller)
+                self.assertIn("debug_slice", caller)
+                lib = self.root / ("first.so" if name == "alpha_spin" else "other.so")
+                arch = os.uname().machine
+                for role, image in [("image", lib), ("debug", self.debug(lib))]:
+                    thin = self.root / "selected"
+                    self.run_tool("lipo", image, "-thin", arch, "-output", thin)
+                    part = frame[role + "_slice"]
+                    data = image.read_bytes()
+                    self.assertEqual(frame[role + "_sha256"], hashlib.sha256(data).hexdigest())
+                    start = part["offset"]
+                    self.assertEqual(data[start:start + part["size"]], thin.read_bytes())
+                    self.assertEqual(part["sha256"], hashlib.sha256(thin.read_bytes()).hexdigest())
+                    self.assertIn(frame["build"], self.run_tool("dwarfdump", "--uuid", thin))
+                    thin.unlink()
+                independent = self.run_tool(
+                    "atos", "-arch", arch, "-o", self.debug(lib), hex(frame["virtual_address"])
+                )
+                self.assertIn(name, independent)
+                self.assertIn(":" + str(frame["line"]), independent)
             for f in current:
                 self.assertEqual(f["image_sha256"], builds[name])
                 pc = int(f["address"], 16) - int(f["return_address"])
@@ -210,6 +308,35 @@ int main(void) {
         self.assertEqual(
             projected["bravo_spin"]["prior_frame"]["image_sha256"], builds["bravo_spin"]
         )
+        if universal:
+            self.assertEqual(projected["bravo_spin"]["debug_sha256"], symbol["original"]["sha256"])
+            self.assertEqual(
+                projected["bravo_spin"]["debug_slice"],
+                projected["bravo_spin"]["prior_frame"]["debug_slice"],
+            )
+        return plan, question
+
+    @unittest.skipUnless(MAC, "prepared Mach helper")
+    def test_wrong_stack_channel_owner_prevents_release(self):
+        sdk = self.run_op("sdk", language="macos-unwind")
+        helper = sdk["files"]["unwind.c"].replace("data->pid = getpid();", "data->pid = 0;")
+        self.assertNotEqual(helper, sdk["files"]["unwind.c"])
+        (self.root / "unwind.c").write_text(helper)
+        self.run_tool(*sdk["prepare"])
+        (self.root / "main.c").write_text(
+            '#include <stdio.h>\nint main(void){return !fopen("started","w");}\n'
+        )
+        exe = self.root / "work"
+        self.run_tool("cc", "main.c", "unwind.o", "-o", exe)
+        plan = dict(mode="prepared", argv=[str(exe)], cwd=str(self.root), sources=["macos.unwind"])
+        offer = self.run_op("preview", plan=plan)
+        self.assertTrue(offer["admissible"])
+        rid = self.run_op("record", request="owner", plan=plan, preview=offer)["id"]
+        report = self.run_op("wait", id=rid, expected_exit=1)
+        execution = report["summary"]["execution"]
+        self.assertFalse(execution["released"])
+        self.assertIn("stack helper process changed", execution["stop_reason"])
+        self.assertFalse((self.root / "started").exists())
 
     @unittest.skipUnless(sys.implementation.name == "cpython", "CPython native call tracing")
     def test_python_calls_and_loaded_native_code(self):

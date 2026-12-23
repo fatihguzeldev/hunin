@@ -130,7 +130,9 @@ impl Admission {
         }
         #[cfg(target_os = "macos")]
         if id == "macos.unwind" && !crate::platforms::unwind::linked(&binding["program"]) {
-            return Some("requires native thin Mach-O linked with the macos-unwind SDK helper");
+            return Some(
+                "requires a native Mach-O slice and the macos-unwind SDK helper linked in every slice",
+            );
         }
         if (id == "macos.unwind" || !matches!(provider.output, Output::Process))
             && !matches!(

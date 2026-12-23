@@ -4,8 +4,11 @@ mod channel;
 
 use crate::platforms::{Instance, sample, walk::Walker};
 use anyhow::{Context, Result, ensure};
-use hunin_native_formats::dwarf::{self, Symbols};
-use object::{Object, ObjectSection, ObjectSegment};
+use hunin_native_formats::dwarf::{self, Symbols, macho};
+use object::{
+    Architecture, FileKind, Object, ObjectSection, ObjectSegment,
+    macho::{MH_BUNDLE, MH_DSYM, MH_DYLIB, MH_EXECUTE},
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{ops::Range, process::Command};
@@ -13,34 +16,86 @@ use std::{ops::Range, process::Command};
 fn bytes(input: &Value, available: &mut u64) -> Result<Vec<u8>> {
     let path = input["path"].as_str().context("missing Mach-O input")?;
     let (bytes, truncated) = crate::stream::original(path.as_ref(), *available)?;
+    *available -= bytes.len() as u64;
     ensure!(!truncated, "Mach-O input size limit");
     ensure!(
         input["sha256"] == format!("{:x}", Sha256::digest(&bytes)),
         "Mach-O input changed"
     );
-    *available -= bytes.len() as u64;
     Ok(bytes)
+}
+
+fn architecture() -> Architecture {
+    if cfg!(target_arch = "aarch64") {
+        Architecture::Aarch64
+    } else {
+        Architecture::X86_64
+    }
+}
+
+fn native(bytes: &[u8]) -> Result<macho::Slice<'_>> {
+    macho::slices(bytes)?
+        .into_iter()
+        .find(|s| s.arch == architecture())
+        .context("no matching Mach-O architecture")
+}
+
+fn executable(bytes: &[u8]) -> Result<macho::Slice<'_>> {
+    let images = macho::slices(bytes)?;
+    // The loader decides which slice runs. Every possible selection must
+    // enter the preparation gate, even if we cannot unwind that selection.
+    for image in &images {
+        let file = object::File::parse(image.bytes)?;
+        ensure!(
+            image.filetype == MH_EXECUTE
+                && matches!(image.arch, Architecture::Aarch64 | Architecture::X86_64)
+                && file.is_little_endian()
+                && file
+                    .section_by_name("__hunin_unwind")
+                    .and_then(|s| s.data().ok())
+                    == Some(b"hunin-unwind-v1\0"),
+            "every executable slice needs the macos-unwind helper"
+        );
+    }
+    images
+        .into_iter()
+        .find(|s| s.arch == architecture())
+        .context("no native executable slice")
+}
+
+// Only selected regular inputs are candidates. An extensionless framework
+// binary or plugin can be a dylib or MH_BUNDLE. Ignore data and scripts.
+fn candidate(path: &str) -> bool {
+    if [".dylib", ".so", ".node", ".bundle"]
+        .iter()
+        .any(|ext| path.ends_with(ext))
+    {
+        return true;
+    }
+    let Ok((start, _)) = crate::stream::original(path.as_ref(), 16) else {
+        return false;
+    };
+    if start.len() < 16 {
+        return false;
+    }
+    match FileKind::parse(&*start) {
+        Ok(FileKind::MachO64) => matches!(
+            u32::from_le_bytes(start[12..16].try_into().unwrap()),
+            MH_DYLIB | MH_BUNDLE
+        ),
+        // Java class files share CAFEBABE but not a valid slice count.
+        Ok(FileKind::MachOFat32 | FileKind::MachOFat64) => {
+            (1..=8).contains(&u32::from_be_bytes(start[4..8].try_into().unwrap()))
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn linked(program: &Value) -> bool {
     let Ok(bytes) = bytes(program, &mut (64 << 20)) else {
         return false;
     };
-    let Ok(file) = object::File::parse(&*bytes) else {
-        return false;
-    };
-    let arch = if cfg!(target_arch = "aarch64") {
-        object::Architecture::Aarch64
-    } else {
-        object::Architecture::X86_64
-    };
-    file.architecture() == arch
-        && file.format() == object::BinaryFormat::MachO
-        && file.mach_uuid().ok().flatten().is_some()
-        && file
-            .section_by_name("__hunin_unwind")
-            .and_then(|s| s.data().ok())
-            == Some(b"hunin-unwind-v1\0")
+    executable(&bytes).is_ok()
 }
 
 struct Image {
@@ -57,17 +112,32 @@ struct Image {
 }
 
 impl Image {
-    fn load(input: &Value, limit: &mut u64) -> Result<Self> {
+    fn load(input: &Value, limit: &mut u64, main: bool) -> Result<Self> {
         let bytes = bytes(input, limit)?;
-        let file = object::File::parse(&*bytes)?;
-        let id = file.mach_uuid()?.context("missing image UUID")?;
+        let slice = if main {
+            executable(&bytes)?
+        } else {
+            let slice = native(&bytes)?;
+            ensure!(
+                matches!(slice.filetype, MH_DYLIB | MH_BUNDLE),
+                "expected Mach-O library or bundle"
+            );
+            slice
+        };
+        let file = object::File::parse(slice.bytes)?;
+        let id = slice.uuid;
         let text = file
             .segments()
             .find(|s| s.name().ok().flatten() == Some("__TEXT"))
             .context("missing __TEXT")?;
         let (text, size) = (text.address(), text.size());
         text.checked_add(size).context("invalid __TEXT range")?;
-        let symbols = Symbols::macho(&bytes)?;
+        let symbols = slice.symbols()?;
+        let bytes = if symbols.slice.is_some() {
+            slice.bytes.to_vec()
+        } else {
+            bytes
+        };
         Ok(Self {
             path: input["path"].as_str().unwrap().to_owned(),
             id,
@@ -88,6 +158,9 @@ impl Image {
         frame["build"] = json!(self.symbols.build);
         frame["arch"] = json!(self.symbols.arch);
         frame["image_sha256"] = json!(self.symbols.sha256);
+        if let Some(slice) = &self.symbols.slice {
+            frame["image_slice"] = slice.clone();
+        }
         frame["virtual_address"] = json!(address);
         frame["mapping"] = json!({"base":self.mapped.start,"end":self.mapped.end,"text":self.text});
         match self.debug.as_ref().unwrap_or(&self.symbols).lookup(address) {
@@ -110,7 +183,7 @@ impl Images {
         let mut remaining = 64 << 20;
         let mut debug_budget = 32 << 20;
         set.files
-            .push(Image::load(&binding["program"], &mut remaining)?);
+            .push(Image::load(&binding["program"], &mut remaining, true)?);
         let inputs = binding["inputs"]
             .as_array()
             .and_then(|v| v.get(..n))
@@ -122,13 +195,16 @@ impl Images {
                 };
                 // The DWARF file is usually named libfoo.dylib as well.
                 if debug != path.contains(".dSYM/Contents/Resources/DWARF/")
-                    || !(debug || path.ends_with(".dylib") || path.ends_with(".so"))
+                    || !(debug || candidate(path))
                 {
                     continue;
                 }
                 let result = (|| -> Result<()> {
                     if debug {
-                        let symbols = Symbols::macho(&bytes(input, &mut debug_budget)?)?;
+                        let bytes = bytes(input, &mut debug_budget)?;
+                        let slice = native(&bytes)?;
+                        ensure!(slice.filetype == MH_DSYM, "expected Mach-O dSYM");
+                        let symbols = slice.symbols()?;
                         let file = set
                             .files
                             .iter_mut()
@@ -149,7 +225,7 @@ impl Images {
                         file.debug = Some(symbols);
                     } else {
                         ensure!(set.files.len() < 64, "Mach-O image count limit");
-                        let file = Image::load(input, &mut remaining)?;
+                        let file = Image::load(input, &mut remaining, false)?;
                         if let Some(old) = set.files.iter_mut().find(|old| old.id == file.id) {
                             old.ambiguous |= file.symbols.sha256 != old.symbols.sha256;
                             ensure!(
@@ -256,7 +332,7 @@ impl Unwind {
         })
     }
 
-    pub fn read(&mut self, root: &Instance) -> Result<Vec<Value>> {
+    fn verify_image(&self, root: &Instance) -> Result<()> {
         let id: String = self.images.files[0]
             .id
             .iter()
@@ -266,6 +342,19 @@ impl Unwind {
             root.image_id.as_ref() == Some(&id),
             "running executable UUID mismatch"
         );
+        Ok(())
+    }
+
+    pub fn ready(&self, root: &Instance, notice: &str) -> Result<()> {
+        ensure!(notice == "macos.unwind", "invalid stack helper readiness");
+        self.channel.verify_owner(root.pid)?;
+        let current = sample(root.pid)?.instance;
+        root.verify(&current)?;
+        self.verify_image(&current)
+    }
+
+    pub fn read(&mut self, root: &Instance) -> Result<Vec<Value>> {
+        self.verify_image(root)?;
         let batch = self.channel.read(root.pid)?;
         let after = sample(root.pid)?.instance;
         root.verify(&after)?;
