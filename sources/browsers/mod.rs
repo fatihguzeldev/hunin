@@ -1,4 +1,3 @@
-#[cfg(unix)]
 pub(crate) mod attach;
 pub(crate) mod page;
 use super::{Output::File, PREPARED, Provider};
@@ -9,7 +8,6 @@ use std::collections::BTreeSet;
 use std::{path::Path, process::Command};
 pub(super) fn providers() -> impl Iterator<Item = Provider> {
     [
-        #[cfg(unix)]
         Provider {
             id: "chromium.page",
             output: super::Output::Observer("cpuprofile"),
@@ -118,8 +116,7 @@ pub(crate) fn bind(
 ) -> Result<()> {
     if seen.contains("chromium.page") || plan.get("browser_context").is_some() {
         ensure!(
-            cfg!(unix)
-                && mode == "attach"
+            mode == "attach"
                 && seen.contains("chromium.page")
                 && plan["duration_ms"]
                     .as_u64()

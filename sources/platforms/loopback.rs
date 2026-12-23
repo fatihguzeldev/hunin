@@ -1,5 +1,7 @@
 //! Require both the listening socket and the accepted reverse tuple to belong
 //! to the bound same-user process. No application bytes precede the second check.
+#[cfg(windows)]
+use super::owns_tcp as owns;
 use super::{Instance, sample};
 use anyhow::{Result, ensure};
 use std::{
@@ -12,7 +14,7 @@ pub(crate) fn connect(owner: &Instance, port: u16, deadline: Instant) -> Result<
         let current = sample(owner.pid)?.instance;
         owner.verify(&current)?;
         ensure!(
-            owner.image_id.is_some()
+            (cfg!(windows) || owner.image_id.is_some())
                 && current.image_id == owner.image_id
                 && owner.image == current.image,
             "listener process image changed"
@@ -42,6 +44,32 @@ pub(crate) fn connect(owner: &Instance, port: u16, deadline: Instant) -> Result<
     }
     verify()?;
     Ok(socket)
+}
+
+// MIB_TCPTABLE_OWNER_PID has a DWORD count and six DWORDs per row.
+// Both IPv4 addresses and the low 16 bits of ports are in network byte order.
+#[cfg(any(windows, test))]
+pub(super) fn windows_owner(words: &[u32], pid: u32, port: u16, peer: Option<u16>) -> Result<bool> {
+    let Some((&count, table)) = words.split_first() else {
+        anyhow::bail!("empty TCP ownership table")
+    };
+    ensure!(
+        count as usize <= table.len() / 6,
+        "short TCP ownership table"
+    );
+    let local = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
+    let matches = table.chunks_exact(6).take(count as usize).any(|row| {
+        row[5] == pid
+            && row[1] == local
+            && u16::from_be(row[2] as u16) == port
+            && match peer {
+                None => row[0] == 2,
+                Some(remote) => {
+                    row[0] == 5 && row[3] == local && u16::from_be(row[4] as u16) == remote
+                }
+            }
+    });
+    Ok(matches)
 }
 
 #[cfg(target_os = "linux")]
@@ -139,6 +167,31 @@ fn owns(pid: u32, port: u16, peer: Option<u16>, deadline: Instant) -> Result<boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_requires_specific_owner_state_and_both_loopback_endpoints() {
+        let local = u32::from_ne_bytes([127, 0, 0, 1]);
+        let listen = [1, 2, local, u32::from(9222u16.to_be()), 0, 0, 111];
+        assert!(windows_owner(&listen, 111, 9222, None).unwrap());
+        assert!(!windows_owner(&listen, 112, 9222, None).unwrap());
+        assert!(!windows_owner(&listen, 111, 9222, Some(8000)).unwrap());
+        let established = [
+            1,
+            5,
+            local,
+            listen[3],
+            local,
+            u32::from(8000u16.to_be()),
+            111,
+        ];
+        assert!(windows_owner(&established, 111, 9222, Some(8000)).unwrap());
+        for col in 1..=6 {
+            let mut mismatch = established;
+            mismatch[col] = 0;
+            assert!(!windows_owner(&mismatch, 111, 9222, Some(8000)).unwrap());
+        }
+        assert!(!windows_owner(&established, 111, 9222, None).unwrap());
+        assert!(windows_owner(&established[..6], 111, 9222, Some(8000)).is_err());
+    }
     #[test]
     fn validates_each_end_of_a_bound_loopback_socket() {
         let server = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

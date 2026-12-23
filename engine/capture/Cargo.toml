@@ -12,12 +12,15 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+tungstenite = "0.28"
 hunin-native-formats = { path = "../../formats/native" }
 
 [target.'cfg(windows)'.dependencies]
 uuid.workspace = true
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Win32_Security_Cryptography",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_Etw",
@@ -34,6 +37,3 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(target_os="macos")'.dependencies]
 roxmltree = "0.21"
-
-[target.'cfg(unix)'.dependencies]
-tungstenite = "0.28"

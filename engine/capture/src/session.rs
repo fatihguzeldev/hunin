@@ -414,7 +414,6 @@ pub fn record_with_lifecycle(
         anchor,
         period.as_nanos() as u64,
     );
-    #[cfg(unix)]
     let mut document = crate::sources::browsers::attach::Attachment::arm(
         &mut sources,
         instances.get(&pid),
@@ -461,7 +460,6 @@ pub fn record_with_lifecycle(
     ))
     .err();
     let reason = 'observe: loop {
-        #[cfg(unix)]
         if let Some(attachment) = &mut document
             && attachment.disconnected(&mut sources)
         {
@@ -711,7 +709,6 @@ pub fn record_with_lifecycle(
         );
     };
     let duration_ns = ns(start);
-    #[cfg(unix)]
     if let Some(attachment) = document {
         attachment.close(&mut sources, start, emit);
     }

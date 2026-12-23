@@ -23,7 +23,6 @@ fn document_selection_requires_bounded_explicit_attach() {
         assert!(preview(&plan).is_err());
     }
     plan["duration_ms"] = json!(500);
-    #[cfg(unix)]
     assert_eq!(
         preview(&plan).unwrap()["admissible"],
         false,
@@ -38,7 +37,6 @@ fn document_selection_requires_bounded_explicit_attach() {
     );
 }
 
-#[cfg(unix)]
 mod fixture {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use hunin_capture::{preview, record};
@@ -90,7 +88,8 @@ mod fixture {
             }
         }
         fn page(&mut self, port: u16, path: &std::path::Path) -> (Self, Value) {
-            let url = format!("file://{}", path.display());
+            let path = path.display().to_string().replace('\\', "/");
+            let url = format!("file:///{}", path.trim_start_matches('/'));
             let target = self.call("Target.createTarget", json!({"url":url}))["targetId"].clone();
             let mut page = Self::connect(
                 port,
@@ -271,7 +270,6 @@ setTimeout(()=>new Worker(URL.createObjectURL(new Blob(["setInterval(function ex
     }
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "requires HUNIN_CHROMIUM headless shell with an independent disposable profile"]
 fn chromium_selected_document() {

@@ -263,3 +263,6 @@ pub(crate) use images::Images;
 
 mod etw;
 pub(crate) use etw::Etw;
+
+mod tcp;
+pub(crate) use tcp::owns as owns_tcp;
