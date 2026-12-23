@@ -64,9 +64,10 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
-            | "macos.unwind" | "macos.sockets" | "macos.vm" | "linux.host" | "linux.vm" | "linux.io"
-            | "linux.perf" | "linux.unwind" | "linux.sockets" | "linux.images" | "linux.cgroup"
-            | "windows.images" | "windows.sockets" | "windows.vm" | "windows.etw" => Ok(()),
+            | "macos.unwind" | "macos.sockets" | "macos.nettop" | "macos.vm" | "linux.host"
+            | "linux.vm" | "linux.io" | "linux.perf" | "linux.unwind" | "linux.sockets"
+            | "linux.images" | "linux.cgroup" | "windows.images" | "windows.sockets"
+            | "windows.vm" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -174,6 +175,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"macos.unwind",output:Process,modes:PREPARED,hold:true,
             scope:"wall stack samples of selected program threads except the linked observer",
             setup:"Link the macos-unwind SDK object into a native thin Mach-O executable. Temporary thread suspensions, 64 threads, 64 KiB per stack, 128 frames. Private ephemeral memory. Explicitly include libraries and matching dSYM DWARF files in inputs. Samples do not count CPU or calls."
+        },
+        #[cfg(target_os="macos")]
+        Provider{
+            id:"macos.nettop",output:Process,modes:MODES,hold:false,
+            scope:"root process and connection TCP and UDP traffic snapshots, including numeric addresses, ports and TCP round-trip times",
+            setup:"Starts /usr/bin/nettop once per read, including a probe on late join. Can delay all sampling. 500 ms, 1 MiB and 256 connection limits per read. No DNS or payloads. Overlapping totals can predate recording. Misses short connections and endpoint reuse."
         },
         #[cfg(target_os="macos")]
         Provider{

@@ -4,6 +4,7 @@ pub mod dwarf;
 pub mod gpu;
 pub mod instruments;
 pub mod metal;
+pub mod nettop;
 mod nsight;
 pub mod symbols;
 pub mod windows;

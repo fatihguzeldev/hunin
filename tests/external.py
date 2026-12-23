@@ -2,6 +2,7 @@
 
 import os
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -17,7 +18,7 @@ class External(Client):
         with subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE) as child:
             try:
                 self.assertEqual(child.stdout.read(), b"")
-                plan = dict(pid=child.pid, sources=["macos.sockets"], duration_ms=150)
+                plan = dict(pid=child.pid, sources=["macos.sockets", "macos.nettop"], duration_ms=150)
                 rid = self.run_op("record", request="empty", plan=plan)["id"]
                 item = self.wait(rid)
                 rows = self.run_op("query", id=rid, source="macos.sockets")["rows"]
@@ -26,6 +27,14 @@ class External(Client):
                     self.assertEqual(row["name"], "socket_snapshot")
                     self.assertEqual(row["descriptors_scanned"], 0)
                     self.assertEqual(row["observed_inet_descriptors"], 0)
+                empty = self.run_op("query", id=rid, source="macos.nettop")["rows"]
+                self.assertTrue(empty, item["summary"])
+                summary = next(s for s in item["summary"]["sources"] if s["id"] == "macos.nettop")
+                self.assertIn(summary["coverage"], ("unknown", "partial"))
+                for row in empty:
+                    self.assertEqual(row["name"], "socket_snapshot")
+                    self.assertFalse(row["process_summary"])
+                    self.assertNotIn("bytes_in", row)
             finally:
                 child.terminate()
 
@@ -72,6 +81,106 @@ class External(Client):
         query = dict(where=dict(name="socket_snapshot"), op="total", field=field)
         error = self.run_op("query", reject=True, id=rid, source=source, query=query)
         self.assertIn("additive", error)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "nettop and TCP_INFO")
+    def test_tcp_transport_on_parallel_cancelled_and_reused_connections(self):
+        # Only the child clients belong to the target. Count delivered payloads
+        # independently in this process. A reset must leave the other client usable.
+        script = """
+import socket, sys
+address = ("127.0.0.1", int(sys.argv[1]))
+with socket.create_connection(address, 10) as a, socket.create_connection(address, 10) as b:
+    a.sendall(b"unique-payload" * 1000)
+    b.sendall(b"w" * 811)
+    try:
+        b.recv(1)
+    except ConnectionResetError:
+        a.sendall(b"x" * 4096)
+    else:
+        raise RuntimeError("expected cancellation")
+    sys.stdin.readline()
+"""
+        mac = sys.platform == "darwin"
+        source = "macos.nettop" if mac else "linux.sockets"
+        inventory = self.run_op("discover", mode="attach", observation="network")
+        entry = next(s for s in inventory["sources"] if s["id"] == source)
+        self.assertTrue(entry["live_change"])
+        if mac:
+            self.assertIn("/usr/bin/nettop", entry["setup"])
+
+        def read(child, phase):
+            plan = dict(pid=child.pid, sources=[source], duration_ms=220, interval_ms=60)
+            preview = self.run_op("preview", plan=plan)
+            self.assertEqual(preview["effects"]["launches"], 0)
+            if mac:
+                self.assertIn("/usr/bin/nettop", str(preview))
+            rid = self.run_op("record", request=phase, plan=plan, preview=preview)["id"]
+            result = self.wait(rid)
+            rows = self.run_op("query", id=rid, source=source)["rows"]
+            self.assertTrue(rows, result["summary"])
+            self.assertNotIn("unique-payload", str(rows))
+            if mac:
+                query = dict(where=dict(name="process_traffic"), op="total", field="bytes_out")
+                error = self.run_op("query", reject=True, id=rid, source=source, query=query)
+                self.assertIn("additive", error)
+            return rows
+
+        with socket.socket() as listener:
+            listener.settimeout(5)
+            listener.bind(("127.0.0.1", 0))
+            address, port = listener.getsockname()
+            listener.listen()
+            args = [sys.executable, "-c", script, str(port)]
+            with subprocess.Popen(args, stdin=subprocess.PIPE) as child:
+                try:
+                    with listener.accept()[0] as a, listener.accept()[0] as b:
+                        for peer in (a, b):
+                            peer.settimeout(3)
+                        data = b"unique-payload" * 1000
+                        self.assertEqual(a.recv(len(data), socket.MSG_WAITALL), data)
+                        self.assertEqual(b.recv(811, socket.MSG_WAITALL), b"w" * 811)
+                        first, second = a.getpeername()[1], b.getpeername()[1]
+                        parallel = read(child, "parallel")
+                        b.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                        b.close()
+                        self.assertEqual(a.recv(4096, socket.MSG_WAITALL), b"x" * 4096)
+                        reused = read(child, "reused")
+                        child.stdin.close()
+                        self.assertEqual(child.wait(timeout=3), 0)
+                finally:
+                    if child.poll() is None:
+                        child.terminate()
+
+        for rows, expected in [
+            (parallel, {first: len(data), second: 811}),
+            (reused, {first: len(data) + 4096}),
+        ]:
+            found = set()
+            for row in rows:
+                self.assertEqual(row["pid"], child.pid)
+                self.assertLessEqual(row["read_start_ns"], row["time_ns"])
+                if row["name"] == "process_traffic":
+                    self.assertEqual(row["scope"], "process")
+                    if rows is parallel:
+                        self.assertEqual(row["bytes_out"], sum(expected.values()))
+                if row.get("protocol") != "tcp":
+                    continue
+                if mac:
+                    self.assertEqual(row["remote_endpoint"], f"{address}:{port}")
+                    sender = int(row["local_endpoint"].split(":")[-1])
+                    self.assertEqual(row["units"]["rtt_avg"], "ms")
+                    self.assertEqual(row["bytes_out"], expected[sender])
+                    self.assertEqual(row["bytes_in"], 0)
+                else:
+                    self.assertEqual(row["remote_port"], port)
+                    sender = row["local_port"]
+                    info = row.get("tcp_info", {})
+                    if not info:
+                        self.assertIn("tcp_info_unavailable", row)
+                    if "tcpi_bytes_sent" in info.get("cumulative", {}):
+                        self.assertEqual(info["cumulative"]["tcpi_bytes_sent"], expected[sender])
+                found.add(sender)
+            self.assertEqual(found, set(expected))
 
     def test_targets_and_comparison_fields_require_matching_boundaries(self):
         launch = dict(argv=[sys.executable, "-c", "pass"], sources=[])

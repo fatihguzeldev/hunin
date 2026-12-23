@@ -378,7 +378,7 @@ def main():
     if args.platform:
         names = ["hardware"]
         if platform.system() == "Darwin":
-            names.extend(["macos.sockets", "macos.vm"])
+            names.extend(["macos.sockets", "macos.nettop", "macos.vm"])
         elif platform.system() == "Linux":
             names.extend(
                 [
@@ -386,6 +386,7 @@ def main():
                     "linux.host",
                     "linux.io",
                     "linux.sockets",
+                    "linux.vm",
                     "linux.cgroup",
                     "linux.perf",
                 ]

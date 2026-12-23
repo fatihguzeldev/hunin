@@ -28,6 +28,9 @@ impl Provider {
         if self.id == "macos.sample" && !std::path::Path::new("/usr/bin/sample").is_file() {
             return Some("missing /usr/bin/sample");
         }
+        if self.id == "macos.nettop" && !std::path::Path::new("/usr/bin/nettop").is_file() {
+            return Some("missing /usr/bin/nettop");
+        }
         super::gpu::unavailable(self.id)
     }
     pub fn candidate(&self) -> Value {
@@ -123,6 +126,12 @@ impl Provider {
                 "calls stack instrumentation",
                 "inputs",
                 "instrumented entries, counts",
+            ),
+            "macos.nettop" => (
+                "*",
+                "network socket tcp udp bytes latency retransmission",
+                "interval_ms",
+                "periodic process and connection snapshots, transport bytes and reported RTT",
             ),
             "macos.sockets" => (
                 "*",

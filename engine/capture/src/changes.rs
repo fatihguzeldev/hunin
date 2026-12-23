@@ -59,6 +59,8 @@ impl Snapshots {
                 .read(root),
             #[cfg(target_os = "macos")]
             "macos.sockets" => platforms::sockets::rows(root),
+            #[cfg(target_os = "macos")]
+            "macos.nettop" => platforms::nettop::rows(root),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             "macos.vm" | "linux.vm" | "windows.vm" => platforms::vm::rows(root),
             #[cfg(target_os = "linux")]
