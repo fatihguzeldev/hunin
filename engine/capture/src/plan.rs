@@ -125,6 +125,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "instruments_tables"
                     | "metal_set"
                     | "browser_context"
+                    | "bun_scripts"
                     | "browser_page"
                     | "browser_script"
                     | "browser_wait"
@@ -464,6 +465,19 @@ pub fn preview(plan: &Value) -> Result<Value> {
             "metal_set requires a native counter name and metal.compute"
         );
     }
+    if plan.get("bun_scripts").is_some() {
+        ensure!(
+            mode == "prepared",
+            "bun_scripts requires a prepared recording"
+        );
+        let source = offers
+            .iter_mut()
+            .find(|offer| offer["id"] == "bun.cpu" && offer["required"] == true)
+            .context("bun_scripts requires a required bun.cpu source")?;
+        let modules = sources::javascript::bun::select(plan, &binding)?;
+        source["bun_scripts"] = modules.clone();
+        binding["bun_scripts"] = modules;
+    }
     sources::browsers::bind(plan, mode, &args, &cwd, &seen, &offers, &mut binding)?;
     let gpu = sources::gpu::plan(plan, &seen)?;
     if !gpu.is_null() {
@@ -481,7 +495,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
     Ok(
         json!({"binding":binding,"admissible":admissible,"mode":mode,"sources":offers,"checks":plan["checks"],
         "interval_ms":millis(plan,"interval_ms",50)?,"duration_ms":millis(plan,"duration_ms",0)?,"preparation_ms":millis(plan,"preparation_ms",5000)?,
-        "effects":{"launches":if attach{0}else{1},"attach":attach,"stop":"detach without termination","terminate":if attach{"denied"}else{"launched root only"},"passes":passes,"gpu":gpu,"instruments":instruments,"browser_context":binding["browser_context"],
+        "effects":{"launches":if attach{0}else{1},"attach":attach,"stop":"detach without termination","terminate":if attach{"denied"}else{"launched root only"},"passes":passes,"gpu":gpu,"instruments":instruments,"browser_context":binding["browser_context"],"bun_scripts":binding["bun_scripts"],
         "stdio":"explicit stdin or EOF. stdout and stderr drained into bounded 1 MiB prefixes, up to 100 ms close wait per pipe. Inherited HUNIN_* transport variables removed","sensitive":["output","paths","workload records","native profiles"],"storage":"64 MiB per original, 16 MiB per stream. Producer disk usage unbounded. Exit profiles after early stop remain in private staging for separate import. No automatic conversion after closure.","clock":"recording relative monotonic nanoseconds. SDK source timestamps kept separately.","overhead":"unmeasured"}}),
     )
 }

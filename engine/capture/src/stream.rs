@@ -520,12 +520,17 @@ impl Source {
                 self.offer["pending_exit_output"] = json!(true);
                 self.reject("exit-only output pending, instrumentation may continue")
             } else if matches!(self.id.as_str(), "node.cpu" | "deno.cpu" | "bun.cpu") {
-                crate::sources::javascript::profiles(&self.id.clone(), dir, pid, |result| {
-                    match result {
+                let modules = self.offer.get("bun_scripts").cloned();
+                crate::sources::javascript::profiles(
+                    &self.id.clone(),
+                    dir,
+                    pid,
+                    modules.as_ref(),
+                    |result| match result {
                         Ok(row) => self.publish(row, now, emit),
                         Err(error) => self.reject(format!("{error:#}")),
-                    }
-                });
+                    },
+                );
             } else {
                 match original(&dir.join(name), 64 * 1024 * 1024) {
                     Ok((bytes, false)) if !bytes.is_empty() => {

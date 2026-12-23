@@ -249,7 +249,7 @@ impl Provider {
             "bun.cpu" => (
                 "bun",
                 "cpu stack sample code worker",
-                "inputs",
+                "inputs bun_scripts",
                 "JavaScriptCore main profile and worker sampling clocks",
             ),
             "hotspot.jfr" => (

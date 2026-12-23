@@ -80,7 +80,7 @@ pub fn decode_bound(input: &[u8], binding: Option<&Value>) -> Result<Vec<Value>>
         }
         let thread = info["worker"].as_u64().context("missing isolate")?;
         let context = format!("worker-{thread}");
-        for key in ["version", "omitted_scripts"] {
+        for key in ["version", "omitted_scripts", "module_status"] {
             if let Some(value) = info.get(key) {
                 rows[0][key] = value.clone();
             }

@@ -91,7 +91,9 @@ pub fn bind_script(
     let typescript = script["typescript_file"].as_str();
     if script.get("map").is_none()
         && !code.contains("sourceMappingURL=")
-        && let Some(file) = typescript.or_else(|| script["javascript_file"].as_str())
+        && let Some(file) = typescript
+            .or_else(|| script["loader_file"].as_str())
+            .or_else(|| script["javascript_file"].as_str())
     {
         ensure!(
             file.len() <= 4096 && frames.len().saturating_mul(file.len() + 300) <= remaining,
@@ -111,6 +113,8 @@ pub fn bind_script(
         }
         status["method"] = json!(if typescript.is_some() {
             "node strip types"
+        } else if script["loader_file"].is_string() {
+            "bound Bun module"
         } else {
             "matched JavaScript"
         });
@@ -182,7 +186,9 @@ pub(crate) fn apply(
         let mut status = json!({"kind":"cpuprofile.script","scriptId":id,"url":script["url"],
              "method":"source-map-v3","authority":"producer-supplied binding","frames":group.len()});
         status["execution_context"] = script["executionContextId"].clone();
-        if let Some(hash) = script.get("sha256") {
+        if let Some(hash) = script.get("instrumented_sha256") {
+            status["instrumented_sha256"] = hash.clone();
+        } else if let Some(hash) = script.get("sha256") {
             status["engine_sha256"] = hash.clone();
         }
         if let Some(input) = script.get("input_sha256") {

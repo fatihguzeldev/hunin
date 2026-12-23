@@ -68,6 +68,9 @@ pub(super) fn prepare(
             None
         }
         "bun.cpu" => {
+            if let Some(spec)=binding.get("bun_scripts") {
+                javascript::bun::prepare(spec,dir,args)?;
+            }
             args.splice(
                 0..0,
                 [

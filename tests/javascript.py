@@ -51,7 +51,7 @@ export function compress() {
 }
 """)
 
-    def capture(self, runtime, name, path, inputs, *, tasks=False, partial=False):
+    def capture(self, runtime, name, path, inputs, *, tasks=False, partial=False, bun_scripts=None):
         args = [runtime]
         if runtime == "deno":
             args.extend(["run", "--allow-write", "--allow-sys=inspector"])
@@ -73,6 +73,8 @@ export function compress() {
             inputs=inputs,
             checks={"exit_code": 0, "stdout": "1777\n"},
         )
+        if bun_scripts:
+            plan["bun_scripts"] = bun_scripts
         direct = subprocess.check_output(args, cwd=self.root, text=True, timeout=15)
         self.assertEqual(direct, "1777\n")
         handle = self.run_op("record", request=name, plan=plan)["id"]
@@ -219,6 +221,56 @@ console.log(1777);
             )
         )
 
+    def test_bun_requires_selected_bytes_and_observed_module_identity(self):
+        module = self.root / "work.mts"
+        module.write_text("""interface Work {
+  amount:number
+}
+export function measured(ms:number):number {
+ const end=performance.now()+ms;
+ while(performance.now()<end){}
+ return 1777;
+}
+""")
+        main = self.root / "main.mjs"
+        main.write_text("""const prior = Error.prepareStackTrace;
+const {measured} = await import('./work.mts');
+if (prior === Error.prepareStackTrace) console.log(measured(100));
+""")
+        data = module.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        inputs = [main.name, module.name]
+        plan = dict(mode="prepared", sources=["bun.cpu"], argv=["bun", main.name],
+                    cwd=str(self.root), inputs=inputs, bun_scripts=[module.name])
+        before = self.run_op("status")
+        for change in [
+            dict(mode="launch"), dict(sources=["process"]),
+            dict(sources=[{"id":"bun.cpu","optional":True}]), dict(bun_scripts=[]),
+            dict(bun_scripts=[module.name,module.name]), dict(bun_scripts=["other.js"]),
+        ]:
+            self.run_op("preview", plan={**plan,**change}, reject=True)
+        preview = self.run_op("preview", plan=plan)
+        self.assertEqual(preview["effects"]["bun_scripts"]["modules"][0]["sha256"], digest)
+        self.assertEqual(self.run_op("status"), before)
+        module.write_bytes(data + b"// changed\n")
+        self.run_op("record", request="stale", plan=plan,preview=preview,reject=True)
+        module.write_bytes(data)
+        handle, _ = self.capture(
+            "bun", "bind", main.name, inputs, bun_scripts=[module.name]
+        )
+        self.assertEqual(module.read_bytes(), data)
+        reports = self.rows(handle, "bun.cpu", where={"kind":"cpuprofile.script"})
+        self.assertEqual(len(reports),1)
+        self.assertEqual(reports[0]["input_sha256"], digest)
+        self.assertNotEqual(reports[0]["instrumented_sha256"], digest)
+        self.assertNotIn("engine_sha256", reports[0])
+        sample=self.rows(handle, "bun.cpu", limit=1,anywhere="measured")[0]
+        frame=next(f for f in sample["stack"] if f["name"]=="measured")
+        self.assertEqual(frame["scriptId"],reports[0]["scriptId"])
+        self.assertEqual(frame["build"],digest)
+        self.assertEqual(frame["original"]["lineNumber"],3)
+        self.assertTrue(frame["original"]["file"].endswith(module.name))
+
     @unittest.skipUnless(shutil.which("tsc"), "requires tsc")
     def test_separate_and_inline_compiler_maps(self):
         source = self.root / "mapped.mts"
@@ -245,12 +297,15 @@ console.log(1777);
                 check=True,
                 timeout=30,
             )
-            for runtime in ["node", "deno"]:
+            for runtime in ["node", "deno", "bun"]:
                 with self.subTest(runtime=runtime, inline=inline):
                     inputs = ["mapped.mjs"]
                     if not inline:
                         inputs.append("mapped.mjs.map")
-                    handle, _ = self.capture(runtime, runtime + str(inline), "mapped.mjs", inputs)
+                    handle, _ = self.capture(
+                        runtime, runtime + str(inline), "mapped.mjs", inputs,
+                        bun_scripts=["mapped.mjs"] if runtime == "bun" else None,
+                    )
                     sample = self.rows(handle, runtime + ".cpu", limit=1, anywhere="mapped")[0]
                     frame = next(f for f in sample["stack"] if f["name"] == "mapped")
                     self.assertEqual(frame["original"]["file"], source.name)

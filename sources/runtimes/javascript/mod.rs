@@ -6,6 +6,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, path::Path};
+pub(crate) mod bun;
 
 // Deno can remove only the trailing inline map before V8 sees a JS module.
 // Require an exact hash of that prefix, including its final newline.
@@ -156,7 +157,13 @@ fn read(path: &Path, remaining: &mut u64, max: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn profiles(id: &str, dir: &Path, pid: u32, mut emit: impl FnMut(Result<Value>)) {
+pub(crate) fn profiles(
+    id: &str,
+    dir: &Path,
+    pid: u32,
+    modules: Option<&Value>,
+    mut emit: impl FnMut(Result<Value>),
+) {
     let runtime = id.trim_end_matches(".cpu");
     let engine = if runtime == "bun" {
         "javascriptcore"
@@ -175,9 +182,27 @@ pub(crate) fn profiles(id: &str, dir: &Path, pid: u32, mut emit: impl FnMut(Resu
         let result = (|| -> Result<()> {
             if runtime == "bun" && worker == 0 {
                 let bytes = read(&dir.join("bun.cpuprofile"), &mut remaining, 32 << 20)?;
+                let mut bindings =
+                    json!({"engine":engine,"runtime":runtime,"pid":pid,"worker":worker});
+                if let Some(spec) = modules {
+                    match read(&dir.join("bun-bindings.json"), &mut remaining, 16 << 20).and_then(
+                        |raw| {
+                            let verified = bun::verify(spec, &raw, pid)?;
+                            Ok((verified, raw))
+                        },
+                    ) {
+                        Ok((verified, raw)) => {
+                            bindings = verified;
+                            emit(Ok(
+                                json!({"artifact":{"format":"cpuprofile-bindings","base64":STANDARD.encode(raw),"raw_only":true}}),
+                            ));
+                        }
+                        Err(e) => emit(Err(e.context("Bun module bindings unavailable"))),
+                    }
+                }
                 emit(Ok(
                     json!({"artifact":{"format":"cpuprofile","base64":STANDARD.encode(bytes),
-                    "bindings":{"engine":engine,"runtime":runtime,"pid":pid,"worker":worker}}}),
+                    "bindings":bindings}}),
                 ));
                 return Ok(());
             }
@@ -240,7 +265,7 @@ mod tests {
             fs::write(dir.join("isolates.jsonl"), bad)?;
             fs::write(dir.join("bun.cpuprofile"), b"main")?;
             let mut out = vec![];
-            profiles("bun.cpu", dir, 12, |row| out.push(row));
+            profiles("bun.cpu", dir, 12, None, |row| out.push(row));
             assert_eq!(out.len(), 2);
             assert!(out[0].is_err());
             assert_eq!(
@@ -266,7 +291,7 @@ mod tests {
             fs::write(dir.join(format!("{worker}.cpuprofile")), data)?;
         }
         let mut out = vec![];
-        profiles("node.cpu", dir, 12, |record| out.push(record));
+        profiles("node.cpu", dir, 12, None, |record| out.push(record));
         assert_eq!(out.len(), 4);
         assert_eq!(
             out[0].as_ref().unwrap()["artifact"]["bindings"]["worker"],
