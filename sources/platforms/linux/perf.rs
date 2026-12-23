@@ -31,7 +31,10 @@ impl Task {
     fn open(root: &Instance, tid: u32, birth: u64, period: u64) -> Result<Self> {
         let ring = Ring::open(tid, period)?;
         let path = format!("/proc/{}/task/{tid}/stat", root.pid);
-        ensure!(stat_path(path.as_ref())?[6] == birth, "perf task changed");
+        ensure!(
+            stat_path(path.as_ref())?.birth == birth,
+            "perf task changed"
+        );
         root.verify(&sample(root.pid)?.instance)?;
         ring.enable(true)?;
         Ok(Self {
@@ -142,7 +145,7 @@ impl Perf {
             }
             match stat_path(&entry.path().join("stat")) {
                 Ok(fields) => {
-                    workers.insert(tid, fields[6]);
+                    workers.insert(tid, fields.birth);
                 }
                 Err(error)
                     if error.downcast_ref::<std::io::Error>().is_some_and(|e| {

@@ -6,10 +6,28 @@ pub(crate) mod perf;
 use std::{fs, os::unix::fs::MetadataExt};
 
 pub const RESIDENT: &str = "linux.proc.stat.rss_pages (approximate)";
-fn stat(pid: u32) -> Result<Vec<u64>> {
+struct Stat {
+    state: char,
+    parent: u32,
+    minor_faults: u64,
+    major_faults: u64,
+    user: u64,
+    kernel: u64,
+    priority: i64,
+    nice: i64,
+    threads: u64,
+    birth: u64,
+    vsize: u64,
+    rss: u64,
+    cpu: u32,
+    rt_priority: u32,
+    policy: u32,
+}
+
+fn stat(pid: u32) -> Result<Stat> {
     stat_path(std::path::Path::new(&format!("/proc/{pid}/stat")))
 }
-fn stat_path(path: &std::path::Path) -> Result<Vec<u64>> {
+fn stat_path(path: &std::path::Path) -> Result<Stat> {
     let bytes = fs::read(path)?;
     // comm is arbitrary bytes and can contain a closing parenthesis.
     let fields = bytes
@@ -19,14 +37,37 @@ fn stat_path(path: &std::path::Path) -> Result<Vec<u64>> {
     let parts: Vec<_> = std::str::from_utf8(fields)?
         .split_ascii_whitespace()
         .collect();
-    ensure!(parts.len() > 21, "invalid process stat");
+    ensure!(parts.len() > 38, "invalid process stat");
     if parts[0] == "Z" {
         return Err(std::io::Error::from_raw_os_error(libc::ESRCH).into());
     }
-    [1, 7, 9, 11, 12, 17, 19, 20, 21]
-        .into_iter()
-        .map(|i| Ok(parts[i].parse()?))
-        .collect()
+    // The first remaining token is field 3 of proc_pid_stat(5).
+    Ok(Stat {
+        state: parts[0].parse()?,
+        parent: parts[1].parse()?,
+        minor_faults: parts[7].parse()?,
+        major_faults: parts[9].parse()?,
+        user: parts[11].parse()?,
+        kernel: parts[12].parse()?,
+        priority: parts[15].parse()?,
+        nice: parts[16].parse()?,
+        threads: parts[17].parse()?,
+        birth: parts[19].parse()?,
+        vsize: parts[20].parse()?,
+        rss: parts[21].parse()?,
+        cpu: parts[36].parse()?,
+        rt_priority: parts[37].parse()?,
+        policy: parts[38].parse()?,
+    })
+}
+
+fn schedstat(path: &std::path::Path, scope: &str) -> Option<Value> {
+    let line = fs::read_to_string(path.join("schedstat")).ok()?;
+    let mut values = line.split_whitespace().map(|v| v.parse::<u64>().ok());
+    Some(
+        json!({"runtime_ns":values.next()??,"runqueue_wait_ns":values.next()??,
+        "timeslices":values.next()??,"scope":scope,"accounting_enabled":"unknown"}),
+    )
 }
 pub fn sample(pid: u32) -> Result<Sample> {
     let a = stat(pid)?;
@@ -64,15 +105,12 @@ pub fn sample(pid: u32) -> Result<Sample> {
             })
             .collect::<serde_json::Map<_, _>>()
     });
-    let scheduler=fs::read_to_string(format!("{path}/schedstat")).ok().and_then(|line| {
-        let mut values=line.split_whitespace().map(|v|v.parse::<u64>().ok());
-        Some(json!({"runtime_ns":values.next()??,"runqueue_wait_ns":values.next()??,"timeslices":values.next()??,"scope":"thread group leader","accounting_enabled":"unknown"}))
-    });
+    let scheduler = schedstat(path.as_ref(), "thread group leader");
     let image_id = fs::metadata(format!("{path}/exe"))
         .ok()
         .map(|m| format!("{}:{}", m.dev(), m.ino()));
     let b = stat(pid)?;
-    ensure!(a[6] == b[6], "process changed during acquisition");
+    ensure!(a.birth == b.birth, "process changed during acquisition");
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     ensure!(hz > 0 && page > 0, "unavailable system counter scale");
@@ -80,30 +118,46 @@ pub fn sample(pid: u32) -> Result<Sample> {
     Ok(Sample {
         instance: Instance {
             pid,
-            parent: b[0] as u32,
+            parent: b.parent,
             image,
             image_id,
-            lifetime: format!("{}:{}:{}", boot.trim(), namespace.display(), b[6]),
+            lifetime: format!("{}:{}:{}", boot.trim(), namespace.display(), b.birth),
         },
-        user_ns: ns(b[3]),
-        kernel_ns: ns(b[4]),
-        resident: b[8] * page as u64,
-        native: json!({"provider":"procfs","ticks_per_second":hz,"user_ticks":b[3],"system_ticks":b[4],"page_size":page,"minor_faults":b[1],"major_faults":b[2],"threads":b[5],"vsize":b[7],"status":status,"io":io,"io_fields":io_fields,"leader_scheduler":scheduler}),
+        user_ns: ns(b.user),
+        kernel_ns: ns(b.kernel),
+        resident: b.rss * page as u64,
+        native: json!({"provider":"procfs","ticks_per_second":hz,"user_ticks":b.user,"system_ticks":b.kernel,"page_size":page,"minor_faults":b.minor_faults,"major_faults":b.major_faults,"threads":b.threads,"vsize":b.vsize,"status":status,"io":io,"io_fields":io_fields,"leader_scheduler":scheduler}),
     })
 }
 pub fn parents() -> Result<Vec<(u32, u32)>> {
     Ok(fs::read_dir("/proc")?
         .filter_map(|entry| {
             let pid = entry.ok()?.file_name().to_str()?.parse().ok()?;
-            Some((pid, stat(pid).ok()?[0] as u32))
+            Some((pid, stat(pid).ok()?.parent))
         })
         .collect())
+}
+
+fn thread_row(path: &std::path::Path, tid: u32, hz: libc::c_long) -> Result<Value> {
+    let stat = path.join("stat");
+    let birth = stat_path(&stat)?.birth;
+    let scheduler = schedstat(path, "thread");
+    let s = stat_path(&stat)?;
+    ensure!(s.birth == birth, "thread changed during scheduler read");
+    let ns = |ticks: u64| (ticks as u128 * 1_000_000_000 / hz as u128) as u64;
+    Ok(
+        json!({"kind":"metric","name":"thread_cpu_time","value":ns(s.user)+ns(s.kernel),"unit":"ns","quantity":"cumulative",
+            "user_ns":ns(s.user),"kernel_ns":ns(s.kernel),"worker":format!("{tid}:{birth}"),"tid":tid,"start_ticks":birth,
+            "user_ticks":s.user,"system_ticks":s.kernel,"ticks_per_second":hz,"state":s.state,
+            "last_cpu":s.cpu,"priority":s.priority,"nice":s.nice,"rt_priority":s.rt_priority,"policy":s.policy,
+            "scheduler":scheduler,"units":{"scheduler.runqueue_wait_ns":"ns","scheduler.runtime_ns":"ns","scheduler.timeslices":"count"}
+        }),
+    )
 }
 
 pub fn threads(pid: u32) -> Result<Vec<Value>> {
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     ensure!(hz > 0, "unavailable system counter scale");
-    let ns = |ticks: u64| (ticks as u128 * 1_000_000_000 / hz as u128) as u64;
     let mut rows = vec![];
     for entry in fs::read_dir(format!("/proc/{pid}/task"))? {
         let entry = entry?;
@@ -113,9 +167,8 @@ pub fn threads(pid: u32) -> Result<Vec<Value>> {
             .context("invalid thread identity")?
             .parse()?;
         ensure!(rows.len() < 4096, "thread limit exceeded");
-        match stat_path(&entry.path().join("stat")){
-            Ok(s)=>rows.push(json!({"kind":"metric","name":"thread_cpu_time","value":ns(s[3])+ns(s[4]),"unit":"ns","quantity":"cumulative","user_ns":ns(s[3]),"kernel_ns":ns(s[4]),
-                "worker":format!("{tid}:{}",s[6]),"tid":tid,"start_ticks":s[6],"user_ticks":s[3],"system_ticks":s[4],"ticks_per_second":hz})),
+        match thread_row(&entry.path(),tid,hz as i64) {
+            Ok(row)=>rows.push(row),
             Err(e)=>rows.push(json!({"kind":"event","name":"thread_unavailable","tid":tid,"reason":e.to_string()}))
         }
     }

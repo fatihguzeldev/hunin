@@ -47,10 +47,19 @@ fn observe() -> (Value, Vec<Value>, u32) {
 fn process_and_thread_accounting_survive_restricted_perf_access() {
     let (result, rows, tid) = observe();
     assert!(rows.iter().any(|r| r["name"] == "cpu_time"));
-    assert!(
-        rows.iter()
-            .any(|r| r["name"] == "thread_cpu_time" && r["tid"] == tid)
-    );
+    let worker = rows
+        .iter()
+        .find(|r| r["name"] == "thread_cpu_time" && r["tid"] == tid)
+        .unwrap();
+    assert!(worker["state"].is_string());
+    assert!(worker["priority"].is_i64());
+    assert!(worker["last_cpu"].is_u64());
+    assert!(worker["policy"].is_u64());
+    if std::path::Path::new("/proc/thread-self/schedstat").is_file() {
+        assert_eq!(worker["scheduler"]["scope"], "thread");
+        assert!(worker["scheduler"]["runtime_ns"].is_u64());
+        assert!(worker["scheduler"]["runqueue_wait_ns"].is_u64());
+    }
     let source = &result["sources"][2];
     eprintln!("perf outcome: {source}");
     if source["status"] == "failed" {
