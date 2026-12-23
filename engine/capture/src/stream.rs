@@ -241,19 +241,24 @@ impl Source {
         // Worker isolates and browser documents have independent writers.
         // Their sequence 1 and operation IDs may legitimately be identical.
         let producer = match row.get("producer") {
-            Some(value) => value
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .context("invalid producer")?
-                .to_owned(),
-            None if row["scope"] == "browser_document" => row["context"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .context("invalid document")?
-                .to_owned(),
-            None => String::new(),
+            Some(value) => {
+                ensure!(
+                    value.is_u64() || value.as_str().is_some_and(|s| !s.is_empty()),
+                    "invalid producer"
+                );
+                value.clone()
+            }
+            None if row["scope"] == "browser_document" => {
+                ensure!(
+                    row["context"].as_str().is_some_and(|s| !s.is_empty()),
+                    "invalid document"
+                );
+                row["context"].clone()
+            }
+            None => Value::Null,
         };
-        let previous = self.sequence.get(&producer).copied().unwrap_or(0);
+        let producer_key = producer.to_string();
+        let previous = self.sequence.get(&producer_key).copied().unwrap_or(0);
         let sequence = row
             .get("sequence")
             .map(|seq| seq.as_u64().context("invalid producer sequence"))
@@ -266,12 +271,9 @@ impl Source {
             .cloned()
             .or_else(|| sequence.map(Value::from))
         {
-            row["event_id"] = if producer.is_empty() {
-                local
-            } else {
-                row["producer_event_id"] = local.clone();
-                json!([producer, local]).to_string().into()
-            };
+            // Keep the local ID as reported. Encoding (producer, ID) as
+            // text here aliases an anonymous writer's literal string ID.
+            row["event_id"] = local;
         }
         let kind = row["kind"].as_str().context("missing event kind")?;
         let operation = match kind {
@@ -405,7 +407,10 @@ impl Source {
             }
         }
         if let Some(id) = row.get("event_id") {
-            ensure!(self.seen.insert(id.to_string()), "duplicate event identity")
+            ensure!(
+                self.seen.insert(json!([producer, id]).to_string()),
+                "duplicate event identity"
+            )
         }
         if let Some(seq) = sequence {
             if seq != previous + 1 {
@@ -414,7 +419,7 @@ impl Source {
                     .saturating_add(seq - previous - 1);
                 self.reject("producer sequence gap")
             }
-            self.sequence.insert(producer, seq);
+            self.sequence.insert(producer_key, seq);
         }
         if row["dropped"].as_u64().unwrap_or(0) > 0 {
             self.reject("producer dropped events")
@@ -743,7 +748,7 @@ mod tests {
         let mut sdk = source(dir.path());
         let mut delivered = vec![];
         let mut emit = |_: &str, row: Value| {
-            delivered.push(row["event_id"].clone());
+            delivered.push((row["producer"].clone(), row["event_id"].clone()));
             Ok(())
         };
         for (kind, n) in [("start", 1), ("end", 2)] {
@@ -754,14 +759,18 @@ mod tests {
             }
         }
         assert_eq!(delivered.len(), 4);
-        assert_ne!(delivered[0], delivered[1]);
+        assert_eq!(delivered[0], (json!("a"), json!(1)));
+        assert_eq!(delivered[1], (json!("b"), json!(1)));
         assert!(sdk.open.is_empty());
+        sdk.outputs = crate::bindings::checks::Outputs::declared(
+            &json!({"checks":{"sdk":{"checksum":1777}}}),
+        );
         let event = json!({"pid":9,"name":"checksum","kind":"value","value":1777,"unit":"count"});
         sdk.event(event.to_string().as_bytes(), 9, "p", 10, &mut |_, _| {
             anyhow::bail!("storage full")
         })
         .unwrap();
-        assert!(!sdk.values.contains_key("checksum"));
+        assert_eq!(sdk.outputs.verdict("checksum", true)["accepted_values"], 0);
         assert_eq!(sdk.failed, 1);
     }
     #[test]

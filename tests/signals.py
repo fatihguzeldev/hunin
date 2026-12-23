@@ -174,6 +174,29 @@ with open(os.environ["HUNIN_SDK"],"a") as stream:
         self.assertEqual(check["verdict"], "unavailable")
         self.assertFalse(check["exited_with_clean_stream"])
 
+    def test_producer_identity_does_not_rewrite_or_steal_a_local_event_id(self):
+        self.capture(
+            """
+import os, json
+with open(os.environ['HUNIN_SDK'],'a') as sink:
+    for writer, local, value in (('x',1,2), (7,1,4), ('7',1,8), (None,'["x",1]',16)):
+        event = dict(kind="increment", name="transfer", unit="bytes", value=value,
+                     pid=os.getpid(), event_id=local, sequence=1)
+        if writer is not None:
+            event["producer"]=writer
+        print(json.dumps(event), file=sink)
+observe("check","verified",True)
+sys.stdout.buffer.write(b"1777\\n")
+"""
+        )
+        rows = self.rows(where={"name": "transfer"})
+        self.assertEqual(
+            [(r.get("producer"), r["event_id"]) for r in rows],
+            [("x", 1), (7, 1), ("7", 1), (None, '["x",1]')],
+        )
+        self.assertEqual(len({r["_origin"] for r in rows}), 4)
+        self.assertEqual(sum(r["value"] for r in rows), 30)
+
     def test_malformed_events_and_truncated_tail_do_not_hide_output(self):
         source = self.capture(
             """
