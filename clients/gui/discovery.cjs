@@ -339,3 +339,43 @@ test('counter controls preserve PMU group, overflow sampling and explicit GPU re
   assert.equal((await draft()).plan.gpu,undefined);
   assert.ok(!requests.some(r => r.operation === 'record'));
 });
+
+test('ETW counter controls require system-wide consent and an ordered distinct group',async t => {
+  const {page,draft,choose,requests} = await workspace(t);
+  await page.route('**/api',async route => {
+    if (route.request().postDataJSON().operation !== 'discover') return route.continue();
+    const response = await route.fetch();
+    const data = await response.json();
+    data.host = {...data.host,os:'windows',profile_sources:{max_simultaneous_sources:2,
+      sources:[{source:3,description:'test event'},{source:7,description:'test counter'}]}};
+    data.sources = [{...data.sources.find(s => s.id === 'hardware'),id:'windows.etw'}];
+    data.alternatives = [];
+    await route.fulfill({response,json:data});
+  });
+  await page.getByRole('button',{name:'plan a recording'}).click();
+  await page.getByLabel('target mode').selectOption('launch');
+  await choose();
+  const setting = name => page.locator('#fields').getByLabel(name,{exact:true});
+  await setting('windows.etw').selectOption('required');
+  const scope = setting('allow system-wide ETW recording');
+  const counters = setting('processor counter source numbers');
+  assert.equal(await scope.evaluate(e => e.checkValidity()),false);
+  assert.equal(await counters.isDisabled(),true);
+  await scope.check();
+  await setting('include system file, disk and network activity').check();
+  for (const text of ['7,7','3,7,9','-1','4294967296']) {
+    await counters.fill(text);
+    assert.equal(await counters.evaluate(e => e.checkValidity()),false);
+    assert.equal((await draft()).plan.etw_pmcs,undefined);
+  }
+  await counters.fill('7, 3');
+  assert.deepEqual((await draft()).plan.etw_pmcs,[7,3]);
+  assert.equal((await draft()).plan.etw_scope,'system');
+  assert.equal((await draft()).plan.etw_io,true);
+  await scope.uncheck();
+  const plan = (await draft()).plan;
+  assert.equal(plan.etw_scope,undefined);
+  assert.equal(plan.etw_pmcs,undefined);
+  assert.equal(plan.etw_io,undefined);
+  assert.ok(!requests.some(r => r.operation === 'record'));
+});

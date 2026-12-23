@@ -4,6 +4,7 @@ import {button,element,json} from './charts.js';
 export function removeSettings(id,change) {
   const keys = {
     hardware:['linux_events'], 'linux.perf':['linux_sample'],
+    'windows.etw':['etw_scope','etw_io','etw_pmcs'],
     'metal.compute':['gpu','metal_set'], 'cuda.events':['gpu'], 'macos.instruments':['instruments','instruments_tables'],
     'chromium.page':['browser_context'], 'hotspot.jfr':['jfr_events','jfr_tool'],
     'bun.cpu':['bun_scripts'],
@@ -335,6 +336,53 @@ function gpuSettings(parent,plan,change,metal,limit) {
   preview();
 }
 
+function etw(parent,profiles,plan,change,schema) {
+  const group = element('fieldset');
+  group.append(element('legend','Windows kernel trace'),
+    element('small','ETW records other processes, command lines and paths on this machine. counters cover the logical processor at each context switch.','warning'));
+  const box = (label,checked) => {
+    const field = element('label');
+    const input = element('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    field.append(input,' '+label);
+    group.append(field);
+    return input;
+  };
+  const scope = box('allow system-wide ETW recording',plan.etw_scope === 'system');
+  scope.required = true;
+  const io = box('include system file, disk and network activity',plan.etw_io === true);
+  const info = element('details');
+  info.append(element('summary','available source numbers and sampling intervals'),
+    element('pre',json(profiles ?? {unavailable:'no local definitions'},true)));
+  group.append(info);
+  const limit = Math.min(schema.etw_pmcs.maxItems,profiles?.max_simultaneous_sources ?? Infinity);
+  const counters = control(group,'processor counter source numbers',plan.etw_pmcs?.join(', '),value => {
+    const ids = value.trim() ? value.split(',').map(v => v.trim()) : [];
+    const values = ids.map(Number);
+    counters.setCustomValidity(ids.some(v => !/^\d+$/.test(v) || Number(v)>schema.etw_pmcs.items.maximum) ?
+      'enter unsigned source numbers separated by commas' : new Set(values).size !== ids.length ?
+        'duplicate source' : ids.length > limit ? 'select up to '+limit+' counters' : '');
+    change('etw_pmcs',ids.length && counters.validity.valid ? values : undefined);
+  });
+  counters.placeholder = 'optional · comma-separated, in requested order';
+  const enable = () => { io.disabled = counters.disabled = !scope.checked; };
+  scope.onchange = () => {
+    change('etw_scope',scope.checked ? 'system' : undefined);
+    if (!scope.checked) {
+      io.checked = false;
+      counters.value = '';
+      counters.setCustomValidity('');
+      change('etw_io',undefined);
+      change('etw_pmcs',undefined);
+    }
+    enable();
+  };
+  io.onchange = () => change('etw_io',io.checked || undefined);
+  enable();
+  parent.append(group);
+}
+
 export function settings(parent,inventory,selected,plan,change,schema,catalog) {
   parent.replaceChildren();
   if (selected.has('chromium.page')) chromium(parent,plan,change,schema);
@@ -378,6 +426,7 @@ export function settings(parent,inventory,selected,plan,change,schema,catalog) {
     tables.placeholder = 'use exact names from the Instruments table of contents';
   }
   const profiles = inventory.host.profile_sources;
+  if (selected.has('windows.etw')) etw(parent,profiles,plan,change,schema);
   if (inventory.host.os === 'linux' && profiles?.events?.length && (selected.has('hardware') || selected.has('linux.perf'))) {
     linuxCounters(parent,profiles,plan,change,selected);
   }
