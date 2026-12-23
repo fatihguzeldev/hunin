@@ -44,7 +44,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "suite",
-        choices=["default", "list", "gui", "calls", "javascript", "instruments", "gpu", *CONTROLS],
+        choices=[
+            "default",
+            "list",
+            "gui",
+            "calls",
+            "javascript",
+            "browser-network",
+            "instruments",
+            "gpu",
+            *CONTROLS,
+        ],
     )
     args = parser.parse_args()
     if args.suite == "list":
@@ -52,12 +62,13 @@ def main():
         print("gui         browser controls with HUNIN_CHROMIUM and playwright-core")
         print("calls       ordered interpreter and monitor controls")
         print("javascript  Node, Deno and Bun tasks, worker profiles, JS and TS locations")
+        print("browser-network  loopback HTTP with headless HUNIN_CHROMIUM and HUNIN_FIREFOX")
         print("instruments live Xcode attachment, system activity and Metal traces")
         print("gpu         real Metal or opt-in NVIDIA pass analysis")
         for name, case in CONTROLS.items():
             print(f"{name:11} {case}")
         return
-    if args.suite in {"calls", "javascript", "instruments", "gpu"}:
+    if args.suite in {"calls", "javascript", "browser-network", "instruments", "gpu"}:
         if args.suite == "instruments" and sys.platform != "darwin":
             parser.error("Instruments requires macOS")
         if (
@@ -68,7 +79,7 @@ def main():
             parser.error("CUDA requires nvcc and HUNIN_CUDA_TEST")
         if not os.environ.get("HUNIN_BIN"):
             run("cargo", "build", "--workspace", "--locked")
-        run(sys.executable, f"tests/{args.suite}.py", "-v")
+        run(sys.executable, "tests/" + args.suite.replace("-", "_") + ".py", "-v")
         return
     if args.suite in {"default", "gui", "go", "managed"}:
         run("cargo", "build", "--workspace", "--locked")

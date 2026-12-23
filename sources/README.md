@@ -195,6 +195,15 @@ the `chromium`, `firefox` and `safari` bundles contain a document and script. ty
 | `metal.compute` | build the `metal` bundle with swift on apple silicon. it enumerates visible devices and stage counter sets before release, then records overlapping queues, command-buffer and host waits, stage samples, declared resource ownership and paired clock readings. select one native `metal_set` or use an explicit pass plan. |
 | `cuda.events` | build `cuda` with CUDA 12.9 and matching CUPTI headers and libraries on the include, link and loader paths. the default traces runtime and driver calls, graph and direct launches, transfers, allocations, synchronization and events. range metrics require counter permissions and exclusive profiler access. live support needs verification on the selected device. |
 
+### browser network events
+
+query `chromium.trace` or `firefox.profile` with `{"where":{"kind":"browser.network"}}`. each row describes a native resource event at its original `index` in the trace or worker marker table. keep the recording, process, clock and `request_id` together. redirects can repeat dispatch under one id. a request can lack a finish event. `timing` includes available dns, connect, tls and request or response phase boundaries and durations in nanoseconds. some intervals overlap. an absent phase establishes neither zero cost nor socket reuse.
+
+- chromium reports `connection_id` and `connection_reused` when available. `encoded_at_response_bytes`, `reported_chunk_bytes` and the successful finish's `encoded_total_bytes` overlap. `decoded_body_bytes` is a separate body count. a compressed response can report its decoded length in the chunk event despite the native field name `encodedDataLength`. a failed finish cannot distinguish cancellation from another failure.
+- gecko format 36 can report `cancelled` in the parent and `aborted` in the content process for the same channel. `gecko_count_bytes` can cover different data in each process. inspect each process separately. neither source establishes wire traffic or server execution.
+
+the network projection omits urls, headers and bodies. protect the original files, native rows and workload output, which can contain secrets. run `python3 scripts/test.py browser-network` with `HUNIN_CHROMIUM` set to the headless shell and `HUNIN_FIREFOX` set to firefox. [the loopback control](../tests/browser_network.py) checks a compressed body, a reused connection and a concurrent interrupted transfer against a separate http server.
+
 ### gpu controls
 
 run the bundle build in a private directory. the returned plan binds the source files and compiled executable. `baseline`, `strided` and `arithmetic` are optional first arguments. they change memory locality and arithmetic work independently. the probes check every element. the expected first word on stdout is 1777 for baseline and strided. update the plan's stdout check to 2134454577 for arithmetic on Metal. on CUDA the arithmetic output is 1204694065 after five kernel calls with 64 generator steps each.
