@@ -198,12 +198,20 @@ static class Fixture {
         customize(runtime, files, guide["plan"]["argv"])
     if controls:
         between.instrument(runtime, files, guide["plan"]["argv"])
+    return build_probe(root, runtime, guide)
+
+
+def build_probe(root, runtime, guide):
+    files = guide["files"]
     for path, data in files.items():
         (root / path).write_bytes(data.encode())
     build = guide["build"]
     prebuild = None
     if build:
         build[0] = tool_path(build[0])
+        if "unwind.c" in files:
+            prebuild = guide["prepare"]
+            build += ["-Clink-arg=unwind.o"] if runtime == "rust" else ["unwind.o"]
         if "wall.c" in files:
             prebuild = [tool_path("cc"), "-O2", "-fPIC", "-c", "wall.c", "-o", "wall.o"]
             build += [
