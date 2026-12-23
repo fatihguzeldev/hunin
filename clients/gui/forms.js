@@ -1,4 +1,5 @@
-import {button,element,json,parse} from './charts.js';
+import {element,json,parse} from './charts.js';
+import {sourceChooser} from './discovery.js';
 
 function labelled(parent,title,control) {
   const label = element('label',title);
@@ -20,12 +21,11 @@ function whole(box, value) {
   return valid ? BigInt(value) : undefined;
 }
 
-function planFields(fields,plan,update,discover) {
+function planFields(fields,plan,update,discover,schema) {
   const mode = labelled(fields,'target mode', element('select'));
   for (const value of ['launch','prepared','attach']) mode.append(new Option(value,value));
   mode.value = plan.mode ?? (plan.pid != null ? 'attach' : 'launch');
   const target = element('div');
-  const inventory = element('div');
   function change(key,value) {
     if (value === undefined) delete plan[key];
     else plan[key] = value;
@@ -59,34 +59,8 @@ function planFields(fields,plan,update,discover) {
     cadence.setCustomValidity('');
     change('interval_ms',value ? whole(cadence,value) : undefined);
   });
-  const choose = button('choose sources on this machine',async () => {
-    choose.disabled = true;
-    try {
-      const {sources} = await discover();
-      inventory.replaceChildren(element('p','the default applies until you choose a source. preview checks the selected combination.'));
-      for (const source of sources) {
-        const existing = (plan.sources ?? []).find(s => (s.id ?? s) === source.id);
-        const select = element('select');
-        select.setAttribute('aria-label',source.id);
-        for (const role of ['off','required','optional']) select.append(new Option(role,role));
-        select.value = existing ? (existing.optional ? 'optional' : 'required') : 'off';
-        select.onchange = () => {
-          const next = (plan.sources ?? []).filter(s => (s.id ?? s) !== source.id);
-          if (select.value === 'required') next.push(source.id);
-          if (select.value === 'optional') next.push({id:source.id,optional:true});
-          change('sources',next);
-        };
-        const line = element('div',null,'tools');
-        line.append(select,element('strong',source.id),element('span',source.modes.join(', ')));
-        inventory.append(line,element('small',source.scope + ' · ' + source.delivery));
-      }
-    } catch (error) {
-      inventory.replaceChildren(element('p',error.message,'warning'));
-      choose.disabled = false;
-    }
-  });
   fields.insertBefore(target,cadence.parentElement);
-  fields.append(choose,inventory);
+  if (discover) sourceChooser(fields,plan,mode,change,discover,schema);
 }
 
 export function editorFields(name,input,latest,discover,schema) {
@@ -144,7 +118,7 @@ export function editorFields(name,input,latest,discover,schema) {
       if (key === 'reason' && name === 'knowledge' && input.id) box.required = true;
     }
   }
-  if (name === 'preview') planFields(fields,input.plan,update,discover);
+  if (name === 'preview') planFields(fields,input.plan,update,discover,schema.properties.plan.properties);
   if (name === 'control' && input.action === 'save') {
     for (const key of ['start_ns','end_ns']) {
       const box = field(fields,key,input[key],value => update(key,whole(box,value)));
@@ -160,10 +134,22 @@ export function editorFields(name,input,latest,discover,schema) {
   }
   if (name === 'control' && ['add_source','remove_source'].includes(input.action)) {
     const source = labelled(fields,'source',element('select'));
-    for (const id of ['process','threads','hardware']) source.append(new Option(id,id));
-    source.value = input.source ?? '';
+    source.append(new Option('select a source',''));
+    if (input.source) source.append(new Option(input.source,input.source,false,true));
     source.required = true;
     source.onchange = () => update('source',source.value);
+    const note = element('small','checking live source options…');
+    fields.append(note);
+    if (discover) discover({}).then(inventory => {
+      if (!source.isConnected) return;
+      const choices = input.action === 'remove_source' ?
+        [...inventory.sources,...inventory.alternatives] : inventory.sources;
+      for (const item of choices) {
+        if (item.live_change && item.id !== input.source) source.append(new Option(item.id,item.id));
+      }
+      note.textContent = 'the recording checks this change when you confirm.';
+    }).catch(error => { note.textContent = error.message; });
+    else note.textContent = 'enter a source in the JSON input.';
   }
   if (name === 'compare_saved' && latest) {
     fields.append(element('p','add a selection or experiment to each side. for a selection with several rows, include a zero-based row index. for experiments specify a case or trial position.'));

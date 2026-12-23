@@ -104,3 +104,23 @@ dialog::backdrop { background: #07171466 }
 #fields > div > label { display: grid; gap: 4px; margin: 8px 0 }
 #fields > div { max-height: 240px; overflow-y: auto }
 #fields > div:focus-within { padding: 4px }
+.host-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 14px }
+.host-summary span { color: var(--muted); font-size: .92rem }
+.host-summary small { width: 100% }
+.source-filters { align-items: end; padding: 10px; background: var(--panel) }
+.source-filters label { display: grid; gap: 3px; flex: 1 1 114px; min-width: 0 }
+.source-filters select { width: 100% }
+.source-list article { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere }
+.source-list article .tools { margin: 0 }
+.source-list article .tools strong { font: 600 .94rem var(--mono) }
+.source-list article .tools span { color: var(--muted); font-size: .87rem }
+.source-list article .tools :is(button,select) { margin-left: auto }
+.source-list article details { margin: 0; font-size: .92rem }
+.source-list h3 { margin: 8px 0 }
+.source-chooser { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px }
+.source-chooser .source-list { max-height: min(34vh,320px); overflow-y: auto; padding: 0 8px }
+.source-chooser [role=status] { font-size: .88rem }
+.source-settings select { margin-left: 8px }
+.source-settings small { margin: 4px 0 }
+.source-settings fieldset { min-width: 0 }
+.chosen-sources button { padding: 4px 8px; background: var(--active); color: var(--accent) }

@@ -1,5 +1,6 @@
 import { button, element, flame, frameName, json, parse, timeline } from './charts.js';
 import {editorFields} from './forms.js';
+import {discovery} from './discovery.js';
 
 const $ = id => document.getElementById(id);
 const token = location.hash.slice(1) || sessionStorage.getItem('hunin');
@@ -562,7 +563,7 @@ function selectedQuery() {
 function edit(name,initial = {}) {
   const op = catalog.find(o => o.name === name);
   if (!op) throw Error('operation unavailable');
-  const input = {...initial};
+  const input = structuredClone(initial);
   if (name === 'preview' && !input.plan) input.plan = {mode:'launch',argv:[]};
   if (name === 'knowledge' && !input.category) input.category = 'question';
   if (name === 'compare_saved' && !input.method) input.method = {field:'value',summary:'median'};
@@ -581,7 +582,7 @@ function edit(name,initial = {}) {
     '. copies all bytes of the original file, including data outside the selection.' :
     '. copies every observation and retained original in this recording, including data outside the selection.';
   $('arguments').value = json(input,true);
-  editorFields(name,input,latest,() => api('discover'),op.inputSchema);
+  editorFields(name,input,latest,allowed('discover') ? args => api('discover',args) : null,op.inputSchema);
   $('structured').open = !$('fields').childElementCount || ['query','save','control','compare_saved','save_comparison','relevance'].includes(name);
   if (name === 'control') {
     const effects = {stop:'stop observation or end the experiment. released work can continue. an owned program still in preparation may be terminated.',
@@ -684,12 +685,13 @@ async function execute(name,input,signal) {
     }
     actions.append(button('change language',() => edit('sdk',input)));
   } else if (name === 'discover') {
-    table(response.sources);
-    $('summary').append(element('p',response.effects),element('p',response.platform_checks),
-      element('p','unavailable · ' + response.unimplemented.join(', ')));
-    actions.append(button('running processes', () => table(response.targets.processes, item =>
-      edit('preview',{plan:{mode:'attach',pid:item.pid}}))),
-      button('sources',() => table(response.sources)),button('devices',() => evidence(response.gpu)));
+    const plan = allowed('preview') ? plan => edit('preview',{plan}) : null;
+    const showSources = discovery($('summary'),$('results'),response,input,args => execute('discover',args),plan);
+    evidence(response.host);
+    actions.append(button('sources',showSources),button('host inventory',() => evidence(response.host)),
+      button('devices',() => evidence(response.gpu)),
+      button('running processes',() => table(response.targets.processes,plan ?
+        item => plan({mode:'attach',pid:item.pid}) : evidence)));
   } else if (name === 'preview') {
     $('summary').append(element('h3',response.admissible ? 'available for review' : 'blocked'),
       element('p',response.mode + ' · preparation deadline ' + response.preparation_ms + ' ms · interval ' + response.interval_ms + ' ms'),
@@ -764,7 +766,7 @@ $('operation').onchange = () => edit($('operation').value);
 $('arguments').oninput = () => {
   try {
     const op = catalog.find(o => o.name === $('operation').value);
-    editorFields(op.name,parse($('arguments').value),latest,() => api('discover'),op.inputSchema);
+    editorFields(op.name,parse($('arguments').value),latest,allowed('discover') ? args => api('discover',args) : null,op.inputSchema);
   } catch {
     $('fields').replaceChildren();
     $('key').textContent = '';
