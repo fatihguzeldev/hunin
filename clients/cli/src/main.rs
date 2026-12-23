@@ -18,7 +18,7 @@ hunin [--project PATH] gui    serve a private local workspace until interrupted
 
 the default project is .hunin. create it explicitly with init. use - for JSON on stdin.
 redirected output is JSON. progress and request identifiers go to stderr.
-record, experiment and control return after submission. --wait follows for up to 30
+record, experiment, resume and control return after submission. --wait follows for up to 30
 seconds. ending a wait leaves work running. use wait with the id to keep following.
 keep the request id. after interruption, run hunin request '{"request":"ID"}' in the
 same project. never substitute a new identity to recover a lost reply.
@@ -75,8 +75,11 @@ fn parse(args: Vec<String>) -> Result<Options> {
     }
     ensure!(
         options.wait.is_none()
-            || matches!(options.op.as_str(), "record" | "experiment" | "control"),
-        "--wait is for record, experiment or control. use wait to follow a known id"
+            || matches!(
+                options.op.as_str(),
+                "record" | "experiment" | "resume" | "control"
+            ),
+        "--wait is for record, experiment, resume or control. use wait to follow a known id"
     );
     if let Some(text) = input {
         options.input = if text == "-" {
@@ -189,7 +192,11 @@ fn run(options: Options, machine: bool) -> Result<u8> {
     Ok(match result["status"].as_str() {
         Some("failed" | "error" | "rejected") => 1,
         Some("uncertain" | "timeout" | "interrupted" | "unconfirmed") => 3,
-        Some("active" | "pending" | "accepted" | "running") if op == "wait" || wait.is_some() => 3,
+        Some("active" | "pending" | "accepted" | "running" | "paused")
+            if op == "wait" || wait.is_some() =>
+        {
+            3
+        }
         _ if result["timed_out"] == true => 3,
         _ => 0,
     })

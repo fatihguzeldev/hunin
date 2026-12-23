@@ -20,6 +20,35 @@ the displayed evidence stays at the indicated revision. use **inspect latest** f
 
 use **all operations** for the complete catalog. review the selected project, arguments and effect before confirming. a file inspection is temporary. importing the original keeps the full file. a rolling session requires an explicit window save before analysis.
 
+## keep and challenge a result
+
+start a **new investigation** with a question. use **add linked knowledge** on a selection or a saved comparison to record a finding. a finding without a linked recording, selection, experiment or comparison is labeled a hypothesis. link a decision to its premises and record its limitations in the notes. an author name is a supplied label.
+
+```sh
+hunin knowledge --request first-choice '{"category":"decision","title":"keep the existing parser","notes":"pending a second run","links":["FINDING_ID"],"dependencies":{"build":"a"}}'
+hunin related '{"id":"FINDING_ID"}'
+hunin knowledge --request narrower-scope '{"id":"FINDING_ID","expected_version":"VERSION","state":"corrected","reason":"only tested small requests","notes":"payloads under 4 KiB"}'
+hunin relevance '{"id":"DECISION_ID","purpose":"reuse","target":"release build","current":{"build":"b"}}'
+hunin changes '{"from":"EARLIER_REVISION","revision":"LATER_REVISION","limit":50}'
+```
+
+use **related work** for incoming and outgoing citations. editing a title or note keeps the cited versions. to change a citation, include a `versions` object mapping linked ids to their exact item versions. inspect the current and proposed edits on a conflict before resubmitting with the latest `expected_version` and a fresh request. the original judgment stays available through **history**. a separate **dispute** appears beside dependent conclusions. resolve it by revising the disagreement with a reason, state `resolved` and a `resolution` array of reviewed linked ids.
+
+`changes` returns publications after `from` through the selected revision, including late observations with their original acquisition times. to continue, repeat the arguments with the returned `cursor`. `related` supports the same paging. delegated readers see only authorized evidence. a relevance check considers the named use and declared dependencies. undisclosed evidence or unresolved problems limit what the check can establish.
+
+## compare and control experiments
+
+use **compare saved results** to select both sides. inspect the JSON to choose a zero-based row of a multirow selection, a trial position or a named case. review the comparison inputs and exclusions before choosing **save comparison** at the returned revision.
+
+```sh
+hunin compare_saved '{"a":[{"selection":"A","row":0}],"b":[{"selection":"B","row":0}],"method":{"field":"value","summary":"median"}}'
+hunin control --request intermission '{"id":"EXPERIMENT_ID","action":"pause","timeout_ms":60000}'
+hunin get '{"id":"EXPERIMENT_ID"}'
+hunin resume --request continue-run '{"id":"EXPERIMENT_ID","expected_version":"PAUSED_VERSION"}'
+```
+
+**pause after trial** lets admitted work finish, including warmups. resume from the paused experiment before the timeout, using its current version. **end after trial** sends `stop_admission` to close the remaining schedule. **cancel trial** targets the current owned recording with `{"id":"EXPERIMENT_ID","trial":"RECORDING_ID","action":"cancel"}` and may terminate the workload. check the resulting control and experiment separately.
+
 ## scripts and agents
 
 provide an argument object directly or use `-` for standard input. the CLI writes JSON to redirected output or with `--json`. diagnostics and submission identities go to standard error.
@@ -30,13 +59,13 @@ hunin --project .hunin request '{"request":"demo-1"}'
 hunin --project .hunin query '{"id":"RECORDING_ID","query":{"op":"rows"}}'
 ```
 
-choose a fresh request identity for deliberate new work. keep it for recovery after a lost response. `record`, `experiment` and `control` return after acceptance. `--wait` follows for up to 30 seconds, or specify `--wait-ms N` up to the app limit. exit 0 covers completed reads and accepted submissions. inspect the returned status, checks and coverage separately. exit 1 indicates failure, 2 invalid command syntax and 3 an expired wait or uncertain outcome.
+choose a fresh request identity for deliberate new work. keep it for recovery after a lost response. `record`, `experiment`, `resume` and `control` return after acceptance. `--wait` follows for up to 30 seconds, or specify `--wait-ms N` up to the app limit. exit 0 covers completed reads and accepted submissions. inspect the returned status, checks and coverage separately. exit 1 indicates failure, 2 invalid command syntax and 3 an expired wait or uncertain outcome.
 
 configure an MCP client to run the absolute binary path with arguments `["--project","/absolute/project/path","mcp"]`. use `tools/list` for static discovery, `help` for one operation and `status` to browse. the text in tool results preserves exact integer digits even when a client rounds JSON numbers. use `read` or `original` for byte ranges. `read_response` pages large read results. it repeats the authorized read and verifies its digest on each page. a changing result requires a fixed revision or a fresh read.
 
 ## checks
 
-run `cargo test --locked -p hunin`. for the browser test, build the binary, make `playwright-core` available to node, set `HUNIN_CHROMIUM` to a Chromium executable and run `node --test clients/gui/test.cjs`. the test uses a temporary project and a local server.
+run `cargo test --locked -p hunin`. after building the binary, run `python3 tests/knowledge.py` for citation, conflict, paging and access tests. for the browser test, make `playwright-core` available to node, set `HUNIN_CHROMIUM` to a Chromium executable and run `node --test clients/gui/test.cjs`. the test uses a temporary project and a local server.
 
 with Go on `PATH`, run `node --test --test-concurrency=1 clients/gui/test.cjs clients/gui/handoff.cjs` after building. the handoff test adds a test-only work log and finalization barrier to the generated Go example. it checks live process and SDK observations before profile delivery, keeps a selection and investigation in the browser, closes the GUI, then follows the references in a fresh MCP session. it compares the same query through the CLI and the retained weights against `go tool pprof -raw`. this checks agreement with the original instrument and a single entry into the measured loop.
 

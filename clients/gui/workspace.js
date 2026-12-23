@@ -11,7 +11,7 @@ let project, projectPath, catalog, subject, selection, page, latest, scope, rest
 let browsing = 0;
 let reading = false;
 const stack = [];
-const active = item => ['active', 'accepted', 'running', 'pending'].includes(item?.status);
+const active = item => ['active', 'accepted', 'running', 'pending', 'paused'].includes(item?.status);
 const short = value => String(value ?? '').slice(0, 10);
 const nameOf = item => {
   if (item.title) return item.title;
@@ -73,14 +73,14 @@ function navigation(status) {
   const focused = nav.contains(document.activeElement) && document.activeElement.dataset.id;
   nav.replaceChildren();
   let empty = true;
-  for (const group of ['recordings','investigations','selections','experiments','controls','exports']) {
+  for (const group of ['recordings','investigations','knowledge','selections','comparisons','experiments','controls','exports']) {
     const items = status[group] ?? [];
     if (!items.length) continue;
     empty = false;
     nav.append(element('h3',group));
     for (const item of items) {
       const entry = link(nameOf(item), () => openItem(item.id,frozenPage),
-        [item.status,short(item.id)].filter(Boolean).join(' · '));
+        [item.category,item.state,item.status,item.review?.issues.length ? 'needs review' : '',short(item.id)].filter(Boolean).join(' · '));
       entry.dataset.id = item.id;
       entry.setAttribute('aria-current',String(item.id === subject?.id));
       nav.append(entry);
@@ -130,7 +130,7 @@ async function refresh(offset,revision) {
       const id = subject.id;
       const item = await api('get',{id});
       if (subject?.id !== id) return;
-      const changed = item.status !== subject.status;
+      const changed = item.version !== subject.version;
       subject = item;
       if (changed) {
         actions(item);
@@ -168,7 +168,26 @@ async function refresh(offset,revision) {
 let rolling;
 function activeControls(item) {
   const actions = element('div',null,'tools');
+  if (item.kind === 'recording' && item.origin === 'trial') {
+    if (item.preview?.mode !== 'attach') actions.append(button('cancel trial', () =>
+      edit('control',{action:'cancel',id:item.experiment,trial:item.id})));
+    return actions;
+  }
   if (item.origin !== 'local') return actions;
+  if (item.kind === 'experiment') {
+    if (item.status === 'paused' && item.admission === 'pause') {
+      actions.append(button('resume experiment',() => edit('resume',{id:item.id,expected_version:item.version})));
+    } else if (!item.admission) {
+      actions.append(button('pause after trial',() => edit('control',{id:item.id,action:'pause'})));
+    }
+    if (item.admission !== 'stop_admission') {
+      actions.append(button('end after trial',() => edit('control',{id:item.id,action:'stop_admission'})));
+    }
+  } else if (item.status === 'active') {
+    for (const action of ['add_source','remove_source']) {
+      actions.append(button(action.replace('_',' '),() => edit('control',{id:item.id,action})));
+    }
+  }
   for (const action of ['stop','terminate','save']) {
     if (action === 'terminate' && (item.kind !== 'recording' || item.preview?.mode === 'attach')) continue;
     if (action === 'save' && !item.plan?.rolling) continue;
@@ -188,15 +207,31 @@ function activeControls(item) {
 
 function actions(item) {
   const bar = $('actions');
-  bar.replaceChildren(button('copy citation', () => copy({id:item.id,revision:item.version,project})));
+  bar.replaceChildren(button('copy citation', () => copy({id:item.id,revision:item.version,project})),
+    button('related work', () => execute('related',{id:item.id})),
+    button('changes since this version', () => execute('changes',{from:item.version})));
+  if (['selection','comparison','knowledge','investigation'].includes(item.kind)) {
+    bar.append(button('check relevance',() => edit('relevance',{id:item.id})));
+  }
+  if (['selection','experiment'].includes(item.kind)) {
+    bar.append(button('compare',() => edit('compare_saved',{a:[{[item.kind]:item.id}]})));
+  }
   if (restricted) return;
+  const citation = {links:[item.id],versions:{[item.id]:item.version}};
   bar.append(button('history', () => execute('history',{id:item.id})),
+    button('add linked knowledge', () => edit('knowledge',citation)),
     button('review removal', () => execute('remove_preview',{id:item.id})));
   if (item.kind === 'investigation') {
     const {id,title,links,notes,entries,version} = item;
     bar.append(button('edit investigation', () => edit('investigate',{id,title,links,notes,entries,expected_version:version})));
   } else {
-    bar.append(button('link to a question', () => edit('investigate',{links:[item.id]})));
+    bar.append(button('link to a question', () => edit('investigate',citation)));
+  }
+  if (item.kind === 'knowledge') {
+    const {id,title,category,notes,state,links,versions,details,dependencies,resolution,version} = item;
+    bar.append(button('revise', () => edit('knowledge',
+      {id,title,category,notes,state,links,versions,details,dependencies,resolution,expected_version:version})),
+      button('dispute', () => edit('knowledge',{category:'disagreement',...citation})));
   }
   if (active(item)) {
     bar.prepend(activeControls(item));
@@ -225,7 +260,7 @@ function evidence(item) {
   if (typeof recording === 'string') bar.append(button('open recording',() => openItem(recording)));
   if (item.experiment) bar.append(button('open experiment',() => openItem(item.experiment)));
   for (const id of Array.isArray(item.links) ? item.links : []) {
-    if (typeof id === 'string') bar.append(button('open ' + short(id),() => openItem(id,item.versions?.[id])));
+    if (typeof id === 'string') bar.append(button('open ' + short(id),() => openItem(id,item.versions?.[id] ?? item.view)));
   }
   for (const file of !restricted && Array.isArray(item.originals) ? item.originals : []) {
     bar.append(button('original · ' + file.format, () => edit('original',{id:item.id,artifact:file.id})));
@@ -294,15 +329,31 @@ async function openItem(id,revision) {
   if (turn !== browsing) return;
   clear();
   subject = item;
-  $('title').textContent = nameOf(item) + ' · ' + (item.status ?? item.kind);
+  $('title').textContent = nameOf(item) + ' · ' + (item.status ?? item.category ?? item.kind);
   actions(item);
   evidence(item);
   show('raw',item);
   if (latest && !frozenPage) navigation(latest);
   const summary = $('summary');
   summary.append(element('p','version ' + item.version));
-  if (item.kind === 'investigation') {
+  if (item.review) {
+    summary.append(element('small',item.review.scope + ' at ' + item.revision));
+    for (const issue of item.review.issues) {
+      const target = issue.item?.id ?? issue.id;
+      const label = [issue.issue,issue.item?.title,issue.item?.status,short(target)].filter(Boolean).join(' · ');
+      summary.append(button(label,() => evidence(issue),'warning'));
+      if (target && issue.issue !== 'unavailable') {
+        summary.append(button('review ' + short(target),() => openItem(target,item.revision)));
+      }
+    }
+  }
+  if (item.kind === 'investigation' || item.kind === 'knowledge') {
+    if (item.state) summary.append(element('strong',item.state));
+    if (item.author) summary.append(element('p','supplied by ' + item.author + ' · unverified label'));
+    if (item.reason) summary.append(element('p','reason · ' + item.reason));
     if (item.notes) summary.append(element('pre',item.notes));
+    if (item.details) summary.append(element('pre',json(item.details,true)));
+    if (item.resolution) summary.append(element('p','alternatives reviewed · ' + item.resolution.join(', ')));
     if (item.entries) summary.append(element('pre',json(item.entries,true)));
     if (item.unavailable) summary.append(element('p','missing evidence · ' + item.unavailable.join(', '),'warning'));
     if (item.links.length) table(item.links.map(id => ({id,revision:item.versions[id]})),row => openItem(row.id,row.revision));
@@ -311,6 +362,9 @@ async function openItem(id,revision) {
       ' · recorded attempts, including warmups ' + item.links.length));
     if (item.summary?.reason) summary.append(element('p',item.summary.reason,'warning'));
     table(item.history ?? item.preview.trials);
+  } else if (item.kind === 'comparison') {
+    summary.append(element('p','saved view ' + item.view + ' · method ' + item.method_version),
+      element('pre',json(item.result,true)));
   } else if (item.kind === 'selection') {
     summary.append(element('p','saved view ' + item.view + ' · method ' + item.method_version),
       element('pre',json(item.query,true)));
@@ -342,7 +396,7 @@ async function openItem(id,revision) {
         renderQuery({...input,revision:saved.view},saved.result);
         $('summary').prepend(element('p','saved method version ' + saved.method_version + ' · ' + saved.title));
       }
-    }),button('apply to latest',() => query(input)),button('check relevance',() => edit('relevance',{id:item.id})));
+    }),button('apply to latest',() => query(input)));
   }
 }
 
@@ -447,6 +501,8 @@ function edit(name,initial = {}) {
   const op = catalog.find(o => o.name === name);
   const input = {...initial};
   if (name === 'preview' && !input.plan) input.plan = {mode:'launch',argv:[]};
+  if (name === 'knowledge' && !input.category) input.category = 'question';
+  if (name === 'compare_saved' && !input.method) input.method = {field:'value',summary:'median'};
   for (const key of op.inputSchema.required) {
     if (input[key] != null) continue;
     const type = op.inputSchema.properties[key].type;
@@ -460,11 +516,14 @@ function edit(name,initial = {}) {
   if (name === 'import') $('explanation').textContent += '. the full original is retained, including observations outside any filter';
   $('arguments').value = json(input,true);
   editorFields(name,input,latest,() => api('discover'));
-  $('structured').open = !$('fields').childElementCount || ['save','control'].includes(name);
+  $('structured').open = !$('fields').childElementCount || ['save','control','compare_saved','save_comparison','relevance'].includes(name);
   if (name === 'control') {
     const effects = {stop:'stop observation or end the experiment. released work can continue. an owned program still in preparation may be terminated.',
       terminate:'terminate the owned workload and end observation.',
-      save:'save this interval as a recording. collection continues.'};
+      save:'save this interval as a recording. collection continues.',
+      pause:'finish admitted work including warmups. pause before the next eligible position until resumed or timed out.',
+      stop_admission:'finish admitted work including warmups and admit no further trials.',
+      cancel:'cancel this active owned trial. this may terminate its workload.'};
     $('explanation').textContent = effects[input.action] ?? op.description;
   }
   $('issue').textContent = '';
@@ -497,6 +556,10 @@ async function execute(name,input,signal) {
     actions.append(button('edit plan',() => edit('preview',input)));
   }
   if (name === 'schedule') actions.append(button('review experiment', () => edit('experiment',{method:input.method,preview:response})));
+  if (name === 'compare_saved') {
+    actions.append(button('edit comparison',() => edit('compare_saved',input)));
+    if (!restricted) actions.append(button('save comparison',() => edit('save_comparison',{...input,revision:response.revision})));
+  }
   if (name === 'remove_preview') actions.append(button('review removal', () => edit('remove',{id:input.id,preview:response})));
   if (name === 'inspect') {
     $('summary').append(element('p','temporary view · importing copies the whole file, including data outside this selection'));
@@ -514,6 +577,18 @@ async function execute(name,input,signal) {
     const choose = input.query?.op === 'paths' ? flame($('chart'),rows,response.result?.total,evidence,changes =>
       edit('inspect',{...input,query:{...input.query,...changes}})) : undefined;
     table(rows,choose);
+  } else if (name === 'related' || name === 'changes') {
+    $('summary').append(element('p',response.scope + ' · ' + response.total + ' items through ' + response.revision));
+    if (name === 'related') {
+      table(response.items.map(({direction,item,cited_version}) => ({direction,...item,cited_version})),
+        row => openItem(row.id,row.version));
+    } else {
+      table(response.items, row => row.kind === 'observation' ?
+        query({id:row.id,revision:row.revision,query:{op:'rows',where:{_row:row.row}}}) : openItem(row.id,row.revision));
+    }
+    if (response.cursor) actions.append(button('next page',() =>
+      execute(name,{...input,cursor:response.cursor})));
+    actions.append(button('refresh changes',() => execute('changes',{from:response.revision})));
   } else if (name === 'history') {
     table(response.items, item => openItem(item.id,item.version));
     if (response.next_offset != null) actions.append(button('next page',() =>
@@ -661,7 +736,7 @@ catalog = info.operations;
 if (restricted) {
   hide('save',true);
   for (const button of document.querySelectorAll('[data-op]')) button.hidden = true;
-  catalog = catalog.filter(op => op.effect === 'read');
+  catalog = catalog.filter(op => ['status','get','query','read','relevance','changes','related','compare_saved'].includes(op.name));
 }
 projectPath = info.project;
 for (const op of catalog) $('operation').append(new Option(op.name + ' · ' + op.effect,op.name));

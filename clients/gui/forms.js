@@ -94,7 +94,9 @@ export function editorFields(name,input,latest,discover) {
   const args = document.getElementById('arguments');
   fields.replaceChildren();
   const keys = {
-    investigate:['title','notes'],save:['title'],import:['path','format','title'],inspect:['path','format'],
+    investigate:['title','notes','author','reason'],knowledge:['title','notes','author','reason'],
+    relevance:['purpose','target'],changes:['from'],related:['id'],save_comparison:['title'],
+    save:['title'],import:['path','format','title'],inspect:['path','format'],
     status:['search'],request:['request'],sdk:['language'],get:['id'],export:['id','path'],wait:['id']
   }[name] ?? [];
   function update(key,value) {
@@ -102,7 +104,38 @@ export function editorFields(name,input,latest,discover) {
     data[key] = value;
     args.value = json(data,true);
   }
-  for (const key of keys) field(fields,key,input[key],value => update(key,value));
+  if (name === 'knowledge') {
+    const category = labelled(fields,'category',element('select'));
+    for (const value of ['question','hypothesis','context','requirement','method','finding','decision','answer','assessment','disagreement','correction']) {
+      category.append(new Option(value,value));
+    }
+    category.value = input.category ?? '';
+    category.required = true;
+    category.onchange = () => update('category',category.value);
+    if (input.id) {
+      const state = labelled(fields,'state',element('select'));
+      for (const value of ['current','disputed','withdrawn','corrected','resolved']) state.append(new Option(value,value));
+      state.value = input.state ?? '';
+      state.onchange = () => {
+        update('state',state.value);
+        if (state.value === 'resolved') {
+          update('resolution',parse(args.value).links ?? []);
+          document.getElementById('structured').open = true;
+        } else update('resolution',undefined);
+      };
+      fields.append(element('small','record a reason for a revision. for a resolution, review the linked alternatives under resolution in the JSON input.'));
+    }
+  }
+  for (const key of keys) {
+    if (key === 'notes') {
+      const area = labelled(fields,key,element('textarea'));
+      area.value = input[key] ?? '';
+      area.oninput = () => update(key,area.value);
+    } else {
+      const box = field(fields,key,input[key],value => update(key,value));
+      if (key === 'reason' && name === 'knowledge' && input.id) box.required = true;
+    }
+  }
   if (name === 'preview') planFields(fields,input.plan,update,discover);
   if (name === 'control' && input.action === 'save') {
     for (const key of ['start_ns','end_ns']) {
@@ -112,18 +145,53 @@ export function editorFields(name,input,latest,discover) {
     }
     fields.append(element('p','the end is exclusive. collection continues while you choose the interval.'));
   }
-  if (name === 'investigate' && latest) {
+  if (name === 'control' && input.action === 'pause') {
+    const duration = field(fields,'pause timeout in ms',input.timeout_ms ?? 60000,
+      value => update('timeout_ms',whole(duration,value)));
+    duration.required = true;
+  }
+  if (name === 'control' && ['add_source','remove_source'].includes(input.action)) {
+    const source = labelled(fields,'source',element('select'));
+    for (const id of ['process','threads','hardware']) source.append(new Option(id,id));
+    source.value = input.source ?? '';
+    source.required = true;
+    source.onchange = () => update('source',source.value);
+  }
+  if (name === 'compare_saved' && latest) {
+    fields.append(element('p','add a selection or experiment to each side. for a selection with several rows, include a zero-based row index. for experiments specify a case or trial position.'));
+    for (const side of ['a','b']) {
+      const choose = labelled(fields,'add to side ' + side,element('select'));
+      choose.append(new Option('choose a result',''));
+      for (const item of [...latest.selections,...latest.experiments]) {
+        choose.append(new Option((item.title ?? item.kind) + ' · ' + item.id.slice(0,10),json({[item.kind]:item.id})));
+      }
+      choose.onchange = () => {
+        if (choose.value) update(side,[...(parse(args.value)[side] ?? []),parse(choose.value)]);
+        choose.value = '';
+      };
+    }
+  }
+  if (['investigate','knowledge'].includes(name) && latest) {
     const choices = element('fieldset');
     choices.append(element('legend','link project evidence'));
     const ids = new Set(input.links ?? []);
-    for (const item of [...latest.recordings,...latest.selections,...latest.experiments]) {
+    const versions = {...input.versions};
+    for (const item of [...latest.recordings,...latest.selections,...latest.experiments,...latest.comparisons,...latest.knowledge,...latest.investigations]) {
+      if (input.id === item.id) continue;
       const label = element('label');
       const box = element('input');
       box.type = 'checkbox';
       box.checked = ids.has(item.id);
       box.onchange = () => {
-        if (box.checked) ids.add(item.id); else ids.delete(item.id);
+        if (box.checked) {
+          ids.add(item.id);
+          versions[item.id] = item.version;
+        } else {
+          ids.delete(item.id);
+          delete versions[item.id];
+        }
         update('links',[...ids]);
+        update('versions',versions);
       };
       label.append(box, ' ' + (item.title ?? item.plan?.argv?.[0] ?? item.kind) + ' · ' + item.id.slice(0,10));
       choices.append(label);

@@ -146,3 +146,113 @@ test('changing delegated access clears a paused view without restarting the serv
   assert.ok(!(await page.textContent('body')).includes('restricted text'));
   assert.equal(await page.locator('#save').isVisible(),false);
 });
+
+test('review a judgment with a contested premise and follow the publication history', async t => {
+  const {cli,start,cleanup} = project();
+  const premise = cli('knowledge',{request:'premise',category:'requirement',title:'interactive latency'});
+  const {page,close} = await gui(start);
+  t.after(async () => { await close(); cleanup(); });
+  const button = name => page.getByRole('button',{name,exact:true});
+  const open = title => page.locator('nav button').filter({hasText:title}).click();
+  await open('interactive latency');
+  await button('add linked knowledge').click();
+  await page.getByRole('combobox',{name:'category',exact:true}).selectOption('decision');
+  await page.getByLabel('title',{exact:true}).fill('preserve the old path');
+  await page.click('#submit');
+  await open('preserve the old path');
+  const decision = cli('status').knowledge.find(item => item.category === 'decision');
+  assert.equal(decision.versions[premise.id],premise.version);
+  await open('interactive latency');
+  await button('dispute').click();
+  await page.getByLabel('title',{exact:true}).fill('which device?');
+  await page.click('#submit');
+  await open('preserve the old path');
+  await page.locator('#summary .warning').filter({hasText:'which device?'}).waitFor();
+  await button('changes since this version').click();
+  await page.locator('#results').getByText('which device?').waitFor();
+  await page.locator('#results button').first().click();
+  await button('revise').click();
+  await page.getByRole('combobox',{name:'state',exact:true}).selectOption('resolved');
+  await page.getByLabel('reason',{exact:true}).fill('confirmed only desktop users');
+  await page.click('#submit');
+  await page.locator('#editor').waitFor({state:'hidden'});
+  const same = cli('get',{id:decision.id});
+  assert.equal(same.version,decision.version);
+  assert.deepEqual(same.review.issues,[]);
+  await open('interactive latency');
+  await button('related work').click();
+  await page.locator('#results').getByText('preserve the old path').waitFor();
+});
+
+test('pin a comparison of two previously saved selections', async t => {
+  const {cli,start,cleanup} = project();
+  for (const value of [10,20]) {
+    const {id,revision} = cli('contribute',{request:'r'+value,source:'queue',rows:[{value,unit:'ns'}]});
+    cli('save',{id,revision,request:'s'+value,title:'time '+value,query:{}});
+  }
+  const {page,close} = await gui(start);
+  t.after(async () => { await close(); cleanup(); });
+  await page.locator('nav button').filter({hasText:'time 10'}).click();
+  await page.getByRole('button',{name:'compare',exact:true}).click();
+  const sideB = page.getByLabel('add to side b');
+  const row = sideB.locator('option').filter({hasText:'time 20'});
+  await sideB.selectOption(await row.getAttribute('value'));
+  await page.click('#submit');
+  await page.getByRole('button',{name:'save comparison',exact:true}).click();
+  const pinned = JSON.parse(await page.inputValue('#arguments')).revision;
+  await page.getByLabel('title',{exact:true}).fill('both times');
+  await page.click('#submit');
+  await page.locator('nav button').filter({hasText:'both times'}).click();
+  const item = cli('get',{id:cli('status').comparisons[0].id});
+  assert.equal(item.view,pinned);
+  assert.equal(item.result.inputs.length,2);
+  assert.equal(item.result.inputs[0].reference.selection,cli('status',{search:'time 10'}).selections[0].id);
+});
+
+test('pause between cases and resume the original experiment from the browser',
+  {skip:process.platform === 'win32'},async t => {
+  const {existsSync,writeFileSync,readFileSync} = require('node:fs');
+  const {join} = require('node:path');
+  const {setTimeout:delay} = require('node:timers/promises');
+  const {cli,dir,start,cleanup} = project();
+  const script = join(dir,'work');
+  const gate = join(dir,'continue');
+  const log = join(dir,'dispatch');
+  writeFileSync(script,`echo "$1" >> dispatch
+i=0
+while [ ! -f continue ] && [ "$i" -lt 200 ]; do sleep .05; i=$((i+1)); done
+`);
+  const {page,close} = await gui(start);
+  const cases = ['A','B'].map(name => ({name,plan:{argv:['/bin/sh',script,name],cwd:dir,sources:['process']}}));
+  const {id} = cli('experiment',{request:'experiment',method:{cases}});
+  t.after(async () => {
+    writeFileSync(gate,'');
+    try {
+      if (['paused','active','accepted'].includes(cli('get',{id}).status)) {
+        cli('control',{id,request:'cleanup',action:'stop'});
+        cli('wait',{id});
+      }
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+  for (let i=0; i<100 && !existsSync(log); ++i) await delay(30);
+  assert.equal(readFileSync(log,'utf8'),'A\n');
+  await page.click('#refresh');
+  await page.locator('#running').getByRole('button',{name:'pause after trial'}).click();
+  await page.click('#submit');
+  await page.locator('#editor').waitFor({state:'hidden'});
+  writeFileSync(gate,'');
+  for (let i=0; i<100 && cli('get',{id}).status !== 'paused'; ++i) await delay(30);
+  const paused = cli('get',{id});
+  assert.equal(paused.status,'paused');
+  assert.equal(readFileSync(log,'utf8'),'A\n');
+  await page.click('#refresh');
+  await page.locator('#running').getByRole('button',{name:'resume experiment'}).click();
+  assert.equal(JSON.parse(await page.inputValue('#arguments')).expected_version,paused.version);
+  await page.click('#submit');
+  await page.locator('#editor').waitFor({state:'hidden'});
+  assert.equal(cli('wait',{id}).status,'complete');
+  assert.equal(readFileSync(log,'utf8'),'A\nB\n');
+});
