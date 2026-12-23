@@ -2,10 +2,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-// Retain exactly the bytes consumed, including undecodable and truncated records.
-// Reopening the producer's path at exit could pick up a different file.
 pub(crate) struct Delivery {
-    pub original: Vec<u8>,
     metal: bool,
     passes: Vec<BTreeSet<String>>,
     finished: usize,
@@ -16,7 +13,6 @@ impl Delivery {
     pub fn new(offer: &Value) -> Option<Self> {
         let groups = offer["gpu"]["metric_groups"].as_array()?;
         Some(Self {
-            original: vec![],
             metal: offer["id"] == "metal.compute",
             passes: groups
                 .iter()

@@ -240,6 +240,11 @@ pub fn record(
         .iter()
         .map(|offer| Source::start(offer, dir))
         .collect::<Result<_>>()?;
+    if plan.get("rolling").is_some() {
+        for source in &mut sources {
+            source.original_stream = None;
+        }
+    }
     let gated = sources
         .iter()
         .any(|s| s.enabled && provider(&s.id).is_some_and(|p| p.hold));
@@ -303,7 +308,7 @@ pub fn record(
     for source in sources.iter_mut().filter(|s| {
         matches!(
             s.id.as_str(),
-            "python.wall" | "python.memory" | "linux.calls" | "linux.wall"
+            "python.wall" | "python.memory" | "python.calls" | "linux.calls" | "linux.wall"
         )
     }) {
         source.clock_origin = anchor;

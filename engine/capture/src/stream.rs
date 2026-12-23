@@ -19,6 +19,9 @@ pub(crate) struct Source {
     pub enabled: bool,
     file: Option<File>,
     gpu: Option<gpu::Delivery>,
+    // Save only bytes read through the original descriptor, including invalid records.
+    pub original_stream: Option<Vec<u8>>,
+    promised_events: Option<u64>,
     buf: Vec<u8>,
     remaining: u64,
     accepted: u64,
@@ -69,6 +72,8 @@ impl Source {
             None
         };
         Ok(Self {
+            original_stream: (file.is_some() && id != "sdk").then(Vec::new),
+            promised_events: None,
             id,
             clock_origin: None,
             enabled,
@@ -239,6 +244,18 @@ impl Source {
             "check" | "event" | "mark" | "sample" => None,
             _ => anyhow::bail!("unsupported event kind"),
         };
+        if matches!(self.id.as_str(), "ruby.calls" | "python.calls") {
+            if self.promised_events.is_none() {
+                ensure!(kind == "total", "missing call summary");
+                self.promised_events =
+                    Some(row["events"].as_u64().context("missing call event count")?);
+            } else {
+                ensure!(
+                    kind == "event" && sequence.is_some(),
+                    "expected ordered call event"
+                );
+            }
+        }
         if let Some(gpu) = &mut self.gpu {
             gpu.event(&row)?;
             row["program_sha256"] = self.offer["gpu"]["program_sha256"].clone();
@@ -271,7 +288,7 @@ impl Source {
         }
         if matches!(
             self.id.as_str(),
-            "python.wall" | "python.memory" | "linux.calls" | "linux.wall"
+            "python.wall" | "python.memory" | "python.calls" | "linux.calls" | "linux.wall"
         ) && let Some((zero, uncertainty)) = self.clock_origin
             && let Some(stamp) = row["source_ns"]
                 .as_u64()
@@ -353,8 +370,8 @@ impl Source {
             }
             Ok(n) => self.remaining -= n as u64,
         }
-        if let Some(gpu) = &mut self.gpu {
-            gpu.original.extend_from_slice(&buf[pending..]);
+        if let Some(bytes) = &mut self.original_stream {
+            bytes.extend_from_slice(&buf[pending..]);
         }
         let mut start = 0;
         for (i, &byte) in buf.iter().enumerate().skip(pending) {
@@ -393,18 +410,23 @@ impl Source {
                 }
             }
         }
-        if let Some(gpu) = self.gpu.take() {
-            if !gpu.original.is_empty()
-                && let Err(error) = emit(
-                    &self.id,
-                    json!({"artifact":{"format":"jsonl","base64":STANDARD.encode(gpu.original.as_slice()),"raw_only":true}}),
-                )
-            {
-                self.reject(error);
-            }
-            if !gpu.complete() {
-                self.reject("missing GPU pass summary");
-            }
+        if let Some(bytes) = self.original_stream.take()
+            && !bytes.is_empty()
+            && let Err(error) = emit(
+                &self.id,
+                json!({"artifact":{"format":if self.overflow{"jsonl-prefix"}else{"jsonl"},"base64":STANDARD.encode(bytes),"raw_only":true}}),
+            )
+        {
+            self.reject(error);
+        }
+        if self.gpu.as_ref().is_some_and(|gpu| !gpu.complete()) {
+            self.reject("missing GPU pass summary");
+        }
+        if self.enabled
+            && matches!(self.id.as_str(), "ruby.calls" | "python.calls")
+            && self.promised_events != self.accepted.checked_sub(1)
+        {
+            self.reject("call trace disagrees with the final event count");
         }
         if self.id == "safari.timeline" && !self.completed {
             self.reject("missing or incomplete document timing snapshot");

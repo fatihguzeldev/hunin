@@ -1,5 +1,6 @@
-"""Prepared script entry. Only the selected application thread is profiled for exact calls."""
+"""Profile named calls on the main and threading-created workers, or sample all visible stacks."""
 
+import itertools
 import json
 import os
 import runpy
@@ -17,16 +18,62 @@ release = Path(os.environ["HUNIN_GO"])
 name = os.environ["HUNIN_FUNCTION"]
 period = int(os.environ["HUNIN_INTERVAL_MS"]) / 1000
 stop = threading.Event()
-calls = 0
+root = os.getpid()
+active = False
 locations = {}
+events = []
+dropped = 0
+workers = itertools.count(1)
+local = threading.local()
+lock = threading.Lock()
 
 
 def count(frame, event, arg):
-    global calls
-    if event == "call" and frame.f_code.co_name == name:
-        calls += 1
-        key = (frame.f_code.co_filename, frame.f_code.co_firstlineno)
-        locations[key] = locations.get(key, 0) + 1
+    global dropped
+    if not active or os.getpid() != root:
+        return
+    code = frame.f_code
+    native = event.startswith("c_")
+    function = getattr(arg, "__name__", None) if native else code.co_name
+    selected = function == name
+    if not selected and not (native and code.co_name == name):
+        return
+    with lock:
+        if not hasattr(local, "worker"):
+            local.worker = next(workers)
+        if selected and event in ("call", "c_call"):
+            key = (code.co_filename, code.co_firstlineno, local.worker, event)
+            locations[key] = locations.get(key, 0) + 1
+        if len(events) == 8192:
+            dropped += 1
+            return
+        stamp = time.monotonic_ns()
+        caller = frame if native else frame.f_back
+        edge = None
+        if caller is not None:
+            edge = dict(
+                name=caller.f_code.co_name,
+                file=caller.f_code.co_filename,
+                line=caller.f_lineno,
+            )
+        events.append(
+            dict(
+                kind="event",
+                name=event,
+                function=function,
+                selected=selected,
+                file=code.co_filename,
+                line=frame.f_lineno,
+                definition=code.co_firstlineno,
+                worker=local.worker,
+                ident=str(threading.get_ident()),
+                caller=edge,
+                runtime="native" if native else sys.implementation.name,
+                sequence=len(events) + 1,
+                source_ns=stamp,
+                clock="time.monotonic_ns",
+            )
+        )
 
 
 def emit(**row):
@@ -42,7 +89,9 @@ def sample():
             frames = []
             while frame is not None and len(frames) < 512:
                 code = frame.f_code
-                frames.append(dict(name=code.co_name, file=code.co_filename, line=frame.f_lineno))
+                frames.append(
+                    dict(name=code.co_name, file=code.co_filename, line=frame.f_lineno)
+                )
                 frame = frame.f_back
             emit(
                 name="wall",
@@ -57,9 +106,11 @@ def sample():
 
 
 if name:
-    if sys.getprofile() is not None:
+    if (
+        sys.getprofile() is not None
+        or getattr(threading, "getprofile", lambda: None)() is not None
+    ):
         raise RuntimeError("existing Python profiler")
-    sys.setprofile(count)
 else:
     if not hasattr(sys, "_current_frames"):
         raise RuntimeError("Python thread stack access unavailable")
@@ -75,23 +126,43 @@ while not (release.is_file() and release.read_bytes() == b"release"):
 if not name:
     sampler.start()
 begin = time.monotonic_ns()
-calls = 0
-locations.clear()
+if name:
+    threading.setprofile(count)
+    sys.setprofile(count)
+    active = True
 completed = False
 try:
     runpy.run_path(str(script), run_name="__main__")
     completed = True
 finally:
+    active = False
     end = time.monotonic_ns()
     if name:
-        valid = sys.getprofile() is count
-        sys.setprofile(None)
-        emit(
-            kind="total", name=name, value=calls, unit="calls",
-            start_source_ns=begin, end_source_ns=end, worker=str(threading.get_ident()),
-            locations=[dict(file=f, line=n, calls=c) for (f, n), c in locations.items()],
-            complete=completed and valid,
+        valid = (
+            sys.getprofile() is count
+            and getattr(threading, "getprofile", lambda: count)() is count
         )
+        sys.setprofile(None)
+        threading.setprofile(None)
+        if os.getpid() == root:
+            with lock:
+                emit(
+                    kind="total",
+                    name=name,
+                    value=sum(locations.values()),
+                    unit="calls",
+                    start_source_ns=begin,
+                    end_source_ns=end,
+                    events=len(events),
+                    dropped=dropped,
+                    locations=[
+                        dict(file=f, line=n, worker=w, event=k, calls=c)
+                        for (f, n, w, k), c in locations.items()
+                    ],
+                    complete=completed and valid,
+                )
+                for row in events:
+                    emit(**row)
     else:
         stop.set()
         sampler.join()
