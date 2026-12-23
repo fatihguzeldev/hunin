@@ -94,10 +94,6 @@ pub fn schedule(method: &Value) -> Result<Value> {
         "expected 1 to 4096 trials"
     );
     for trial in trials {
-        ensure!(
-            trial["replays"] == 0,
-            "device replay requires a bounded replay provider"
-        );
         let plan = &trial["plan"];
         ensure!(
             plan.get("rolling").is_none(),
@@ -108,6 +104,13 @@ pub fn schedule(method: &Value) -> Result<Value> {
             prepared["admissible"] == true,
             "required source unavailable in trial {}",
             trial["position"]
+        );
+        let passes = prepared["effects"]["passes"]
+            .as_u64()
+            .context("unknown device execution budget")?;
+        ensure!(
+            passes == 1 + trial["replays"].as_u64().context("invalid replay count")?,
+            "declare one replay for every additional authorized device pass"
         );
         trial["preview"] = prepared;
     }

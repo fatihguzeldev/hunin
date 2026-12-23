@@ -95,6 +95,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "jfr_tool"
                     | "eventpipe_tool"
                     | "xdebug"
+                    | "gpu"
                     | "etw_scope"
                     | "metal_set"
                     | "browser_page"
@@ -373,13 +374,22 @@ pub fn preview(plan: &Value) -> Result<Value> {
             "launch a private loopback listener for the bound page, SDK script and application events. No third party assets. Synchronous event delivery can delay the page. Without sdk, hunin.js provides a no-op observe function."
         );
     }
+    let gpu = sources::gpu::plan(plan, &seen)?;
+    if !gpu.is_null() {
+        for offer in &mut offers {
+            if offer["id"] == gpu["source"] {
+                offer["gpu"] = gpu.clone();
+            }
+        }
+    }
+    let passes = gpu["passes"].as_u64().unwrap_or(1);
     let admissible = offers
         .iter()
         .all(|s| s["required"] == false || s["available"] == true);
     Ok(
         json!({"binding":binding,"admissible":admissible,"mode":mode,"sources":offers,"checks":plan["checks"],
         "interval_ms":millis(plan,"interval_ms",50)?,"duration_ms":millis(plan,"duration_ms",0)?,"preparation_ms":millis(plan,"preparation_ms",5000)?,
-        "effects":{"launches":if attach{0}else{1},"attach":attach,"stop":"detach without termination","terminate":if attach{"denied"}else{"launched root only"},"passes":1,
+        "effects":{"launches":if attach{0}else{1},"attach":attach,"stop":"detach without termination","terminate":if attach{"denied"}else{"launched root only"},"passes":passes,"gpu":gpu,
         "stdio":"explicit stdin or EOF. stdout and stderr drained into bounded 1 MiB prefixes, up to 100 ms close wait per pipe. Inherited HUNIN_* transport variables removed","sensitive":["output","paths","workload records","native profiles"],"storage":"64 MiB per original, 16 MiB per stream. Producer disk usage unbounded.","clock":"recording relative monotonic nanoseconds. SDK source timestamps kept separately.","overhead":"unmeasured"}}),
     )
 }
