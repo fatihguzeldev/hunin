@@ -8,10 +8,22 @@ use std::collections::BTreeSet;
 #[cfg(target_os = "linux")]
 pub fn selected_counters(monitoring: &mut Value, events: &[crate::platforms::events::Event]) {
     let mut metrics = json!({});
+    let mut counters = Vec::with_capacity(events.len());
+    let mut names = BTreeSet::new();
     for event in events {
-        metrics[&event.name] = json!(event.unit());
+        if names.insert(&event.name) {
+            metrics[&event.name] = json!(event.unit());
+        } else {
+            // A repeated name cannot describe a single live reading.
+            metrics.as_object_mut().unwrap().remove(&event.name);
+        }
+        counters.push(
+            json!({"name":event.name,"unit":event.unit(),"cpu_filter":event.cpu,
+            "pmu":event.pmu,"privilege_filter":event.privilege_filter,"group":event.group}),
+        );
     }
     monitoring["metrics"] = metrics;
+    monitoring["counters"] = json!(counters);
     monitoring["selection"] = json!("selected counters");
 }
 

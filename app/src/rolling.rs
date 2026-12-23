@@ -4,13 +4,15 @@ use crate::rolling_window::Window;
 use hunin_project::{Change, id};
 use std::collections::{BTreeMap, VecDeque};
 
-const ROWS: (u64, u64) = (10_000, 500_000);
-const BYTES: (u64, u64) = (8 << 20, 64 << 20);
+const ROWS: (u64, u64, u64) = (1, 10_000, 500_000);
+// Capacity includes the encoded observation, its identity and the source.
+// A 4 KiB floor leaves room for an ordinary process snapshot. Variable-size
+// rows can still exceed the chosen budget and report a delivery failure.
+const BYTES: (u64, u64, u64) = (4096, 8 << 20, 64 << 20);
 const METRICS: usize = 256;
 
 pub fn properties() -> Value {
-    let bound =
-        |(default, upper)| json!({"type":"integer","minimum":1,"default":default,"maximum":upper});
+    let bound = |(lower, default, upper)| json!({"type":"integer","minimum":lower,"default":default,"maximum":upper});
     json!({"max_rows":bound(ROWS),"max_bytes":bound(BYTES)})
 }
 
@@ -122,12 +124,15 @@ pub fn control(c: &Change, args: &Value) -> Result<Value> {
 }
 impl Buffer {
     pub fn new(spec: &Value) -> Result<Self> {
-        let bound = |k: &str, (default, upper): (u64, u64)| -> Result<usize> {
+        let bound = |k: &str, (lower, default, upper): (u64, u64, u64)| -> Result<usize> {
             let n = match spec.get(k) {
                 Some(v) => v.as_u64().context("expected buffer size")?,
                 None => default,
             };
-            ensure!(n > 0 && n <= upper, "invalid rolling {k}, maximum {upper}");
+            ensure!(
+                (lower..=upper).contains(&n),
+                "invalid rolling {k}, expected {lower}..={upper}"
+            );
             Ok(n as usize)
         };
         ensure!(
@@ -157,7 +162,7 @@ impl Buffer {
             if let Some(id) = source["id"].as_str() {
                 let window = self.windows.entry(id.to_owned()).or_default();
                 window.periodic = source["delivery"] == "periodic";
-                window.metrics = source["monitoring"]["metrics"].clone();
+                window.monitoring = source["monitoring"].clone();
                 window.state = if source["available"] == true {
                     "pending"
                 } else {
@@ -172,7 +177,7 @@ impl Buffer {
         }
         if let Some(id) = row["source"].as_str() {
             let window = self.windows.entry(id.into()).or_default();
-            window.metrics = row["monitoring"]["metrics"].clone();
+            window.monitoring = row["monitoring"].clone();
             window.state = if row["action"] == "remove_source" {
                 "removed"
             } else {
@@ -207,9 +212,7 @@ impl Buffer {
         window.insert(time, &row);
         if let Some(name) = row["name"].as_str()
             && matches!(row["kind"].as_str(), Some("metric" | "gauge" | "value"))
-            && row["unit"].is_string()
-            && row["unit"] == window.metrics[name]
-            && row["value"].is_number()
+            && window.declares(name, &row)
         {
             let worker = row.get("worker").or_else(|| row.get("handle"));
             let label = json!([
@@ -218,6 +221,7 @@ impl Buffer {
                 row["target"],
                 worker,
                 row["device"],
+                row["kernel_event_id"],
                 name
             ])
             .to_string();
@@ -231,6 +235,16 @@ impl Buffer {
                 });
                 for key in [
                     "time_bounds",
+                    "kernel_event_id",
+                    "cpu_filter",
+                    "privilege_filter",
+                    "group",
+                    "pmu",
+                    "running_ns",
+                    "enabled_ns",
+                    "reset",
+                    "scaled",
+                    "multiplexed",
                     "device",
                     "continuous",
                     "continuity",
@@ -394,6 +408,44 @@ mod tests {
             assert_eq!(left["filtered_weight"], 4);
             Ok(())
         })
+    }
+
+    #[test]
+    fn same_counter_name_with_different_filters_keeps_its_identity() -> Result<()> {
+        let mut buffer = Buffer::new(&json!({}))?;
+        let mut rows = Vec::new();
+        for (cpu, privilege) in [(0, "user"), (1, "user"), (1, "kernel")] {
+            rows.push(json!({"name":"cycles","unit":"count","cpu_filter":cpu,
+                "pmu":"test","privilege_filter":privilege}));
+        }
+        buffer.change(
+            &json!({"status":"applied","action":"add_source","source":"hardware",
+            "monitoring":{"metrics":{},"counters":rows}}),
+        );
+        for time in [1, 2] {
+            for (i, event) in rows.iter().enumerate() {
+                let mut row = event.clone();
+                row["kind"] = json!("metric");
+                row["kernel_event_id"] = json!(100 + i);
+                row["value"] = json!(i + time);
+                row["time_ns"] = json!(time);
+                buffer.push("hardware", row)?;
+            }
+        }
+        let report = buffer.monitor();
+        let readings = report["metrics"].as_object().unwrap();
+        assert_eq!(readings.len(), 3);
+        for (i, event) in rows.iter().enumerate() {
+            let reading = readings
+                .values()
+                .find(|r| r["kernel_event_id"] == 100 + i)
+                .unwrap();
+            assert_eq!(reading["value"], i + 2);
+            for field in ["cpu_filter", "privilege_filter", "pmu"] {
+                assert_eq!(reading[field], event[field]);
+            }
+        }
+        Ok(())
     }
 
     #[test]

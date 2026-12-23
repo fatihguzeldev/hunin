@@ -14,7 +14,7 @@ pub struct Window {
     pub state: &'static str,
     missed: u64,
     pub periodic: bool,
-    pub metrics: Value,
+    pub monitoring: Value,
     gaps: VecDeque<Value>,
     omitted_gaps: u64,
     evicted_bounds: Option<(i128, i128)>,
@@ -23,6 +23,21 @@ pub struct Window {
 }
 
 impl Window {
+    pub fn declares(&self, name: &str, row: &Value) -> bool {
+        if !row["unit"].is_string() || !row["value"].is_number() {
+            return false;
+        }
+        if let Some(counters) = self.monitoring["counters"].as_array() {
+            return row["kernel_event_id"].is_u64()
+                && counters.iter().any(|counter| {
+                    ["name", "unit", "cpu_filter", "pmu", "privilege_filter"]
+                        .iter()
+                        .all(|&key| counter[key] == row[key])
+                });
+        }
+        self.monitoring["metrics"][name] == row["unit"]
+    }
+
     pub fn insert(&mut self, time: u64, row: &Value) {
         *self.times.entry(time).or_default() += 1;
         self.count += 1;

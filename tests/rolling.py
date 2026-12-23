@@ -11,6 +11,22 @@ from workspace import Client, ROOT
 
 
 class Rolling(Client):
+    def test_rolling_capacity_is_checked_before_launch(self):
+        start = self.root / "started"
+        plan = dict(
+            argv=[sys.executable, "-c", "open('started','w').close()"],
+            cwd=str(self.root),
+            rolling={"max_bytes": 1},
+            sources=["process"],
+        )
+        self.run_op("preview", plan=plan, reject=True)
+        self.run_op("record", plan=plan, request="too-small", reject=True)
+        self.assertFalse(start.exists())
+        limits = self.run_op("discover", source="process")["rolling"]
+        plan["rolling"]["max_bytes"] = limits["max_bytes"]["minimum"]
+        self.assertTrue(self.run_op("preview", plan=plan)["admissible"])
+        self.assertFalse(start.exists())
+
     @unittest.skipUnless(sys.platform == "linux", "Linux perf event selection")
     def test_monitor_previews_selected_counters_and_units(self):
         plan = dict(
@@ -23,6 +39,11 @@ class Rolling(Client):
         self.assertEqual(
             source["monitoring"]["metrics"], {"sw_cpu_clock": "ns", "sw_page_faults": "count"}
         )
+        plan["linux_events"] = [dict(name="cycles", privilege_filter=p) for p in ("kernel", "user")]
+        source = self.run_op("preview", plan=plan)["sources"][0]
+        counters = source["monitoring"]["counters"]
+        self.assertEqual([c["privilege_filter"] for c in counters], ["kernel", "user"])
+        self.assertTrue(all(c["name"] == "cycles" for c in counters))
 
     @unittest.skipUnless(sys.implementation.name == "cpython", "requires tracemalloc")
     def test_discover_and_follow_python_memory_before_exit(self):
