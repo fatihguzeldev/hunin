@@ -181,6 +181,52 @@ print(checksum)
         for op in ["get", "history"]:
             self.run_op(op, id=sel["id"], reject=True)
 
+    def test_original_rows_are_bound_to_recording_view_and_access(self):
+        path = self.root / "events.json"
+        path.write_bytes(b'[{"n":1,"secret":123},{"n":2,"secret":456}]')
+        saved = self.run_op("import", request="load", path=str(path), format="json")
+        rid = saved["id"]
+        original = self.run_op("get", id=rid)["originals"][0]
+        self.assertEqual(original["interpretation"], "complete")
+        self.assertEqual(original["delivery"]["rows"], 2)
+        query = dict(id=rid, artifact=original["id"], source="import", query=dict(op="rows"))
+        page = self.run_op("query", limit=1, **query)
+        self.assertEqual(page["rows"][0]["n"], 1)
+        next_page = self.run_op("query", cursor=page["cursor"], limit=1, **query)
+        self.assertEqual(next_page["rows"][0]["n"], 2)
+        self.run_op(
+            "query",
+            id=rid,
+            cursor=page["cursor"],
+            query=query["query"],
+            source="import",
+            reject=True,
+        )
+        self.run_op("query", **dict(query, source="other"), reject=True)
+        self.run_op("query", **dict(query, artifact=rid), reject=True)
+        selection = self.run_op(
+            "save", request="pin", title="decoded file", revision=page["revision"], **query
+        )
+        item = self.run_op("get", id=selection["id"])
+        self.assertEqual(item["artifact"], original["id"])
+        self.assertEqual([r["n"] for r in item["result"]["rows"]], [1, 2])
+        policy = self.root / "policy.json"
+        policy.write_text(
+            json.dumps({"project": self.identity, "items": {rid: {"sources": {"import": ["n"]}}}})
+        )
+        with patch.dict(os.environ, {"HUNIN_SCOPE_FILE": str(policy)}):
+            self.run_op("query", reject=True, **query)
+            self.assertNotIn("secret", json.dumps(self.run_op("query", id=rid)))
+
+            self.assertNotIn("originals", self.run_op("get", id=rid))
+            policy.write_text(json.dumps({"project": self.identity, "items": {rid: True}}))
+            self.assertEqual(self.run_op("get", id=rid)["originals"][0]["id"], original["id"])
+            self.assertEqual(len(self.run_op("query", **query)["rows"]), 2)
+        path.write_bytes(b"[]")
+        empty = self.run_op("import", request="empty-file", path=str(path), format="json")
+        result = self.run_op("query", id=empty["id"], artifact=empty["original"]["id"])
+        self.assertEqual(result["rows"], [])
+
     def test_rejected_projection_preserves_the_exact_original(self):
         path = self.root / "reserved.json"
         raw = b'[{"value":3},{"_source":"forged"}]'

@@ -116,10 +116,13 @@ impl Scope {
         Ok(())
     }
 
+    pub(crate) fn whole_item(&self, id: &str) -> bool {
+        self.grants["items"][id] == true
+    }
     /// A whole-item grant can identify its removal. It conveys no access to
     /// the former item's dependencies or other items affected by removal.
     pub fn removal_visible(&self, id: &str) -> bool {
-        self.grants["items"][id] == true
+        self.whole_item(id)
     }
 
     pub fn item(&self, v: &View, id: &str) -> Result<Value> {

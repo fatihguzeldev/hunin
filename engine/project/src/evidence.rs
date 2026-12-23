@@ -18,7 +18,7 @@ impl View<'_> {
 
     /// No partial aggregate. Clients may narrow the source before decoding.
     pub fn rows(&self, recording: &str, source: Option<&str>) -> Result<Vec<Value>> {
-        self.rows_after(recording, source, 0)
+        self.rows_after(recording, source, 0, None)
     }
     pub fn rows_since(
         &self,
@@ -26,19 +26,56 @@ impl View<'_> {
         source: Option<&str>,
         from: &str,
     ) -> Result<Vec<Value>> {
-        self.rows_after(recording, source, self.at(from)?.seq)
+        self.rows_after(recording, source, self.at(from)?.seq, None)
     }
-    fn rows_after(&self, recording: &str, source: Option<&str>, start: i64) -> Result<Vec<Value>> {
-        let mut q=self.db.prepare("SELECT body FROM observations WHERE recording=?1 AND rev<=?2 AND (?3 IS NULL OR json_extract(body,'$._source')=?3) AND rev>?4 ORDER BY seq")?;
+    pub fn artifact_rows(
+        &self,
+        recording: &str,
+        source: Option<&str>,
+        artifact: &str,
+    ) -> Result<Vec<Value>> {
+        let meta: Value = self
+            .db
+            .query_row(
+                "SELECT metadata FROM originals WHERE recording=? AND id=? AND rev<=?",
+                params![recording, artifact, self.seq],
+                |r| r.get(0),
+            )
+            .context("original unavailable")?;
+        let owner = meta["source"]
+            .as_str()
+            .context("original source unavailable")?;
+        ensure!(
+            source.is_none_or(|s| s == owner),
+            "original unavailable for this source"
+        );
+        let rows = self.rows_after(recording, Some(owner), 0, Some(artifact))?;
+        match meta["delivery"]["rows"]
+            .as_u64()
+            .or_else(|| meta["projected_rows"].as_u64())
+        {
+            Some(count) => ensure!(count == rows.len() as u64, "incomplete original projection"),
+            None => ensure!(!rows.is_empty(), "no interpretation of this original"),
+        }
+        Ok(rows)
+    }
+    fn rows_after(
+        &self,
+        recording: &str,
+        source: Option<&str>,
+        start: i64,
+        artifact: Option<&str>,
+    ) -> Result<Vec<Value>> {
+        let mut q=self.db.prepare("SELECT body FROM observations WHERE recording=?1 AND rev<=?2 AND (?3 IS NULL OR json_extract(body,'$._source')=?3) AND rev>?4 AND (?5 IS NULL OR json_extract(body,'$._artifact')=?5) ORDER BY seq")?;
         let mut result = Vec::new();
         let mut bytes = 0;
-        let mut rows = q.query(params![recording, self.seq, source, start])?;
+        let mut rows = q.query(params![recording, self.seq, source, start, artifact])?;
         while let Some(row) = rows.next()? {
             let raw = row.get_ref(0)?.as_str()?;
             bytes += raw.len();
             ensure!(
                 bytes <= MAX_BYTES * 2 && result.len() < 500_000,
-                "read limit exceeded, narrow the source"
+                "read limit exceeded, narrow the source or original"
             );
             result.push(serde_json::from_str(raw)?);
         }
@@ -86,6 +123,37 @@ impl Change<'_> {
         Ok(meta)
     }
 
+    pub fn record_interpretation(&self, recording: &str, metadata: &Value) -> Result<()> {
+        let artifact = metadata["id"].as_str().context("original id required")?;
+        let mut published: Value = self
+            .db
+            .query_row(
+                "SELECT metadata FROM originals WHERE recording=? AND id=? AND rev=?",
+                params![recording, artifact, self.seq],
+                |r| r.get(0),
+            )
+            .context("unpublished original required")?;
+        for key in [
+            "delivery",
+            "interpretation",
+            "reason",
+            "tables",
+            "historical",
+            "projected_rows",
+        ] {
+            if let Some(value) = metadata.get(key) {
+                published[key] = value.clone();
+            }
+        }
+        ensure!(
+            self.db.execute(
+                "UPDATE originals SET metadata=? WHERE recording=? AND id=? AND rev=?",
+                params![published, recording, artifact, self.seq]
+            )? == 1,
+            "original metadata unavailable"
+        );
+        Ok(())
+    }
     /// Preserve an admitted original even when its decoded projection fails
     /// validation or exceeds the remaining space. Never expose a row prefix.
     pub fn interpret(

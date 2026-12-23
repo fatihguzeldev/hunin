@@ -42,6 +42,13 @@ pub fn artifact(
 ) -> Result<Value> {
     let mut metadata = c.retain(recording, source, format, bytes)?;
     let interpretation = hunin_analysis::decode_bound(format, bytes, bindings).and_then(|rows| {
+        if matches!(format, "instruments-xml" | "metal-xml") {
+            let tables = rows
+                .iter()
+                .filter_map(|r| r.get("table").or_else(|| r.get("schema"))?.as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            metadata["tables"] = json!(tables);
+        }
         let receipt = c.interpret(recording, source, text(&metadata, "id")?, &rows)?;
         metadata["delivery"] = receipt;
         ensure!(
@@ -61,6 +68,7 @@ pub fn artifact(
             metadata["reason"] = json!(format!("{e:#}"));
         }
     }
+    c.record_interpretation(recording, &metadata)?;
     Ok(metadata)
 }
 
@@ -129,7 +137,13 @@ pub fn get(v: &View, id: &str) -> Result<Value> {
 
 pub fn browse(v: &View, op: &str, args: &Value, scope: Option<&Scope>) -> Result<Value> {
     let resolve = |id: &str| match scope {
-        Some(policy) => policy.item(v, id),
+        Some(policy) => {
+            let mut item = policy.item(v, id)?;
+            if item["kind"] == "recording" && policy.whole_item(id) {
+                item["originals"] = json!(v.originals(id)?);
+            }
+            Ok(item)
+        }
         None => get(v, id),
     };
     let id = args["id"].as_str().unwrap_or_default();
@@ -267,6 +281,7 @@ fn query(v: &View, args: &Value, scope: Option<&Scope>, freeze: bool) -> Result<
         members(args)?,
         scope.map(|s| &s.fingerprint),
         &args["source"],
+        &args["artifact"],
         &query,
     ))?);
     let token = args["cursor"]
@@ -304,13 +319,28 @@ fn query(v: &View, args: &Value, scope: Option<&Scope>, freeze: bool) -> Result<
         );
         provisional |= active(&item["status"]) || item["status"] == "restricted";
         subjects.push(json!({"id":name,"status":item["status"],"summary":item["summary"]}));
-        rows.extend(read_rows(&pinned, scope, &name, args["source"].as_str())?);
+        if args.get("artifact").is_some() {
+            ensure!(
+                members(args)?.len() == 1 && scope.is_none_or(|s| s.whole_item(&name)),
+                "original unavailable"
+            );
+            rows.extend(pinned.artifact_rows(
+                &name,
+                args["source"].as_str(),
+                text(args, "artifact")?,
+            )?);
+        } else {
+            rows.extend(read_rows(&pinned, scope, &name, args["source"].as_str())?);
+        }
         ensure!(rows.len() <= 500_000, "query work limit exceeded");
     }
     let item = &subjects[0];
     let mut result = if query["op"] == "exact_count" {
         ensure!(
-            subjects.len() == 1 && scope.is_none() && args.get("source").is_none(),
+            subjects.len() == 1
+                && scope.is_none()
+                && args.get("source").is_none()
+                && args.get("artifact").is_none(),
             "exact count needs complete access to one source"
         );
         delivery::exact_count(&pinned, recording, &rows, &query)?
@@ -338,6 +368,6 @@ pub fn save(c: &Change, args: &Value) -> Result<Value> {
     let v = c.at(text(args, "revision")?)?;
     let answer = query(&v, args, None, true)?;
     let dependencies = args.get("dependencies").cloned().unwrap_or(json!({}));
-    let item=c.put(json!({"id":id(),"kind":"selection","title":args["title"],"links":members(args)?,"input":args["id"],"dependencies":dependencies,"source":args["source"],"view":v.revision,"query":args["query"],"method_version":1,"result":answer}))?;
+    let item=c.put(json!({"id":id(),"kind":"selection","title":args["title"],"links":members(args)?,"input":args["id"],"dependencies":dependencies,"source":args["source"],"artifact":args["artifact"],"view":v.revision,"query":args["query"],"method_version":1,"result":answer}))?;
     Ok(json!({"status":"saved","id":item["id"]}))
 }
