@@ -94,6 +94,23 @@ for node and deno source attribution add generated scripts and any separate `.ma
 
 in the node, deno or bun sdk, wrap a callback with `runTask(name, callback)` to preserve its task across asynchronous calls. to identify a specific handoff, call `handoff()` inside the task and pass the returned string with the application's message. the receiver uses `runTask(name, callback, transfer)`. query `relations` for the application-reported send and receive links. [the javascript controls](../tests/javascript.py) include an unrelated callback in the same worker.
 
+### application signals
+
+use `event` for a named event and `mark` for a point in time. distinguish an `increment`, running `total`, point `gauge` and individual `value`. give each number a unit. a `check` reports an application value. set `checks.sdk` to the expected values and check stdout or stderr separately.
+
+the [python bundle](../sdk/python/hunin.py) can report a nested measurement and a handoff in one delivery.
+
+```python
+observe("custom", "response", {"payload": {"size": 1777}},
+        fields={"value.payload.size": {"unit": "bytes", "meaning": "decoded payload"}},
+        links=[{"type": "receive", "from": {"transfer": "r7"}, "to": {"task": "reader"}}],
+        task="reader")
+```
+
+use `fields` to discover `value.payload.size` and its units and meanings. query `relations` with `{"node":{"transfer":"r7"}}` to follow the contributed link. the bundles accept `fields` and `links` in their options or encoded json members. in go use `ObserveWith` and supply a distinct `SignalContext.Worker` per independent writer. go has no automatic goroutine identity. in c and c++ keep paired calls in the same thread and translation unit.
+
+query `operations` for boundaries scoped by recording, source generation, target, producer, context and task. use a unique operation id within each scope. a worker change that starts a new writer needs an explicit link. the source summary includes open operations, up to 32 rejected boundary examples, missing sequence numbers, the byte budget and truncation. a gap can include a rejected delivery. the recorder cannot count events a writer never flushed. [the signal controls](../tests/signals.py) exercise overlapping socket reads, an interrupted operation and a truncated stream.
+
 ### managed runtime controls
 
 omitting the converter retains only the native recording. conversion runs once after exit in a private working directory with a 15-second deadline. preview binds the executable, arguments, recording settings and selected inputs. the original and the conversion have separate delivery outcomes. reading stored data never runs the converter. recordings may contain paths, endpoints, commands and other sensitive runtime information.
