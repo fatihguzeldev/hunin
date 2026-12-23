@@ -244,7 +244,6 @@ except SystemExit:
     raise
 finally:
     active = False
-    end = time.monotonic_ns()
     if jit:
         jit.finish(completed)
     elif name:
@@ -256,6 +255,8 @@ finally:
             threading.setprofile(None)
         if os.getpid() == root:
             with lock:
+                # Bracket callbacks already in progress when runpy ended.
+                end = time.monotonic_ns()
                 emit(
                     kind="total",
                     interpreter=sys.implementation.name,
