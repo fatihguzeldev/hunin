@@ -283,9 +283,11 @@ impl Sampling {
         row["privilege_filter"] = json!("user");
         row["requested_period_events"] = json!(self.period);
         row["precise_ip"] = json!(self.precise_ip);
+        if let Some(period) = row.as_object_mut().unwrap().remove("period_ns") {
+            row["period_events"] = period;
+        }
         if row["kind"] == "sample" {
             row["name"] = json!(self.event.name);
-            row["period_events"] = row.as_object_mut().unwrap().remove("period_ns").unwrap();
             row["exact_ip"] = json!(
                 row["perf_misc"]
                     .as_u64()

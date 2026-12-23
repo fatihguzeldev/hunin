@@ -5,8 +5,10 @@ use serde_json::{Value, json};
 
 const LOST: u32 = 2;
 const COMM: u32 = 3;
+const EXIT: u32 = 4;
 const THROTTLE: u32 = 5;
 const UNTHROTTLE: u32 = 6;
+const FORK: u32 = 7;
 const SAMPLE: u32 = 9;
 const LOST_SAMPLES: u32 = 13;
 const SWITCH: u32 = 14;
@@ -27,6 +29,7 @@ pub(super) struct Trace {
     last: Option<Switch>,
     pub lost: u64,
     pub samples: u64,
+    pub unattributed: u64,
     pub switches: u64,
 }
 
@@ -95,15 +98,24 @@ impl Trace {
             .checked_sub(origin)
             .context("perf time before session")?;
         let cpu = u32::from_ne_bytes(fields[16..20].try_into()?);
+        if kind == SAMPLE {
+            ensure!(
+                number(body, 40) == ((body.len() - 48) / 8) as u64,
+                "invalid perf callchain length"
+            );
+        }
         let mut row = match kind {
+            // An overflow can arrive after the CPU has left user space.
+            // Account for it without retaining an address or dropping
+            // unrelated records already delivered in this same ring read.
+            SAMPLE if misc & 7 != 2 || number(body, 0) == 0 => {
+                self.unattributed += 1;
+                json!({"kind":"event","name":"perf_unattributed","period_ns":number(body,32),
+                    "gap":if misc & 7 != 2 {"sample outside user mode"} else {"missing user instruction pointer"}})
+            }
             SAMPLE => {
                 let ip = number(body, 0);
-                ensure!(misc & 7 == 2 && ip != 0, "expected user perf sample");
                 let count = number(body, 40);
-                ensure!(
-                    count == ((body.len() - 48) / 8) as u64,
-                    "invalid perf callchain length"
-                );
                 let mut stack = Vec::new();
                 for frame in body[48..].chunks_exact(8) {
                     let pc = number(frame, 0);
@@ -140,6 +152,14 @@ impl Trace {
                 let exec = misc & (1 << 13) != 0;
                 json!({"kind":"event","name":if exec {"perf_exec"} else {"comm_changed"},"exec":exec})
             }
+            FORK | EXIT if body.len() == 48 => {
+                // The body describes the affected task. The sample ID
+                // trailer above identifies the event's collecting thread.
+                let id = |i: usize| u32::from_ne_bytes(body[i..i + 4].try_into().unwrap());
+                json!({"kind":"event","name":if kind==EXIT {"perf_exit"}else{"perf_fork"},
+                    "subject_pid":id(0),"parent_pid":id(4),"subject_tid":id(8),"parent_tid":id(12),
+                    "change_ns":number(body,16)})
+            }
             SWITCH if body.len() == 24 => self.switch(misc, cpu, stamp)?,
             LOST if body.len() == 40 => {
                 let lost = number(body, 8);
@@ -159,11 +179,11 @@ impl Trace {
             }
             _ => bail!("unsupported or malformed perf record {kind}"),
         };
-        if row.get("gap").is_some() {
+        if kind != SAMPLE && row.get("gap").is_some() {
             row["lost"] = json!(true);
-        }
-        if kind != SWITCH && row.get("gap").is_some() {
-            row["uncertain_after_ns"] = json!(self.interrupt());
+            if kind != SWITCH {
+                row["uncertain_after_ns"] = json!(self.interrupt());
+            }
         }
         row["time_ns"] = json!(stamp);
         row["source_ns"] = json!(time);
@@ -230,6 +250,41 @@ mod tests {
         assert_eq!(row["stack"].as_array().unwrap().len(), 3);
         assert!(row["stack"][0]["name"].is_null());
         assert_eq!(trace.samples, 1);
+    }
+
+    #[test]
+    fn unattributed_interrupts_disclose_no_address_and_keep_the_remaining_samples() {
+        let mut trace = Trace::default();
+        let kernel = record(SAMPLE, 1, &[0xabcd, TASK, 101, 0, 12, 1, 0xabcd]);
+        let missing = record(SAMPLE, 2, &[0, TASK, 102, 0, 13, 0]);
+        let user = record(SAMPLE, 2, &[0x123, TASK, 103, 0, 14, 0]);
+        let bytes = [kernel, missing, user].concat();
+        let mut rest = bytes.as_slice();
+        for period in [12, 13] {
+            let row = trace.next(&mut rest, 41, 42, 100).unwrap();
+            assert_eq!(row["period_ns"], period);
+            assert!(row["gap"].is_string());
+            assert!(row.get("ip").is_none() && row.get("stack").is_none());
+            assert!(row.get("lost").is_none());
+        }
+        let row = trace.next(&mut rest, 41, 42, 100).unwrap();
+        assert_eq!(row["ip"], "0x123");
+        assert_eq!((trace.unattributed, trace.samples), (2, 1));
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn task_events_keep_subject_and_sample_identity_separate() {
+        let mut trace = Trace::default();
+        let ids = [88 | (41 << 32), 99 | (42 << 32), 150, TASK, 152, 2];
+        for kind in [EXIT, FORK] {
+            let event = read(&mut trace, &record(kind, 0, &ids));
+            assert_eq!(event["subject_tid"], 99);
+            assert_eq!(event["parent_pid"], 41);
+            assert_eq!(event["time_ns"], 52);
+            assert_eq!(event["change_ns"], 150);
+            assert!(event.get("gap").is_none());
+        }
     }
 
     #[test]

@@ -138,6 +138,7 @@ impl Perf {
             return;
         }
         let mut row = json!({"kind":"event","name":"perf_summary","time_ns":at,"samples":task.trace.samples,
+            "unattributed_samples":task.trace.unattributed,
             "switches":task.trace.switches,"inline_lost":task.trace.lost,"unclosed_switch_ns":task.trace.interrupt(),
             "provider":"perf_event_open","event":"PERF_COUNT_SW_TASK_CLOCK","privilege_filter":"user samples",
             "group":"independent","scaled":false});
