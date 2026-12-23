@@ -88,7 +88,7 @@ impl Admission {
         if (matches!(id, "php.calls" | "ruby.calls" | "python.calls")
             || matches!(
                 id,
-                "python.wall" | "python.memory" | "python.cprofile" | "pypy.jit"
+                "python.wall" | "python.memory" | "python.cprofile" | "pypy.jit" | "ruby.wall"
             ))
             && args
                 .get(1)

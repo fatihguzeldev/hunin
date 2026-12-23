@@ -15,6 +15,7 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
         ("pypy.jit",Stream("pypy-jit.jsonl"),"PyPy JIT compilations, bridges and tracing abort notifications","Requires a PyPy script and exclusive pypyjit hooks. Replaces hooks in the launched interpreter. 8192 notifications or 15 MiB. Missing callbacks, execution and code retirement are unknown.",true),
         ("python.wall",Stream("wall.jsonl"),"wall stack snapshots by Python thread","runpy wrapper for CPython or PyPy script with a sampling thread. Can miss GIL-held intervals.",true),
         ("python.calls",Stream("calls.jsonl"),"named Python and native calls with timed caller edges on main and threading workers","runpy wrapper and sys.setprofile. Worker coverage requires threading.getprofile. 8192 timed events plus totals. Select function by code name in plan.function.",true),
+        ("ruby.wall",Stream("ruby-wall.jsonl"),"wall stack snapshots of visible CRuby threads","Load a script with a sampling thread using Thread.list and backtrace_locations in this Ractor. GVL-held work may be missed. 512 frames per sample.",true),
         ("ruby.calls",Stream("ruby.jsonl"),"CRuby calls, returns, exceptions, thread lifetimes and fiber switches","TracePoint wrapper around load. Up to 8192 timed events plus totals. Select method with plan.function.",true),
         ("php.calls",Stream("php.jsonl"),"Zend function call count","Requires Xdebug develop mode with function monitor. Select function with plan.function.",true),
         ("node.cpu",File("0.cpuprofile","cpuprofile"),"V8 main and inherited worker isolate CPU samples","Node --require with node:inspector. Exclusive CPU profiler. Exports on isolate exit. Debugger records script identities, reads matching inputs, checks strip-mode TypeScript and retains declared source maps. 128 isolates, 64 MiB total.",false),
@@ -50,7 +51,7 @@ pub(super) fn prepare(
             Some(("python.py", include_str!("python.py")))
         }
         "python.wall" | "python.calls" => Some(("python.py", include_str!("python.py"))),
-        "ruby.calls" => Some(("ruby.rb", include_str!("ruby.rb"))),
+        "ruby.calls" | "ruby.wall" => Some(("ruby.rb", include_str!("ruby.rb"))),
         "php.calls" => Some(("php.php", include_str!("php.php"))),
         "node.tasks" | "deno.tasks" => {
             javascript::tasks(id, dir, args)?;

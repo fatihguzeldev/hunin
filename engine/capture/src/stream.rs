@@ -306,6 +306,28 @@ impl Source {
                 );
             }
         }
+        if self.id == "ruby.wall" {
+            ensure!(
+                !self.completed && sequence.is_some() && row["source_ns"].is_u64(),
+                "invalid Ruby wall sample"
+            );
+            if name == "wall_end" {
+                ensure!(
+                    kind == "event" && row["samples"] == self.accepted,
+                    "Ruby wall sample count mismatch"
+                );
+            } else {
+                ensure!(
+                    kind == "sample"
+                        && name == "wall"
+                        && row["worker"].is_u64()
+                        && row["stack"]
+                            .as_array()
+                            .is_some_and(|frames| (1..=512).contains(&frames.len())),
+                    "invalid Ruby thread stack"
+                );
+            }
+        }
         if self.id == "pypy.jit" {
             ensure!(
                 kind == "event"
@@ -372,6 +394,8 @@ impl Source {
         if matches!(
             self.id.as_str(),
             "python.wall"
+                | "ruby.wall"
+                | "ruby.calls"
                 | "python.memory"
                 | "python.calls"
                 | "pypy.jit"
@@ -386,6 +410,8 @@ impl Source {
             row["time_ns"] = json!(stamp);
             row["clock"] = json!(if self.id.starts_with("linux.") {
                 "CLOCK_MONOTONIC"
+            } else if self.id.starts_with("ruby.") {
+                "ruby.CLOCK_MONOTONIC"
             } else {
                 "time.monotonic_ns"
             });
@@ -543,6 +569,9 @@ impl Source {
         if self.id == "pypy.jit" && !self.completed {
             self.reject("missing PyPy JIT interval summary");
         }
+        if self.id == "ruby.wall" && !self.completed {
+            self.reject("missing or incomplete Ruby wall sample summary");
+        }
         if self.id == "linux.wall" && !self.completed {
             self.reject("missing or incomplete native sample summary");
         }
@@ -594,11 +623,13 @@ impl Source {
         outcome["omitted_gaps"] = json!(self.omitted_gaps);
         outcome["missed_intervals"] = json!(self.missed);
         outcome["open_operations"] = json!(self.open);
+        if self.missing_sequence_numbers > 0 || self.id == "sdk" {
+            outcome["missing_sequence_numbers"] = json!(self.missing_sequence_numbers);
+        }
         if self.id == "sdk" {
             outcome["stream_byte_limit"] = json!(STREAM_LIMIT);
             outcome["bytes_read"] = json!(STREAM_LIMIT - self.remaining);
             outcome["truncated"] = json!(self.overflow);
-            outcome["missing_sequence_numbers"] = json!(self.missing_sequence_numbers);
             outcome["rejected_boundary_examples"] = json!(self.rejected_boundaries);
             outcome["undelivered_tail"] = json!("unknown");
         }
@@ -703,6 +734,34 @@ mod tests {
         assert_eq!(file.metadata().unwrap().len(), STREAM_LIMIT);
         assert!(sdk.overflow);
         assert_eq!(sdk.failed, 1);
+    }
+
+    #[test]
+    fn missing_tracepoint_event_keeps_remaining_calls_and_exposes_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let offer = json!({"available":true,"id":"ruby.calls","required":true});
+        let mut source = Source::start(&offer, dir.path()).unwrap();
+        let data = concat!(
+            r#"{"pid":9,"name":"work","kind":"total","value":1,"unit":"calls","events":3,"complete":true}"#,
+            "\n",
+            r#"{"pid":9,"name":"call","kind":"event","sequence":1,"worker":2,"fiber":3,"source_ns":10}"#,
+            "\n",
+            r#"{"pid":9,"name":"return","kind":"event","sequence":3,"worker":2,"fiber":3,"source_ns":20}"#,
+            "\n"
+        );
+        std::fs::write(dir.path().join("ruby.jsonl"), data).unwrap();
+        let mut rows = vec![];
+        source.drain(9, "instance", 50, true, &mut |_, row| {
+            rows.push(row);
+            Ok(())
+        });
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2]["sequence"], 3);
+        let summary = source.finish(dir.path(), 9, true, 55, &mut |_, _| Ok(()));
+
+        assert_eq!(summary["status"], "partial");
+        assert_eq!(summary["missing_sequence_numbers"], 1);
+        assert_eq!(summary["reason"], "producer sequence gap");
     }
 
     #[test]

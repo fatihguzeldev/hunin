@@ -95,6 +95,11 @@ pub fn python_clock() -> Option<u64> {
     let clock = libc::CLOCK_UPTIME_RAW;
     #[cfg(target_os = "linux")]
     let clock = libc::CLOCK_MONOTONIC;
+    clock_ns(clock)
+}
+
+#[cfg(unix)]
+pub fn clock_ns(clock: libc::clockid_t) -> Option<u64> {
     let mut value = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,

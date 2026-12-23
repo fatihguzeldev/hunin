@@ -5,10 +5,89 @@ script = File.expand_path(ARGV.shift)
 $0 = script
 name = ENV.fetch('HUNIN_FUNCTION')
 root = Process.pid
-counts = Hash.new(0)
 clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) }
+native_tid = ->(thread) { thread.native_thread_id if thread.respond_to?(:native_thread_id) }
+gate = lambda do
+  ready, release = ENV.fetch('HUNIN_READY'), ENV.fetch('HUNIN_GO')
+  deadline = clock.call + Integer(ENV.fetch('HUNIN_PREPARATION_MS')) * 1_000_000
+  raise 'stale recording gate' if File.exist?(release)
+  File.open(ready, 'wx') { |io| io.write(RUBY_DESCRIPTION) }
+  until File.exist?(release) && File.read(release) == 'release'
+    raise 'recording gate expired' if clock.call >= deadline || !File.exist?(ready)
+    sleep 0.001
+  end
+end
+
+if name.empty?
+  raise 'thread snapshots unavailable' unless Thread.current.respond_to?(:backtrace_locations)
+
+  gate.call
+  mutex = Mutex.new
+  wake = ConditionVariable.new
+  period = Integer(ENV.fetch('HUNIN_INTERVAL_MS')) / 1000.0
+  finished = complete = clean_stop = false
+  emitted = dropped = bytes = 0
+  failure = nil
+  File.open(ENV.fetch('HUNIN_STREAM'), 'a') do |io|
+    io.sync = true
+    sampler = Thread.new do
+      loop do
+        break if mutex.synchronize do
+          wake.wait(mutex, period) unless finished
+          finished
+        end
+        Thread.list.each do |thread|
+          next if thread == Thread.current
+          stamp = clock.call
+          frames = thread.backtrace_locations(0, 513)
+          if !frames || frames.empty?
+            dropped += 1
+            next
+          end
+          path = frames.take(512).reverse.map do |entry|
+            { name: entry.base_label, label: entry.label, file: entry.path, line: entry.lineno }
+          end
+          line = JSON.generate(pid: root, name: 'wall', kind: 'sample', value: 1, unit: 'count',
+                                worker: thread.object_id, native_tid: native_tid.call(thread),
+                                stack: path, stack_order: 'root_to_leaf', truncated: frames.length > 512,
+                                sequence: emitted + 1, source_ns: stamp, clock: 'ruby.CLOCK_MONOTONIC')
+          bytes += line.bytesize + 1
+          if bytes > 15 * 1024 * 1024
+            dropped += 1
+            failure = 'Ruby wall sample byte limit'
+            break
+          end
+          io.puts line
+          emitted += 1
+        end
+        break if failure
+      end
+      clean_stop = finished
+    rescue StandardError => e
+      failure = e.class.name
+    end
+    begin
+      load script
+      complete = true
+    ensure
+      if Process.pid == root
+        mutex.synchronize do
+          finished = true
+          wake.signal
+        end
+        sampler.join
+        io.puts JSON.generate(pid: root, name: 'wall_end', kind: 'event', samples: emitted,
+                              sequence: emitted + 1, source_ns: clock.call, clock: 'ruby.CLOCK_MONOTONIC',
+                              dropped: dropped, error: failure, complete: complete && clean_stop && !failure && emitted.positive?)
+      end
+    end
+  end
+  return
+end
+
+counts = Hash.new(0)
 events = []
-dropped = 0
+dropped = omitted = 0
 depths = Hash.new(0)
 limit = 8192
 trace = TracePoint.new(:call, :return, :c_call, :c_return, :raise, :thread_begin,
@@ -23,7 +102,12 @@ trace = TracePoint.new(:call, :return, :c_call, :c_return, :raise, :thread_begin
   entry = kind == :call || kind == :c_call
   leaving = kind == :return || kind == :c_return
   if selected && entry
-    counts[[kind, event.path, event.lineno, worker, fiber]] += 1
+    site = [kind, event.path, event.lineno, worker, fiber]
+    if counts.length < limit || counts.key?(site)
+      counts[site] += 1
+    else
+      omitted += 1
+    end
     depths[key] += 1
   end
   if selected || depths[key] > 0 || (!entry && !leaving)
@@ -31,7 +115,8 @@ trace = TracePoint.new(:call, :return, :c_call, :c_return, :raise, :thread_begin
       row = { pid: root, sequence: events.length + 1, kind: 'event', name: kind,
               method: event.method_id, defined_class: event.defined_class.to_s,
               file: event.path, line: event.lineno, worker: worker, fiber: fiber,
-              selected: selected, depth: depths[key], source_ns: clock.call,
+              selected: selected, native_tid: native_tid.call(Thread.current),
+              depth: depths[key], source_ns: clock.call,
               clock: 'ruby.CLOCK_MONOTONIC' }
       row[:exception] = event.raised_exception.class.name if kind == :raise
       events << row
@@ -39,16 +124,12 @@ trace = TracePoint.new(:call, :return, :c_call, :c_return, :raise, :thread_begin
       dropped += 1
     end
   end
-  depths[key] -= 1 if leaving && selected
+  if leaving && selected
+    depths[key] -= 1
+    depths.delete(key) if depths[key].zero?
+  end
 end
-ready, release = ENV.fetch('HUNIN_READY'), ENV.fetch('HUNIN_GO')
-deadline = clock.call + Integer(ENV.fetch('HUNIN_PREPARATION_MS')) * 1_000_000
-raise 'stale recording gate' if File.exist?(release)
-File.open(ready, 'wx') { |io| io.write(RUBY_DESCRIPTION) }
-until File.exist?(release) && File.read(release) == 'release'
-  raise 'recording gate expired' if clock.call >= deadline || !File.exist?(ready)
-  sleep 0.001
-end
+gate.call
 complete = false
 begin
   start = clock.call
@@ -64,10 +145,12 @@ ensure
       { event: kind, file: file, line: line, thread: thread, fiber: fiber, calls: n }
     end
     File.open(ENV.fetch('HUNIN_STREAM'), 'a') do |io|
-      io.puts JSON.generate(pid: root, name: name, kind: 'total', value: counts.values.sum,
+      io.puts JSON.generate(pid: root, name: name, kind: 'total', value: counts.values.sum + omitted,
+                            calls_without_location: omitted,
                             unit: 'calls', sites: sites, start_source_ns: start,
                             end_source_ns: finish, events: events.length, dropped: dropped,
-                            complete: complete && depths.values.all?(&:zero?))
+                            events_complete: complete && dropped.zero? && depths.empty?,
+                            complete: complete && depths.empty?)
       events.each { |row| io.puts JSON.generate(row) }
     end
   end

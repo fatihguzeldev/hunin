@@ -385,6 +385,15 @@ pub fn record_with_lifecycle(
     }) {
         source.clock_origin = anchor;
     }
+    // Ruby's CLOCK_MONOTONIC differs from Mach absolute time across sleep.
+    #[cfg(unix)]
+    for source in sources
+        .iter_mut()
+        .filter(|s| matches!(s.id.as_str(), "ruby.wall" | "ruby.calls"))
+    {
+        source.clock_origin =
+            platforms::clock_ns(libc::CLOCK_MONOTONIC).map(|stamp| (stamp, ns(start)));
+    }
     let mut child = command.map(|mut command| command.spawn()).transpose()?;
     let outputs = child.as_mut().map(|child| {
         [

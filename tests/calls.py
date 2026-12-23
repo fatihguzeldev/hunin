@@ -444,10 +444,14 @@ sys.exit(0)
     def test_ruby(self):
         rows = self.trace(
             """def work
+  File.open("workers","a") do |out|
+    out.puts [Thread.current.object_id,Fiber.current.object_id,
+              (Thread.current.native_thread_id if Thread.current.respond_to?(:native_thread_id))].join(" ")
+  end
   begin
     raise "test"
   rescue
-    [1777].first
+    Math.sqrt(1777*1777).to_i
   end
 end
 raise unless Fiber.new { work }.resume == 1777
@@ -476,6 +480,111 @@ puts Thread.new { work }.value
                 r["name"] == "raise" and r["exception"] == "RuntimeError" for r in rows
             ),
             2,
+        )
+        self.assertTrue(rows[0]["events_complete"])
+        events = rows[1:]
+        self.assertEqual(
+            [r["source_ns"] for r in events], sorted(r["source_ns"] for r in events)
+        )
+        observed = [
+            list(map(int, line.split()))
+            for line in (self.root / "workers").read_text().splitlines()
+        ]
+        self.assertEqual(len(observed), 2)
+        for index, (worker, fiber, *tid) in enumerate(observed):
+            own = [r for r in events if r["worker"] == worker]
+            work = [r for r in own if r["fiber"] == fiber]
+            if tid:
+                self.assertTrue(all(r["native_tid"] == tid[0] for r in work))
+            if os.name == "posix":
+                self.assertTrue(all(r["time_ns"] <= r["received_ns"] for r in own))
+            names = [
+                r["name"]
+                for r in work
+                if r["selected"] or r["method"] == "sqrt" or r["name"] == "raise"
+            ]
+            self.assertEqual(names, ["call", "raise", "c_call", "c_return", "return"])
+            if index == 1:
+                self.assertEqual(own[0]["name"], "thread_begin")
+                self.assertEqual(own[-1]["name"], "thread_end")
+            else:
+                self.assertIn("fiber_switch", [r["name"] for r in own])
+
+    @unittest.skipUnless(shutil.which("ruby"), "CRuby required")
+    def test_ruby_wall_observes_both_sleepers(self):
+        script = self.root / "blocked.rb"
+        script.write_text("""def blocked
+  sleep 0.22
+end
+a = Thread.new {blocked}
+b = Thread.new {blocked}
+File.write("workers", [a.object_id,b.object_id].join(" "))
+a.join
+b.join
+puts 1777
+""")
+        plan = {
+            "mode": "prepared",
+            "cwd": str(self.root),
+            "argv": ["ruby", str(script)],
+            "sources": ["ruby.wall"],
+            "interval_ms": 12,
+            "checks": {"stdout": "1777\n"},
+        }
+        conflict = dict(plan, sources=["ruby.calls", "ruby.wall"], function="work")
+        self.assertFalse(self.run_op("preview", plan=conflict)["admissible"])
+        rid = self.run_op("record", plan=plan, request="wall")["id"]
+        item = self.wait(rid)
+        rows = self.run_op("query", id=rid, source="ruby.wall", limit=1000)["rows"]
+        self.assertTrue(rows, item["summary"]["sources"])
+        self.assertEqual(rows[-1]["name"], "wall_end")
+        self.assertEqual(rows[-1]["samples"], len(rows) - 1)
+        self.assertTrue(rows[-1]["complete"])
+        observed = set(map(int, (self.root / "workers").read_text().split()))
+        blocked = [
+            row
+            for row in rows
+            if any(f["name"] == "blocked" for f in row.get("stack", []))
+        ]
+        self.assertEqual({r["worker"] for r in blocked}, observed)
+        self.assertTrue(
+            all(
+                r["kind"] == "sample" and r["name"] == "wall" and r["value"] == 1
+                for r in blocked
+            )
+        )
+        for worker in observed:
+            selected = self.run_op(
+                "query", id=rid, source="ruby.wall", query={"where": {"worker": worker}}
+            )["rows"]
+            self.assertEqual(
+                [r["_row"] for r in selected],
+                [r["_row"] for r in rows if r.get("worker") == worker],
+            )
+
+    @unittest.skipUnless(shutil.which("ruby"), "CRuby required")
+    def test_ruby_buffer_loss_preserves_the_method_total(self):
+        script = self.root / "overflow.rb"
+        script.write_text("def work; end\n4200.times { work }\nputs 1777\n")
+        plan = {
+            "mode": "prepared",
+            "cwd": str(self.root),
+            "argv": ["ruby", str(script)],
+            "sources": ["ruby.calls"],
+            "function": "work",
+            "checks": {"stdout": "1777\n"},
+        }
+        rid = self.run_op("record", plan=plan, request="overflow")["id"]
+        item = self.run_op("wait", id=rid, timeout_ms=30000)
+        self.assertEqual(item["status"], "partial", item["summary"]["sources"])
+        row = self.run_op("query", id=rid, source="ruby.calls", limit=1)["rows"][0]
+        self.assertTrue(row["complete"])
+        self.assertFalse(row["events_complete"])
+        self.assertEqual(row["value"], 4200)
+        self.assertEqual(row["events"], 8192)
+        self.assertGreaterEqual(row["dropped"], 208)
+        self.assertEqual(
+            item["summary"]["sources"][0]["reason"], "producer dropped events"
         )
 
     @unittest.skipUnless(os.getenv("HUNIN_XDEBUG"), "Xdebug required")

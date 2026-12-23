@@ -202,6 +202,12 @@ impl Provider {
                 "function",
                 "timed profile hooks and call counts",
             ),
+            "ruby.wall" => (
+                "ruby",
+                "wall stack sample thread worker",
+                "interval_ms",
+                "CRuby CLOCK_MONOTONIC per-thread wall snapshots",
+            ),
             "ruby.calls" => (
                 "ruby",
                 "calls function count exception fiber thread",
