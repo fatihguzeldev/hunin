@@ -1,5 +1,6 @@
 pub(crate) mod attach;
 pub(crate) mod page;
+mod script;
 use super::{Output::File, PREPARED, Provider};
 use crate::plan::file_binding;
 use anyhow::{Context, Result, bail, ensure};
@@ -138,6 +139,8 @@ pub(crate) fn bind(
         );
         binding["browser_context"] = json!({
             "selection":context, "address":"127.0.0.1", "browser":binding["target"],
+            "scripts":script::inputs(&binding["inputs"])?,
+            "script_effect":"Retain up to 4 MiB of matching, explicitly bound JavaScript and map bytes including embedded sources. Never fetch a URL. Generated positions remain when no map is verified.",
             "effect":"At collection, verify same-user socket ownership and connect directly to the specified DevTools page. Enable Page, Runtime, Debugger and Profiler. Retain script names, URLs and CPU sample times for the main world only. Debugging can pause or slow work. Other contexts may appear transiently in the protocol. Discard the profile on lost document identity. No launch, evaluation, navigation or browser termination.",
             "coverage":"from profiler start until stop only, 16 MiB protocol budget, 2 seconds for finalization"
         });

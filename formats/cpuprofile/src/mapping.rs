@@ -104,7 +104,7 @@ pub fn bind_script(
                 matched += 1;
             }
         }
-        status["method"] = json!("served JavaScript");
+        status["method"] = json!("matched JavaScript");
         status["matched"] = json!(matched);
         return Ok(());
     }

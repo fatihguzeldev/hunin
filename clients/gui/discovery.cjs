@@ -153,7 +153,7 @@ test('instruments settings preview effects without starting an observer',async t
 });
 
 test('Chromium attachment needs explicit IDs and a matching process',async t => {
-  const {page,draft,choose,requests} = await workspace(t);
+  const {dir,page,draft,choose,requests} = await workspace(t);
   await page.getByRole('button',{name:'plan a recording'}).click();
   await page.getByLabel('target mode').selectOption('attach');
   // A valid-looking selection for a non-browser process must never arm.
@@ -165,6 +165,9 @@ test('Chromium attachment needs explicit IDs and a matching process',async t => 
   await page.getByLabel('page target ID').fill(target);
   await page.getByLabel('DevTools port').fill('9222');
   await page.getByLabel('recording duration in ms').fill('2000');
+  const script = join(dir,'local.js');
+  writeFileSync(script,'const declared = true;');
+  await page.getByLabel(/recording inputs/).fill(script);
   await page.getByLabel('document loader ID').fill('../invalid');
   await page.click('#submit');
   assert.equal(requests.some(r => r.operation === 'preview'),false);
@@ -176,6 +179,7 @@ test('Chromium attachment needs explicit IDs and a matching process',async t => 
   const preview = JSON.parse(await page.textContent('#raw'));
   assert.equal(preview.admissible,false);
   assert.deepEqual(preview.effects.browser_context.selection,selected);
+  assert.equal(preview.effects.browser_context.scripts.length,1);
   assert.equal(preview.effects.launches,0);
   assert.equal(await page.getByRole('button',{name:'review recording'}).count(),0);
   await page.getByRole('button',{name:'edit plan'}).click();
@@ -183,6 +187,7 @@ test('Chromium attachment needs explicit IDs and a matching process',async t => 
   await page.getByRole('button',{name:'remove chromium.page'}).click();
   assert.equal((await draft()).plan.browser_context,undefined);
   assert.equal((await draft()).plan.duration_ms,2000);
+  assert.deepEqual((await draft()).plan.inputs,[script]);
   assert.ok(!requests.some(r => r.operation === 'record'));
 });
 

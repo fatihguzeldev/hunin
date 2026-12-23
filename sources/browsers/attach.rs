@@ -57,7 +57,9 @@ pub(crate) struct Attachment {
     next: u32,
     main: Value,
     context: Option<i64>,
-    scripts: HashMap<String, String>,
+    scripts: HashMap<String, Value>,
+    inputs: Value,
+    parsed: HashSet<String>,
     events: usize,
 }
 impl Attachment {
@@ -76,6 +78,7 @@ impl Attachment {
             Self::open(index, owner, &binding["selection"], deadline).and_then(|mut observer| {
                 // After arming we poll without blocking, bounded by the session.
                 observer.ws.get_mut().deadline = start + Duration::from_secs(32);
+                observer.inputs = binding["scripts"].clone();
                 let at = start.elapsed().as_nanos() as u64;
                 let mut row = observer.main.clone();
                 row["kind"] = json!("browser.attached");
@@ -119,6 +122,8 @@ impl Attachment {
             main: json!({"target":owner.id(),"page":target,"loader":selection["loader"],"runtime":"chromium","engine":"v8","scope":"main document default world"}),
             context: None,
             scripts: HashMap::new(),
+            inputs: Value::Null,
+            parsed: HashSet::new(),
             events: 0,
         };
         let info = observer.command("Target.getTargetInfo")?;
@@ -213,21 +218,25 @@ impl Attachment {
                     self.main["frame"] = self.main["page"].clone();
                 }
             }
-            "Debugger.scriptParsed"
-                if self.context.is_some() && p["executionContextId"].as_i64() == self.context =>
-            {
+            "Debugger.scriptParsed" => {
                 let id = p["scriptId"].as_str().context("missing script identity")?;
-                let hash = p["hash"].as_str().context("missing script hash")?;
                 ensure!(
-                    id.len() <= 32
-                        && id != "0"
-                        && hash.len() <= 128
-                        && self
-                            .scripts
-                            .insert(id.to_owned(), hash.to_owned())
-                            .is_none(),
+                    id.len() <= 32 && id != "0" && self.parsed.insert(id.to_owned()),
                     "ambiguous script identity"
                 );
+                if self.context.is_some() && p["executionContextId"].as_i64() == self.context {
+                    let hash = p["hash"].as_str().context("missing script hash")?;
+                    ensure!(hash.len() <= 128 && !hash.is_empty(), "invalid script hash");
+                    self.scripts.insert(
+                        id.to_owned(),
+                        json!({
+                            "scriptId":id,"executionContextId":self.context,"sha256":hash,
+                            "startLine":p["startLine"],"startColumn":p["startColumn"],
+                            "url":p["url"].as_str().filter(|s|s.len()<=4096),
+                        "sourceMapURL":p["sourceMapURL"].as_str().filter(|s|!s.is_empty() && s.len()<=256)
+                        }),
+                    );
+                }
             }
             _ => (),
         }
@@ -271,7 +280,7 @@ impl Attachment {
         let mut report = self.command("Profiler.stop")?;
         self.verify()?;
         let _ = self.ws.close(None);
-        let profile = scoped_profile(&mut report["profile"], &self.scripts)?;
+        let profile = scoped_profile(&mut report["profile"], &self.scripts, &self.inputs)?;
         let bytes = serde_json::to_vec(&profile)?;
         ensure!(bytes.len() <= LIMIT, "selected profile exceeds byte limit");
         Ok(
@@ -283,14 +292,21 @@ impl Attachment {
 // A V8 isolate can include unrelated contexts. Keep only observed scripts
 // belonging to the chosen main world. Drop samples of other leaves and their
 // identity, rebuilding deltas between retained samples and trimming the tree.
-fn scoped_profile(report: &mut Value, scripts: &HashMap<String, String>) -> Result<Value> {
+fn scoped_profile(
+    report: &mut Value,
+    scripts: &HashMap<String, Value>,
+    inputs: &Value,
+) -> Result<Value> {
     let mut nodes = vec![];
+    let mut bound = vec![];
+    let mut linked = HashSet::new();
+    let mut remaining = 4u64 << 20;
     let mut selected = HashSet::new();
     for node in report["nodes"]
         .as_array_mut()
         .context("missing profile nodes")?
     {
-        let Some(hash) = node["callFrame"]["scriptId"]
+        let Some(script) = node["callFrame"]["scriptId"]
             .as_str()
             .and_then(|id| scripts.get(id))
         else {
@@ -299,7 +315,10 @@ fn scoped_profile(report: &mut Value, scripts: &HashMap<String, String>) -> Resu
         let id = node["id"].as_u64().context("invalid profile node")?;
         ensure!(selected.insert(id), "duplicate profile node");
         let mut frame = node["callFrame"].take();
-        frame["script_hash"] = json!(hash);
+        frame["script_hash"] = script["sha256"].clone();
+        if bound.len() < 4096 && linked.insert(script["scriptId"].as_str().unwrap()) {
+            bound.push(super::script::bind(script, inputs, &mut remaining));
+        }
         nodes.push(json!({"id":id,"callFrame":frame,"children":node["children"].take()}));
     }
     for node in &mut nodes {
@@ -330,6 +349,6 @@ fn scoped_profile(report: &mut Value, scripts: &HashMap<String, String>) -> Resu
         "no samples attributed to selected context"
     );
     Ok(
-        json!({"nodes":nodes,"samples":samples,"timeDeltas":deltas,"startTime":report["startTime"],"endTime":report["endTime"]}),
+        json!({"nodes":nodes,"samples":samples,"timeDeltas":deltas,"startTime":report["startTime"],"endTime":report["endTime"],"scripts":bound}),
     )
 }

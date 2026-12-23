@@ -154,12 +154,12 @@ mod fixture {
             "child.html",
             "<script>setInterval(function nestedFrame(){const until=performance.now()+3;while(performance.now()<until){}},10)</script>",
         );
+        // tsc --target es2022 --sourceMap --inlineSources main.ts
+        let script = file("main.js", include_str!("fixtures/browser/main.js"));
+        let map = file("main.js.map", include_str!("fixtures/browser/main.js.map"));
         let selected = file(
             "main.html",
-            r#"<iframe src="child.html"></iframe><script>
-globalThis.ticks=1;
-function mainWorldBusy(){ const until=performance.now()+12;while(performance.now()<until){};globalThis.ticks++ }
-setInterval(mainWorldBusy,20);
+            r#"<iframe src="child.html"></iframe><script src="main.js"></script><script>
 setTimeout(()=>new Worker(URL.createObjectURL(new Blob(["setInterval(function excludedWorker(){},2)"]))),350);
 </script>"#,
         );
@@ -199,7 +199,7 @@ setTimeout(()=>new Worker(URL.createObjectURL(new Blob(["setInterval(function ex
         let (mut unrelated, _) = browser.page(port, &other);
         let (mut page, selection) = browser.page(port, &selected);
         let pid = shell.0.id();
-        let mut plan = json!({"mode":"attach","pid":pid,"duration_ms":1250,"sources":["chromium.page","process"],"browser_context":selection});
+        let mut plan = json!({"mode":"attach","pid":pid,"duration_ms":1250,"inputs":[script,map],"sources":["chromium.page","process"],"browser_context":selection});
         let (result, rows) = observe(&plan, || {});
         assert_eq!(result["sources"][0]["status"], "complete", "{result}");
         let artifact = &rows[1]["artifact"];
@@ -229,11 +229,59 @@ setTimeout(()=>new Worker(URL.createObjectURL(new Blob(["setInterval(function ex
                 .flatten()
                 .any(|f| f["name"] == "mainWorldBusy"
                     && f["lineNumber"] == 2
-                    && f["script_hash"].is_string())
+                    && f["script_hash"].is_string()
+                    && f["original"]["file"] == "main.ts"
+                    && f["original"]["lineNumber"] == 2),
+            "script status: {:?}",
+            decoded
+                .iter()
+                .filter(|r| r["kind"] == "cpuprofile.script")
+                .collect::<Vec<_>>()
         );
         assert!(page.ticks() > 1);
         let before = unrelated.ticks();
         plan["duration_ms"] = json!(500);
+        for reason in [
+            "missing declared map",
+            "declared script or map changed",
+            "no declared script matches the engine hash",
+        ] {
+            // The map still exists on disk in the first run but was never declared.
+            // The second changes a declared file after the browser has attached.
+            // On the third, Chromium is still running the old bytes at the same URL.
+            plan["inputs"] = if reason == "missing declared map" {
+                json!([script])
+            } else {
+                json!([script, map])
+            };
+            let (generated, rows) = observe(&plan, || {
+                if reason == "declared script or map changed" {
+                    fs::write(&script, "function replacedAfterLoad(){}").unwrap();
+                }
+            });
+            assert_eq!(generated["sources"][0]["status"], "complete", "{generated}");
+            let artifact = &rows[1]["artifact"];
+            let bytes = STANDARD
+                .decode(artifact["base64"].as_str().unwrap())
+                .unwrap();
+            let decoded = hunin_cpuprofile::decode_bound(&bytes, artifact.get("bindings")).unwrap();
+            assert!(
+                decoded.iter().any(|r| r["kind"] == "cpuprofile.script"
+                    && r["reason"] == reason
+                    && r["url"].as_str().is_some_and(|s| s.ends_with("/main.js"))),
+                "{reason}"
+            );
+            assert!(
+                decoded
+                    .iter()
+                    .filter_map(|r| r["stack"].as_array())
+                    .flatten()
+                    .any(|f| f["name"] == "mainWorldBusy"
+                        && f["lineNumber"] == 2
+                        && f.get("original").is_none())
+            );
+        }
+        fs::write(&script, include_str!("fixtures/browser/main.js")).unwrap();
         let guard = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         guard.set_nonblocking(true).unwrap();
         plan["browser_context"]["port"] = json!(guard.local_addr().unwrap().port());

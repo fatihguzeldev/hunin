@@ -42,6 +42,12 @@ function chromium(parent,plan,change,schema) {
   const duration = control(parent,'recording duration in ms',plan.duration_ms,value =>
     change('duration_ms',value ? Number(value) : undefined));
   Object.assign(duration,{type:'number',min:100,max:30000,required:true,placeholder:'100 – 30000'});
+  const files = control(parent,'recording inputs · one local path per line',plan.inputs?.join('\n'),value => {
+    const paths = value.split('\n').filter(Boolean);
+    change('inputs',paths.length ? paths : undefined);
+  },'textarea');
+  files.rows = 2;
+  parent.append(element('small','optional. include generated scripts and external maps to retain matching source bytes. these inputs apply to the whole recording.'));
 }
 
 function jfrSettings(group,event,save) {
