@@ -360,7 +360,9 @@ fn count(rows: &[&Value], group: Option<Value>, inline: Option<usize>) -> Result
         }
         refs.push(entry);
     }
-    if inline.is_some() {
+    if refs.len() == rows.len() {
+        result.as_object_mut().unwrap().remove("omitted_count");
+    } else {
         result["omitted_count"] = json!(rows.len() - refs.len());
     }
     result["refs"] = Value::Array(refs);

@@ -349,3 +349,16 @@ fn timeline_clock_precision_and_ticks_share_one_authority() {
         1
     );
 }
+
+#[test]
+fn complete_inline_counts_match_saved_counts() {
+    let rows = [
+        json!({"_row":"1","worker":2}),
+        json!({"_row":"2","worker":2}),
+    ];
+    let spec = json!({"op":"count","group_by":"worker"});
+    let live = query(&rows, &spec).unwrap();
+    let saved = hunin_analysis::freeze(&rows, &spec).unwrap();
+    assert_eq!(live["rows"], saved["rows"]);
+    assert_eq!(live["rows"][0]["refs"], saved["inputs"]);
+}
