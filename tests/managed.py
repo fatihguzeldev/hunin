@@ -190,8 +190,17 @@ class Managed(Client):
             "jdk.FileWrite",
             "jdk.FileRead",
         ]
+        config = self.run_op(
+            "inspect", path=str(tools.parent / "lib/jfr/profile.jfc"),
+            format="jfr-configuration", query={"where": {"name": events[0]}},
+        )["result"]["rows"]
+        self.assertTrue(config[0]["settings"]["period"]["value"])
         report = self.record(
-            "hotspot.jfr", argv, "java", inputs=["Probe.class"], jfr_tool=tool, jfr_events=events
+            "hotspot.jfr", argv, "java", inputs=["Probe.class"], jfr_tool=tool,
+            jfr_events=[
+                dict(name=events[0], period_ns=10_000_000), *events[1:-1],
+                dict(name=events[-1], threshold_ns=0, stackTrace=True),
+            ],
         )
         raw = self.export(report, "jfr")
         native = json.loads(

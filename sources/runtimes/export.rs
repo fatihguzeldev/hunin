@@ -36,7 +36,19 @@ pub(super) fn jfr_settings(plan: &Value) -> Result<(String, String)> {
     let mut names = vec![];
     let mut settings = String::new();
     for value in selected {
-        let name = value.as_str().context("expected JFR event name")?;
+        let name = if let Some(fields) = value.as_object() {
+            ensure!(
+                fields.keys().all(|key| matches!(
+                    key.as_str(),
+                    "name" | "threshold_ns" | "period_ns" | "stackTrace"
+                )) && !(fields.contains_key("threshold_ns") && fields.contains_key("period_ns")),
+                "invalid JFR event settings"
+            );
+            value["name"].as_str()
+        } else {
+            value.as_str()
+        }
+        .context("expected JFR event name")?;
         ensure!(
             (1..=200).contains(&name.len())
                 && name.contains('.')
@@ -49,7 +61,19 @@ pub(super) fn jfr_settings(plan: &Value) -> Result<(String, String)> {
         ensure!(!names.contains(&name), "duplicate JFR event");
         names.push(name);
         settings.push_str(&format!(",{name}#enabled=true"));
-        if matches!(
+        if let Some(period) = value.get("period_ns") {
+            let ns = period
+                .as_i64()
+                .filter(|n| *n > 0)
+                .context("expected positive JFR period_ns")?;
+            settings.push_str(&format!(",{name}#period={ns}ns"));
+        } else if let Some(threshold) = value.get("threshold_ns") {
+            let ns = threshold
+                .as_i64()
+                .filter(|n| *n >= 0)
+                .context("expected nonnegative JFR threshold_ns")?;
+            settings.push_str(&format!(",{name}#threshold={ns}ns"));
+        } else if matches!(
             name,
             "jdk.Compilation"
                 | "jdk.JavaMonitorEnter"
@@ -64,6 +88,10 @@ pub(super) fn jfr_settings(plan: &Value) -> Result<(String, String)> {
                 | "jdk.ClassDefine"
         ) {
             settings.push_str(&format!(",{name}#threshold=0ms"));
+        }
+        if let Some(trace) = value.get("stackTrace") {
+            let enabled = trace.as_bool().context("expected boolean JFR stackTrace")?;
+            settings.push_str(&format!(",{name}#stackTrace={enabled}"));
         }
     }
     if !names.contains(&"jdk.DataLoss") {
@@ -281,7 +309,19 @@ mod tests {
         let (events, settings) = jfr_settings(&plan).unwrap();
         assert_eq!(events, "jdk.FileRead,jdk.ExecutionSample,jdk.DataLoss");
         assert!(settings.contains("jdk.FileRead#threshold=0ms"));
+        plan["jfr_events"] = json!([{"name":"jdk.FileRead","threshold_ns":75,"stackTrace":false},{"name":"custom.Clock","period_ns":3000}]);
+        let (_, settings) = jfr_settings(&plan).unwrap();
+        assert!(settings.contains("jdk.FileRead#threshold=75ns,jdk.FileRead#stackTrace=false"));
+        assert!(!settings.contains("threshold=0ms"));
+        assert!(settings.contains("custom.Clock#period=3000ns"));
         for invalid in [
+            json!([{"name":"jdk.FileRead","stackTrace":"true,filename=other"}]),
+            json!([{"name":"jdk.FileRead","threshold_ns":-1}]),
+            json!([{"name":"jdk.FileRead","threshold_ns":1,"period_ns":12}]),
+            json!([{"name":"jdk.ExecutionSample","period_ns":0}]),
+            json!([{"name":"jdk.ExecutionSample","period_ns":1.5}]),
+            json!([{"name":"jdk.ExecutionSample","period":7}]),
+            json!([{"name":"jdk.ExecutionSample"},"jdk.ExecutionSample"]),
             json!(["jdk.FileRead,filename=other"]),
             json!(["jdk.*"]),
             json!(["jdk.ThreadSleep", "jdk.ThreadSleep"]),
