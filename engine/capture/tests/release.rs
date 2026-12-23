@@ -80,3 +80,47 @@ fn dispatch_interlocked_with_stop_and_outer_preparation_deadline() -> anyhow::Re
     }
     Ok(())
 }
+
+#[test]
+fn terminal_write_stall_counts_only_confirmed_lifetime() -> anyhow::Result<()> {
+    for exits in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let command = if exits {
+            "while test ! -f finish; do sleep 0.01; done"
+        } else {
+            "exec sleep 5"
+        };
+        let plan = json!({"argv":["/bin/sh","-c",command],"cwd":dir.path(),
+            "sources":["process"],"interval_ms":20,"duration_ms":2000});
+        let review = preview(&plan)?;
+        let blocked = Cell::new(false);
+        let summary = record_with_deadline(
+            &plan,
+            &review,
+            None,
+            &mut |source, _| {
+                if source == "process" && !blocked.replace(true) {
+                    fs::write(dir.path().join("finish"), [])?;
+                    thread::sleep(Duration::from_millis(200));
+                }
+                Ok(())
+            },
+            &mut || Ok(blocked.get().then(|| "terminate".into())),
+            &mut |_| Ok(()),
+        )?;
+        let source = &summary["sources"][0];
+        let tail = &source["terminal_sampling"];
+        assert!(blocked.get());
+        if exits {
+            assert_eq!(summary["execution"]["stop_reason"], "exit");
+            assert_eq!(tail["additional_misses_unknown"], true);
+            assert_eq!(source["missed_intervals"], 0);
+        } else {
+            assert_eq!(summary["execution"]["stop_reason"], "terminate");
+            assert!(tail["missed"].as_u64().unwrap() >= 8);
+            assert_eq!(source["coverage"], "partial");
+            assert_eq!(source["missed_intervals"], tail["missed"]);
+        }
+    }
+    Ok(())
+}

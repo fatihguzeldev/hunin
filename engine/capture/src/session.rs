@@ -562,7 +562,7 @@ pub fn record_with_batches(
     let mut version = None;
     let mut end = None;
     let mut next = Duration::ZERO;
-    let mut previous_tick = None;
+    let mut alive_through = 0;
     let mut snapshots = crate::changes::Snapshots::default();
     #[cfg(target_os = "macos")]
     {
@@ -596,10 +596,12 @@ pub fn record_with_batches(
             document = None;
         }
         if let Some(child) = child.as_mut() {
+            let checked = ns(start);
             end = child.try_wait()?;
             if end.is_some() {
                 break "exit".to_owned();
             }
+            alive_through = checked;
         }
         if let (Some(index), Some(instrument)) = (native, observer.as_mut())
             && let Err(error) = instrument.poll()
@@ -654,13 +656,79 @@ pub fn record_with_batches(
         }
         if start.elapsed() >= next {
             let tick = ns(start);
+            if let Some(source) = sources.iter_mut().find(|s| s.id == "process" && s.enabled) {
+                source.sampling_tick(tick, period.as_nanos() as u64);
+                if plan["descendants"] == true {
+                    follow(&mut instances, source);
+                }
+                let mut lost = vec![];
+                for (&id, instance) in &mut instances {
+                    let before = ns(start);
+                    match platforms::sample(id).and_then(|s| {
+                        instance.verify(&s.instance)?;
+                        Ok(s)
+                    }) {
+                        Ok(s) => {
+                            if id == pid {
+                                alive_through = before;
+                            }
+                            let at = ns(start);
+                            let mut readings = Vec::with_capacity(3);
+                            if instance.image != s.instance.image
+                                || instance.image_id != s.instance.image_id
+                            {
+                                readings.push(
+                                    json!({"kind":"event","name":"image_changed","target":instance.id(),"pid":id,
+                                        "previous_image":instance.image,"previous_image_id":instance.image_id,
+                                        "image":s.instance.image,"image_id":s.instance.image_id,
+                                        "boundary":"first observed with new image"}),
+                                );
+                                *instance = s.instance.clone();
+                            }
+                            for mut row in s.rows() {
+                                if actual["binding"].get("safari").is_some() {
+                                    row["process_role"] = json!(if id == pid {
+                                        "WebDriver coordinator"
+                                    } else {
+                                        "shared Safari application, excludes WebContent"
+                                    });
+                                }
+                                readings.push(row);
+                            }
+                            source.publish_snapshots(readings, before, at, &mut batch, emit);
+                        }
+                        Err(e) => {
+                            if id == pid
+                                && let Some(status) = exit_during_read(&e, child.as_mut())?
+                            {
+                                end = Some(status);
+                                break 'observe "exit".into();
+                            }
+                            lost.push(id);
+                            source.reject(format!("lost process {id}: {e}"));
+                        }
+                    }
+                }
+                for id in lost {
+                    instances.remove(&id);
+                }
+            } else if attach && let Some(inst) = instances.get(&pid) {
+                let checked = ns(start);
+                if platforms::sample(pid)
+                    .and_then(|s| inst.verify(&s.instance))
+                    .is_err()
+                {
+                    instances.remove(&pid);
+                } else {
+                    alive_through = checked;
+                }
+            }
+            if attach && !instances.contains_key(&pid) {
+                break "target lost".into();
+            }
             #[cfg(target_os = "linux")]
             if let Some(perf) = perf.as_mut() {
-                perf.poll(&mut sources, tick, &mut batch, emit, false);
-            }
-            let previous = previous_tick.replace(tick);
-            for source in sources.iter_mut().filter(|s| s.enabled && s.periodic()) {
-                source.sampling_tick(previous, tick, period.as_nanos() as u64);
+                perf.poll(&mut sources, ns(start), &mut batch, emit, false);
             }
             if let Some(root) = instances.get(&pid) {
                 for source in sources
@@ -673,6 +741,7 @@ pub fn record_with_batches(
                         continue;
                     }
                     let before = ns(start);
+                    source.sampling_tick(before, period.as_nanos() as u64);
                     let readings = snapshots.read(&source.id, root);
                     let at = ns(start);
                     match readings {
@@ -738,69 +807,6 @@ pub fn record_with_batches(
                         }
                     }
                 }
-            }
-            if let Some(source) = sources.iter_mut().find(|s| s.id == "process" && s.enabled) {
-                if plan["descendants"] == true {
-                    follow(&mut instances, source);
-                }
-                let mut lost = vec![];
-                for (&id, instance) in &mut instances {
-                    let before = ns(start);
-                    match platforms::sample(id).and_then(|s| {
-                        instance.verify(&s.instance)?;
-                        Ok(s)
-                    }) {
-                        Ok(s) => {
-                            let at = ns(start);
-                            let mut readings = Vec::with_capacity(3);
-                            if instance.image != s.instance.image
-                                || instance.image_id != s.instance.image_id
-                            {
-                                readings.push(
-                                    json!({"kind":"event","name":"image_changed","target":instance.id(),"pid":id,
-                                        "previous_image":instance.image,"previous_image_id":instance.image_id,
-                                        "image":s.instance.image,"image_id":s.instance.image_id,
-                                        "boundary":"first observed with new image"}),
-                                );
-                                *instance = s.instance.clone();
-                            }
-                            for mut row in s.rows() {
-                                if actual["binding"].get("safari").is_some() {
-                                    row["process_role"] = json!(if id == pid {
-                                        "WebDriver coordinator"
-                                    } else {
-                                        "shared Safari application, excludes WebContent"
-                                    });
-                                }
-                                readings.push(row);
-                            }
-                            source.publish_snapshots(readings, before, at, &mut batch, emit);
-                        }
-                        Err(e) => {
-                            if id == pid
-                                && let Some(status) = exit_during_read(&e, child.as_mut())?
-                            {
-                                end = Some(status);
-                                break 'observe "exit".into();
-                            }
-                            lost.push(id);
-                            source.reject(format!("lost process {id}: {e}"));
-                        }
-                    }
-                }
-                for id in lost {
-                    instances.remove(&id);
-                }
-            } else if attach
-                && let Some(inst) = instances.get(&pid)
-                && platforms::sample(pid)
-                    .and_then(|s| inst.verify(&s.instance))
-                    .is_err()
-            {
-                instances.remove(&pid);
-            }
-            if attach && !instances.contains_key(&pid) {
-                break "target lost".into();
             }
             next = Duration::from_nanos(tick) + period;
         }
@@ -927,6 +933,14 @@ pub fn record_with_batches(
         );
     };
     let duration_ns = ns(start);
+    let observed_until = if duration.is_zero() {
+        duration_ns
+    } else {
+        duration_ns.min(duration.as_nanos() as u64)
+    };
+    for source in &mut sources {
+        source.close_sampling(alive_through, observed_until);
+    }
     if !released && let Some(index) = gate {
         sources[index].reject(format!("held workload not released: {reason}"));
     }

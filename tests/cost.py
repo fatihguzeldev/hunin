@@ -323,7 +323,7 @@ def trial(root, binary, report):
         report["observation_ns"] = summary["execution"]["duration_ns"]
         report["sources"] = [
             {
-                key: s[key]
+                key: s.get(key)
                 for key in (
                     "id",
                     "status",
@@ -332,6 +332,9 @@ def trial(root, binary, report):
                     "rejected",
                     "reason",
                     "missed_intervals",
+                    "first_sampling_tick_ns",
+                    "last_sampling_tick_ns",
+                    "terminal_sampling",
                     "first_delivery_ns",
                     "last_delivery_ns",
                     "gaps",
