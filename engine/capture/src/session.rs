@@ -274,6 +274,8 @@ pub fn record(
             "preparation deadline draining controls"
         );
     }
+    #[cfg(windows)]
+    let etw = platforms::Etw::arm(&mut sources, dir)?;
     ensure!(
         preparation.elapsed() < deadline,
         "preparation deadline before launch"
@@ -351,6 +353,8 @@ pub fn record(
     let mut counters = platforms::counters::Counters::default();
     #[cfg(target_os = "linux")]
     let mut images = platforms::images::Images::default();
+    #[cfg(windows)]
+    let mut images = platforms::Images::default();
     let mut cleanup = None;
     let reason = 'observe: loop {
         if let Some(child) = child.as_mut() {
@@ -416,7 +420,11 @@ pub fn record(
                     s.enabled
                         && matches!(
                             s.id.as_str(),
-                            "threads" | "hardware" | "linux.images" | "linux.cgroup"
+                            "threads"
+                                | "hardware"
+                                | "linux.images"
+                                | "linux.cgroup"
+                                | "windows.images"
                         )
                 }) {
                     let before = ns(start);
@@ -424,6 +432,8 @@ pub fn record(
                         "hardware" => counters.read(root),
                         #[cfg(target_os = "linux")]
                         "linux.images" => images.read(root),
+                        #[cfg(windows)]
+                        "windows.images" => images.read(root),
                         #[cfg(target_os = "linux")]
                         "linux.cgroup" => platforms::cgroup::rows(root),
                         _ => platforms::thread_rows(root),
@@ -557,6 +567,10 @@ pub fn record(
         );
     };
     let duration_ns = ns(start);
+    #[cfg(windows)]
+    if let Some(etw) = etw {
+        etw.close(&mut sources, duration_ns, emit);
+    }
     drop(receiver);
     for source in &mut sources {
         source.drain(pid, &target, ns(start), true, emit);

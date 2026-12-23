@@ -28,7 +28,7 @@ operations! {
 "request","read","recover acceptance and latest status by the original request identity","request","";
 "monitor","read","read current metrics and available rolling bounds without saving a window","id","";
 "inspect","read","decode a local file without retaining it. use sha256 to bind a later import","path format","query limit";
-"import","write","keep verified original bytes and decode as pprof, cpuprofile, chromium-trace, firefox-profiler, jfr-json, eventpipe-json, macos-sample, ncu-csv, nsys-csv, json or jsonl","request path format","sha256 title";
+"import","write","keep verified original bytes and decode as pprof, cpuprofile, chromium-trace, firefox-profiler, jfr-json, eventpipe-json, macos-sample, windows-etl (on Windows), ncu-csv, nsys-csv, json or jsonl","request path format","sha256 title";
 "contribute","write","publish external rows without launching a producer. omit id to start a new recording","request source rows","id delivery generation close title sequence completion loss late_for";
 "query","read","select evidence at a fixed revision. repeat the same query with cursor for another page","id","revision query limit cursor source also";
 "read","read","read a JSON pointer as bounded UTF-8 bytes encoded in base64. specify row to address a raw observation","id pointer","revision offset limit row";
@@ -58,7 +58,7 @@ fn property(key: &str) -> Value {
         "language" => json!({"type":"string","enum":hunin_capture::LANGUAGES}),
         "plan" => {
             json!({"type":"object","description":"mode launch or prepared with argv, or attach with pid. use discover for source ids. rolling accepts max_rows and max_bytes.",
-          "properties":{"mode":{"enum":["launch","prepared","attach"]},"argv":{"type":"array","items":{"type":"string"}},"redact_args":{"type":"array","items":{"type":"integer","minimum":1}},"pid":{"type":"integer"},"sources":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","required":["id"],"properties":{"id":{"type":"string"},"optional":{"type":"boolean"}}}]}},"interval_ms":{"type":"integer"},"duration_ms":{"type":"integer"},"preparation_ms":{"type":"integer"},"checks":{"type":"object"},"env":{"type":"object"},"inputs":{"type":"array"},"browser_page":{"type":"string"},"browser_script":{"type":"string"},"cwd":{"type":"string"},"rolling":{"type":"object"}}})
+          "properties":{"etw_scope":{"enum":["system"]},"mode":{"enum":["launch","prepared","attach"]},"argv":{"type":"array","items":{"type":"string"}},"redact_args":{"type":"array","items":{"type":"integer","minimum":1}},"pid":{"type":"integer"},"sources":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","required":["id"],"properties":{"id":{"type":"string"},"optional":{"type":"boolean"}}}]}},"interval_ms":{"type":"integer"},"duration_ms":{"type":"integer"},"preparation_ms":{"type":"integer"},"checks":{"type":"object"},"env":{"type":"object"},"inputs":{"type":"array"},"browser_page":{"type":"string"},"browser_script":{"type":"string"},"cwd":{"type":"string"},"rolling":{"type":"object"}}})
         }
         "query" => {
             json!({"type":"object","description":"op rows, fields, count, exact_count, total, distribution, ranking, paths, gpu, operations, relations, weighted_mean or timeline. select field, unit, where, group_by, interval, measure as applicable"})

@@ -23,6 +23,12 @@ pub fn decode(format: &str, bytes: &[u8]) -> Result<Vec<Value>> {
         "input exceeds 32 MiB decoding limit"
     );
     let rows = match format {
+        #[cfg(windows)]
+        "windows-etl" => hunin_native_formats::windows::etl(bytes)?,
+        #[cfg(not(windows))]
+        "windows-etl" => {
+            bail!("ETL conversion requires Windows. Recorded observations remain portable")
+        }
         "ncu-csv" => hunin_native_formats::ncu(bytes)?,
         "nsys-csv" => hunin_native_formats::nsys(bytes)?,
         "macos-sample" => hunin_native_formats::sample(bytes)?,

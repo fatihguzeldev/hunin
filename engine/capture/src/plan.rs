@@ -95,6 +95,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "jfr_tool"
                     | "eventpipe_tool"
                     | "xdebug"
+                    | "etw_scope"
                     | "metal_set"
                     | "browser_page"
                     | "browser_script"
@@ -293,6 +294,11 @@ pub fn preview(plan: &Value) -> Result<Value> {
         ensure!(extension.is_absolute(), "Xdebug extension must be absolute");
         binding["xdebug"] = file_binding(extension)?;
     }
+    ensure!(
+        plan.get("etw_scope").is_none()
+            || (plan["etw_scope"] == "system" && seen.contains("windows.etw")),
+        "etw_scope=system requires windows.etw"
+    );
     if let Some(set) = plan.get("metal_set") {
         ensure!(
             seen.contains("metal.compute")

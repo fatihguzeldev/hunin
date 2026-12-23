@@ -70,6 +70,9 @@ impl Admission {
         if id == "linux.cgroup" && !crate::platforms::cgroup::mounted() {
             return Some("visible cgroup v2 root unavailable");
         }
+        if id == "windows.etw" && plan["etw_scope"] != "system" {
+            return Some("requires etw_scope=system for machine-wide capture and ETL retention");
+        }
         if id == "macos.sample" && !Path::new("/usr/bin/sample").is_file() {
             return Some("missing /usr/bin/sample");
         }
@@ -120,7 +123,9 @@ impl Admission {
         {
             return Some("conflicting profiler or profile arguments");
         }
-        if !matches!(provider.output, Output::Process) && !matches!(id, "sdk" | "macos.sample") {
+        if !matches!(provider.output, Output::Process)
+            && !matches!(id, "sdk" | "macos.sample" | "windows.etw")
+        {
             if let Some(prior) = self.profile
                 && !matches!(
                     (id, prior),

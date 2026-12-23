@@ -1,7 +1,7 @@
 pub(crate) use browsers::{page::Page, safari_service};
 mod admission;
 pub(crate) use admission::Admission;
-mod browsers;
+pub(crate) mod browsers;
 pub(crate) mod gpu;
 mod runtimes;
 use anyhow::Result;
@@ -40,7 +40,7 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "linux.images"
-            | "linux.cgroup" => Ok(()),
+            | "linux.cgroup" | "windows.images" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -106,6 +106,18 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"linux.images",output:Process,modes:MODES,
             scope:"executable file mappings and main ELF64 little endian function symbols",
             setup:"Reads /proc/PID/maps and /proc/PID/exe on change. 64 MiB image and 16384 symbol limits. No execution attribution.",hold:false
+        },
+        #[cfg(windows)]
+        Provider{
+            id:"windows.images",output:Process,modes:MODES,hold:false,
+            scope:"loaded PE mappings, architecture and CodeView build identities",
+            setup:"Toolhelp snapshots and read-only PE debug records in the root process. Mappings alone cannot establish execution."
+        },
+        #[cfg(windows)]
+        Provider{
+            id:"windows.etw",output:Output::File("windows.etl","windows-etl"),modes:MODES,hold:false,
+            scope:"system-wide ETW process, thread, image, scheduler, sampled CPU and stack events",
+            setup:"Requires explicit etw_scope=system for all processes, paths and command lines. Privileged kernel session, 32 MiB ETL. May contend with other profilers. Stops on detach."
         },
         Provider{
             id:"hardware",output:Process,modes:MODES,
