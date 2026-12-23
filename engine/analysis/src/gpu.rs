@@ -1,5 +1,7 @@
 //! Offline analysis only. Keep vendor observations separate. Correlate
 //! explicitly identified producer events within one execution and pass.
+mod passes;
+mod submissions;
 use crate::{relations, select::reference, time};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -8,6 +10,18 @@ use std::collections::BTreeMap;
 fn identity(row: &Value, key: &str) -> bool {
     let v = &row[key];
     v.is_u64() || v.as_str().is_some_and(|s| !s.is_empty() && s != "unknown")
+}
+
+fn owner(row: &Value) -> String {
+    json!([
+        row["_recording"],
+        row["_source"],
+        row["_generation"],
+        row["_artifact"],
+        row["target"],
+        row["pid"]
+    ])
+    .to_string()
 }
 
 fn endpoint(row: &Value) -> Option<(&'static str, usize)> {
@@ -71,6 +85,7 @@ fn key(row: &Value, relation: &str) -> Option<String> {
 
 pub(super) fn analyze(rows: &[&Value], result: &mut Value) -> Result<Vec<Value>> {
     let mut projected = vec![];
+    let mut inputs = vec![];
     let mut groups = BTreeMap::<(&str, String), [Vec<(usize, &Value)>; 2]>::new();
     let mut remaining = 64usize * 1024 * 1024;
     for &raw in rows {
@@ -80,6 +95,15 @@ pub(super) fn analyze(rows: &[&Value], result: &mut Value) -> Result<Vec<Value>>
         let mut event = json!({"input":reference(raw),"result":calculation});
         for k in [
             "kind",
+            "name",
+            "decoder",
+            "graph_exec",
+            "nodes",
+            "graph_launch_correlation",
+            "runtime_correlation",
+            "pass_count",
+            "program_sha256",
+            "replay_key",
             "target",
             "pid",
             "worker",
@@ -111,6 +135,7 @@ pub(super) fn analyze(rows: &[&Value], result: &mut Value) -> Result<Vec<Value>>
             "graph",
             "graph_launch",
             "node",
+            "original_node",
             "dependencies",
             "links",
             "resource",
@@ -130,6 +155,7 @@ pub(super) fn analyze(rows: &[&Value], result: &mut Value) -> Result<Vec<Value>>
         remaining = remaining
             .checked_sub(serde_json::to_vec(&event)?.len())
             .context("GPU attribution exceeds limit, narrow the selection")?;
+        inputs.push(raw);
         projected.push(event);
     }
     for ((relation, _), [starts, ends]) in groups {
@@ -159,8 +185,11 @@ pub(super) fn analyze(rows: &[&Value], result: &mut Value) -> Result<Vec<Value>>
             projected[*index][relation] = link.clone();
         }
     }
-    result["calculation_scope"] =
-        json!("one execution and pass at a time, no replay reconciliation");
+    submissions::connect(&inputs, &mut projected);
+    passes::reconcile(&inputs, result)?;
+    result["calculation_scope"] = json!(
+        "one execution and pass at a time. explicit pass membership does not combine timelines"
+    );
     ensure!(!projected.is_empty(), "no supported GPU observations");
     Ok(projected)
 }

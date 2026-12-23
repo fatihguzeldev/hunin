@@ -308,14 +308,58 @@ fn transfer(row: &Value, result: &mut Value) -> Result<()> {
     Ok(())
 }
 
+fn metric(row: &Value) -> Value {
+    let mut output = json!({"metric":row["name"],"value":row["value"],"unit":row["unit"],
+        "reported":row["raw"],"scope":row["scope"],"pass":row["pass"],"calculation":row["calculation"],
+        "definition":row["definition"],"numerator":row["numerator"],"denominator":row["denominator"],
+        "aggregation":row["aggregation"],"formula":row["formula"]});
+    if row["kind"] != "ncu.metric" && row["decoder"] != "cupti-12.9-v1" {
+        return output;
+    }
+    let name = row["name"].as_str().unwrap_or_default();
+    let unit = row["unit"].as_str().unwrap_or_default();
+    let valid = row["value"].is_number() && row["valid"] != false && row["lost"] != true;
+    let category = match name {
+        "sm__warps_active.avg.pct_of_peak_sustained_active" => {
+            output["occupancy_definition"] = json!(
+                "average resident warps per SM relative to the sustained peak during active cycles"
+            );
+            output["limiting_resource"] = Value::Null;
+            if valid && matches!(unit, "%" | "percent") {
+                output["achieved_occupancy_percent"] = row["value"].clone();
+            }
+            "achieved occupancy"
+        }
+        "sm__warps_active.avg.per_cycle_active" => "resident warps",
+        "sm__cycles_active.avg.pct_of_peak_sustained_elapsed" => "SM activity",
+        "gpu__time_duration.sum" => "elapsed duration",
+        _ if name.starts_with("smsp__warp_issue_stalled_") => "warp stall",
+        _ if name.starts_with("sm__issue_active.") => "issue activity",
+        _ if name.starts_with("sm__inst_executed_pipe_") => "pipeline activity",
+        _ if name.starts_with("launch__occupancy_limit_") => "launch limit",
+        _ if name.starts_with("dram__bytes") => {
+            output["boundary"] = json!("DRAM");
+            if name == "dram__bytes.sum" && valid && matches!(unit, "byte" | "bytes" | "B") {
+                output["traffic_bytes"] = row["value"].clone();
+            }
+            "memory traffic"
+        }
+        _ if name.starts_with("lts__") => "L2 cache",
+        _ if name.starts_with("l1tex__") => "L1 and texture cache",
+        _ => "native metric",
+    };
+    output["category"] = json!(category);
+    if let Some((_, aggregation)) = name.split_once('.') {
+        output["aggregation"] = json!(aggregation);
+    }
+    output
+}
+
 pub fn project(row: &Value) -> Result<Option<Value>> {
     let mut result = match row["kind"].as_str() {
-        Some("ncu.metric" | "gpu.metric") => {
-            json!({"metric":row["name"],"value":row["value"],"unit":row["unit"],
-            "reported":row["raw"],"scope":row["scope"],"pass":row["pass"],"calculation":row["calculation"],
-            "definition":row["definition"],"numerator":row["numerator"],"denominator":row["denominator"],
-            "aggregation":row["aggregation"],"formula":row["formula"]})
-        }
+        Some("ncu.metric" | "gpu.metric") => metric(row),
+        Some("event") if row["name"] == "gpu_pass_end" => json!({"scope":"pass",
+            "complete":row["complete"],"checks":row["checks"],"dropped":row["dropped"]}),
         Some("nsys.api") => {
             json!({"scope":"host API","api":row["api"],"api_result":row["api_result"],
             "host_call_ns":row["duration_ns"],"device_execution_ns":null,"host_wait_ns":null})
@@ -328,6 +372,25 @@ pub fn project(row: &Value) -> Result<Option<Value>> {
         Some("nsys.activity" | "gpu.activity" | "gpu.resource") => {
             let mut output =
                 json!({"scope":row["scope"],"name":row["name"],"duration_ns":row["duration_ns"]});
+            match row["scope"].as_str() {
+                Some("kernel") if row["role"] == "kernel" => {
+                    output["device_execution_ns"] = row["duration_ns"].clone();
+                    output["wait_cause"] = Value::Null;
+                    if let Some((q, s)) =
+                        row["queued_ns"].as_u64().zip(row["submitted_ns"].as_u64())
+                    {
+                        output["driver_queue_ns"] = json!(s.checked_sub(q));
+                    }
+                    if let Some((s, start)) =
+                        row["submitted_ns"].as_u64().zip(row["start_ns"].as_u64())
+                    {
+                        output["submission_gap_ns"] = json!(start.checked_sub(s));
+                    }
+                }
+                Some("host API") => output["host_call_ns"] = row["duration_ns"].clone(),
+                Some("host synchronization") => output["host_wait_ns"] = row["duration_ns"].clone(),
+                _ => {}
+            }
             for key in [
                 "grid",
                 "block",
@@ -365,11 +428,33 @@ pub fn project(row: &Value) -> Result<Option<Value>> {
         "pass_visibility",
         "valid",
         "coverage",
+        "hardware_unit",
+        "metric_type",
+        "api_domain",
+        "api_result",
+        "sync_type",
+        "cuda_event",
+        "event_sync_id",
+        "device_timestamp",
+        "queued_ns",
+        "submitted_ns",
+        "completed_ns",
+        "device_name",
+        "uuid",
+        "compute_capability",
+        "driver",
+        "runtime",
+        "available_counter_sets",
+        "sm_count",
+        "warp_size",
+        "max_threads_per_sm",
+        "registers_per_sm",
+        "shared_bytes_per_sm",
+        "requested_access",
         "table",
         "sample_index",
         "counter_id",
         "dictionary_status",
-        "device_name",
         "command_buffer_label",
         "encoder_label",
         "counter_layout",

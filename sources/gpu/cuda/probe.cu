@@ -242,7 +242,7 @@ static void run(unsigned stride, unsigned rounds) {
                  << ",\"warp_size\":" << prop.warpSize << ",\"sm_count\":" << prop.multiProcessorCount;
         trace::write(interval.str());
         if (metrics) metrics->report(range,[&](const std::string& row) {
-            trace::write(row + "," + state.str() + "," + checks + ",\"requested_access\":\"6 dispatches of 16384 uint32 reads and writes\",\"requested_bytes\":" + std::to_string(12 * bytes));
+            trace::write(row + "," + state.str() + "," + checks + ",\"replay_key\":\"graph-pair-with-peer-and-direct\",\"requested_access\":\"6 dispatches of 16384 uint32 reads and writes\",\"requested_bytes\":" + std::to_string(12 * bytes));
         });
         if (!valid) throw std::runtime_error("CUDA result mismatch");
         if (path) trace::finish(p + 1 == passes, checks);
@@ -262,6 +262,11 @@ int main(int argc, char** argv) {
             throw std::runtime_error("expected baseline, strided or arithmetic");
         run(mode == "strided" ? 17 : 1, mode == "arithmetic" ? 64 : 0);
     } catch (const std::exception& error) {
+        if (trace::subscriber) {
+            for (auto kind : trace::enabled) cuptiActivityDisable(kind);
+            cuptiActivityFlushAll(0);
+            cuptiUnsubscribe(trace::subscriber);
+        }
         std::cerr << error.what() << '\n';
         return 1;
     }

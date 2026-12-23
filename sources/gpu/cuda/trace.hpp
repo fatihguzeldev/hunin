@@ -20,6 +20,7 @@ inline size_t pass = 0;
 inline std::atomic<size_t> loss{0};
 inline std::vector<CUpti_ActivityKind> enabled;
 inline unsigned long long seq = 0;
+inline CUpti_SubscriberHandle subscriber = nullptr;
 
 inline void write(const std::string& fields) {
     std::lock_guard<std::mutex> guard(lock);
@@ -169,12 +170,33 @@ inline void CUPTIAPI receive(CUcontext context, uint32_t id, uint8_t* buffer, si
     std::free(buffer);
 }
 
+inline void CUPTIAPI cloned(void*, CUpti_CallbackDomain domain, CUpti_CallbackId id, const void* data) {
+    if (domain != CUPTI_CB_DOMAIN_RESOURCE || id != CUPTI_CBID_RESOURCE_GRAPHNODE_CLONED) return;
+    try {
+        auto* resource = static_cast<const CUpti_ResourceData*>(data);
+        auto* graph = static_cast<const CUpti_GraphData*>(resource->resourceDescriptor);
+        uint64_t original, clone;
+        CUPTI(cuptiGetGraphNodeId(graph->originalNode,&original));
+        CUPTI(cuptiGetGraphNodeId(graph->node,&clone));
+        write("\"kind\":\"gpu.activity\",\"scope\":\"graph node\",\"name\":\"node cloned\",\"node\":" +
+            std::to_string(clone) + ",\"original_node\":" + std::to_string(original));
+    } catch (...) { ++loss; }
+}
+
 inline void open(const char* path) {
     stream.open(path,std::ios::app);
     if (!stream) throw std::runtime_error("invalid GPU output");
+    CUpti_SubscriberHandle owner;
+    auto result = cuptiSubscribe(&owner,cloned,nullptr);
+    if (result == CUPTI_ERROR_MULTIPLE_SUBSCRIBERS_NOT_SUPPORTED)
+        throw std::runtime_error("another CUPTI subscriber is active");
+    if (result != CUPTI_SUCCESS)
+        throw std::runtime_error("CUPTI subscriber unavailable: " + std::to_string(result));
+    subscriber = owner;
     uint32_t version;
     CUPTI(cuptiGetVersion(&version));
     if (version != CUPTI_API_VERSION || version != 28) throw std::runtime_error("requires matching CUPTI 12.9");
+    CUPTI(cuptiEnableCallback(1,subscriber,CUPTI_CB_DOMAIN_RESOURCE,CUPTI_CBID_RESOURCE_GRAPHNODE_CLONED));
     CUPTI(cuptiActivityRegisterCallbacks(request,receive));
     auto latency = cuptiActivityEnableLatencyTimestamps(1);
     write("\"kind\":\"event\",\"name\":\"cupti_version\",\"api\":" + std::to_string(version)
@@ -201,6 +223,8 @@ inline void finish(bool last, const std::string& checks) {
         for (auto kind : enabled) CUPTI(cuptiActivityDisable(kind));
         enabled.clear();
         CUPTI(cuptiActivityFlushAll(0));
+        CUPTI(cuptiUnsubscribe(subscriber));
+        subscriber=nullptr;
     }
     auto dropped = loss.exchange(0);
     write("\"kind\":\"event\",\"name\":\"gpu_pass_end\",\"complete\":true,\"dropped\":" +

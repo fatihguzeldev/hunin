@@ -292,3 +292,120 @@ fn mixed_command_has_one_duration_and_independent_stage_samples() {
     assert!(projected["additional_encoder"]["device_execution_s"].is_null());
     assert!(projected["draw_attribution"].is_null());
 }
+
+#[test]
+fn cuda_graph_requires_external_launch_and_node_evidence() {
+    let mut rows = vec![];
+    for (token, correlation) in [(1, 40), (2, 42)] {
+        rows.push(
+            json!({"role":"application","scope":"graph","name":"application submission",
+            "operation_id":token,"graph_launch":token,"graph":7,"graph_exec":8,"nodes":[10,11],
+            "dependencies":[[10,11]],"device":0,"context":1,"grid":[2,1,1],"block":[128,1,1]}),
+        );
+        rows.push(
+            json!({"name":"external correlation","correlation":correlation,"operation_id":token}),
+        );
+        rows.push(json!({"name":"cudaGraphLaunch","role":"api","scope":"host API","correlation":correlation,
+            "api_result":0,"api_domain":"runtime","duration_ns":10,"worker":23}));
+        for node in [20, 21] {
+            rows.push(
+                json!({"name":"add","role":"kernel","scope":"kernel","correlation":correlation,
+                "graph":8,"node":node,"device":0,"context":1,"grid":[2,1,1],"block":[128,1,1],
+                "queued_ns":6,"submitted_ns":10,"start_ns":17,"duration_ns":25}),
+            );
+        }
+    }
+    for node in [20, 21] {
+        rows.push(json!({"name":"node cloned","node":node,"original_node":node-10}));
+    }
+    rows.push(
+        json!({"role":"application","scope":"kernel","name":"application submission",
+        "operation_id":3,"device":0,"context":1,"stream":9,"grid":[2,1,1],"block":[128,1,1]}),
+    );
+    rows.push(json!({"name":"external correlation","operation_id":3,"correlation":43}));
+    rows.push(
+        json!({"name":"add","role":"kernel","scope":"kernel","correlation":43,
+        "device":0,"context":1,"stream":9,"grid":[2,1,1],"block":[128,1,1]}),
+    );
+    for (id, row) in rows.iter_mut().enumerate() {
+        row.as_object_mut().unwrap().extend(
+            json!({"kind":"gpu.activity","decoder":"cupti-12.9-v1",
+            "target":"a","pid":33,"pass":0,"execution":1,"replay":false,"event_id":id})
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+    }
+    let read = |r: &[Value]| query(r, &json!({"op":"gpu"})).unwrap()["rows"].clone();
+    let result = read(&rows);
+    assert_eq!(result[3]["submission"]["graph_launch"], 1);
+    assert_eq!(result[8]["submission"]["graph_launch"], 2);
+    assert_eq!(result[8]["submission"]["node"], 10);
+    assert_eq!(result[9]["submission"]["node"], 11);
+    assert_eq!(result[8]["submission"]["host_call_ns"], 10);
+    assert_eq!(result[8]["result"]["device_execution_ns"], 25);
+    assert_eq!(result[8]["result"]["submission_gap_ns"], 7);
+    assert!(result[8]["result"]["wait_cause"].is_null());
+    assert_eq!(result[14]["submission"]["status"], "direct dispatch");
+    rows[3]["node"] = Value::Null;
+    assert_eq!(read(&rows)[3]["submission"]["status"], "graph only");
+    for field in [
+        "pass",
+        "execution",
+        "target",
+        "pid",
+        "correlation",
+        "_generation",
+    ] {
+        let mut missing = rows.clone();
+        missing[1][field] = json!(99);
+        assert_eq!(read(&missing)[3]["submission"]["status"], "vendor API only");
+    }
+}
+
+#[test]
+fn replay_membership_needs_build_inputs_shape_execution_and_checks() {
+    let mut rows = vec![];
+    for pass in 0..2 {
+        let mut row = json!({"kind":"gpu.metric","name":"sm__warps_active.avg.pct_of_peak_sustained_active",
+            "target":"prepared","pid":1,"device":0,"context":7,"range":"r","decoder":"cupti-12.9-v1",
+            "unit":"percent","value":50.0,"replay_key":"scope-1","workload_state":{"input":11,"state":"reset"},
+            "pass_count":2,"program_sha256":"one","pass":pass,"pass_order":pass,"execution":pass+10,
+            "replay":pass==1,"grid":[4,1,1],"block":[32,1,1],"checks":{"all_elements":true,"first":1777}});
+        if pass == 1 {
+            row["name"] = json!("dram__bytes.sum");
+            row["unit"] = json!("byte");
+            row["value"] = json!(256);
+        }
+        rows.push(row.clone());
+        row["kind"] = json!("event");
+        row["name"] = json!("gpu_pass_end");
+        row["complete"] = json!(true);
+        row.as_object_mut().unwrap().remove("replay_key");
+        rows.push(row);
+    }
+    let read = |r: &[Value]| query(r, &json!({"op":"gpu"})).unwrap();
+    let result = read(&rows);
+    assert_eq!(result["pass_membership"][0]["execution_count"], 2);
+    assert_eq!(result["pass_membership"][0]["independent_trials_added"], 0);
+    assert_eq!(
+        result["rows"][0]["result"]["achieved_occupancy_percent"],
+        50.
+    );
+    assert_eq!(result["rows"][2]["result"]["traffic_bytes"], 256);
+    assert_eq!(read(&rows[..3])["pass_membership"][0]["status"], "withheld");
+    for (index, key, value) in [
+        (2, "workload_state", json!({"input":12,"state":"reset"})),
+        (2, "grid", json!([3, 1, 1])),
+        (2, "program_sha256", json!("alt")),
+        (2, "execution", json!(10)),
+        (3, "checks", json!({"all_elements":true,"first":10})),
+        (3, "dropped", json!(2)),
+    ] {
+        let mut divergent = rows.clone();
+        divergent[index][key] = value;
+        let result = read(&divergent);
+        assert_eq!(result["pass_membership"][0]["status"], "withheld", "{key}");
+        assert_eq!(result["rows"].as_array().unwrap().len(), 4);
+    }
+}

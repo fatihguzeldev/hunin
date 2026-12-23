@@ -350,6 +350,7 @@ final class HuninMetal {
             "device": device.name, "registry_id": device.registryID, "queue": queue.label ?? "",
             "queue_id": session.identity(queue), "worker": thread,
             "operation_id": invocation, "event_id": invocation, "command_buffer": invocation,
+            "replay_key": session.identity(queue) + "/" + type + "/" + operation,
             "encoder": invocation + "/0", "clock_samples": [before, after],
             "counter_layout": layout, "context": device.registryID,
             "clock": "CACurrentMediaTime", "start_ns": UInt64(command.gpuStartTime * 1e9),
