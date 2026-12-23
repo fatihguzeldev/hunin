@@ -99,7 +99,13 @@ fn page_checks(inputs: [(&str, &str); 2]) {
         let dir = tempfile::tempdir().unwrap();
         let guide = hunin_capture::sdk(language).unwrap();
         for (name, text) in guide["files"].as_object().unwrap() {
-            std::fs::write(dir.path().join(name), text.as_str().unwrap()).unwrap();
+            let mut text = text.as_str().unwrap().to_owned();
+            if language.starts_with("safari") && matches!(name.as_str(), "probe.ts" | "probe.js") {
+                text = format!(
+                    "function measured(){{const end=performance.now()+350;while(performance.now()<end){{}}}}\nmeasured();\n{text}"
+                );
+            }
+            std::fs::write(dir.path().join(name), text).unwrap();
         }
         if let Some(build) = guide["build"].as_array() {
             let mut args = build.iter().map(|s| s.as_str().unwrap());
@@ -116,16 +122,28 @@ fn page_checks(inputs: [(&str, &str); 2]) {
         plan["argv"][0] = json!(std::env::var(key).unwrap());
         plan["cwd"] = json!(dir.path());
         plan["duration_ms"] = json!(30000);
+        if language.starts_with("safari")
+            && let Ok(parser) = std::env::var("HUNIN_ACORN")
+        {
+            plan["browser_instrument"] = json!(parser);
+        }
+        let reviewed = preview(&plan).unwrap();
         let mut events = vec![];
         let mut timeline = vec![];
+        let mut process = vec![];
+        let mut scripts = Value::Null;
         let out = record(
             &plan,
-            &preview(&plan).unwrap(),
+            &reviewed,
             &mut |id, row| {
                 if id == "sdk" {
                     events.push(row);
                 } else if id == "safari.timeline" {
                     timeline.push(row);
+                } else if id == "process" {
+                    process.push(row);
+                } else if let Some(binding) = row["artifact"].get("bindings") {
+                    scripts = binding.clone();
                 }
                 Ok(())
             },
@@ -153,11 +171,52 @@ fn page_checks(inputs: [(&str, &str); 2]) {
                 "{timeline:?}"
             );
             assert_eq!(timeline.last().unwrap()["complete"], true);
-            assert_eq!(timeline.last().unwrap()["entries"], timeline.len() - 1);
             assert_eq!(
-                out["execution"]["process_scope"],
-                "Node WebDriver coordinator only"
+                timeline.last().unwrap()["entries"],
+                timeline
+                    .iter()
+                    .filter(|e| e["scope"] == "automation_document" && e["name"] != "timeline_end")
+                    .count()
             );
+            if plan.get("browser_instrument").is_some() {
+                let entry = timeline
+                    .iter()
+                    .find(|e| e["name"] == "function_entries")
+                    .unwrap();
+                assert_eq!(entry["context"], events[0]["context"]);
+                assert_eq!(entry["clock"], events[0]["clock"]);
+                let frame = &entry["stack"][0];
+                assert_eq!(frame["name"], "measured");
+                assert_eq!(frame["original"]["lineNumber"], 0, "{entry}");
+                assert!(frame["original"]["file"].as_str().unwrap().ends_with(
+                    if language.ends_with("typescript") {
+                        "probe.ts"
+                    } else {
+                        "probe.js"
+                    }
+                ));
+            }
+            let pid = &out["execution"]["browser"]["pid"];
+            assert!(pid.is_number() && pid != &out["execution"]["pid"], "{out}");
+            assert!(
+                process
+                    .iter()
+                    .any(|r| r["pid"] == *pid && r["name"] == "resident_memory"),
+                "{out}"
+            );
+        } else {
+            assert_eq!(
+                scripts[0]["sha256"],
+                reviewed["binding"]["browser_script"]["sha256"]
+            );
+            if language.ends_with("-typescript") {
+                assert!(
+                    scripts[0]["source"]
+                        .as_str()
+                        .unwrap()
+                        .contains("sourceMappingURL=data:")
+                );
+            }
         }
     }
 }

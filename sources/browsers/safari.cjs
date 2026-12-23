@@ -3,6 +3,7 @@
 // Operate one new automation session. No window enumeration, existing
 // session attachment, Safari process termination or configuration changes.
 const fs = require('node:fs');
+const path = require('node:path');
 const net = require('node:net');
 const {spawn, execFileSync} = require('node:child_process');
 const {setTimeout: delay} = require('node:timers/promises');
@@ -57,6 +58,16 @@ function assertAppleService() {
 async function start() {
     ensure(url.hostname===host && url.protocol==='http:' && url.pathname.endsWith('/index.html'),
         'Expected isolated Hunin loopback page');
+    const instrument = fs.existsSync(path.join(__dirname,'acorn.cjs'));
+    if (instrument) {
+        const transform = require('./instrument.cjs');
+        for (const name of ['probe.js','worker.js']) {
+            if (!fs.existsSync(path.join(__dirname,name))) continue;
+            const manifest=transform(name);
+            fs.appendFileSync(file,JSON.stringify({pid:process.pid,kind:'event',
+                name:'instrumented_script',script:name,manifest,entry_budget_per_context:1024})+'\n');
+        }
+    }
     const lease = net.createServer();
     await new Promise((resolve,reject) => lease.once('error',reject).listen(0,host,resolve));
     port = lease.address().port;
@@ -83,6 +94,14 @@ async function start() {
     route = '/session/' + session.sessionId;
     ensure(session.capabilities.browserName.toLowerCase()==='safari','Unexpected browser');
     await request('POST',route+'/timeouts',{script:10000,pageLoad:15000},remaining());
+    if (fs.existsSync(path.join(__dirname,'identify-browser'))) {
+        const image = fs.realpathSync('/Applications/Safari.app/Contents/MacOS/Safari');
+        const rows = execFileSync('/bin/ps',['-axo','pid=,comm='],{...tools, maxBuffer:2<<20}).split('\n');
+        const candidates = rows.map(row=>row.match(/^\s*(\d+)\s+(.+?)\s*$/))
+            .filter(match=>match && match[2]===image);
+        ensure(candidates.length===1,'No unique shared Safari application instance');
+        fs.writeFileSync(path.join(__dirname,'browser-pid'),candidates[0][1],{flag:'wx'});
+    }
     fs.writeFileSync(process.env.HUNIN_READY,
         'Safari '+session.capabilities.browserVersion,{flag:'wx'});
     for (;;) {
@@ -99,6 +118,7 @@ async function start() {
                 throw Error('Unexpected document');
             const all = performance.getEntries();
             return {
+                context: globalThis[Symbol.for('hunin.browser.context')] || 'document-1',
                 origin_ms:performance.timeOrigin, end_ms:performance.now(),
                 output:document.body.innerText.slice(0,1048577),
                 dropped:Math.max(0,all.length-4096),
@@ -115,6 +135,8 @@ async function start() {
     const records = result.entries.map(entry=>JSON.stringify({
         pid:process.pid, pid_scope:'WebDriver coordinator only', kind:'event',
         name:entry.type, scope:'automation_document', origin_ms:result.origin_ms,
+        context:result.context, clock:'performance.now/' + result.context,
+        start_ns:Math.round(entry.start_ms*1e6), end_ns:Math.round((entry.start_ms+entry.duration_ms)*1e6),
         browser:session.capabilities.browserVersion, ...entry
     }));
     records.push(JSON.stringify({pid:process.pid,kind:'event',name:'timeline_end',

@@ -1,10 +1,12 @@
-// One document is one producer. The endpoint is bound to this page's recording.
+// A page, frame or worker keeps its identity across independent observations.
 (() => {
-  const context = crypto.randomUUID();
+  const slot = Symbol.for('hunin.browser.context');
+  const context = globalThis[slot] ??= crypto.randomUUID();
+  const context_kind = typeof document === 'undefined' ? 'worker' : top === globalThis ? 'page' : 'frame';
   let sequence = 0;
   globalThis.observe = (kind, name, value = null, unit = '', operation = '') => {
     const row = {
-      context, sequence: ++sequence, kind, name, value, unit, operation,
+      context, context_kind, sequence: ++sequence, kind, name, value, unit, operation,
       source_ms: performance.now(), origin_ms: performance.timeOrigin,
     };
     const request = new XMLHttpRequest();

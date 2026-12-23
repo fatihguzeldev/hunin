@@ -1,15 +1,18 @@
 pub(crate) mod page;
 use super::{Output::File, PREPARED, Provider};
-use anyhow::{Result, bail};
+use crate::plan::file_binding;
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::{path::Path, process::Command};
 pub(super) fn providers() -> impl Iterator<Item = Provider> {
     [
         #[cfg(target_os="macos")]
         Provider {
             id:"safari.timeline", output:super::Output::Stream("safari.jsonl"),
-            scope:"WebKit Performance Timeline in one automation document through load. Process metrics identify the Node coordinator only.",
-            setup:"Uses a new visible Safari WebDriver session and isolated loopback page. Requires existing automation permission. Starts /usr/bin/safaridriver, validates its listener via /usr/sbin/lsof and /bin/ps, and deletes only the created session. Reads body.innerText and up to 4096 buffered timing entries. Earlier evictions unknown. Does not sample JS CPU or terminate Safari.",
-            modes: PREPARED,
+            scope:"WebKit Performance Timeline in a fresh automation document. Process metrics distinguish the Node coordinator from the shared Safari application, excluding WebContent.",
+            setup:"Uses a new visible Safari WebDriver session and isolated loopback page. Requires existing automation permission. Starts /usr/bin/safaridriver, validates its listener via /usr/sbin/lsof and /bin/ps, and deletes only the created session. Reads body.innerText and up to 4096 buffered timing entries. Earlier evictions unknown. Prepared mode can insert function entry events using an explicitly supplied trusted Acorn 8 parser. Does not sample JS CPU or terminate Safari.",
+            modes: &["launch", "prepared"],
             hold: true,
         },
         Provider {
@@ -23,14 +26,14 @@ pub(super) fn providers() -> impl Iterator<Item = Provider> {
         Provider {
             id: "firefox.profile",
             output: File("firefox.json", "firefox-profiler"),
-            scope: "Gecko profiler startup through shutdown",
-            setup: "MOZ_PROFILER_STARTUP and shutdown export in a fresh profile. Gecko format support depends on version.",
+            scope: "Gecko main thread and DOM workers visible in the startup to shutdown export",
+            setup: "MOZ_PROFILER_STARTUP with GeckoMain and DOM Worker thread filters, and shutdown export in a fresh profile. Gecko format support depends on version.",
             modes: PREPARED,
             hold: false,
         },
     ].into_iter()
 }
-pub(crate) fn safari_service() -> Option<std::path::PathBuf> {
+fn safari_service() -> Option<std::path::PathBuf> {
     let service = "WebDriver.framework/Versions/A/XPCServices/com.apple.WebDriver.HTTPService.xpc/Contents/MacOS/com.apple.WebDriver.HTTPService";
     [
         "/System/Library/PrivateFrameworks",
@@ -76,6 +79,7 @@ pub(super) fn prepare(
         "firefox.profile" => {
             std::fs::create_dir(dir.join("browser"))?;
             cmd.env("MOZ_PROFILER_STARTUP", "1")
+                .env("MOZ_PROFILER_STARTUP_FILTERS", "GeckoMain,DOM Worker")
                 .env("MOZ_PROFILER_SHUTDOWN", dir.join("firefox.json"));
             args.splice(
                 0..0,
@@ -89,4 +93,131 @@ pub(super) fn prepare(
         _ => bail!("unregistered browser source"),
     }
     Ok(())
+}
+
+pub(crate) fn bind(
+    plan: &Value,
+    mode: &str,
+    args: &[&str],
+    cwd: &Path,
+    seen: &BTreeSet<&str>,
+    offers: &[Value],
+    binding: &mut Value,
+) -> Result<()> {
+    ensure!(
+        [
+            "browser_script",
+            "browser_frame",
+            "browser_worker",
+            "browser_instrument"
+        ]
+        .iter()
+        .all(|k| plan.get(*k).is_none())
+            || plan.get("browser_page").is_some(),
+        "additional browser inputs require browser_page"
+    );
+    if let Some(value) = plan.get("browser_instrument") {
+        let parser = Path::new(value.as_str().context("expected trusted Acorn path")?);
+        ensure!(
+            mode == "prepared"
+                && seen.contains("safari.timeline")
+                && plan.get("browser_script").is_some()
+                && parser.is_absolute(),
+            "browser_instrument requires a trusted absolute Acorn path, prepared Safari and browser_script"
+        );
+        binding["browser_instrument"] = file_binding(parser)?;
+        ensure!(
+            binding["browser_instrument"]["bytes"]
+                .as_u64()
+                .is_some_and(|n| n <= 4 << 20),
+            "Acorn parser exceeds 4 MiB"
+        );
+    }
+    if seen.contains("safari.timeline") {
+        ensure!(
+            matches!(mode, "prepared" | "launch")
+                && args.len() == 2
+                && args[1] == "{page}"
+                && plan.get("browser_page").is_some()
+                && plan.get("env").is_none()
+                && plan.get("stdin").is_none()
+                && seen
+                    .iter()
+                    .all(|s| matches!(*s, "process" | "sdk" | "safari.timeline"))
+                && binding["peers"] == json!([])
+                && plan["descendants"] != true,
+            "Safari requires node and {{page}}, local browser_page and no unrelated inputs or process scopes"
+        );
+    }
+    if plan.get("browser_page").is_some() {
+        let required = |id: &str| {
+            offers
+                .iter()
+                .any(|s| s["id"] == id && s["required"] == true && s["available"] == true)
+        };
+        ensure!(
+            (required("sdk") || !seen.contains("sdk"))
+                && (required("chromium.trace")
+                    || required("firefox.profile")
+                    || required("safari.timeline"))
+                && args.last() == Some(&"{page}"),
+            "browser_page requires one isolated browser profile and a final {{page}} argument"
+        );
+        binding["page_sdk"] = json!(required("sdk"));
+        if required("safari.timeline") {
+            let service = safari_service().context("Apple WebDriver service unavailable")?;
+            let mut tools = vec![file_binding(&service)?];
+            for path in [
+                "/usr/bin/safaridriver",
+                "/usr/sbin/lsof",
+                "/bin/ps",
+                "/Applications/Safari.app/Contents/MacOS/Safari",
+            ] {
+                tools.push(file_binding(Path::new(path))?);
+            }
+            binding["safari"] = json!({"tools":tools,"scope":"process includes the Node coordinator and the shared primary Safari application after session readiness, excluding WebContent. No attribution of shared totals to a page. New visible automation session only.",
+                "process":required("process"),
+                "instrumentation": if plan.get("browser_instrument").is_some() {"Executes the supplied Acorn module in Node. Instruments block-bodied functions in the selected scripts. Entry events include observer overhead. Source text and stack positions change."} else {"none"},
+                "effects":"Starts safaridriver on a temporary port. Runs lsof and ps to validate the Apple service. Requests navigation to the bound page once. Reads body.innerText and page performance entries at load. Deletes only its new automation session."});
+        }
+        for key in [
+            "browser_page",
+            "browser_script",
+            "browser_frame",
+            "browser_worker",
+        ] {
+            if let Some(path) = plan.get(key) {
+                let input =
+                    file_binding(&cwd.join(path.as_str().context("missing browser input")?))?;
+                ensure!(
+                    input["bytes"].as_u64().unwrap() <= 4 << 20,
+                    "browser input exceeds 4 MiB"
+                );
+                binding[key] = input;
+            }
+        }
+        binding["prepared_page"] = json!(mode == "prepared");
+        binding["page_effect"] = json!(if mode == "prepared" {
+            "serve only bound assets at index.html, probe.js, frame.html and worker.js on a private loopback origin. Retain approved source bytes and inline maps with native profiles. Synchronous SDK delivery can delay work. Without sdk, hunin.js provides a no-op observe function."
+        } else {
+            "navigate the fresh automation document to the unmodified bound files at a private loopback origin. No SDK or script instrumentation. Read text and buffered performance entries after load."
+        });
+    }
+    Ok(())
+}
+
+// The helper identifies a single shared application while it holds the new
+// automation session. Independently bind the OS lifetime before releasing it.
+pub(crate) fn safari_target(dir: &Path) -> Result<crate::platforms::Instance> {
+    let (bytes, truncated) = crate::stream::original(&dir.join("browser-pid"), 12)?;
+    ensure!(!truncated, "invalid Safari PID");
+    let pid = std::str::from_utf8(&bytes)?.parse::<u32>()?;
+    ensure!(pid > 0 && pid <= i32::MAX as u32, "invalid Safari PID");
+    let browser = crate::platforms::sample(pid)?.instance;
+    ensure!(
+        Path::new(&browser.image).canonicalize()?
+            == Path::new("/Applications/Safari.app/Contents/MacOS/Safari").canonicalize()?,
+        "Safari process image changed"
+    );
+    Ok(browser)
 }

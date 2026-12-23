@@ -1,4 +1,4 @@
-pub(crate) use browsers::{page::Page, safari_service};
+pub(crate) use browsers::page::Page;
 mod admission;
 pub(crate) use admission::Admission;
 pub(crate) mod browsers;

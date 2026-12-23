@@ -50,9 +50,60 @@ pub(crate) struct Page {
     socket: TcpListener,
     prefix: String,
     html: Vec<u8>,
-    script: Option<Vec<u8>>,
+    scripts: Vec<Script>,
+    frame: Option<Vec<u8>>,
+    prepared: bool,
+    calls: Option<File>,
     writer: Option<File>,
     safari: bool,
+}
+struct Script {
+    route: &'static str,
+    bytes: Vec<u8>,
+    binding: Value,
+    transformed: Option<std::path::PathBuf>,
+    functions: Vec<Value>,
+}
+impl Script {
+    fn serve(&mut self) -> Result<&[u8]> {
+        if let Some(path) = self.transformed.as_ref() {
+            let (metadata, truncated) =
+                crate::stream::original(&path.with_extension("json"), 4 << 20)?;
+            ensure!(!truncated, "instrumentation metadata exceeds limit");
+            let mut manifest: Value = serde_json::from_slice(&metadata)?;
+            let (script, truncated) = crate::stream::original(path, 8 << 20)?;
+            ensure!(
+                !truncated
+                    && manifest["input"] == self.binding["sha256"]
+                    && manifest["output"] == format!("{:x}", Sha256::digest(&script)),
+                "wrong instrumentation build"
+            );
+            let output = manifest["output"].clone();
+            let functions = manifest["functions"]
+                .as_array_mut()
+                .context("missing function table")?;
+            for frame in functions.iter_mut() {
+                frame["url"] = self.binding["url"].clone();
+                frame["file"] = self.binding["javascript_file"].clone();
+                frame["generation"] = output.clone();
+            }
+            let mut status = json!({});
+            if let Err(error) = hunin_cpuprofile::bind_script(
+                &self.binding,
+                &mut functions.iter_mut().collect::<Vec<_>>(),
+                &mut status,
+                16 << 20,
+            ) {
+                for frame in functions.iter_mut() {
+                    frame["mapping_error"] = json!(error.to_string());
+                }
+            }
+            self.functions = std::mem::take(functions);
+            self.bytes = script;
+            self.transformed = None;
+        }
+        Ok(&self.bytes)
+    }
 }
 fn token() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -93,11 +144,55 @@ impl Page {
         };
         let socket = TcpListener::bind(("127.0.0.1", 0))?;
         socket.set_nonblocking(true)?;
+        let prefix = format!("/{}/", token()?);
+        let instrument = binding.get("browser_instrument");
+        if let Some(parser) = instrument {
+            fs::write(dir.join("acorn.cjs"), input(parser)?)?;
+            fs::write(dir.join("instrument.cjs"), include_bytes!("instrument.cjs"))?;
+        }
+        let mut scripts = vec![];
+        for (key, route) in [
+            ("browser_script", "probe.js"),
+            ("browser_worker", "worker.js"),
+        ] {
+            let Some(script) = binding.get(key) else {
+                continue;
+            };
+            let bytes = input(script)?;
+            let transformed = if instrument.is_some() {
+                fs::write(dir.join(route), &bytes)?;
+                Some(dir.join(format!("observed-{route}")))
+            } else {
+                None
+            };
+            let url = format!("http://{}{prefix}{route}", socket.local_addr()?);
+            let metadata = json!({"url":url, "source":std::str::from_utf8(&bytes)?,
+                "sha256":script["sha256"],"javascript_file":script["path"]});
+            scripts.push(Script {
+                route,
+                bytes,
+                binding: metadata,
+                transformed,
+                functions: vec![],
+            });
+        }
+        if binding["safari"]["process"] == true {
+            fs::write(dir.join("identify-browser"), [])?;
+        }
         Ok(Some(Self {
             socket,
-            prefix: format!("/{}/", token()?),
+            prefix,
             html: input(page)?,
-            script: binding.get("browser_script").map(input).transpose()?,
+            frame: binding.get("browser_frame").map(input).transpose()?,
+            prepared: binding["prepared_page"] == true,
+            scripts,
+            calls: instrument
+                .map(|_| {
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(dir.join("safari.jsonl"))
+                })
+                .transpose()?,
             writer: (binding["page_sdk"] == true)
                 .then(|| {
                     fs::OpenOptions::new()
@@ -107,6 +202,10 @@ impl Page {
                 .transpose()?,
             safari: binding.get("safari").is_some(),
         }))
+    }
+    pub fn scripts(&self) -> Option<Value> {
+        (!self.safari && !self.scripts.is_empty())
+            .then(|| Value::Array(self.scripts.iter().map(|s| s.binding.clone()).collect()))
     }
     pub fn url(&self) -> Result<String> {
         Ok(format!(
@@ -185,7 +284,11 @@ impl Page {
         ensure!(host == Some(true), "invalid host");
         let (content_type, bytes) = match (method, route) {
             ("GET", "index.html") => ("text/html", self.html.as_slice()),
-            ("GET", "hunin.js") => (
+            ("GET", "frame.html") => (
+                "text/html",
+                self.frame.as_deref().context("no bound frame")?,
+            ),
+            ("GET", "hunin.js") if self.prepared => (
                 "text/javascript",
                 if self.writer.is_some() {
                     include_bytes!("../../sdk/browser/hunin.js").as_slice()
@@ -193,12 +296,21 @@ impl Page {
                     b"globalThis.observe = () => {};".as_slice()
                 },
             ),
-            ("GET", "probe.js") => (
+            ("GET", "probe.js" | "worker.js") => (
                 "text/javascript",
-                self.script.as_deref().context("no script")?,
+                self.scripts
+                    .iter_mut()
+                    .find(|s| s.route == route)
+                    .context("no script")?
+                    .serve()?,
             ),
-            ("POST", "events") if origin == Some(true) && content_type == Some(true) => {
-                let writer = self.writer.as_mut().context("SDK disabled")?;
+            ("POST", "events" | "calls") if origin == Some(true) && content_type == Some(true) => {
+                let writer = if route == "calls" {
+                    &mut self.calls
+                } else {
+                    &mut self.writer
+                };
+                let writer = writer.as_mut().context("channel disabled")?;
                 let size = length
                     .filter(|&n| n <= 65536)
                     .context("invalid event size")?;
@@ -206,11 +318,50 @@ impl Page {
                 reader.read_exact(&mut body)?;
                 let mut row: Value = serde_json::from_slice(&body)?;
                 ensure!(
-                    row.is_object() && row["context"].is_string(),
+                    row.is_object()
+                        && row["context"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty() && s.len() <= 128),
                     "missing document context"
                 );
+                if route == "calls" {
+                    let script = self
+                        .scripts
+                        .iter()
+                        .find(|s| s.route == row["script"])
+                        .context("unknown script")?;
+                    let id = row["function"].as_u64().context("no function index")?;
+                    let frame = script
+                        .functions
+                        .get(usize::try_from(id)?)
+                        .context("unknown function")?;
+                    row = json!({"kind":"event","name":"function_entries","unit":"count","value":1,
+                        "method":"instrumented body entry","stack":[frame],"stack_scope":"entered function only",
+                        "script":script.route,
+                        "context":row["context"],"context_kind":row["context_kind"],
+                        "sequence":row["sequence"],"source_ms":row["source_ms"],"origin_ms":row["origin_ms"],
+                        "dropped":row["dropped"]});
+                    if row["dropped"] == 1 {
+                        row.as_object_mut().unwrap().remove("stack");
+                        row.as_object_mut().unwrap().remove("value");
+                        row["name"] = json!("call_budget_exhausted");
+                        row["lost"] = json!(true);
+                    }
+                }
+                if let Some(time) = row["source_ms"].as_f64().filter(|t| (0.0..9e9).contains(t)) {
+                    row["source_ns"] = json!((time * 1_000_000.0).round() as u64);
+                    row["clock"] = json!(format!(
+                        "performance.now/{}",
+                        row["context"].as_str().unwrap()
+                    ));
+                }
                 row["pid"] = json!(pid);
-                row["scope"] = json!("browser_document");
+                row["producer"] = row["context"].clone();
+                row["scope"] = json!(if row["context_kind"] == "worker" {
+                    "browser_worker"
+                } else {
+                    "browser_document"
+                });
                 row["pid_scope"] = json!(if self.safari {
                     "Node WebDriver coordinator only, renderer unknown"
                 } else {
@@ -228,9 +379,14 @@ impl Page {
             }
             _ => bail!("unknown operation"),
         };
+        let ancestors = if route == "frame.html" {
+            "self"
+        } else {
+            "none"
+        };
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nConnection: close\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nX-Content-Type-Options: nosniff\r\nContent-Type: {content_type}; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors '{ancestors}'; base-uri 'none'; form-action 'none'\r\nX-Content-Type-Options: nosniff\r\nContent-Type: {content_type}; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
             bytes.len()
         )?;
         stream.write_all(bytes)?;
@@ -280,7 +436,10 @@ mod tests {
             socket: TcpListener::bind(("127.0.0.1", 0)).unwrap(),
             prefix: "/channel/".to_owned(),
             html: vec![],
-            script: None,
+            scripts: vec![],
+            frame: None,
+            prepared: false,
+            calls: None,
             writer: Some(tempfile::tempfile().unwrap()),
             safari: false,
         }

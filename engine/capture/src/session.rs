@@ -254,6 +254,8 @@ pub fn record(
         instances.insert(bound.pid, bound);
     }
     let page = crate::sources::Page::bind(&actual["binding"], dir)?;
+    let mut scripts = page.as_ref().and_then(crate::sources::Page::scripts);
+    let mut safari = None;
     let command = if attach {
         None
     } else {
@@ -496,7 +498,14 @@ pub fn record(
                                 "previous_image":instance.image,"previous_image_id":instance.image_id,"image":s.instance.image,"image_id":s.instance.image_id,"boundary":"first observed with new image"}),at,emit);
                                 *instance = s.instance.clone();
                             }
-                            for row in s.rows(before, at) {
+                            for mut row in s.rows(before, at) {
+                                if actual["binding"].get("safari").is_some() {
+                                    row["process_role"] = json!(if id == pid {
+                                        "WebDriver coordinator"
+                                    } else {
+                                        "shared Safari application, excludes WebContent"
+                                    });
+                                }
                                 source.publish(row, at, emit)
                             }
                         }
@@ -552,6 +561,19 @@ pub fn record(
             if preparation.elapsed() >= deadline {
                 continue;
             }
+            if actual["binding"]["safari"]["process"] == true && safari.is_none() {
+                match crate::sources::browsers::safari_target(dir) {
+                    Ok(browser) => {
+                        safari = Some(browser.clone());
+                        instances.insert(browser.pid, browser);
+                    }
+                    Err(error) => {
+                        let c = child.as_mut().unwrap();
+                        (end, cleanup) = stop_owned(c, &actual["binding"])?;
+                        break format!("Safari target unavailable: {error}");
+                    }
+                }
+            }
             let release =
                 File::create_new(dir.join("go")).and_then(|mut f| f.write_all(b"release"));
             if release.is_err() {
@@ -596,7 +618,8 @@ pub fn record(
         "drift_bound_ns":null
     })));
     if actual["binding"].get("safari").is_some() {
-        execution["process_scope"] = json!("Node WebDriver coordinator only");
+        execution["process_scope"] = actual["binding"]["safari"]["scope"].clone();
+        execution["browser"] = json!(safari);
         execution["stdout_scope"] =
             json!("loaded automation document body.innerText followed by newline");
     }
@@ -608,7 +631,17 @@ pub fn record(
     let checks = checks(plan, &execution, sources.iter().find(|s| s.id == "sdk"));
     let results: Vec<_> = sources
         .into_iter()
-        .map(|s| s.finish(dir, exited, ns(start), emit))
+        .map(|s| {
+            s.finish(dir, exited, ns(start), &mut |source, mut row| {
+                if matches!(source, "chromium.trace" | "firefox.profile")
+                    && let Some(artifact) = row.get_mut("artifact")
+                    && let Some(bindings) = scripts.take()
+                {
+                    artifact["bindings"] = bindings;
+                }
+                emit(source, row)
+            })
+        })
         .collect();
     let failed = results
         .iter()

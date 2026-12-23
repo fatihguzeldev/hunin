@@ -83,6 +83,8 @@ pub fn sdk(language: &str) -> Result<Value> {
             json!([
                 "tsc",
                 "--strict",
+                "--inlineSourceMap",
+                "--inlineSources",
                 "--target",
                 "ES2020",
                 "probe.ts",
@@ -122,7 +124,7 @@ pub fn sdk(language: &str) -> Result<Value> {
         return Ok(
             json!({"language":language,"version":1,"files":bundle,"build":build,
             "plan":{"mode":"prepared","argv":argv,"browser_page":"probe.html","browser_script":"probe.js","preparation_ms":30000,"sources":["process","sdk",source],"checks":checks},
-            "instructions":if safari {"Run build if present in a new directory. Select Node 22 or later. Requires macOS Safari automation permission already enabled. Opens and closes only a fresh visible WebDriver session. Process metrics identify Node. Compare body.innerText on stdout and SDK checksum against 1777."} else {"Use a new directory. Run build if present. Set argv[0] to the selected browser executable. The recording serves the page, generated script and embedded hunin.js only on a temporary loopback origin. Synchronous delivery can delay the page. Firefox writes a PNG, Chromium returns the DOM. Check the document checksum against 1777."}}),
+            "instructions":if safari {"Run build if present in a new directory. Select Node 22 or later. Requires macOS Safari automation permission already enabled. Opens and closes only a fresh visible WebDriver session. Process metrics distinguish Node and the shared Safari application, excluding WebContent. Set browser_instrument to an explicitly trusted standalone Acorn 8 CommonJS path for function body entry events in classic scripts. This runs the supplied parser in Node and adds synchronous calls to block-bodied functions, limited to 1024 per script context. Compare body.innerText on stdout and SDK checksum against 1777."} else {"Use a new directory. Run build if present. Set argv[0] to the selected browser executable. The recording serves the page, generated script and embedded hunin.js only on a temporary loopback origin. Synchronous delivery can delay the page. Firefox writes a PNG, Chromium returns the DOM. Check the document checksum against 1777."}}),
         );
     }
     if let Some(example) = crate::sources::gpu::example(language) {
