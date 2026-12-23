@@ -145,7 +145,7 @@ combine `process` and `sdk` with one runtime profiler. `node.cpu` and `node.memo
 
 | id | preparation and evidence |
 | --- | --- |
-| `sdk` | use a bundle from [sdk](../sdk) or emit one json object per line to `HUNIN_SDK`. include the launch pid, kind and name. numeric values need a unit. pair `start` and `end` with an operation id. sequence numbers, when present, start at one within a producer. use unique producer identities for independent writers. checks compare the latest accepted named value. |
+| `sdk` | use a bundle from [sdk](../sdk) or emit one json object per line to `HUNIN_SDK`. include the launch pid, kind and name. numeric values need a unit. pair `start` and `end` with an operation id. sequence numbers, when present, start at one within a producer. use unique producer identities for independent writers. by default checks compare the latest accepted named value. |
 | `go.cpu` | use `go`, call `ArmCPU` before measured work and call its returned finish function. requires exclusive `runtime/pprof` access. the cpu profile arrives at exit, independently of sdk events. |
 | `python.cprofile` | pass a script immediately after the cpython or pypy executable. collect cProfile totals on exit. worker coverage depends on the interpreter. use `python.calls` separately for timed calls and worker identities. |
 | `python.wall` | pass a script immediately after the cpython or pypy executable. the wrapper samples other python threads with `sys._current_frames`. the gil can delay the sampler. each stack is bounded to 512 python frames and the sample stream to 15 MiB. inspect `wall_end` for total snapshots and any sampler failure. a changed snapshot hook or a missing closing report leaves coverage incomplete. `worker` follows the same thread object across snapshots, even if the interpreter later reuses its `ident`. if the lifetime is unknown, the worker is scoped to one snapshot. `native_tid` is the OS thread id when available. |
@@ -184,6 +184,14 @@ run `python3 tests/node_memory.py -v` to check the active Node build. set `HUNIN
 ### application signals
 
 use `event` for a named event and `mark` for a point in time. distinguish an `increment`, running `total`, point `gauge` and individual `value`. give each number a unit. a `check` reports an application value. set `checks.sdk` to the expected values and check stdout or stderr separately.
+
+choose the population of each SDK check in the recording plan. this example requires every accepted `valid` value to be true and exactly one `checksum` value equal to 1777.
+
+```json
+{"checks":{"sdk":{"valid":true,"checksum":1777}},"sdk_check_scope":{"valid":"all","checksum":"one"}}
+```
+
+`all` and `one` require at least one accepted value, a clean SDK stream and an observed application exit. the default `latest` checks the last accepted named value even when earlier values differ. the preview includes each effective scope. the result names the rule, accepted and unequal counts, and the event that supplied the displayed value. its ordinal starts at one in SDK delivery order. for `all` and `one` the first mismatch takes precedence. inspect the original SDK rows by name for the other outputs. a clean stream cannot establish whether an application omitted a report before delivery.
 
 the [python bundle](../sdk/python/hunin.py) can report a nested measurement and a handoff in one delivery.
 
