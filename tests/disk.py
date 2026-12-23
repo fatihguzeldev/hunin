@@ -72,7 +72,7 @@ class Storage(Client):
         before = native()
         if not before:
             self.skipTest("no visible whole devices")
-        plan = dict(pid=os.getpid(), sources=["process"], duration_ms=5000, interval_ms=100)
+        plan = dict(pid=os.getpid(), sources=["process"], duration_ms=1800, interval_ms=250)
         rid = self.run_op("record", request="storage", plan=plan)["id"]
         try:
             until = time.monotonic() + 3
@@ -90,13 +90,12 @@ class Storage(Client):
                 os.fsync(file.fileno())
                 for _ in range(2):
                     self.assertEqual(os.pread(file.fileno(), len(data) + 1, 32), data[32:])
-            time.sleep(0.35)
         finally:
-            self.run_op("control", id=rid, action="stop", request="close")
             self.wait(rid)
         after = native()
         rows = self.run_op("query", id=rid, source=source, limit=1000)["rows"]
         seen = set()
+        snapshots = set()
         for row in rows:
             self.assertEqual(row["_generation"], change["id"])
             self.assertEqual(row["scope"], "system")
@@ -111,6 +110,7 @@ class Storage(Client):
                 self.assertEqual(row["quantity"], "gauge")
                 self.assertGreaterEqual(row["value"], 0)
                 continue
+            snapshots.add(row["time_ns"])
             self.assertEqual(row["quantity"], "cumulative")
             self.assertEqual(row["units"]["write_bytes"], "bytes")
             self.assertNotIn("in_flight", row)
@@ -120,6 +120,7 @@ class Storage(Client):
                 self.assertLessEqual(start, row[field], (key, field))
                 self.assertLessEqual(row[field], after[key][field], (key, field))
         self.assertIn("disk_counters", seen)
+        self.assertGreater(len(snapshots), 1)
         if LINUX:
             self.assertIn("disk_in_flight", seen)
 
