@@ -94,6 +94,7 @@ fn read_device(path: &Path, name: &str, host: &str) -> Result<[Value; 2]> {
         value["minor"] = json!(minor);
         value["diskseq"] = json!(generation);
         if generation.is_none() {
+            value["continuous"] = json!(false);
             value["continuity"] =
                 json!("device generation unavailable. name and number may be reused");
         }
@@ -147,4 +148,19 @@ fn incomplete_fields_do_not_supply_queue_or_byte_totals() {
     assert_eq!(large["read_sectors"], u64::MAX);
     assert!(large["read_bytes"].is_null());
     assert_eq!(large["native"][17], 18);
+}
+
+#[test]
+fn missing_generation_cannot_establish_continuity() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    fs::write(path.join("dev"), "8:0\n").unwrap();
+    fs::write(path.join("stat"), "1 2 3 4 5 6 7 8 9 10 11").unwrap();
+    let pair = read_device(path, "disk", "host").unwrap();
+    assert_eq!(pair[0]["continuous"], false);
+    assert_eq!(pair[1]["value"], 9);
+    fs::write(path.join("diskseq"), "5\n").unwrap();
+    let next = read_device(path, "disk", "host").unwrap();
+    assert_eq!(next[0]["diskseq"], 5);
+    assert_ne!(pair[0]["device"], next[0]["device"]);
 }

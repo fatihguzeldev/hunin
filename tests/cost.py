@@ -403,12 +403,13 @@ def main():
     if args.platform:
         names = ["hardware"]
         if platform.system() == "Darwin":
-            names.extend(["macos.host", "macos.sockets", "macos.nettop", "macos.vm"])
+            names.extend(["macos.host", "macos.disk", "macos.sockets", "macos.nettop", "macos.vm"])
         elif platform.system() == "Linux":
             names.extend(
                 [
                     "linux.images",
                     "linux.host",
+                    "linux.disk",
                     "linux.io",
                     "linux.sockets",
                     "linux.vm",
