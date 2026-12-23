@@ -220,6 +220,22 @@ fn installed_bundles() {
             assert!(status.success(), "{language}");
         }
         let mut plan = bundle["plan"].clone();
+        if matches!(language, "python" | "pypy") {
+            let expected = if language == "python" {
+                "CPython"
+            } else {
+                "PyPy"
+            };
+            let check = Command::new(plan["argv"][0].as_str().unwrap())
+                .args([
+                    "-c",
+                    "import platform; print(platform.python_implementation())",
+                ])
+                .output()
+                .unwrap();
+            assert!(check.status.success());
+            assert_eq!(String::from_utf8(check.stdout).unwrap().trim(), expected);
+        }
         plan["cwd"] = json!(dir.path());
         let (out, events) = run(&plan);
         assert!(

@@ -164,6 +164,16 @@ def prepare(root, runtime, variant):
         sdk=guide["bundle_sha256"],
         inputs={name: hashlib.sha256(data.encode()).hexdigest() for name, data in files.items()},
     )
+    if runtime in ("python", "pypy"):
+        expected = "PyPy" if runtime == "pypy" else "CPython"
+        actual = subprocess.check_output(
+            [plan["argv"][0], "-c", "import platform; print(platform.python_implementation())"],
+            text=True,
+            timeout=10,
+        ).strip()
+        if actual != expected:
+            raise RuntimeError(f"{plan['argv'][0]} selected {actual}, expected {expected}")
+        metadata["implementation"] = actual
     return plan, metadata
 
 
