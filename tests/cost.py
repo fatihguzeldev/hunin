@@ -2,7 +2,7 @@
 
 Run python3 tests/cost.py > cost.json after building hunin, or set HUNIN_BIN.
 Use --retain DIR to keep isolated projects, then --verify DIR in a fresh session.
---platform includes the additional OS accounting and Linux sampling controls.
+--platform includes additional OS accounting and a local UDP transfer in every case.
 """
 
 import argparse
@@ -253,6 +253,8 @@ def trial(root, binary, report):
     rolling = mode == "rolling"
     count = report["steps"]
     argv = [str(binary), str(count)]
+    if report["loopback"]:
+        argv.append("loopback")
     if mode == "direct":
         t = now()
         subprocess.run(argv, cwd=root, check=True, timeout=20)
@@ -345,6 +347,8 @@ def trial(root, binary, report):
     # A rolling stop ends observation, not the workload.
     await_file(root / "work.json")
     result = json.loads((root / "work.json").read_text())
+    if report["loopback"]:
+        require(result.get("loopback_payload_bytes") == 1024, "wrong UDP payload")
     report.update(result)
     report["work_digest"] = digest(result)
     require(
@@ -378,7 +382,7 @@ def main():
     if args.platform:
         names = ["hardware"]
         if platform.system() == "Darwin":
-            names.extend(["macos.sockets", "macos.nettop", "macos.vm"])
+            names.extend(["macos.host", "macos.sockets", "macos.nettop", "macos.vm"])
         elif platform.system() == "Linux":
             names.extend(
                 [
@@ -415,6 +419,7 @@ def main():
                     "round": cycle,
                     "mode": mode,
                     "steps": steps,
+                    "loopback": args.platform,
                     "load_avg": os.getloadavg(),
                 }
                 results.append(report)
@@ -466,7 +471,8 @@ def main():
                 "Same cc -O2 sum of squares loop with 8 MiB touched outside the timed loop and held until completion. Wall and process CPU exclude startup and output. Peak RSS is getrusage at output.",
                 "Empty uses Hunin launch without collectors. Shared worker costs are not assigned to a source.",
                 "Worker snapshot at workload output excludes later drain, cleanup, and any detached helpers. macOS uses proc_pid_rusage CPU and lifetime peak physical footprint. Linux uses leader-group procfs user/system ticks and approximate VmHWM peak RSS. Missing fields mean unavailable.",
-                "No separate collector helpers requested. CLI CPU is reaped children through first query, excluding detached worker and harness.",
+                "Platform mode keeps a verified 1024-byte UDP datagram queued on loopback in every run. Socket setup and verification fall outside the loop.",
+                "macos.nettop starts a separate observer per read. On macOS the worker's completed children CPU includes any reaped helpers through the workload snapshot. CLI CPU through first query excludes the detached worker and harness.",
                 "Disk growth is project file length delta after initialization. Temporary write volume and peak disk use are unknown.",
                 "First query includes CLI startup and decoding. Result time runs from submission through first page or direct process exit.",
                 "The live longer run reads process CPU and resident memory while work is still active.",

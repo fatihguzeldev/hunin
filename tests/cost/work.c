@@ -1,9 +1,11 @@
 // The driver independently checks the sum of squares modulo 2^64.
 #include <inttypes.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -50,12 +52,31 @@ static void worker_snapshot(FILE *out, pid_t worker) {
 #endif
 
 int main(int argc, char **argv) {
-    if (argc != 2 && argc != 3) return 2;
+    int network = argc > 2 && !strcmp(argv[2], "loopback");
+    int observed = argc == 3 + network && !strcmp(argv[2 + network], "worker");
+    if (argc != 2 + network + observed) return 2;
     uint64_t n = strtoull(argv[1], NULL, 10), i = 0;
     volatile uint64_t sum = 0;
     FILE *log = fopen("attempts", "a");
     if (!log || fprintf(log, "%d\n", getpid()) < 0 || fclose(log)) return 2;
     pid_t worker_pid = getppid();
+    // In the platform suite every execution, including direct, keeps the
+    // same pair of owned sockets and one datagram queued during the loop.
+    int sender = -1, receiver = -1;
+    unsigned char payload[1024];
+    if (network) {
+        struct sockaddr_in local = {.sin_family = AF_INET,
+                                    .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+        socklen_t size = sizeof(local);
+        sender = socket(AF_INET, SOCK_DGRAM, 0);
+        receiver = socket(AF_INET, SOCK_DGRAM, 0);
+        memset(payload, 77, sizeof(payload));
+        if (sender < 0 || receiver < 0 ||
+            bind(receiver, (struct sockaddr *)&local, size) ||
+            getsockname(receiver, (struct sockaddr *)&local, &size) ||
+            connect(sender, (struct sockaddr *)&local, size) ||
+            send(sender, payload, sizeof(payload), 0) != sizeof(payload)) return 2;
+    }
     // Keep a known resident allocation alive through the CPU interval.
     size_t resident_bytes = 8u << 20;
     volatile unsigned char *data = malloc(resident_bytes);
@@ -70,6 +91,13 @@ int main(int argc, char **argv) {
     for (size_t page = 0; page < resident_bytes; page += 4096)
         if (data[page] != 1) return 2;
     free((void *)data);
+    if (network) {
+        unsigned char received[sizeof(payload)];
+        if (recv(receiver, received, sizeof(received), MSG_DONTWAIT) != sizeof(payload) ||
+            memcmp(received, payload, sizeof(payload))) return 2;
+        close(sender);
+        close(receiver);
+    }
 
     struct rusage usage;
     if (getrusage(RUSAGE_SELF, &usage)) return 2;
@@ -84,20 +112,24 @@ int main(int argc, char **argv) {
                  ",\"application_peak_rss_bytes\":%" PRIu64, i, sum, elapsed, cpu, rss);
     fprintf(out, ",\"work_start_ns\":%" PRIu64 ",\"work_end_ns\":%" PRIu64
                  ",\"application_pid\":%d", start, start + elapsed, getpid());
-    if (argc == 3 && getppid() == worker_pid)
+    if (network) fprintf(out, ",\"loopback_payload_bytes\":%zu", sizeof(payload));
+    if (observed && getppid() == worker_pid)
         fprintf(out, ",\"worker_pid\":%d", worker_pid);
 #ifdef __linux__
-    if (argc == 3 && getppid() == worker_pid) worker_snapshot(out, worker_pid);
+    if (observed && getppid() == worker_pid) worker_snapshot(out, worker_pid);
 #endif
 #ifdef __APPLE__
     // The launch worker is our parent. A snapshot here excludes final drain.
     struct rusage_info_v4 worker;
     mach_timebase_info_data_t scale;
-    if (argc == 3 && getppid() == worker_pid && !mach_timebase_info(&scale) &&
+    if (observed && getppid() == worker_pid && !mach_timebase_info(&scale) &&
         !proc_pid_rusage(getppid(), RUSAGE_INFO_V4, (rusage_info_t *)&worker)) {
         uint64_t ticks = worker.ri_user_time + worker.ri_system_time;
         fprintf(out, ",\"worker_cpu_ns\":%" PRIu64 ",\"worker_peak_footprint_bytes\":%" PRIu64,
                 ticks * scale.numer / scale.denom, worker.ri_lifetime_max_phys_footprint);
+        uint64_t child_ticks = worker.ri_child_user_time + worker.ri_child_system_time;
+        fprintf(out, ",\"worker_completed_children_cpu_ns\":%" PRIu64,
+                child_ticks * scale.numer / scale.denom);
     }
 #endif
     if (fputs("}\n", out) < 0 || fclose(out) || rename("work.tmp", "work.json")) return 2;
