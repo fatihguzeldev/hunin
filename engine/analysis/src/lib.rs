@@ -22,6 +22,8 @@ pub fn decode(format: &str, bytes: &[u8]) -> Result<Vec<Value>> {
         "input exceeds 32 MiB decoding limit"
     );
     let rows = match format {
+        "ncu-csv" => hunin_native_formats::ncu(bytes)?,
+        "nsys-csv" => hunin_native_formats::nsys(bytes)?,
         "macos-sample" => hunin_native_formats::sample(bytes)?,
         "jfr-json" => hunin_managed_formats::jfr(bytes)?,
         "eventpipe-json" => hunin_managed_formats::eventpipe(bytes)?,
@@ -144,6 +146,10 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str) -> Result<Value> {
     }
     match op {
         "total" => {
+            ensure!(
+                !rows.iter().any(|r| r["additive"] == false),
+                "quantity has no additive projection"
+            );
             result["value"] = sum(&values)?;
             result["total"] = result["value"].clone();
         }
@@ -410,8 +416,18 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
                 for row in &evidence {
                     if let Some(t) = time::tick(row)? {
                         timed.push((
-                            json!([row["clock"], row["target"], row["_source"], row["worker"]])
-                                .to_string(),
+                            json!([
+                                row["_recording"],
+                                time::clock(row),
+                                row["epoch"],
+                                row["target"],
+                                row["_source"],
+                                row["device"],
+                                row["stream"],
+                                row["pass"],
+                                row["worker"]
+                            ])
+                            .to_string(),
                             t,
                             *row,
                         ))
@@ -419,9 +435,36 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
                 }
                 result["untimed"] = json!(evidence.len() - timed.len());
                 timed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-                timed.into_iter().map(|(_, _, row)| row.clone()).collect()
+                timed
+                    .into_iter()
+                    .map(|(_, stamp, row)| {
+                        let mut point = row.clone();
+                        if row["clock"].is_null() && row["clock_id"].is_null() {
+                            point["clock_id"] = time::clock(row);
+                        }
+                        if row["time_ns"].is_null()
+                            && row["start_ns"].is_null()
+                            && time::tick_unit(row) == "ns"
+                        {
+                            point["time_ns"] = statistics::number(stamp)?;
+                        }
+                        Ok(point)
+                    })
+                    .collect::<Result<_>>()?
             }
             "fields" => select::discover(&evidence)?,
+            "gpu" => {
+                let mut projected = vec![];
+                for raw in &evidence {
+                    if let Some(calculation) = hunin_native_formats::gpu::project(raw)? {
+                        projected.push(json!({"input":reference(raw),"device":raw["device"],"context":raw["context"],
+                            "stream":raw["stream"],"queue":raw["queue"],"operation":raw["operation"],"dispatch":raw["dispatch"],
+                            "kernel":raw["kernel"],"pipeline":raw["pipeline"],"result":calculation}));
+                    }
+                }
+                ensure!(!projected.is_empty(), "no supported GPU observations");
+                projected
+            }
             "operations" => relations::operations(&evidence)?,
             "relations" => relations::relations(&evidence, spec)?,
 

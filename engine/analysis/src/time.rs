@@ -30,28 +30,34 @@ pub(crate) fn bounds(spec: &Value) -> Result<Option<(i128, i128)>> {
     Ok(Some((start, end)))
 }
 
+// Choose clock, unit, precision and ticks from the same observed field.
+// Producer-local and wall clocks may accompany a mapped timestamp.
+fn timestamp(row: &Value) -> Option<&'static str> {
+    [
+        "time_ns",
+        "start_ns",
+        "time",
+        "start",
+        "unix_ns",
+        "source_ns",
+        "unix_ms",
+    ]
+    .into_iter()
+    .find(|key| !row[*key].is_null())
+}
+
 pub(crate) fn tick(row: &Value) -> Result<Option<i128>> {
-    if let Some(t) = read(
-        row,
-        &[
-            "time_ns",
-            "start_ns",
-            "time",
-            "start",
-            "unix_ns",
-            "source_ns",
-        ],
-    )? {
-        return Ok(Some(t));
-    }
-    Ok(read(row, &["unix_ms"])?.map(|t| t * 1_000_000))
+    let Some(key) = timestamp(row) else {
+        return Ok(None);
+    };
+    let n = integer(&row[key]).with_context(|| format!("integer required for {key}"))?;
+    Ok(Some(if key == "unix_ms" { n * 1_000_000 } else { n }))
 }
 
 pub(crate) fn tick_unit(row: &Value) -> &'static str {
-    if row.get("time").is_some() || row.get("start").is_some() {
-        "ticks"
-    } else {
-        "ns"
+    match timestamp(row) {
+        Some("time" | "start") => "ticks",
+        _ => "ns",
     }
 }
 
@@ -59,13 +65,11 @@ pub(crate) fn clock(row: &Value) -> Value {
     if let Some(clock) = row.get("clock") {
         return clock.clone();
     }
-    if row.get("unix_ns").is_some() || row.get("unix_ms").is_some() {
-        return json!("unix");
+    match timestamp(row) {
+        Some("unix_ns" | "unix_ms") => json!("unix"),
+        Some("source_ns") => json!("producer-local"),
+        _ => Value::Null,
     }
-    if row.get("source_ns").is_some() {
-        return json!("producer-local");
-    }
-    Value::Null
 }
 
 pub(crate) fn point_bounds(row: &Value) -> Result<Option<(i128, i128)>> {
@@ -78,7 +82,7 @@ pub(crate) fn point_bounds(row: &Value) -> Result<Option<(i128, i128)>> {
     let Some(t) = tick(row)? else { return Ok(None) };
     let uncertainty = read(row, &["alignment_uncertainty_ns", "uncertainty_ns"])?.unwrap_or(0);
     ensure!(uncertainty >= 0, "negative time uncertainty");
-    let resolution = if row.get("unix_ms").is_some() {
+    let resolution = if timestamp(row) == Some("unix_ms") {
         999_999
     } else {
         0

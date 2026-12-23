@@ -1,6 +1,9 @@
 //! Apple's sample v7 report carries aggregate inclusive thread stacks.
 //! A leaf remainder is wall sample weight. There is no point timestamp.
+pub mod gpu;
+mod nsight;
 use anyhow::{Context, Result, ensure};
+pub use nsight::{ncu, nsys};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

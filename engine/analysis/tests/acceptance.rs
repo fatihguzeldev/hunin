@@ -328,3 +328,24 @@ fn scoped_boundaries_and_links_keep_uncertainty_and_unrelated_work_separate() {
         3.0
     );
 }
+
+#[test]
+fn timeline_clock_precision_and_ticks_share_one_authority() {
+    let a = json!({"time_ns":10,"source_ns":100,"unix_ms":5000});
+    let b = json!({"source_ns":200,"unix_ms":7000});
+    let c = json!({"unix_ms":7});
+    let spec = json!({"op":"timeline"});
+    let point = answer(std::slice::from_ref(&a), spec.clone());
+    assert_eq!(point["time_ns"], 10);
+    assert!(point["clock_id"].is_null());
+    assert_eq!(answer(&[b], spec.clone())["clock_id"], "producer-local");
+    assert_eq!(answer(std::slice::from_ref(&c), spec)["time_ns"], 7_000_000);
+    assert_eq!(
+        query(&[a], &json!({"interval":[10,11]})).unwrap()["included"],
+        1
+    );
+    assert_eq!(
+        query(&[c], &json!({"interval":[7000000,7000001]})).unwrap()["indeterminate"],
+        1
+    );
+}
