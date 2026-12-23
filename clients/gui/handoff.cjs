@@ -42,7 +42,12 @@ async function mcp(start) {
     } while (offset != null);
     return JSON.parse(text);
   };
-  return {read, close: async () => {
+  const reject = async (name,args) => {
+    const response = await rpc('tools/call',{name,arguments:args});
+    assert.equal(response.isError,true);
+    return response.content[0].text;
+  };
+  return {read,reject, close: async () => {
     const exited = once(child,'exit');
     child.stdin.end();
     assert.equal((await exited)[0],0);
@@ -538,4 +543,85 @@ test('changing a relevance rule retains the question and reviewed target', async
     await close();
     cleanup();
   }
+});
+
+test('rolling stacks require an explicit save across GUI, CLI and MCP', {timeout:30000}, async t => {
+  const {dir,cli,start,cleanup} = project();
+  t.after(cleanup);
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  const plan = {mode:'prepared',cwd:dir,
+    argv:[python,join(__dirname,'../../tests/fixtures/rolling.py')],
+    sources:['process','python.wall'],interval_ms:25,rolling:{max_rows:230}};
+  const {id} = cli('record',{request:'watch',plan});
+  let agent, session, measured;
+  try {
+    agent = await mcp(start);
+    session = await gui(start);
+    const {page} = session;
+    await page.locator('nav button[data-id="' + id + '"]').click();
+    await page.locator('#live strong').first().waitFor();
+    assert.match(await page.textContent('#summary'), /save an interval/);
+    const metric = await agent.read('monitor',{id});
+    const cpu = Object.values(metric.metrics).find(m => m.name === 'cpu_time');
+    assert.equal(cpu.unit,'ns');
+    assert.ok(cpu.target && cpu.scope && cpu.receipt_age_ns >= 0);
+    assert.ok(['received within polling interval','stale'].includes(cpu.freshness));
+    assert.doesNotMatch(JSON.stringify(metric),/"stack":|blocked|"_row":/);
+    const before = cli('status');
+    const query = {op:'ranking',leaf:'blocked'};
+    const input = {id,source:'python.wall',query};
+    const hint = /save a rolling interval before analysis/;
+    assert.throws(() => cli('query',input), e => hint.test(e.stderr) && e.stdout.length === 0);
+    assert.throws(() => cli('save',{...input,request:'cite',revision:before.revision,
+      title:'buffered stacks'}), e => hint.test(e.stderr));
+    const rejected = await agent.reject('query',input);
+    assert.match(rejected,hint);
+    assert.doesNotMatch(rejected,/"stack":|"_row":/);
+    await page.selectOption('#view','ranking');
+    await page.locator('#expression summary').click();
+    await page.fill('#criteria',JSON.stringify(query));
+    await page.click('#apply');
+    await page.locator('#notice.error').waitFor();
+    assert.match(await page.textContent('#notice'),hint);
+    assert.equal(await page.locator('#results tbody tr').count(),0);
+    assert.ok(await page.isDisabled('#save'));
+    const status = cli('status');
+    assert.equal(status.revision,before.revision);
+    assert.deepEqual(status.recordings.map(r => r.id),[id]);
+    assert.deepEqual(status.selections,[]);
+    const follow = async test => {
+      for (let i=0;i<100;i++) {
+        const live = await agent.read('monitor',{id});
+        if (test(live)) return live;
+        await delay(45);
+      }
+      assert.fail('rolling collector stopped advancing');
+    };
+    const live = await follow(r => r.sources['python.wall'].last_ns > metric.last_ns + 250000000);
+    const end = live.sources['python.wall'].last_ns;
+    const request = cli('control',{id,action:'save',request:'freeze',start_ns:end-200000000,end_ns:end});
+    const saved = cli('wait',{id:request.id,timeout_ms:5000}).outcome;
+    assert.equal(saved.status,'saved');
+    const args = {...input,id:saved.recording};
+    const answer = cli('query',args);
+    assert.equal(answer.result.measure,'wall/count');
+    assert.ok(answer.result.total > 0);
+    const rows = cli('query',{...args,query:{leaf:'blocked'}}).rows;
+    measured = {rows,weight:answer.result.total};
+    const expired = await follow(r => r.first_ns > end);
+    assert.ok(expired.sources['python.wall'].evictions > 0);
+    const reopened = await agent.read('query',args);
+    assert.equal(reopened.result.total,answer.result.total);
+    assert.deepEqual(reopened.rows,answer.rows);
+  } finally {
+    writeFileSync(join(dir,'release'),'');
+    await agent?.close();
+    await session?.close();
+    cli('wait',{id,timeout_ms:5000});
+  }
+  const raw = readFileSync(join(dir,'witness'),'utf8').trim().split('\n').map(s => JSON.parse(s));
+  const samples = measured.rows.map(row => raw[row.sequence-1]);
+  assert.equal(samples.reduce((total,r) => total + r.value,0),measured.weight);
+  assert.deepEqual(samples.map(r => r.stack),measured.rows.map(r => r.stack));
+  assert.deepEqual(samples.map(r => r.source_ns),measured.rows.map(r => r.source_ns));
 });
