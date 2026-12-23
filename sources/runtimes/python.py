@@ -28,6 +28,8 @@ active = False
 locations = {}
 events = []
 dropped = omitted_calls = 0
+samples = sample_bytes = 0
+sampler_error = None
 workers = itertools.count(1)
 local = threading.local()
 lock = threading.Lock()
@@ -136,20 +138,34 @@ def count(frame, event, arg):
         )
 
 
+def encode(**row):
+    return json.dumps(dict(row, pid=os.getpid())) + "\n"
+
+
 def emit(**row):
-    sink.write(json.dumps(dict(row, pid=os.getpid())) + "\n")
+    sink.write(encode(**row))
 
 
 def sample():
+    global sampler_error, dropped
     numbers = {}
-    while not stop.wait(period):
-        sample_once(numbers)
+    try:
+        while not stop.wait(period):
+            if getattr(sys, "_current_frames", None) is not snapshot:
+                sampler_error = "thread snapshot hook changed"
+                dropped += 1
+                return
+            sample_once(numbers)
+    except BaseException as error:
+        sampler_error = type(error).__name__
+        dropped += 1
 
 
 def sample_once(numbers):
+    global samples, sample_bytes
     before = {t.ident: t for t in threading.enumerate()}
     stamp = time.monotonic_ns()
-    seen = sys._current_frames()
+    seen = snapshot()
     seen.pop(threading.get_ident(), None)
     after = {t.ident: t for t in threading.enumerate()}
     for ident, frame in seen.items():
@@ -173,7 +189,8 @@ def sample_once(numbers):
                 )
             )
             frame = frame.f_back
-        emit(
+        line = encode(
+            sequence=samples + 1,
             name="wall",
             kind="sample",
             unit="count",
@@ -188,6 +205,13 @@ def sample_once(numbers):
             stack=frames[::-1],
             truncated=frame is not None,
         )
+        # dumps produces ASCII. Reserve room for the closing report.
+        size = len(line) + len(os.linesep) - 1
+        if sample_bytes + size > 15 << 20:
+            raise OverflowError("wall sample byte limit")
+        sink.write(line)
+        sample_bytes += size
+        samples += 1
 
 
 if jit:
@@ -199,7 +223,8 @@ elif name:
     ):
         raise RuntimeError("existing Python profiler")
 else:
-    if not hasattr(sys, "_current_frames"):
+    snapshot = getattr(sys, "_current_frames", None)
+    if not callable(snapshot):
         raise RuntimeError("Python thread stack access unavailable")
     sampler = threading.Thread(target=sample, daemon=True)
 
@@ -210,9 +235,9 @@ while not (release.is_file() and release.read_bytes() == b"release"):
         raise RuntimeError("coordinator gone")
     time.sleep(0.001)
 
+begin = time.monotonic_ns()
 if not name and not jit:
     sampler.start()
-begin = time.monotonic_ns()
 if jit:
     jit.begin = begin
 elif name:
@@ -302,7 +327,20 @@ finally:
                 )
                 for row in events:
                     emit(**row)
-    else:
+    elif os.getpid() == root:
         stop.set()
         sampler.join()
+        emit(
+            kind="event",
+            name="wall_end",
+            sequence=samples + 1,
+            samples=samples,
+            sample_bytes=sample_bytes,
+            dropped=dropped,
+            error=sampler_error,
+            complete=completed and samples > 0 and not dropped,
+            source_ns=time.monotonic_ns(),
+            start_source_ns=begin,
+            clock="time.monotonic_ns",
+        )
     sink.close()

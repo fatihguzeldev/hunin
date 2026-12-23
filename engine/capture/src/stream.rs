@@ -306,25 +306,31 @@ impl Source {
                 );
             }
         }
-        if self.id == "ruby.wall" {
+        if matches!(self.id.as_str(), "python.wall" | "ruby.wall") {
             ensure!(
                 !self.completed && sequence.is_some() && row["source_ns"].is_u64(),
-                "invalid Ruby wall sample"
+                "invalid wall sample"
             );
             if name == "wall_end" {
                 ensure!(
-                    kind == "event" && row["samples"] == self.accepted,
-                    "Ruby wall sample count mismatch"
+                    kind == "event"
+                        && row["samples"] == self.accepted
+                        && (self.accepted > 0 || row["complete"] == false),
+                    "wall sample count mismatch"
                 );
             } else {
+                let worker = match self.id.as_str() {
+                    "ruby.wall" => row["worker"].as_u64(),
+                    _ => row["worker"].as_str().and_then(|s| s.parse().ok()),
+                };
                 ensure!(
                     kind == "sample"
                         && name == "wall"
-                        && row["worker"].is_u64()
+                        && worker.is_some_and(|id| id > 0)
                         && row["stack"]
                             .as_array()
                             .is_some_and(|frames| (1..=512).contains(&frames.len())),
-                    "invalid Ruby thread stack"
+                    "invalid thread stack"
                 );
             }
         }
@@ -574,8 +580,8 @@ impl Source {
         if self.id == "pypy.jit" && !self.completed {
             self.reject("missing PyPy JIT interval summary");
         }
-        if self.id == "ruby.wall" && !self.completed {
-            self.reject("missing or incomplete Ruby wall sample summary");
+        if matches!(self.id.as_str(), "python.wall" | "ruby.wall") && !self.completed {
+            self.reject("missing or incomplete wall sample summary");
         }
         if self.id == "linux.wall" && !self.completed {
             self.reject("missing or incomplete native sample summary");

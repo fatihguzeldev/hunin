@@ -187,7 +187,7 @@ fn call_counters_and_stacks() {
     );
     let workers: std::collections::BTreeSet<_> = events
         .iter()
-        .filter(|(_, row)| row.get("artifact").is_none())
+        .filter(|(_, row)| row["kind"] == "sample")
         .filter(|(_, row)| {
             row["stack"]
                 .as_array()

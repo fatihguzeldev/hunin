@@ -228,6 +228,12 @@ with open("tids","w") as out:
                 rows = self.run_op("query", id=rid, source="python.wall", limit=1000)[
                     "rows"
                 ]
+                self.assertEqual(rows[-1]["name"], "wall_end")
+                self.assertEqual(rows[-1]["samples"], len(rows) - 1)
+                self.assertTrue(rows[-1]["complete"])
+                self.assertEqual(
+                    [r["sequence"] for r in rows], list(range(1, len(rows) + 1))
+                )
                 frames = [
                     r
                     for r in rows
@@ -243,6 +249,38 @@ with open("tids","w") as out:
                         all(f["domain"] == "python_frame" for f in row["stack"])
                     )
                     self.assertIn("time_ns", row)
+
+    def test_python_wall_loses_snapshot_hook(self):
+        script = self.root / "lost.py"
+        script.write_text("""import sys, time
+time.sleep(.12)
+def replacement():
+    raise RuntimeError("the sampler should never call this")
+sys._current_frames = replacement
+time.sleep(.12)
+assert sys._current_frames is replacement
+print(1777)
+""")
+        plan = {
+            "mode": "prepared",
+            "cwd": str(self.root),
+            "argv": [sys.executable, str(script)],
+            "sources": ["python.wall"],
+            "interval_ms": 10,
+            "checks": {"stdout": "1777" + os.linesep},
+        }
+        rid = self.run_op("record", plan=plan, request="lost")["id"]
+        item = self.wait(rid)
+        self.assertEqual(item["status"], "partial", item["summary"]["sources"])
+        self.assertTrue(item["summary"]["checks"][0]["passed"])
+        rows = self.run_op("query", id=rid, source="python.wall", limit=1000)["rows"]
+        self.assertGreater(len(rows), 1)
+        end = rows[-1]
+        self.assertEqual(end["name"], "wall_end")
+        self.assertEqual(end["error"], "thread snapshot hook changed")
+        self.assertEqual(end["samples"], len(rows) - 1)
+        self.assertGreater(end["dropped"], 0)
+        self.assertFalse(end["complete"])
 
     def test_equal_recompiled_code_has_separate_sites(self):
         rows = self.trace(
