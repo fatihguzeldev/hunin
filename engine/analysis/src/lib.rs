@@ -118,7 +118,13 @@ pub fn completed_work(row: &Value) -> Option<&Value> {
     }
 }
 
-fn reduce(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> Result<Value> {
+fn reduce<'a>(
+    rows: &[&'a Value],
+    spec: &Value,
+    op: &str,
+    membership_known: bool,
+    history: &mut time::History<'a>,
+) -> Result<Value> {
     let key = spec["field"].as_str().unwrap_or("value");
     let mut result =
         json!({"refs":rows.iter().map(|r|reference(r)).collect::<Vec<_>>(),"count":rows.len()});
@@ -181,10 +187,12 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> Re
         }
     }
     if matches!(op, "change" | "rate") {
-        result
-            .as_object_mut()
-            .unwrap()
-            .extend(time::change(rows, spec, key)?.as_object().unwrap().clone());
+        result.as_object_mut().unwrap().extend(
+            time::change(rows, spec, key, history)?
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
         return Ok(result);
     }
     if op == "value" {
@@ -330,9 +338,21 @@ fn reduce(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> Re
     Ok(result)
 }
 
-fn grouped(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> Result<Vec<Value>> {
+fn grouped<'a>(
+    rows: &[&'a Value],
+    spec: &Value,
+    op: &str,
+    membership_known: bool,
+    mut history: time::History<'a>,
+) -> Result<Vec<Value>> {
     let Some(group) = spec.get("group_by") else {
-        return Ok(vec![reduce(rows, spec, op, membership_known)?]);
+        return Ok(vec![reduce(
+            rows,
+            spec,
+            op,
+            membership_known,
+            &mut history,
+        )?]);
     };
     let keys = if let Some(key) = group.as_str() {
         vec![key]
@@ -381,7 +401,7 @@ fn grouped(rows: &[&Value], spec: &Value, op: &str, membership_known: bool) -> R
     groups
         .into_values()
         .map(|(key, items)| {
-            let mut result = reduce(&items, spec, op, membership_known)?;
+            let mut result = reduce(&items, spec, op, membership_known, &mut history)?;
             result["group"] = key;
             Ok(result)
         })
@@ -529,6 +549,15 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
         }
         result["inputs"] = Value::Array(inputs);
     }
+    let history = || {
+        if matches!(op, "change" | "rate")
+            && (selected.rows.len() != rows.len() || spec.get("group_by").is_some())
+        {
+            time::History::new(rows, max_work)
+        } else {
+            time::History::default()
+        }
+    };
     let mut output = if !conflicts.is_empty() && !raw {
         result["reason"] = json!("unresolved event identity or conflicting reports");
         vec![]
@@ -538,6 +567,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             spec,
             if op == "rows" { "count" } else { op },
             selected.unknown == 0,
+            history(),
         )?
     } else {
         match op {
@@ -594,7 +624,7 @@ fn evaluate(rows: &[Value], spec: &Value, freeze: bool) -> Result<Value> {
             "paths" | "ranking" | "callers" | "callees" => {
                 stacks::analyze(&evidence, &selected.rejected, spec, &mut result, &stacks)?
             }
-            _ => grouped(&evidence, spec, op, selected.unknown == 0)?,
+            _ => grouped(&evidence, spec, op, selected.unknown == 0, history())?,
         }
     };
     if let Some(key) = spec.get("sort") {

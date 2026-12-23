@@ -4,6 +4,7 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 fn read(row: &Value, names: &[&str]) -> Result<Option<i128>> {
     for name in names {
@@ -100,9 +101,17 @@ pub(crate) fn same_domain(a: &Value, b: &Value) -> bool {
 
 pub(crate) fn point_bounds(row: &Value) -> Result<Option<(i128, i128)>> {
     if let Some(t) = row.get("time_bounds") {
+        ensure!(
+            t.as_array().is_some_and(|v| v.len() == 2),
+            "expected two time bounds"
+        );
         let a = integer(&t[0]).context("missing time lower bound")?;
         let b = integer(&t[1]).context("missing time upper bound")?;
         ensure!(a <= b, "reversed mapped time");
+        ensure!(
+            tick(row)?.is_none_or(|tick| (a..=b).contains(&tick)),
+            "timestamp outside mapped bounds"
+        );
         return Ok(Some((a, b)));
     }
     let Some(t) = tick(row)? else { return Ok(None) };
@@ -209,7 +218,64 @@ pub(crate) fn occupancy(rows: &[&Value], spec: &Value) -> Result<Value> {
     )
 }
 
-pub(crate) fn change(rows: &[&Value], spec: &Value, key: &str) -> Result<Value> {
+// A predicate or display group chooses endpoints, never the continuity
+// history. Index only the visible population and bound repeated group scans.
+type Series<'a> = [&'a Value; 6];
+fn series(row: &Value) -> Series<'_> {
+    [
+        "_source",
+        "_generation",
+        "target",
+        "name",
+        "worker",
+        "selector",
+    ]
+    .map(|k| &row[k])
+}
+
+#[derive(Default)]
+pub(crate) struct History<'a> {
+    series: HashMap<Series<'a>, Vec<&'a Value>>,
+    remaining: usize,
+}
+
+impl<'a> History<'a> {
+    pub fn new(rows: &'a [Value], remaining: usize) -> Self {
+        let mut index = Self {
+            remaining,
+            ..Self::default()
+        };
+        for row in rows {
+            index.series.entry(series(row)).or_default().push(row);
+        }
+        index
+    }
+    fn readings(&mut self, first: &'a Value) -> Result<&[&'a Value]> {
+        let Some(rows) = self.series.get(&series(first)) else {
+            return Ok(&[]);
+        };
+        self.remaining = self
+            .remaining
+            .checked_sub(rows.len())
+            .context("counter history work limit exceeded, narrow or regroup the input")?;
+        Ok(rows)
+    }
+}
+
+fn interrupted(row: &Value) -> bool {
+    row.get("reset").is_some_and(|r| r != false)
+        || row.get("continuous").is_some_and(|r| r != true)
+        || row.get("valid").is_some_and(|r| r != true)
+        || row.get("lost").is_some_and(|r| r != false)
+        || row["time_order"] == "nonmonotonic"
+}
+
+pub(crate) fn change<'a>(
+    rows: &[&'a Value],
+    spec: &Value,
+    key: &str,
+    history: &mut History<'a>,
+) -> Result<Value> {
     let mut points = rows
         .iter()
         .map(|r| Ok((tick(r)?.context("missing counter time")?, *r)))
@@ -225,52 +291,6 @@ pub(crate) fn change(rows: &[&Value], spec: &Value, key: &str) -> Result<Value> 
     let a = field(first, key).context("missing initial reading")?;
     let b = field(last, key).context("missing final reading")?;
     let mut out = json!({"from":a,"to":b,"interval":[number(t0)?,number(t1)?],"value":null,"change":null,"rate":null});
-    for (_, row) in &points {
-        ensure!(same_domain(first, row), "incompatible counter clocks");
-        for prop in [
-            "clock",
-            "epoch",
-            "target",
-            "scope",
-            "counter",
-            "name",
-            "unit",
-            "_source",
-            "_generation",
-            "worker",
-            "pid",
-            "tid",
-            "provider",
-            "selector",
-            "device",
-            "context",
-            "queue",
-            "stream",
-            "privilege_filter",
-            "scaled",
-            "definition",
-            "counter_width",
-        ] {
-            ensure!(first[prop] == row[prop], "mismatched counter {prop}");
-        }
-        if row.get("reset").is_some_and(|r| r != false)
-            || row["continuous"] == false
-            || row["valid"] == false
-            || row["lost"] == true
-            || row["time_order"] == "nonmonotonic"
-        {
-            out["reason"] = json!("counter continuity unknown");
-            return Ok(out);
-        }
-    }
-    for w in points.windows(2) {
-        if let (Some((_, upper)), Some((lower, _))) = (point_bounds(w[0].1)?, point_bounds(w[1].1)?)
-            && upper >= lower
-        {
-            out["reason"] = json!("uncertain counter order");
-            return Ok(out);
-        }
-    }
     out["clock"] = clock(first);
     out["time_unit"] = json!(tick_unit(first));
     let counter = spec.get("counter").unwrap_or(spec);
@@ -311,6 +331,83 @@ pub(crate) fn change(rows: &[&Value], spec: &Value, key: &str) -> Result<Value> 
         || options.iter().any(|k| counter.get(*k).is_some())
         || first["quantity"] == "cumulative"
         || first["kind"] == "counter";
+    const INSTANCE: &[&str] = &[
+        "scope", "counter", "pid", "tid", "provider", "device", "context", "queue", "stream",
+    ];
+    if cumulative {
+        let left = point_bounds(first)?.context("missing initial time")?.0;
+        let right = point_bounds(last)?.context("missing final time")?.1;
+        let mut extra = Vec::new();
+        let mut references = Vec::new();
+        for &row in history.readings(first)? {
+            if !same_domain(first, row)
+                || INSTANCE.iter().any(|&k| first[k] != row[k])
+                || field(row, key).is_none() && !interrupted(row)
+            {
+                continue;
+            }
+            if let Some((lo, hi)) = point_bounds(row)?
+                && (hi < left || lo > right)
+            {
+                continue;
+            }
+            let Some(t) = tick(row)? else {
+                out["reason"] = json!("untimed counter history");
+                out["continuity_refs"] = json!([super::reference(row)]);
+                return Ok(out);
+            };
+            if let Ok(index) = points.binary_search_by_key(&t, |p| p.0)
+                && (std::ptr::eq(points[index].1, row) || super::same_report(points[index].1, row))
+            {
+                continue;
+            }
+            references.push(super::reference(row));
+            extra.push((t, row));
+        }
+        if !extra.is_empty() {
+            out["continuity_refs"] = json!(references);
+            points.extend(extra);
+            points.sort_by_key(|p| p.0);
+            points.dedup_by(|x, y| x.0 == y.0 && super::same_report(x.1, y.1));
+            if points[0].0 < t0 || points[points.len() - 1].0 > t1 {
+                out["reason"] = json!("uncertain counter order");
+                return Ok(out);
+            }
+        }
+    }
+    for (_, row) in &points {
+        ensure!(same_domain(first, row), "incompatible counter clocks");
+        ensure!(
+            series(first) == series(row) && INSTANCE.iter().all(|&k| first[k] == row[k]),
+            "mismatched counter instance"
+        );
+        if interrupted(row) {
+            out["reason"] = json!("counter continuity unknown");
+            return Ok(out);
+        }
+        for prop in [
+            "clock",
+            "unit",
+            "privilege_filter",
+            "scaled",
+            "definition",
+            "counter_width",
+        ] {
+            ensure!(first[prop] == row[prop], "mismatched counter {prop}");
+        }
+        if cumulative && field(row, key).is_none_or(|v| !v.is_number()) {
+            out["reason"] = json!("invalid counter reading");
+            return Ok(out);
+        }
+    }
+    for w in points.windows(2) {
+        if let (Some((_, upper)), Some((lower, _))) = (point_bounds(w[0].1)?, point_bounds(w[1].1)?)
+            && upper >= lower
+        {
+            out["reason"] = json!("uncertain counter order");
+            return Ok(out);
+        }
+    }
     if cumulative
         && counter["continuous"] != true
         && !points.iter().all(|(_, r)| r["continuous"] == true)
@@ -365,10 +462,10 @@ pub(crate) fn change(rows: &[&Value], spec: &Value, key: &str) -> Result<Value> 
             for pair in points.windows(2) {
                 let a = field(pair[0].1, key).context("missing reading")?;
                 let b = field(pair[1].1, key).context("missing reading")?;
-                ensure!(
-                    !super::statistics::order(b, a).is_lt(),
-                    "extended counter decreased"
-                );
+                if super::statistics::order(b, a).is_lt() {
+                    out["reason"] = json!("extended counter decreased");
+                    return Ok(out);
+                }
             }
         }
         change

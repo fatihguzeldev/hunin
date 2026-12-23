@@ -128,3 +128,55 @@ fn timeline_clock_projection_selects_the_same_input_domain() {
         assert_eq!(focused["rows"][0], *event);
     }
 }
+
+#[test]
+fn a_filtered_reset_or_drop_still_interrupts_the_counter() {
+    let mut rows = [
+        json!({"_row":"a","name":"work","worker":1,"time_ns":0,"value":100}),
+        json!({"_row":"r","name":"work","worker":1,"time_ns":10,"value":105,"reset":true}),
+        json!({"_row":"b","name":"work","worker":1,"time_ns":20,"value":110}),
+    ];
+    let spec = json!({"op":"rate","where":{"_row":["a","b"]},
+                      "counter":{"continuous":true,"extended":true}});
+    let interrupted = row(&rows, spec.clone());
+    assert_eq!(interrupted["count"], 2);
+    assert_eq!(interrupted["from"], 100);
+    assert_eq!(interrupted["to"], 110);
+    assert!(interrupted["rate"].is_null());
+    assert!(interrupted["change"].is_null());
+    assert_eq!(interrupted["continuity_refs"], json!([{"_row":"r"}]));
+    rows[1]["worker"] = json!(2);
+    assert_eq!(row(&rows, spec.clone())["change"], 10);
+    rows[1]["worker"] = json!(1);
+    rows[1]["reset"] = json!(false);
+    rows[1]["time_ns"] = json!(21);
+    rows[1]["value"] = json!(1);
+    assert_eq!(row(&rows, spec.clone())["change"], 10);
+    rows[1]["time_ns"] = json!(10);
+    assert!(row(&rows, spec.clone())["change"].is_null());
+    rows[1]["value"] = json!("bad");
+    assert!(row(&rows, spec.clone())["change"].is_null());
+    rows[1]["value"] = json!(105);
+    rows[1]["continuous"] = Value::Null;
+    assert!(row(&rows, spec.clone())["change"].is_null());
+    rows[0]["uncertainty_ns"] = json!(2);
+    rows[1]["time_ns"] = json!(-1);
+    assert!(row(&rows, spec)["change"].is_null());
+}
+
+#[test]
+fn a_group_cannot_erase_an_intermediate_wrap_or_conflicting_time_bound() {
+    let mut rows = [
+        json!({"phase":"a","time_ns":0,"value":100}),
+        json!({"phase":"b","time_ns":10,"value":3}),
+        json!({"phase":"b","time_ns":15,"value":73}),
+        json!({"phase":"a","time_ns":20,"value":110}),
+    ];
+    let spec = json!({"op":"change","group_by":"phase",
+                      "counter":{"continuous":true,"modulus":256,"max_increment":300}});
+    let result = query(&rows, &spec).unwrap();
+    assert_eq!(result["rows"][0]["change"], 266);
+    assert_eq!(result["rows"][1]["change"], 70);
+    rows[1]["time_bounds"] = json!([11, 12]);
+    assert!(query(&rows, &spec).is_err());
+}
