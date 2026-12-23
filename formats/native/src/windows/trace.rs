@@ -197,7 +197,7 @@ fn snapshot(rows: &mut [Value], index: &Join, binding: &Value) -> Option<usize> 
     Some(process)
 }
 
-fn ns(qpc: u64, freq: u64) -> Option<u64> {
+pub(super) fn ns(qpc: u64, freq: u64) -> Option<u64> {
     (u128::from(qpc) * 1_000_000_000 / u128::from(freq))
         .try_into()
         .ok()
@@ -259,7 +259,8 @@ pub(super) fn project(
         || ["events_lost", "buffers_lost"]
             .iter()
             .any(|&k| binding[k].as_u64().unwrap_or(0) > 0);
-    report["lost"] = json!(lost);
+    let io_lost = lost || report["malformed_io"].as_u64().unwrap_or(0) > 0;
+    report["lost"] = json!(io_lost);
     if let Some(meta) = binding.as_object() {
         report["bindings"] = Value::Object(
             meta.iter()
@@ -280,6 +281,7 @@ pub(super) fn project(
         snapshot(&mut rows, &index, binding)
     };
     let mut scheduler = Scheduler::default();
+    let mut operations = super::io::Operations::default();
     let mut budget = 96usize << 20;
     let mut joined = 0;
     for i in 0..rows.len() {
@@ -302,9 +304,17 @@ pub(super) fn project(
         }
         let kind = row["kind"].as_str().unwrap();
         let sample = kind == "windows.etw.sample";
-        if sample || matches!(kind, "windows.etw.switch" | "windows.etw.ready") {
+        let io = matches!(
+            kind,
+            "windows.etw.file" | "windows.etw.disk" | "windows.etw.network"
+        );
+        let scheduling = matches!(kind, "windows.etw.switch" | "windows.etw.ready");
+        if let Some(interval) = row["response_qpc"].as_u64() {
+            row["response_ns"] = json!(ns(interval, freq));
+        }
+        if sample || io || scheduling {
             let identify = |key: &str| {
-                if lost {
+                if lost || row["phase"] == "complete" {
                     None
                 } else {
                     row[key]
@@ -315,14 +325,24 @@ pub(super) fn project(
             let (worker, old) = (identify("tid"), identify("old_tid"));
             if let Some(w) = worker {
                 row["pid"] = json!(w.pid);
-                row["target"] = if root == Some(w.process) {
-                    binding["root"]["target"].clone()
-                } else {
-                    json!(format!("etw:{trace}:{}:{}", w.pid, w.process))
-                };
                 row["worker"] = json!(format!("etw:{trace}:{}:{}", n(&row, "tid"), w.thread));
             }
-            if sample {
+            if !lost
+                && let Some(pid) = row["pid"].as_u64()
+                && let Some(process) = index.processes.get(&pid).and_then(|life| life.at(t))
+            {
+                row["process_record"] = json!(process);
+                row["target"] = if root == Some(process) {
+                    binding["root"]["target"].clone()
+                } else {
+                    json!(format!("etw:{trace}:{pid}:{process}"))
+                };
+            }
+            if io {
+                if !io_lost {
+                    operations.link(&rows, i, &mut row, freq)
+                }
+            } else if sample {
                 let matched = worker
                     .context("lifetime unavailable")
                     .and_then(|w| index.stack(&rows, &row, w));

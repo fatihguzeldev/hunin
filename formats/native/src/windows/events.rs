@@ -18,7 +18,7 @@ pub(super) struct Header {
     pub cpu: u16,
 }
 
-fn word(bytes: &[u8], offset: usize, width: usize) -> Result<u64> {
+pub(super) fn word(bytes: &[u8], offset: usize, width: usize) -> Result<u64> {
     let data = bytes
         .get(offset..offset + width)
         .context("short ETW field")?;
@@ -29,7 +29,7 @@ fn word(bytes: &[u8], offset: usize, width: usize) -> Result<u64> {
     })
 }
 
-fn wide(bytes: &[u8]) -> Result<String> {
+pub(super) fn wide(bytes: &[u8]) -> Result<String> {
     let mut chars = Vec::new();
     for pair in bytes.chunks_exact(2) {
         let ch = u16::from_le_bytes([pair[0], pair[1]]);
@@ -117,7 +117,10 @@ impl Header {
                 json!({"kind":"windows.etw.ready","name":"ReadyThread","tid":d(0)?,"adjust_reason":data[4] as i8,
                     "adjust_increment":data[5] as i8,"flag":data[6] as i8})
             }
-            _ => return Ok(None),
+            _ => match super::io::decode(self, data)? {
+                Some(row) => row,
+                None => return Ok(None),
+            },
         };
         row["provider"] = json!(uuid::Uuid::from_u128(self.provider).to_string());
         row["opcode"] = json!(op);

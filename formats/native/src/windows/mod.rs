@@ -8,6 +8,8 @@ mod etl;
 #[cfg(any(windows, test))]
 mod events;
 #[cfg(any(windows, test))]
+mod io;
+#[cfg(any(windows, test))]
 mod symbols;
 #[cfg(any(windows, test))]
 mod trace;

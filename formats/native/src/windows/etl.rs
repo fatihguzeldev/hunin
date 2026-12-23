@@ -16,6 +16,7 @@ struct Consumer {
     error: Option<String>,
     skipped: u64,
     malformed: u64,
+    malformed_io: u64,
     first_issue: Option<String>,
     deadline: Instant,
     budget: usize,
@@ -63,7 +64,9 @@ impl Consumer {
         };
         match header.decode(data) {
             Ok(Some(mut row)) => {
-                row["event_number"] = json!(self.skipped + self.malformed + self.rows.len() as u64);
+                row["event_number"] = json!(
+                    self.skipped + self.malformed + self.malformed_io + self.rows.len() as u64
+                );
                 self.budget = self
                     .budget
                     .checked_sub(serde_json::to_vec(&row)?.len())
@@ -73,7 +76,12 @@ impl Consumer {
             }
             Ok(None) => self.skipped += 1,
             Err(e) => {
-                self.malformed += 1;
+                use super::io::{DISK, FILE, TCP, UDP};
+                if matches!(header.provider, DISK | FILE | TCP | UDP) {
+                    self.malformed_io += 1;
+                } else {
+                    self.malformed += 1;
+                }
                 self.first_issue.get_or_insert_with(|| e.to_string());
             }
         }
@@ -118,6 +126,7 @@ pub fn etl(bytes: &[u8], bindings: Option<&Value>) -> Result<Vec<Value>> {
         error: None,
         skipped: 0,
         malformed: 0,
+        malformed_io: 0,
         first_issue: None,
         deadline: Instant::now() + Duration::from_secs(30),
         budget: 64 << 20,
@@ -161,7 +170,7 @@ pub fn etl(bytes: &[u8], bindings: Option<&Value>) -> Result<Vec<Value>> {
         "trace_id":format!("{:x}",Sha256::digest(bytes)),
         "qpc_frequency":header.PerfFreq,"start_filetime":header.StartTime,"end_filetime":header.EndTime,
         "pointer_size":detail.PointerSize,"events_lost":detail.EventsLost,"buffers_lost":header.BuffersLost,
-        "finalized":header.EndTime!=0,"malformed":consumer.malformed,"first_issue":consumer.first_issue,
+        "finalized":header.EndTime!=0,"malformed":consumer.malformed,"malformed_io":consumer.malformed_io,"first_issue":consumer.first_issue,
         "unprojected_events":consumer.skipped,"read_error":consumer.error,"logical_processors":header.NumberOfProcessors});
     project(consumer.rows, report, bindings.unwrap_or(&Value::Null))
 }

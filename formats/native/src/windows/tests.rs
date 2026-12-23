@@ -306,3 +306,125 @@ extern "C" unsigned start() {return measured(7);}
         }
     }
 }
+
+#[test]
+fn file_requests_disk_completions_and_status_remain_distinct() {
+    use super::io::{DISK, FILE};
+    let mut rows = fixture();
+    let mut file = header(FILE, 67, 20);
+    file.version = 3;
+    let packed = |words: &[u32]| {
+        words
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let payload = packed(&[4096, 0, 9, 0, 101, 0, 51, 0, 11, 2048, 7]);
+    let read = file.decode(&payload).unwrap().unwrap();
+    assert_eq!(read["requested_bytes"], 2048);
+    assert_eq!(read["tid"], 11);
+    assert_eq!(read["file_object"], 101);
+    rows.extend([
+        event(FILE, 64, 19, &[18, 0, 11, 0, 101, 0, 0, 0, 0, 97]),
+        read,
+        event(DISK, 12, 21, &[9, 0, 11]),
+        event(
+            DISK,
+            10,
+            31,
+            &[2, 8, 4096, 0, 8192, 0, 101, 0, 9, 0, 8, 0, 11],
+        ),
+        event(FILE, 76, 33, &[9, 0, 0, 0, 0xc0000120]),
+        event(FILE, 66, 34, &[10, 0, 11, 0, 101, 0, 51, 0]),
+        event(FILE, 67, 40, &[0, 0, 9, 0, 11, 0, 101, 0, 51, 0, 100, 1]),
+    ]);
+    let result = project(rows, report(), &binding()).unwrap();
+    let disk = &result[9];
+    assert_eq!(disk["init_record"], 7);
+    assert_eq!(disk["transfer_bytes"], 4096);
+    assert_eq!(disk["response_ns"], 800);
+    assert_eq!(disk["elapsed_ns"], 1000);
+    assert_eq!(disk["submitter"], "windows:10:filetime:20000");
+    let end = &result[10];
+    assert_eq!(end["init_record"], 6);
+    assert_eq!(end["elapsed_ns"], 1300);
+    assert_eq!(end["nt_status"], 0xc0000120u32);
+    assert_eq!(result[7]["create_record"], 5);
+    assert!(result[12].get("create_record").is_none());
+}
+
+#[test]
+fn socket_endpoints_use_network_order_and_bounded_connection_identity() {
+    use super::io::{TCP, UDP};
+    let mut rows = fixture();
+    let flow = [10, 80, 0x0100007f, 0x0101a8c0, 0x5000bb01];
+    let tcp = |op, t, extra: &[u32]| event(TCP, op, t, &[&flow[..], extra, &[90, 27, 0]].concat());
+    rows.extend([
+        tcp(12, 20, &[0, 0, 100, 0]),
+        tcp(10, 23, &[200, 220]),
+        tcp(14, 24, &[]),
+        tcp(13, 25, &[]),
+        tcp(11, 26, &[]),
+        event(
+            UDP,
+            27,
+            27,
+            &[
+                10, 90, 0, 0, 0, 0x01000000, 0, 0, 0, 0x02000000, 0x35005000, 55, 9,
+            ],
+        ),
+    ]);
+    let result = project(rows, report(), &binding()).unwrap();
+    let send = &result[7];
+    assert_eq!(send["destination"], "127.0.0.1");
+    assert_eq!(send["source_address"], "192.168.1.1");
+    assert_eq!(send["destination_port"], 443);
+    assert_eq!(send["source_port"], 80);
+    assert_eq!(send["reported_bytes"], 80);
+    assert_eq!(send["connection_record"], 5);
+    assert_eq!(result[8]["name"], "retransmit");
+    assert!(result[10].get("connection_record").is_none());
+    assert_eq!(result[11]["source_address"], "::2");
+    assert_eq!(result[11]["destination"], "::1");
+    assert_eq!(result[11]["protocol"], "UDP");
+    assert!(header(TCP, 10, 12).decode(&[0; 16]).is_err());
+}
+
+#[test]
+fn ambiguity_or_loss_cannot_pair_distinct_disk_requests() {
+    use super::io::DISK;
+    let mut rows = fixture();
+    rows.extend([
+        event(DISK, 12, 21, &[9, 0, 11]),
+        event(DISK, 12, 22, &[9, 0, 11]),
+        event(DISK, 10, 25, &[1, 0, 4096, 0, 0, 0, 100, 0, 9, 0, 2, 0, 11]),
+    ]);
+    let result = project(rows.clone(), report(), &binding()).unwrap();
+    assert!(result.last().unwrap().get("init_record").is_none());
+    rows.remove(6);
+    let mut summary = report();
+    summary["events_lost"] = json!(1);
+    let result = project(rows, summary, &binding()).unwrap();
+    let last = result.last().unwrap();
+    assert!(last.get("init_record").is_none());
+    assert_eq!(last["response_ns"], 200);
+}
+
+#[test]
+fn malformed_io_only_prevents_the_affected_links() {
+    use super::io::DISK;
+    let mut rows = fixture();
+    rows.push(event(DISK, 12, 21, &[9, 0, 11]));
+    rows.push(event(
+        DISK,
+        10,
+        25,
+        &[1, 0, 4096, 0, 0, 0, 100, 0, 9, 0, 2, 0, 11],
+    ));
+    let mut summary = report();
+    summary["malformed_io"] = json!(1);
+    let result = project(rows, summary, &binding()).unwrap();
+    assert_eq!(result[0]["lost"], true);
+    assert!(result.last().unwrap()["init_record"].is_null());
+    assert_eq!(sample(&result)["stack"][0]["build"], "one:1");
+}
