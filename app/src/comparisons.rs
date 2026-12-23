@@ -261,9 +261,16 @@ fn from_trial(item: &Value, trial: &Value, position: usize, key: &str) -> Result
     for (name, setting) in plan.as_object().context("missing trial plan")? {
         match name.as_str() {
             "env" | "stdin" => row["controls"][name] = json!("unknown"),
-            "checks" | "redact_args" | "pid" | "mode" => {}
+            "checks" | "redact_args" | "pid" | "mode" | "sdk_check_scope" => {}
             _ => row["controls"][name] = setting.clone(),
         }
+    }
+    if let Some(scopes) = preview
+        .get("sdk_check_scope")
+        .or_else(|| plan.get("sdk_check_scope"))
+        && scopes.as_object().is_some_and(|s| !s.is_empty())
+    {
+        row["controls"]["sdk_check_scope"] = scopes.clone();
     }
     if let Some(bindings) = preview["binding"].as_object() {
         for (name, binding) in bindings {
@@ -478,6 +485,39 @@ pub fn save(c: &Change, args: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compare_resolved_sdk_check_populations_including_defaults() {
+        let member = |case: &str, explicit: Option<&str>| {
+            let item = json!({"id":case,"links":[case],"history":[{"case":case,"position":0,
+                "actual":{"recording":case,"status":"complete","duration_ns":1,"preparation":"passed"}}]});
+            let mut trial = json!({"case":case,"warmups":0,"plan":{"mode":"prepared"},
+                "preview":{"sdk_check_scope":{"answer":explicit.unwrap_or("latest"),"ok":"all"}}});
+            trial["plan"]["sdk_check_scope"]["ok"] = json!("all");
+            if let Some(scope) = explicit {
+                trial["plan"]["sdk_check_scope"]["answer"] = json!(scope);
+            }
+            from_trial(&item, &trial, 0, "duration_ns").unwrap()
+        };
+        for (scope, same) in [("latest", true), ("one", false), ("all", false)] {
+            let result = hunin_experiments::compare(
+                &[member("a", None)],
+                &[member("b", Some(scope))],
+                &json!({"field":"duration_ns"}),
+            )
+            .unwrap();
+            let conditions = &result["conditions"];
+            assert_eq!(conditions["controlled"], same);
+            assert_eq!(
+                conditions["changed"],
+                if same {
+                    json!([])
+                } else {
+                    json!(["sdk_check_scope"])
+                }
+            );
+        }
+    }
 
     #[test]
     fn changed_observers_and_bound_inputs_block_a_controlled_comparison() {

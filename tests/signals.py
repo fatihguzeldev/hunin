@@ -132,7 +132,7 @@ for ok in (False, True):
         self.run_op("record", request="wrong", preview=latest, plan=all_reports, reject=True)
         self.assertFalse((self.root / "starts").exists())
         for scope, verdict in (("all", "failed"), ("one", "conflicting"), ("latest", "passed")):
-            active = dict(plan, sdk_check_scope={"valid": scope, "stable": "all"})
+            active = dict(plan, sdk_check_scope={"valid": scope, "stable": scope})
             preview = self.run_op("preview", plan=active)
             key = self.run_op("record", plan=active, preview=preview, request=scope)["id"]
             failed = verdict != "passed"
@@ -147,7 +147,10 @@ for ok in (False, True):
             self.assertEqual(valid["unequal_values"], 1)
             self.assertEqual(valid["selected"]["sequence"], 1 if failed else 3)
             self.assertEqual(valid["actual"], not failed)
-            self.assertTrue(checks["sdk.stable"]["passed"])
+            self.assertEqual(checks["sdk.stable"]["passed"], scope != "one")
+            self.assertEqual(
+                checks["sdk.stable"]["verdict"], "conflicting" if scope == "one" else "passed"
+            )
             self.assertEqual(checks["sdk.stable"]["accepted_values"], 2)
             self.assertTrue(checks["exit_code"]["passed"])
         self.assertEqual((self.root / "starts").read_text().splitlines(), ["start"] * 3)
