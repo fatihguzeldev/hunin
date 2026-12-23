@@ -207,7 +207,7 @@ function activeControls(item) {
   if (item.kind === 'experiment') {
     if (allowed('signal') && ['waiting','working'].includes(item.external?.state)) {
       const ext=item.external, begin=ext.state==='waiting';
-      actions.append(element('p',ext.state+' · '+ext.definition.boundary),
+      actions.append(element('p',[ext.state,ext.case,ext.phase,ext.definition.boundary].filter(Boolean).join(' · ')),
         button(begin?'begin operation':'report completion',()=>edit('signal',{
           id:item.id,trial:ext.recording,boundary:begin?'begin':'finish',...(begin?{}:{report:{completed_work:null,outcome:null}})
         })));

@@ -152,14 +152,14 @@ impl Worker<'_> {
                         plan,
                         reviewed,
                         if preparing { deadline } else { None },
-                        if measuring {
+                        if !preparing {
                             trial.get("external")
                         } else {
                             None
                         },
                     )
                     .unwrap_or_else(|e| json!({"status":"uncertain","error":e.to_string()}));
-                if measuring && trial.get("external").is_some() {
+                if !preparing && trial.get("external").is_some() {
                     self.close_external(&recording, &mut summary)?;
                 }
                 let expired = preparing && deadline.is_some_and(|d| Instant::now() >= d);

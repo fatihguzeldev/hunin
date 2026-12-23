@@ -130,6 +130,27 @@ pub fn schedule(method: &Value) -> Result<Value> {
             trial["preparation"]["phases"] = json!(bound);
         }
     }
+    let trials = schedule["trials"].as_array().context("missing trials")?;
+    for trial in trials {
+        if let Some(owner) = trial["warmed_by"].as_u64() {
+            let before = &trials[owner as usize]["preview"]["binding"];
+            ensure!(
+                trial["preview"]["binding"] == *before,
+                "shared warmup target or inputs changed during review"
+            );
+        }
+        if let Some(owner) = trial["prepared_by"].as_u64() {
+            let origin = &trials[owner as usize];
+            if origin["preparation"]["scope"] == "target" {
+                let before = &origin["preview"]["binding"];
+                let now = &trial["preview"]["binding"];
+                ensure!(
+                    before["target"] == now["target"] && before["inputs"] == now["inputs"],
+                    "prepared target or inputs changed during review"
+                );
+            }
+        }
+    }
     Ok(schedule)
 }
 

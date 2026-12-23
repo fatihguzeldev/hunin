@@ -394,3 +394,22 @@ fn nested_completed_amounts_cannot_hide_an_elapsed_work_mismatch() {
         assert!(report["difference"].is_null());
     }
 }
+
+#[test]
+fn intervening_reset_requires_a_reviewed_preparation_and_new_warmup() {
+    let mut method = json!({"order":["A","B","A"],"max_launches":4,"cases":[
+        {"name":"A","plan":{"pid":1},"warmups":2,
+         "external":{"boundary":"read","timeout_ms":15,"warmup_scope":"target"},
+         "preparation":{"scope":"target","timeout_ms":20,"ready":{"argv":["probe"],"checks":{"stdout":"ok"}}}},
+        {"name":"B","plan":{"argv":["work"]},"preparation":{"timeout_ms":15,
+          "reset":{"argv":["reset"],"checks":{"exit_code":0}}}}
+    ]});
+    let plan = schedule(&method).unwrap();
+    assert_eq!(plan["max_launches"], 4);
+    assert_eq!(plan["external_operations"], 6);
+    assert_eq!(plan["trials"][2]["first_effect"], "ready");
+    assert!(plan["trials"][2].get("warmed_by").is_none());
+    assert!(plan["trials"][2].get("prepared_by").is_none());
+    method["max_launches"] = json!(3);
+    assert!(schedule(&method).is_err());
+}

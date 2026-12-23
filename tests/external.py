@@ -1,6 +1,8 @@
 """A persistent target belongs to the caller, including on stop or timeout."""
 
+import json
 import os
+import statistics
 import socket
 import struct
 import subprocess
@@ -8,7 +10,7 @@ import sys
 import time
 import unittest
 
-from workspace import Client
+from workspace import BIN, Client
 
 
 class External(Client):
@@ -241,6 +243,213 @@ with socket.create_connection(address, 10) as a, socket.create_connection(addres
             id=self.owner,
             **opts,
         )
+
+    def warm_method(self, scope):
+        case = dict(name="live", warmups=2, plan=dict(pid=os.getpid(), interval_ms=40),
+                    external=dict(boundary="one request", timeout_ms=5000, warmup_scope=scope,
+                                  warmup_checks=dict(checksum=1777, completed_work=1)))
+        return dict(cases=[case], repetitions=2, max_launches=0,
+                    checks=[dict(field="external.report.checksum", equals=1777)])
+
+    def test_warmed_process_is_reused_without_counting_warmup_samples(self):
+        for scope in ["case","block","attempt","target"]:
+            method = self.warm_method(scope)
+            preview = self.run_op("schedule", method=method)
+            self.assertEqual(preview["max_launches"],0)
+            self.assertEqual(preview["external_operations"],4 if scope in ("case","target") else 6)
+        self.assertEqual(preview["preparations"],2)
+        self.assertEqual(preview["external_wait_budget_ms"],20000)
+        self.assertEqual(preview["trials"][1]["warmed_by"],0)
+        self.owner = self.run_op("experiment",method=method,preview=preview,request="start")["id"]
+        log = self.root / "work"
+        ids = []
+        for index,role in enumerate(["warmup","warmup","measure","measure"]):
+            current = self.awaiting(ids[-1] if ids else None)
+            ids.append(current)
+            ext = self.run_op("get",id=self.owner)["external"]
+            self.assertEqual(ext["phase"],role)
+            self.assertEqual(ext["position"],int(index == 3))
+            self.signal(current,"begin",f"begin{index}")
+            with log.open("a") as f:
+                f.write(f"{os.getpid()} {current} {role}\n")
+            self.signal(current,"finish",f"end{index}",
+                        report=dict(completed_work=1,checksum=sum(range(60))+7,outcome=True))
+        closed = self.wait(self.owner)
+        self.assertEqual(closed["status"],"complete")
+        self.assertEqual(len(set(ids)),4)
+        self.assertEqual(len(log.read_text().splitlines()),4)
+        self.assertEqual(closed["positions"][0]["recordings"],ids[:3])
+        self.assertEqual(closed["positions"][1]["recordings"],ids[3:])
+        self.assertEqual([h["actual"]["recording"] for h in closed["history"]],ids[2:])
+        for rid in ids[:2]:
+            warmup = self.run_op("get",id=rid)
+            self.assertTrue(warmup["warmup"])
+            self.assertEqual(warmup["summary"]["execution"]["external"]["phase"],"warmup")
+            self.assertTrue(all(check["passed"] for check in warmup["summary"]["checks"]))
+        self.signal(ids[0],"begin","again",reject=True)
+
+    def test_missing_warmup_output_blocks_measurement_even_on_continuation(self):
+        method = self.warm_method("target")
+        method["continue_on"]=["failed"]
+        self.owner = self.run_op("experiment",method=method,request="run")["id"]
+        current = self.awaiting()
+        self.signal(current,"begin","begin")
+        self.signal(current,"finish","finish",report=dict(completed_work=1,outcome=True))
+        closed = self.run_op("wait", id=self.owner, expected_exit=1)
+        self.assertEqual(closed["positions"][0]["status"],"preparation_failed")
+        self.assertEqual(closed["positions"][0]["recordings"],[current])
+        self.assertEqual(closed["positions"][1]["status"],"unstarted")
+        actual = closed["history"][0]["actual"]
+        self.assertEqual(actual["phase"],"warmup")
+        self.assertTrue(any(check.get("available") is False for check in actual["checks"]))
+
+    def test_replacing_a_warmed_target_prevents_the_next_request(self):
+        def launch():
+            return subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"],
+                                    stdin=subprocess.PIPE)
+
+        method = self.warm_method("target")
+        with launch() as first:
+            try:
+                method["cases"][0]["plan"]["pid"] = first.pid
+                method["cases"][0]["warmups"] = 1
+                self.owner = self.run_op("experiment",method=method,request="begin")["id"]
+                current = None
+                for index in range(2):
+                    current = self.awaiting(current)
+                    self.signal(current,"begin",f"begin{index}")
+                    if index == 1:
+                        self.run_op("control",id=self.owner,action="pause",request="pause",
+                                    timeout_ms=5000)
+                    self.signal(current,"finish",f"finish{index}",
+                                report=dict(outcome=True,completed_work=1,checksum=1777))
+                until = time.monotonic() + 5
+                while time.monotonic() < until:
+                    item = self.run_op("get",id=self.owner)
+                    if item["status"] == "paused":
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(item["status"],"paused")
+            finally:
+                first.stdin.close()
+        with launch() as replacement:
+            try:
+                self.run_op("resume",request="resume",id=self.owner,expected_version=item["version"])
+                result = self.wait(self.owner)
+                self.assertEqual(len(result["history"]),1)
+                self.assertEqual(result["positions"][1]["status"],"unstarted")
+                self.assertEqual(result["positions"][1]["recordings"],[])
+                self.assertTrue(result["summary"]["unstarted_step"])
+                self.assertIsNone(replacement.poll())
+            finally:
+                replacement.stdin.close()
+
+    def test_shared_warmup_cannot_cover_different_operations(self):
+        method = self.warm_method("target")
+        case = method["cases"][0]
+        other = dict(case, name="other",external=dict(case["external"],boundary="another unit"))
+        method["cases"].append(other)
+        self.run_op("schedule",method=method,reject=True)
+        self.run_op("experiment",method=method,request="invalid",reject=True)
+        self.assertEqual(self.run_op("status")["experiments"],[])
+
+    def test_first_use_and_warmed_balanced_pairs_from_independent_receipts(self):
+        # The same two implementations execute one fresh work item per trial.
+        # Only a declared warmup may have populated its per-item cache.
+        builds = {}
+        for name, calculation in [("A","sum(range(60))"),("B","59*60//2")]:
+            build = self.root / (name + ".py")
+            build.write_text(f"""import sys
+cache = {{}}
+for request in sys.stdin:
+    slot, rid = request.split()
+    prior = slot in cache
+    cache[slot] = {calculation} + 7
+    with open(sys.argv[1],"a") as log:
+        print("{name}", slot, rid, int(prior), cache[slot], file=log)
+    print(cache[slot],flush=True)
+""")
+            builds[name] = build
+        log = self.root / "operations"
+        saved = []
+        witnesses = []
+        for warmups in [0,1]:
+            log.write_text("")
+            workers = {name:subprocess.Popen([sys.executable,"-I",str(build),str(log)],
+                       stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+                       for name, build in builds.items()}
+            try:
+                cases = [dict(name=name,warmups=warmups,
+                              plan=dict(pid=worker.pid,inputs=[str(builds[name])]),
+                              external=dict(boundary="decode",timeout_ms=5000))
+                         for name,worker in workers.items()]
+                analysis = dict(field="external.interval_ns",pair_by="pair",summary="median",
+                                required_checks=["external.report.checksum"])
+                method = dict(cases=cases,repetitions=2,order="balanced",budget=4,max_launches=0,
+                              checks=[dict(field="external.report.checksum",equals=1777)],
+                              comparison=dict(a="A",b="B",method=analysis))
+                preview = self.run_op("schedule",method=method)
+                self.assertEqual(log.read_text(),"")
+                order = [t["case"] for t in preview["trials"]]
+                self.assertEqual(order,["A","B","B","A"])
+                intent = dict(method=method,preview=preview,request=f"balanced-{warmups}")
+                self.owner = self.run_op("experiment",**intent)["id"]
+                raw = dict(A=[],B=[])
+                records = dict(A=[],B=[])
+                expected = []
+                current = None
+                for slot, name in enumerate(order):
+                    for step in range(warmups+1):
+                        current = self.awaiting(current)
+                        if len(expected)==2:
+                            # Discard the reply. A fresh CLI must resolve it before dispatching work.
+                            req = dict(request="begin-"+current,id=self.owner,trial=current,boundary="begin")
+                            subprocess.run([str(BIN),"--project",str(self.project),"--json","signal","-"],
+                                           input=json.dumps(req),text=True,check=True,timeout=5,
+                                           stdout=subprocess.DEVNULL)
+                            start = self.run_op("request",request=req["request"])
+                            self.assertEqual(start.pop("current_status"),"active")
+                            self.assertEqual(start["state"],"working")
+                            self.assertEqual(self.run_op("experiment",**intent)["id"],self.owner)
+                            self.assertEqual(self.run_op("signal",**req),start)
+                        else:
+                            start = self.signal(current,"begin","begin-"+current)
+                        worker = workers[name]
+                        print(slot,current,file=worker.stdin,flush=True)
+                        checksum = int(worker.stdout.readline())
+                        finish = self.signal(current,"finish","finish-"+current,
+                                             report=dict(completed_work=1,outcome=True,checksum=checksum))
+                        expected.append(f"{name} {slot} {current} {step} 1777")
+                        if step == warmups:
+                            raw[name].append(finish["host_monotonic_ns"]-start["host_monotonic_ns"])
+                            records[name].append(current)
+                self.assertEqual(self.wait(self.owner)["status"],"complete")
+                self.assertEqual(log.read_text().splitlines(),expected)
+                args = dict(a=[dict(experiment=self.owner,case="A")],
+                            b=[dict(experiment=self.owner,case="B")],method=analysis)
+                result = self.run_op("compare_saved",**args)
+                self.assertFalse(result["retrospective"])
+                self.assertEqual(result["unit"],"ns")
+                self.assertEqual(result["decision"],"inconclusive")
+                self.assertEqual(result["difference"],statistics.median(raw["B"])-statistics.median(raw["A"]))
+                diffs = [b-a for a,b in zip(raw["A"],raw["B"])]
+                self.assertEqual([p["difference"] for p in result["paired"]["pairs"]],diffs)
+                for arm in ["a","b"]:
+                    rows = result[arm]["included"]
+                    self.assertEqual([r["_recording"] for r in rows],records[arm.upper()])
+                stored = self.run_op("save_comparison", **args,revision=result["view"],
+                                     request=f"save-{warmups}")
+                saved.append(stored["id"])
+                witnesses.append(result["paired"])
+            finally:
+                for worker in workers.values():
+                    worker.stdin.close()
+                    worker.wait(timeout=5)
+                    worker.stdout.close()
+        before = log.read_bytes()
+        for key,paired in zip(saved,witnesses):
+            self.assertEqual(self.run_op("get",id=key)["result"]["paired"],paired)
+        self.assertEqual(log.read_bytes(),before)
 
     def test_two_operations_on_one_process(self):
         self.launch()

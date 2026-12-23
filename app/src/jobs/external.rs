@@ -71,9 +71,11 @@ impl Worker<'_> {
             c.authorized(self.owner,self.secret)?;
             ensure!(c.control(self.owner)?.is_none(),"observation stopped");
             let mut item=c.get(self.owner)?;
+            let step=c.get(recording)?;
             let now=hunin_capture::host_monotonic_ns().context("host clock unavailable")?;
             let deadline=now.checked_add(external["timeout_ms"].as_u64().context("no deadline")?*1_000_000).context("deadline overflow")?;
             item["external"]=json!({"recording":recording,"definition":external,"state":"waiting",
+                "phase":step["phase"],"phase_attempt":step["phase_attempt"],"position":step["trial"],"case":step["case"],
                 "waiting_ns":now,"deadline_ns":deadline,"scope":"participant acknowledgements on the observer monotonic clock"});
             c.put(item)?;
             Ok(())
@@ -116,6 +118,20 @@ impl Worker<'_> {
                 "complete"
             });
             summary["checks"] = json!([{"name":"external.outcome","producer":"participant","expected":true,"actual":ok,"passed":ok}]);
+            if ext["phase"] == "warmup"
+                && let Some(checks) = ext["definition"]["warmup_checks"].as_object()
+            {
+                for (key, expected) in checks {
+                    let got = ext["report"].get(key);
+                    let passed = got == Some(expected);
+                    summary["checks"].as_array_mut().context("missing check results")?.push(json!({
+                        "name":format!("external.report.{key}"),"producer":"participant","expected":expected,"actual":got,
+                        "passed":passed,"available":got.is_some()}));
+                    if !passed {
+                        summary["status"] = json!("failed");
+                    }
+                }
+            }
         } else {
             ext["state"] = json!(if reason == "external timeout" {
                 "expired"

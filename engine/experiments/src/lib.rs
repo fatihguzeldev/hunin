@@ -246,7 +246,10 @@ pub fn schedule(method: &Value) -> Result<Value> {
         let case = by_name[name];
         let warmups = count(case, "warmups", warmups)?;
         if let Some(external) = case.get("external") {
-            validate_keys(external, &["boundary", "timeout_ms"])?;
+            validate_keys(
+                external,
+                &["boundary", "timeout_ms", "warmup_scope", "warmup_checks"],
+            )?;
             ensure!(
                 external["boundary"]
                     .as_str()
@@ -259,7 +262,6 @@ pub fn schedule(method: &Value) -> Result<Value> {
             let plan = &case["plan"];
             ensure!(
                 plan["pid"].is_u64()
-                    && warmups == 0
                     && plan.get("checks").is_none()
                     && plan.get("duration_ms").is_none()
                     && plan
@@ -291,6 +293,7 @@ pub fn schedule(method: &Value) -> Result<Value> {
             trial["first_effect"] = json!("attach and wait for begin");
         }
         preparation.resolve(case, &mut trial)?;
+        preparation.external(&mut trial)?;
         remaining = remaining
             .checked_sub(serde_json::to_vec(&trial)?.len())
             .context("expanded schedule exceeds limit")?;
@@ -308,6 +311,13 @@ pub fn schedule(method: &Value) -> Result<Value> {
     let mut plan = json!({"version":1,"order":order,"seed":method["seed"],"random_method":"ChaCha8-v1",
         "budget":budget,"max_launches":attempts,"device_executions":device_executions,"preparations":preparation.launches+trials.iter().map(|trial|trial["warmups"].as_u64().unwrap() as usize).sum::<usize>(),
         "checks":checks,"continue_on":method["continue_on"],"trials":trials,"stop_when":method["stop_when"]});
+    if preparation.external_operations > 0 {
+        plan["external_operations"] = json!(preparation.external_operations);
+        plan["external_wait_budget_ms"] = json!(preparation.external_wait_ms);
+        plan["external_effects"] = json!(
+            "one begin and finish per warmup and measurement. the deadline covers waiting and work after each ready signal. timeout stops observation and admission, not the borrowed target"
+        );
+    }
     if let Some(comparison) = method.get("comparison") {
         plan["comparison"] = declaration::bind(comparison, &plan)?;
     }

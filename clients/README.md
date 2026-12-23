@@ -173,9 +173,9 @@ a case can include `preparation` with its own `timeout_ms`, a `reset` plan and a
 
 ## measure work on a persistent target
 
-use a case with a `plan.pid`, a required process source and `external` containing a named `boundary` and a finite `timeout_ms`. this mode uses no warmup. the caller supplies the trigger and the completion report.
+use a case with a `plan.pid`, a required process source and `external` containing a named `boundary` and a finite `timeout_ms`. the case's `warmups` count applies to operations in the same process. each one has a separate recording and deadline. `external.warmup_scope` defaults to `attempt` and can be `case`, `block` or `target` for a shared preparation. reuse requires an identical plan and boundary, the same process lifetime and unchanged reviewed inputs. a reset invalidates prior warmups. set `external.warmup_checks` to expected report fields such as `{"completed_work":1}`. a missing or failed value, failed outcome or lost required source stops the experiment before measurement. the schedule shows the maximum operation count and total time allowed after the waiting signals. the caller supplies the trigger and the completion report.
 
-1. after starting the experiment, wait for `get` to show `external.state` as `waiting`. take `trial` from `external.recording`.
+1. after starting the experiment, wait for `get` to show `external.state` as `waiting`. check `external.case` and `external.phase` (warmup or measure), then take `trial` from `external.recording`. repeat for each new recording.
 2. call `signal` with a request id, the experiment `id`, `trial` and `boundary` set to `begin`. wait for acknowledgement before issuing the work.
 3. call `signal` with a new request id for the same trial, `boundary` set to `finish` and a `report` containing `completed_work`, a boolean `outcome` and any fields required by the checks. verify the recorded result before continuing.
 

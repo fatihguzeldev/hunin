@@ -7,9 +7,68 @@ use std::collections::BTreeMap;
 pub(super) struct Preparation {
     seen: BTreeMap<String, (usize, Value)>,
     pub launches: usize,
+    warmed: BTreeMap<(u64, String), (usize, Value)>,
+    pub external_operations: usize,
+    pub external_wait_ms: u64,
 }
 
 impl Preparation {
+    // Each external boundary consumes an authorization for participant
+    // work, even though it launches no process. Only a persistent process
+    // can share a completed warmup. A reset retires its prior preparation.
+    pub fn external(&mut self, trial: &mut Value) -> Result<()> {
+        let Some(ext) = trial.get("external") else {
+            return Ok(());
+        };
+        let pid = trial["plan"]["pid"].as_u64().context("external PID")?;
+        let timeout = ext["timeout_ms"].as_u64().context("external deadline")?;
+        let mut count = trial["warmups"].as_u64().context("warmups")? as usize;
+        ensure!(
+            count > 0 || (ext.get("warmup_scope").is_none() && ext.get("warmup_checks").is_none()),
+            "warmup settings require a positive count"
+        );
+        if let Some(checks) = ext.get("warmup_checks") {
+            ensure!(
+                checks.as_object().is_some_and(
+                    |m| !m.is_empty() && m.keys().all(|k| !k.is_empty() && k != "outcome")
+                ),
+                "warmup_checks must name expected report values, outcome must always pass"
+            );
+        }
+        let share = match ext
+            .get("warmup_scope")
+            .map_or(Some("attempt"), Value::as_str)
+        {
+            Some("attempt") => None,
+            Some("target") => Some("target".into()),
+            Some("block") => Some(format!("block:{}", trial["block"])),
+            Some("case") => Some(format!("case:{}", trial["case"])),
+            _ => bail!("unknown warmup scope"),
+        };
+        if let Some(group) = share {
+            let position = trial["position"].as_u64().context("missing position")? as usize;
+            let recipe = json!([count, trial["plan"], ext]);
+            if let Some((owner, prior)) = self.warmed.get(&(pid, group.clone())) {
+                ensure!(*prior == recipe, "shared warmup differs within one scope");
+                count = 0;
+                trial["warmed_by"] = json!(owner);
+                trial["warmups"] = json!(0);
+            } else {
+                self.warmed.insert((pid, group), (position, recipe));
+            }
+        }
+        if count > 0 && trial.get("preparation").is_none() {
+            trial["first_effect"] = json!("attach and wait for warmup");
+        }
+        self.external_operations += count + 1;
+        ensure!(
+            self.external_operations <= 10_000,
+            "external operation limit exceeded"
+        );
+        self.external_wait_ms += (count as u64 + 1) * timeout;
+        Ok(())
+    }
+
     pub fn resolve(&mut self, case: &Value, trial: &mut Value) -> Result<()> {
         let Some(p) = case.get("preparation") else {
             return Ok(());
@@ -37,6 +96,13 @@ impl Preparation {
             ensure!(p == prior, "shared preparation differs within one scope");
             trial["prepared_by"] = json!(owner);
             return Ok(());
+        }
+        if p.get("reset").is_some() {
+            // Commands do not declare which other processes or shared
+            // resources they reset. Re-expand the affected preparation in
+            // the preview, and charge the original launch limits again.
+            self.warmed.clear();
+            self.seen.clear();
         }
         self.seen.insert(group, (current, p.clone()));
         let mut phases = vec![];
