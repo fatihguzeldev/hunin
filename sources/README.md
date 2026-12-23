@@ -142,10 +142,11 @@ run `python3 scripts/test.py managed` with the JDK and .NET 10 SDK on `PATH`, `J
 
 ## browsers and devices
 
-the `chromium`, `firefox` and `safari` bundles contain a document and script. typescript variants are `browser-typescript`, `firefox-typescript` and `safari-typescript`. set `browser_page` and end `argv` with `{page}`. a private loopback listener serves the bound page as `index.html`. optional `browser_script`, `browser_frame` and `browser_worker` inputs are served as `probe.js`, `frame.html` and `worker.js` under the same random path. keep profiles and page urls private. prepared mode also serves `hunin.js`. sdk delivery is synchronous and can change timings. omitting `sdk` makes `observe` a no-op. in prepared mode use inline source maps with original sources for typescript attribution. attachment by pid observes process resources without connecting to existing documents.
+the `chromium`, `firefox` and `safari` bundles contain a document and script. typescript variants are `browser-typescript`, `firefox-typescript` and `safari-typescript`. set `browser_page` and end `argv` with `{page}`. a private loopback listener serves the bound page as `index.html`. optional `browser_script`, `browser_frame` and `browser_worker` inputs are served as `probe.js`, `frame.html` and `worker.js` under the same random path. keep profiles and page urls private. prepared mode also serves `hunin.js`. sdk delivery is synchronous and can change timings. omitting `sdk` makes `observe` a no-op. in prepared mode use inline source maps with original sources for typescript attribution. by default, attachment by pid observes process resources without connecting to existing documents.
 
 | id | setup and effects |
 | --- | --- |
+| `chromium.page` | attach to a [selected running document](#attach-to-a-running-chromium-document) on linux or macos with authorized local DevTools access. |
 | `chromium.trace` | chromium startup tracing in a fresh user-data directory. records the devtools timeline, loading, user timing and v8 with cpu sampling. traces may include unrelated browser activity. the example dumps the dom. |
 | `firefox.profile` | firefox with a fresh profile and gecko profiler shutdown export. requests 4 ms sampling on main and dom worker threads. decoding depends on the format version. the example writes a screenshot in the working directory. |
 | `safari.timeline` | use `["node","{page}"]` on macos with node 22 or later and existing safari automation permission. launch mode serves the unchanged files. the helper opens one new visible webdriver session with `/usr/bin/safaridriver`, checks the apple listener with `lsof` and `ps`, reads `body.innerText` and up to 4096 buffered performance entries after load, then requests deletion of that session. earlier evictions may be unknown. process rows distinguish the node coordinator from the shared safari app, excluding webcontent. the shared app can stay open. |
@@ -178,3 +179,19 @@ the retained JSONL includes the original counter endpoints or CUPTI images. for 
 - `time_ns` on process readings is relative to the recording's monotonic clock. keep source timestamps, receipt times and clock uncertainty distinct. a missing aligned timestamp cannot establish ordering against other sources. inspect sampling gaps, dropped events, rejection counts and source coverage even when output checks pass.
 - `rolling: {}` requests a volatile buffer of up to 10000 rows and 8 MiB. the maximum settings are 500000 rows and 64 MiB. use periodic sources or `python.wall` and `python.memory`. save an interval before analysis. exit-only profiles require ordinary recording.
 - no automatic privilege changes, browser attachment to an existing document, general native unwind or automatic device replay is provided. collection overhead depends on the workload. use separate controls to assess it.
+
+
+### attach to a running chromium document
+
+use this only with an authorized browser already listening for DevTools on IPv4 loopback. get the browser pid and port from the existing owner. use the selected page’s `Target.getTargetInfo` target id and top frame’s `Page.getFrameTree` loader id. use the same target through preview and recording. these values are examples.
+
+```json
+{"mode":"attach","pid":30102,"duration_ms":5000,"sources":["chromium.page"],
+ "browser_context":{"port":9231,"target":"0B33892CDC654CAFB5036DBA80F4C98E","loader":"EFD9AE090A641783F50DD809858D64F8"}}
+```
+
+preview checks the selected process and plan without contacting DevTools. recording checks the same-user listener and accepted connection against the process lifetime before sending a handshake to that page. on macos this uses `/usr/sbin/lsof`. use 100 to 30000 ms, allowing time for the checks. the recorder never enumerates tabs, navigates, evaluates code, changes browser flags or terminates the browser. enabling the debugger and profiler can slow or pause work and interact with existing debugging clients. keep the port and recording private. other contexts can appear transiently in protocol messages.
+
+`browser.attached` identifies the frame, loader and unique default execution context. the retained CPU profile is filtered. it includes only script nodes in that context and samples ending at those nodes. ancestor paths can be incomplete. sample deltas span the interval between retained samples in the V8 clock. script URLs and function names can be sensitive. attached pages expose generated locations and script hashes. no source maps are fetched. workers, nested frames and other worlds are excluded. any separately requested process measurements still cover the shared browser process.
+
+navigation replacing the document, page closure, lost identity, a 16 MiB protocol limit or a finalization timeout can leave a partial observation with no usable profile. inspect the source status and reason. [the live control](../engine/capture/tests/browser_attach.rs) uses a separate disposable headless profile. run `python3 scripts/test.py browser-attach` with `HUNIN_CHROMIUM` pointing to the headless executable.

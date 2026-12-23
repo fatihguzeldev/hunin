@@ -21,6 +21,7 @@ CONTROLS = {
     "safari": "safari_page_sdk",
     "page-ts": "browser_typescript_sdk",
     "browser": "chromium_startup_trace",
+    "browser-attach": "chromium_selected_document",
     "managed": "managed_profiles",
     "bun": "bun_cpu",
     "memory": "allocations_and_gc",
