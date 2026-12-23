@@ -148,51 +148,20 @@ fn regions(pid: u32, limit: usize) -> Value {
         "regions":mappings})
 }
 
-// Safety: T must be the integer-only ABI for this read-only sysctl. Validate
-// the returned size before reading even if the kernel reports success.
-unsafe fn sysctl<T>(name: &std::ffi::CStr) -> Result<T> {
-    let mut value = mem::MaybeUninit::<T>::zeroed();
-    let mut size = mem::size_of::<T>();
-    let rc = unsafe {
-        libc::sysctlbyname(
-            name.as_ptr(),
-            value.as_mut_ptr().cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc != 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    ensure!(size == mem::size_of::<T>(), "unexpected sysctl result size");
-    Ok(unsafe { value.assume_init() })
-}
-
 #[allow(deprecated)]
 fn statistics() -> Result<libc::vm_statistics64> {
-    unsafe extern "C" {
-        fn mach_port_deallocate(
-            task: libc::mach_port_t,
-            name: libc::mach_port_t,
-        ) -> libc::kern_return_t;
-    }
     let mut data: libc::vm_statistics64 = unsafe { mem::zeroed() };
     let mut count = libc::HOST_VM_INFO64_COUNT;
     // host_statistics64 can return an earlier revision than the SDK. Only
     // use the common fields through rev1. Release our send right on failure too.
-    let (rc, released) = unsafe {
-        let port = libc::mach_host_self();
-        ensure!(port != 0, "missing host port");
-        let rc = libc::host_statistics64(
+    let rc = with_host(|port| unsafe {
+        Ok(libc::host_statistics64(
             port,
             libc::HOST_VM_INFO64,
             std::ptr::from_mut(&mut data).cast(),
             &mut count,
-        );
-        (rc, mach_port_deallocate(libc::mach_task_self(), port))
-    };
-    ensure!(released == 0, "failed to release VM host port ({released})");
+        ))
+    })?;
     ensure!(
         rc == 0
             && count as usize * mem::size_of::<libc::integer_t>()

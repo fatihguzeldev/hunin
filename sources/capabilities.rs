@@ -151,6 +151,12 @@ impl Provider {
                 "interval_ms",
                 "process bytes, page faults, system pages, physical load percentage",
             ),
+            "macos.host" => (
+                "*",
+                "cpu host system capacity processor",
+                "interval_ms",
+                "Mach user, system, idle and nice ticks by logical processor and host",
+            ),
             "macos.vm" => (
                 "*",
                 "memory process virtual resident_memory footprint peak fault mapping host pressure swap",

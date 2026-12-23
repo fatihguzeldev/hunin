@@ -194,6 +194,24 @@ fn host_totals_have_distinct_scope_and_real_process_limits() {
     );
     assert!(host["ticks"]["user"].is_u64() && host["ticks"]["idle"].is_u64());
     assert!(host["logical_processors_online"].is_u64());
+    assert_eq!(host["units"]["ticks"]["system"], "ticks");
+    let visible = std::fs::read_to_string("/proc/stat").unwrap();
+    let processors = host["processors"].as_object().unwrap();
+    for (name, fields) in processors {
+        let now = visible
+            .lines()
+            .find(|line| line.split_ascii_whitespace().next() == Some(name))
+            .unwrap();
+        let user = now
+            .split_ascii_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        assert!(fields["user"].as_u64().unwrap() <= user);
+        assert_eq!(host["units"]["processors"][name]["user"], "ticks");
+    }
+    assert!(!processors.is_empty());
     let limits = rows.iter().find(|r| r["name"] == "process_limits").unwrap();
     assert_eq!(limits["target"], process["target"]);
     assert_eq!(limits["pid_namespace"], limits["observer_pid_namespace"]);

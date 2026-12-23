@@ -71,8 +71,8 @@ impl Snapshots {
             "windows.sockets" => platforms::sockets::rows(root),
             #[cfg(target_os = "linux")]
             "linux.cgroup" => platforms::cgroup::rows(root),
-            #[cfg(target_os = "linux")]
-            "linux.host" => platforms::host::rows(root),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            "linux.host" | "macos.host" => platforms::host::rows(root),
             #[cfg(target_os = "linux")]
             "linux.io" => platforms::io::rows(root),
             #[cfg(target_os = "linux")]

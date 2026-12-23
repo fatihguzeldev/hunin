@@ -1,3 +1,4 @@
+pub(crate) mod host;
 pub(crate) mod nettop;
 pub(crate) mod sockets;
 pub(crate) mod unwind;
@@ -49,6 +50,44 @@ fn boot() -> Result<&'static str> {
         .to_owned();
     Ok(BOOT.get_or_init(|| id))
 }
+// Safety: T must be the integer-only ABI for this read-only sysctl. Validate
+// the returned size before reading even if the kernel reports success.
+unsafe fn sysctl<T>(name: &std::ffi::CStr) -> Result<T> {
+    let mut value = mem::MaybeUninit::<T>::zeroed();
+    let mut size = mem::size_of::<T>();
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    ensure!(size == mem::size_of::<T>(), "unexpected sysctl result size");
+    Ok(unsafe { value.assume_init() })
+}
+
+// mach_host_self grants an additional send right on each invocation.
+#[allow(deprecated)]
+fn with_host<T>(read: impl FnOnce(libc::host_t) -> Result<T>) -> Result<T> {
+    unsafe extern "C" {
+        fn mach_port_deallocate(
+            task: libc::mach_port_t,
+            name: libc::mach_port_t,
+        ) -> libc::kern_return_t;
+    }
+    let port = unsafe { libc::mach_host_self() };
+    ensure!(port != 0, "missing host port");
+    let result = read(port);
+    let released = unsafe { mach_port_deallocate(libc::mach_task_self(), port) };
+    ensure!(released == 0, "failed to release host port ({released})");
+    result
+}
+
 #[allow(deprecated)] // libSystem ABI used by libc and mach2 is identical.
 pub fn sample(pid: u32) -> Result<Sample> {
     let first = bsd(pid)?;

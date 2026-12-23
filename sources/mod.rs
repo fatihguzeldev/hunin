@@ -64,10 +64,10 @@ impl Provider {
     ) -> Result<()> {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
-            | "macos.unwind" | "macos.sockets" | "macos.nettop" | "macos.vm" | "linux.host"
-            | "linux.vm" | "linux.io" | "linux.perf" | "linux.unwind" | "linux.sockets"
-            | "linux.images" | "linux.cgroup" | "windows.images" | "windows.sockets"
-            | "windows.vm" | "windows.etw" => Ok(()),
+            | "macos.unwind" | "macos.sockets" | "macos.nettop" | "macos.host" | "macos.vm"
+            | "linux.host" | "linux.vm" | "linux.io" | "linux.perf" | "linux.unwind"
+            | "linux.sockets" | "linux.images" | "linux.cgroup" | "windows.images"
+            | "windows.sockets" | "windows.vm" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -156,7 +156,7 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         Provider{
             id:"linux.host",output:Process,modes:MODES,hold:false,
             scope:"visible host CPU counters, frequency policies, root process resource and namespace limits",
-            setup:"Reads /proc/stat, procfs process status and limits, and visible cpufreq policies. Host CPU totals include unrelated work. Quotas require linux.cgroup."
+            setup:"Reads /proc/stat including up to 1024 logical processors, procfs process status and limits, and visible cpufreq policies. Host CPU totals include unrelated work. Quotas require linux.cgroup."
         },
         #[cfg(target_os="linux")]
         Provider{
@@ -187,6 +187,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"macos.sockets",output:Process,modes:MODES,hold:false,
             scope:"root process TCP and UDP descriptors, endpoints, socket states and queue gauges",
             setup:"libproc reads numeric addresses and ports. Up to 2048 descriptors and 256 sockets per tick. Aliases may share queues. Misses activity between reads. No payload."
+        },
+        #[cfg(target_os="macos")]
+        Provider{
+            id:"macos.host",output:Process,modes:MODES,hold:false,
+            scope:"system-wide CPU ticks for the whole host and each logical processor, including unrelated activity",
+            setup:"Reads Mach host statistics each tick. Includes CPU counts and available frequency specifications. 32-bit tick counters can wrap. No process affinity or measured clock frequency."
         },
         #[cfg(target_os="macos")]
         Provider{

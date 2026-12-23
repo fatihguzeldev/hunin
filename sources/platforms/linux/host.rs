@@ -2,7 +2,7 @@
 // observed process supplies only the association and its own limits.
 use super::*;
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::Path,
 };
 
@@ -35,9 +35,7 @@ fn frequency() -> Result<Value> {
     )
 }
 
-fn counters(line: &str) -> Result<Value> {
-    let mut tokens = line.split_ascii_whitespace();
-    ensure!(tokens.next() == Some("cpu"), "missing host CPU line");
+fn counters(mut tokens: std::str::SplitAsciiWhitespace<'_>) -> Result<Value> {
     let mut data = json!({});
     for name in [
         "user",
@@ -57,6 +55,49 @@ fn counters(line: &str) -> Result<Value> {
     }
     ensure!(data["idle"].is_u64(), "missing host CPU counters");
     Ok(data)
+}
+
+fn units(counts: &Value) -> Value {
+    let mut units = json!({});
+    for key in counts.as_object().unwrap().keys() {
+        units[key] = json!("ticks");
+    }
+    units
+}
+
+fn processors(mut input: impl BufRead, host: &mut Value) -> Result<()> {
+    let mut line = String::new();
+    let mut cpus = json!({});
+    let mut fields = json!({});
+    loop {
+        line.clear();
+        if input.read_line(&mut line)? == 0 || !line.starts_with("cpu") {
+            break;
+        }
+        ensure!(line.ends_with('\n'), "truncated logical CPU line");
+        let mut tokens = line.split_ascii_whitespace();
+        let key = tokens.next().context("missing processor")?;
+        ensure!(
+            key.strip_prefix("cpu")
+                .is_some_and(|s| s.parse::<u32>().is_ok())
+                && cpus.get(key).is_none(),
+            "invalid or duplicate processor"
+        );
+        ensure!(
+            cpus.as_object().unwrap().len() < 1024,
+            "logical processor limit reached"
+        );
+        let ticks = counters(tokens)?;
+        fields[key] = units(&ticks);
+        cpus[key] = ticks;
+    }
+    ensure!(
+        !cpus.as_object().unwrap().is_empty(),
+        "missing logical CPU data"
+    );
+    host["processors"] = cpus;
+    host["units"]["processors"] = fields;
+    Ok(())
 }
 
 fn limits(path: &Path) -> Result<Value> {
@@ -100,16 +141,44 @@ pub(crate) fn rows(root: &Instance) -> Result<Vec<Value>> {
         "visible_pid_chain":field("NSpid:"),"pid_namespace":namespace(&path,"pid"),
         "mount_namespace":namespace(&path,"mnt"),"observer_pid_namespace":namespace(Path::new("/proc/self"),"pid")});
     let mut line = String::new();
-    BufReader::new(fs::File::open("/proc/stat")?).read_line(&mut line)?;
-    let ticks = counters(&line)?;
+    let mut stat = BufReader::new(fs::File::open("/proc/stat")?.take(512 << 10));
+    stat.read_line(&mut line)?;
+    let mut tokens = line.split_ascii_whitespace();
+    ensure!(tokens.next() == Some("cpu"), "missing host CPU line");
+    let ticks = counters(tokens)?;
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
     ensure!(hz > 0, "missing procfs clock scale");
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-    let host = json!({"kind":"event","name":"host_cpu","scope":"system","host_id":format!("linux:boot:{}",boot.trim()),
-        "provider":"/proc/stat","quantity":"cumulative","ticks":ticks,"ticks_per_second":hz,
+    let mut host = json!({"kind":"event","name":"host_cpu","scope":"system","host_id":format!("linux:boot:{}",boot.trim()),
+        "provider":"/proc/stat","quantity":"cumulative","ticks":ticks,"units":{"ticks":units(&ticks)},"ticks_per_second":hz,
         "logical_processors_online":(online>0).then_some(online),"frequency":optional(frequency()),
         "meaning":"visible CPU totals including other tasks. Guest ticks are included in user and nice. iowait may decrease."});
+    if let Err(e) = processors(stat, &mut host) {
+        host["processors_unavailable"] = json!(e.to_string());
+    }
     root.verify(&sample(pid)?.instance)?;
     Ok(vec![constraints, host])
+}
+
+#[test]
+fn per_processor_reads_keep_kernel_numbers_and_reject_duplicate_or_short_lines() {
+    let mut host = json!({});
+    processors(
+        b"cpu3 2 3 4 5\ncpu8 6 7 8 9\nintr 400\n".as_slice(),
+        &mut host,
+    )
+    .unwrap();
+    assert_eq!(host["processors"]["cpu8"]["user"], 6);
+    assert_eq!(host["units"]["processors"]["cpu3"]["idle"], "ticks");
+    assert!(host["processors"].get("cpu0").is_none());
+    for input in [
+        "cpu0 2 3 4 5\ncpu0 6 7 8 9\n",
+        "cpu1 2 3 4 5",
+        "cpu1 2 3 4\n",
+    ] {
+        let mut empty = json!({});
+        assert!(processors(input.as_bytes(), &mut empty).is_err());
+        assert!(empty.get("processors").is_none());
+    }
 }
