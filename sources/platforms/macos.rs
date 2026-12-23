@@ -95,6 +95,7 @@ pub fn sample(pid: u32) -> Result<Sample> {
                 usage.ri_proc_start_abstime
             ),
             image,
+            image_id: Some(usage.ri_uuid.iter().map(|b| format!("{b:02x}")).collect()),
         },
         user_ns: ns(usage.ri_user_time),
         kernel_ns: ns(usage.ri_system_time),

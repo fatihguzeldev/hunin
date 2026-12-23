@@ -22,6 +22,7 @@ pub(crate) struct Instance {
     pub parent: u32,
     pub lifetime: String,
     pub image: String,
+    pub image_id: Option<String>,
 }
 impl Instance {
     pub fn id(&self) -> String {
@@ -32,7 +33,6 @@ impl Instance {
             self.pid == after.pid && self.lifetime == after.lifetime,
             "target instance changed"
         );
-        ensure!(self.image == after.image, "executable image changed");
         Ok(())
     }
 }
@@ -46,7 +46,7 @@ pub(crate) struct Sample {
 impl Sample {
     pub fn rows(&self, start: u64, end: u64) -> [Value; 2] {
         let i = &self.instance;
-        let mut cpu = json!({"kind":"metric","name":"cpu_time","unit":"ns","quantity":"cumulative","value":self.user_ns+self.kernel_ns,"time_ns":end,"read_start_ns":start,"target":i.id(),"pid":i.pid,"parent_pid":i.parent,"scope":"process","image":i.image});
+        let mut cpu = json!({"kind":"metric","name":"cpu_time","unit":"ns","quantity":"cumulative","value":self.user_ns+self.kernel_ns,"time_ns":end,"read_start_ns":start,"target":i.id(),"pid":i.pid,"parent_pid":i.parent,"scope":"process","image":i.image,"image_id":i.image_id});
         let mut memory = cpu.clone();
         cpu["user_ns"] = json!(self.user_ns);
         cpu["kernel_ns"] = json!(self.kernel_ns);

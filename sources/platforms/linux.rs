@@ -1,6 +1,6 @@
 use super::*;
 use anyhow::Context;
-use std::fs;
+use std::{fs, os::unix::fs::MetadataExt};
 
 pub const RESIDENT: &str = "linux.proc.stat.rss_pages (approximate)";
 fn stat(pid: u32) -> Result<Vec<u64>> {
@@ -60,6 +60,9 @@ pub fn sample(pid: u32) -> Result<Sample> {
             pid,
             parent: b[0] as u32,
             image,
+            image_id: fs::metadata(format!("{path}/exe"))
+                .ok()
+                .map(|m| format!("{}:{}", m.dev(), m.ino())),
             lifetime: format!("{}:{}:{}", boot.trim(), namespace.display(), b[6]),
         },
         user_ns: ns(b[3]),

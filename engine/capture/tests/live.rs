@@ -231,3 +231,19 @@ fn installed_bundles() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn exec_keeps_one_process_lifetime_and_binds_each_observed_image() {
+    let (out, events) =
+        run(&json!({"argv":["/bin/sh","-c","sleep 0.12; exec /bin/sleep 0.18"],"interval_ms":20}));
+    let cpu: Vec<_> = events
+        .iter()
+        .filter(|(_, row)| row["name"] == "cpu_time")
+        .collect();
+    assert!(cpu.len() > 6, "{out}");
+    assert!(cpu.iter().all(|(_, r)| r["target"] == cpu[0].1["target"]));
+    assert_ne!(cpu[0].1["image"], cpu.last().unwrap().1["image"]);
+    assert!(events.iter().any(|(_, r)| r["name"] == "image_changed"));
+    assert!(out["sources"][0]["missed_intervals"].as_u64().unwrap() < 4);
+}

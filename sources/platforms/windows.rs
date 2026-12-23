@@ -84,6 +84,7 @@ pub fn sample(pid: u32) -> Result<Sample> {
             pid,
             parent,
             image,
+            image_id: None,
             lifetime: format!("filetime:{creation}"),
         },
         user_ns: user * 100,

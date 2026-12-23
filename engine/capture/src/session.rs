@@ -162,7 +162,13 @@ pub fn record(
     let deadline = Duration::from_millis(actual["preparation_ms"].as_u64().unwrap());
     let period = Duration::from_millis(actual["interval_ms"].as_u64().unwrap());
     let duration = Duration::from_millis(actual["duration_ms"].as_u64().unwrap());
-    let temp = tempfile::Builder::new().prefix("hunin-").tempdir()?;
+    let mut scratch = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        scratch.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let temp = scratch.prefix("hunin-").tempdir()?;
     let dir = temp.path();
     let mut sources: Vec<_> = actual["sources"]
         .as_array()
@@ -220,6 +226,7 @@ pub fn record(
     let mut version = None;
     let mut end = None;
     let mut next = Duration::ZERO;
+    let mut previous_tick = None;
     let mut cleanup = None;
     let reason = loop {
         if let Some(child) = child.as_mut() {
@@ -263,14 +270,14 @@ pub fn record(
         if start.elapsed() >= next {
             let tick = ns(start);
             if let Some(source) = sources.iter_mut().find(|s| s.id == "process" && s.enabled) {
-                if let Some(previous) = source.last {
+                if let Some(previous) = previous_tick.replace(tick) {
                     source.gap(previous, tick, period.as_nanos() as u64);
                 }
                 if plan["descendants"] == true {
                     follow(&mut instances, source);
                 }
                 let mut lost = vec![];
-                for (&id, instance) in &instances {
+                for (&id, instance) in &mut instances {
                     let before = ns(start);
                     match platforms::sample(id).and_then(|s| {
                         instance.verify(&s.instance)?;
@@ -278,15 +285,20 @@ pub fn record(
                     }) {
                         Ok(s) => {
                             let at = ns(start);
+                            if instance.image != s.instance.image
+                                || instance.image_id != s.instance.image_id
+                            {
+                                source.publish(json!({"kind":"event","name":"image_changed","target":instance.id(),"time_ns":at,"pid":id,
+                                "previous_image":instance.image,"previous_image_id":instance.image_id,"image":s.instance.image,"image_id":s.instance.image_id,"boundary":"first observed with new image"}),at,emit);
+                                *instance = s.instance.clone();
+                            }
                             for row in s.rows(before, at) {
                                 source.publish(row, at, emit)
                             }
                         }
                         Err(e) => {
                             lost.push(id);
-                            if id != pid || attach {
-                                source.reject(e)
-                            }
+                            source.reject(format!("lost process {id}: {e}"));
                         }
                     }
                 }
