@@ -379,6 +379,7 @@ pub(super) fn project(
         report["symbols"] = super::symbols::resolve(&mut rows, binding);
     }
     report["events"] = json!(rows.len());
+    super::pmc::project(&mut rows, &mut report, &binding["pmc"], budget)?;
     rows.insert(0, report);
     Ok(rows)
 }

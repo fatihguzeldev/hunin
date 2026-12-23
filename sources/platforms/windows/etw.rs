@@ -44,14 +44,26 @@ fn qpc() -> Result<u64> {
 }
 
 impl Etw {
-    pub fn arm(sources: &mut [Source], dir: &Path, io: bool) -> Result<Option<Self>> {
+    pub fn arm(
+        sources: &mut [Source],
+        dir: &Path,
+        offers: &Value,
+        reviewed: &Value,
+    ) -> Result<Option<Self>> {
         let Some(index) = sources
             .iter()
             .position(|s| s.enabled && s.id == "windows.etw")
         else {
             return Ok(None);
         };
-        match Self::start(index, dir, io) {
+        let attempt = || {
+            ensure!(
+                offers[index]["pmc"] == reviewed[index]["pmc"],
+                "ETW counter definitions changed before dispatch"
+            );
+            Self::start(index, dir, &offers[index])
+        };
+        match attempt() {
             Ok(session) => Ok(Some(session)),
             Err(error) => {
                 let source = &mut sources[index];
@@ -65,7 +77,8 @@ impl Etw {
         }
     }
 
-    fn start(index: usize, dir: &Path, io: bool) -> Result<Self> {
+    fn start(index: usize, dir: &Path, offer: &Value) -> Result<Self> {
+        let io = offer["etw_io"] == true;
         let id = Uuid::new_v4();
         let name = format!("hunin-{id}");
         let logger: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
@@ -144,7 +157,47 @@ impl Etw {
             session.stop()?;
             check(code, "TraceSetInformation (SampledProfile stacks)")?;
         }
+        if let Some(group) = offer.get("pmc") {
+            session.counters(group)?;
+        }
         Ok(session)
+    }
+
+    fn counters(&mut self, group: &Value) -> Result<()> {
+        let ids: Vec<u32> = serde_json::from_value(group["source_ids"].clone())?;
+        ensure!((1..=64).contains(&ids.len()), "invalid PMC group");
+        // Only this session's logger is configured. A failure drops the
+        // owned session before any target can launch with a partial group.
+        let switch = CLASSIC_EVENT_ID {
+            EventGuid: GUID::from_u128(0x3d6fa8d1_fe05_11d0_9dda_00c04fd7ba7c),
+            Type: 36,
+            Reserved: [0; 7],
+        };
+        check(
+            unsafe {
+                TraceSetInformation(
+                    self.handle,
+                    TracePmcCounterListInfo,
+                    ids.as_ptr().cast(),
+                    mem::size_of_val(ids.as_slice()) as u32,
+                )
+            },
+            &format!("TracePmcCounterListInfo {ids:?} (permissions or competing counters)"),
+        )?;
+        check(
+            unsafe {
+                TraceSetInformation(
+                    self.handle,
+                    TracePmcEventListInfo,
+                    ptr::from_ref(&switch).cast(),
+                    mem::size_of_val(&switch) as u32,
+                )
+            },
+            "TracePmcEventListInfo (CSwitch)",
+        )?;
+        self.bindings["pmc"] = group.clone();
+        self.bindings["pmc"]["armed_qpc"] = json!(qpc()?);
+        Ok(())
     }
 
     pub fn bind(

@@ -64,6 +64,13 @@ impl Consumer {
         };
         match header.decode(data) {
             Ok(Some(mut row)) => {
+                if row["kind"] == "windows.etw.switch" {
+                    match super::pmc::extension(event) {
+                        Ok(Some(values)) => row["pmc_counts"] = values,
+                        Ok(None) => (),
+                        Err(e) => row["pmc_error"] = json!(e.to_string()),
+                    }
+                }
                 row["event_number"] = json!(
                     self.skipped + self.malformed + self.malformed_io + self.rows.len() as u64
                 );

@@ -119,6 +119,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "linux_events"
                     | "linux_sample"
                     | "etw_io"
+                    | "etw_pmcs"
                     | "etw_scope"
                     | "instruments"
                     | "instruments_tables"
@@ -377,6 +378,26 @@ pub fn preview(plan: &Value) -> Result<Value> {
     }
     if let Some(offer) = offers.iter_mut().find(|o| o["id"] == "windows.etw") {
         offer["etw_io"] = json!(plan["etw_io"] == true);
+    }
+    if let Some(pmcs) = plan.get("etw_pmcs") {
+        let ids: Vec<u32> =
+            serde_json::from_value(pmcs.clone()).context("expected ETW source numbers")?;
+        ensure!(
+            plan["etw_scope"] == "system"
+                && (1..=64).contains(&ids.len())
+                && ids.iter().collect::<BTreeSet<_>>().len() == ids.len(),
+            "etw_pmcs requires etw_scope=system and 1 to 64 distinct source numbers"
+        );
+        #[cfg(windows)]
+        if let Some(offer) = offers.iter_mut().find(|o| o["id"] == "windows.etw") {
+            match platforms::profiles::selection(&platforms::profiles::discover(), &ids) {
+                Ok(group) => offer["pmc"] = group,
+                Err(error) => {
+                    offer["available"] = json!(false);
+                    offer["reason"] = json!(error.to_string());
+                }
+            }
+        }
     }
     ensure!(
         plan["etw_scope"] != "system"

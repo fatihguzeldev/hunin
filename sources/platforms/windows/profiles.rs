@@ -42,6 +42,10 @@ pub(crate) fn discover() -> Value {
     };
     const _: () = assert!(std::mem::offset_of!(PROFILE_SOURCE_INFO, Description) == 24);
     let mut out = json!({"provider":"TraceQueryInformation","scope":"system","session_started":false,
+        "events":super::counters::events(),
+        "etw_pmcs":{"source":"windows.etw","trigger":"CSwitch","scope":"logical_processor",
+            "selection":"ordered array of distinct source numbers, up to 64 and the reported session limit",
+            "effect":"program counters on this system logger only. no global sampling interval changes"},
         "meaning":"reported profile sources and sampling intervals. Availability to this target is untested"});
     let mut count = 0u32;
     let mut used = 0;
@@ -82,6 +86,54 @@ pub(crate) fn discover() -> Value {
         out["unavailable"] = json!({"win32_error":result,"requested_bytes":used});
     }
     out
+}
+
+pub(crate) fn selection(inventory: &Value, ids: &[u32]) -> Result<Value> {
+    let definitions = inventory["sources"].as_array().with_context(|| {
+        format!(
+            "ETW profile source list unavailable: {}",
+            inventory["unavailable"]
+        )
+    })?;
+    if let Some(max) = inventory["max_simultaneous_sources"].as_u64() {
+        ensure!(
+            ids.len() as u64 <= max,
+            "ETW counter group {ids:?} exceeds the reported maximum of {max}. select fewer counters or arrange separate executions"
+        );
+    }
+    let mut counters = Vec::new();
+    for id in ids {
+        let mut matches = definitions.iter().filter(|s| s["source"] == *id);
+        let counter = matches
+            .next()
+            .with_context(|| format!("ETW counter source {id} unavailable"))?;
+        ensure!(
+            matches.next().is_none(),
+            "ambiguous ETW counter source {id}"
+        );
+        counters.push(counter);
+    }
+    Ok(
+        json!({"source_ids":ids,"definitions":counters,"trigger":"CSwitch",
+        "scope":"logical_processor","mode":"counting","access":"rechecked on the owned ETW logger",
+        "privilege_filter":"unknown","multiplexing":"unknown","scaled":false,
+        "reported_width":64,"counter_width":"unknown","overflow":"unknown",
+        "reset_reporting":"unavailable","enabled_ns":null,"running_ns":null,
+        "group":"all requested sources per switch. missing vectors leave coverage incomplete"}),
+    )
+}
+
+#[test]
+fn pmc_selection_binds_order_and_refuses_ambiguous_or_oversubscribed_groups() {
+    let mut inventory = json!({"sources":[{"source":4},{"source":1}],"max_simultaneous_sources":2});
+    let review = selection(&inventory, &[1, 4]).unwrap();
+    assert_eq!(review["definitions"][0]["source"], 1);
+    assert_eq!(review["definitions"][1]["source"], 4);
+    assert!(selection(&inventory, &[5]).is_err());
+    assert!(selection(&inventory, &[1, 4, 5]).is_err());
+    inventory["sources"][1]["source"] = json!(4);
+    assert!(selection(&inventory, &[4]).is_err());
+    assert!(selection(&json!({"unavailable":"access denied"}), &[4]).is_err());
 }
 
 #[test]

@@ -357,7 +357,7 @@ pub fn record_with_lifecycle(
         "dispatch journal exceeded preparation deadline"
     );
     #[cfg(windows)]
-    let mut etw = platforms::Etw::arm(&mut sources, dir, plan["etw_io"] == true)?;
+    let mut etw = platforms::Etw::arm(&mut sources, dir, &actual["sources"], &reviewed["sources"])?;
     #[cfg(windows)]
     if etw.is_some()
         && let Some(stopped) = pending_stop()?

@@ -428,3 +428,36 @@ fn malformed_io_only_prevents_the_affected_links() {
     assert!(result.last().unwrap()["init_record"].is_null());
     assert_eq!(sample(&result)["stack"][0]["build"], "one:1");
 }
+
+#[test]
+fn switch_counters_stay_processor_scoped_even_when_a_thread_is_identified() {
+    let mut input = fixture();
+    let mut binding = binding();
+    binding["pmc"] = json!({"armed_qpc":4,"source_ids":[6,3]});
+    let mut switch = event(THREAD, 36, 8, &[11, 0, 0, 0, 0, 0]);
+    switch["pmc_counts"] = json!([90, 20]);
+    input.push(switch);
+    input.push(event(THREAD, 36, 4, &[11, 0, 0, 0, 0, 0]));
+    let rows = project(input.clone(), report(), &binding).unwrap();
+    assert_eq!(rows[0]["lost"], false);
+    assert_eq!(rows[0]["pmc"]["matching_width"], 1);
+    let cpu = rows.last().unwrap();
+    assert_eq!(cpu["raw_counts"], json!([90, 20]));
+    assert_eq!(cpu["scope"], "logical_processor");
+    assert_eq!(cpu["requested_sources"], json!([6, 3]));
+    assert!(cpu.get("target").is_none() && cpu.get("worker").is_none());
+    let switch = &rows[1 + cpu["switch_record"].as_u64().unwrap() as usize];
+    assert_eq!(switch["target"], binding["root"]["target"]);
+    assert_eq!(switch["qpc"], cpu["qpc"]);
+    assert!(switch.get("pmc_counts").is_none());
+    let unbound = project(input.clone(), report(), &Value::Null).unwrap();
+    assert!(unbound.last().unwrap().get("requested_sources").is_none());
+    input.push(event(THREAD, 36, 9, &[11, 0, 0, 0, 0, 0]));
+    binding["pmc"]["source_ids"] = json!([6]);
+    let rows = project(input, report(), &binding).unwrap();
+    assert_eq!(rows[0]["lost"], true);
+    assert_eq!(rows[0]["pmc"]["missing"], 1);
+    assert_eq!(rows[0]["pmc"]["invalid"], 1);
+    assert_eq!(rows[0]["joined_samples"], 1);
+    assert!(rows.last().unwrap().get("requested_sources").is_none());
+}
