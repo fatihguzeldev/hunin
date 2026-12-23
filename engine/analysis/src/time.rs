@@ -386,6 +386,7 @@ pub(crate) fn change<'a>(
         "context",
         "queue",
         "stream",
+        "handle",
         "socket_cookie",
         "socket_generation",
         "network_namespace",

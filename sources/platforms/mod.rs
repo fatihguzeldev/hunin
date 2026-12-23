@@ -134,8 +134,14 @@ pub(crate) mod counters;
 
 pub fn thread_rows(instance: &Instance) -> Result<Vec<Value>> {
     instance.verify(&sample(instance.pid)?.instance)?;
-    let rows = threads(instance.pid)?;
+    let mut rows = threads(instance.pid)?;
     instance.verify(&sample(instance.pid)?.instance)?;
+    for row in &mut rows {
+        if row["name"] == "thread_cpu_time" {
+            row["units"]["user_ns"] = json!("ns");
+            row["units"]["kernel_ns"] = json!("ns");
+        }
+    }
     Ok(rows)
 }
 

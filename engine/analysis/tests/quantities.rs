@@ -397,3 +397,15 @@ fn socket_counters_never_cross_a_cookie_or_namespace_change() {
     rows[1]["network_namespace"] = json!("net:[2]");
     assert!(query(&rows, &spec).is_err());
 }
+
+#[test]
+fn macos_threads_cannot_share_a_counter_even_if_continuity_is_requested() {
+    let mut rows = [
+        json!({"kind":"metric","name":"thread_cpu_time","handle":17,"quantity":"cumulative","unit":"ns","value":100,"time_ns":1}),
+        json!({"kind":"metric","name":"thread_cpu_time","handle":23,"quantity":"cumulative","unit":"ns","value":130,"time_ns":2}),
+    ];
+    let spec = json!({"op":"change","counter":{"continuous":true,"extended":true}});
+    assert!(query(&rows, &spec).is_err());
+    rows[1]["handle"] = json!(17);
+    assert_eq!(row(&rows, spec)["change"], 30);
+}
