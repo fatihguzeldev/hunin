@@ -57,7 +57,14 @@ export async function profileWorker(callback) {
   used = true;
   const identity = {pid:process.pid, worker:threadId};
   appendFileSync(join(dir,'isolates.jsonl'), JSON.stringify(identity)+'\n');
-  const stop = await (typeof Bun === 'undefined' ? v8() : jsc());
+  let stop;
+  try {
+    stop = await (typeof Bun === 'undefined' ? v8() : jsc());
+  } catch {
+    // The program has already started and this worker is registered.
+    // Missing output marks it partial, just as on failure during export.
+    return callback();
+  }
   try {
     return await callback();
   } finally {

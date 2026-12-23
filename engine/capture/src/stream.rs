@@ -25,6 +25,7 @@ pub(crate) struct Source {
     pub enabled: bool,
     file: Option<File>,
     gpu: Option<gpu::Delivery>,
+    task_hooks: Option<crate::sources::javascript::TaskHooks>,
     // Save only bytes read through the original descriptor, including invalid records.
     pub original_stream: Option<Vec<u8>>,
     promised_events: Option<u64>,
@@ -90,6 +91,7 @@ impl Source {
             offer: offer.clone(),
             file,
             gpu: gpu::Delivery::new(offer),
+            task_hooks: (enabled && offer["id"] == "node.tasks").then(Default::default),
             buf: vec![],
             remaining: STREAM_LIMIT,
             accepted: 0,
@@ -451,6 +453,9 @@ impl Source {
             }
             self.sequence.insert(producer_key, seq);
         }
+        if let Some(hooks) = &mut self.task_hooks {
+            hooks.observe(&row)?;
+        }
         if row["dropped"].as_u64().unwrap_or(0) > 0 {
             self.reject("producer dropped events")
         }
@@ -705,6 +710,11 @@ impl Source {
         }
         if self.enabled && self.gpu.as_ref().is_some_and(|gpu| !gpu.complete()) {
             self.reject("missing GPU pass summary");
+        }
+        if let Some(hooks) = &self.task_hooks
+            && let Err(error) = hooks.finish(&mut self.offer)
+        {
+            self.reject(error);
         }
         if self.enabled
             && matches!(self.id.as_str(), "ruby.calls" | "python.calls")

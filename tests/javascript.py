@@ -28,7 +28,9 @@ if (isMainThread) {
   if (compress() > 0) console.log(1777);
  });
 } else {
- await profileWorker(() => runTask('linked', () => {
+ await profileWorker(() => runTask('linked', async () => {
+  await new Promise(resolve => setTimeout(resolve, 5));
+  observe('event', 'worker_after_await');
   observe('start','local',null,'','same');measured();observe('end','local',null,'','same')
  }, workerData.token));
  runTask('unlinked', () => observe('event','no_transfer'));
@@ -107,6 +109,9 @@ export function compress() {
                     sent = next(e for e in events if e["name"] == "handoff_sent")
                     after = next(e for e in events if e["name"] == "after_await")
                     self.assertEqual(after["task"], tasks["origin"]["task"])
+                    child = next(e for e in events if e["name"] == "worker_after_await")
+                    self.assertEqual(child["task"], tasks["linked"]["task"])
+                    self.assertEqual(child["worker"], tasks["linked"]["worker"])
                     self.assertNotEqual(sent["worker"], tasks["linked"]["worker"])
                     self.assertEqual(tasks["unlinked"]["links"], [])
                     self.assertEqual(tasks["linked"]["links"][0]["from"], sent["links"][0]["to"])
@@ -220,6 +225,36 @@ if (a+1===b) console.log(a);
             self.assertEqual("original" in frame, script["engine_sha256"] == expected)
             self.assertEqual("reason" in script, script["engine_sha256"] != expected)
 
+    def test_created_worker_without_preload_is_not_covered(self):
+        path = "opaque.mjs"
+        (self.root / path).write_text("""
+import {Worker} from 'node:worker_threads';
+for (const options of [{execArgv:[]}, {}]) {
+  const worker = new Worker('setTimeout(()=>{},15)', {eval:true, ...options});
+  await new Promise((resolve,reject)=>worker.once('exit',resolve).once('error',reject));
+}
+console.log(1777);
+""")
+        plan = dict(
+            mode="prepared",
+            argv=["node", path],
+            inputs=[path],
+            cwd=str(self.root),
+            sources=["node.tasks"],
+            checks={"exit_code": 0, "stdout": "1777\n"},
+        )
+        handle = self.run_op("record", request="opaque", plan=plan)["id"]
+        item = self.run_op("wait", id=handle, timeout_ms=10000)
+        self.assertEqual(item["status"], "partial")
+        self.assertTrue(all(c["passed"] for c in item["summary"]["checks"]))
+        source = item["summary"]["sources"][0]
+        self.assertEqual(source["status"], "partial")
+        exits = self.rows(handle, "node.tasks", where={"name": "worker_exit"})
+        self.assertEqual(len(exits), 2)
+        self.assertEqual(source["workers_without_hooks"], [exits[0]["child"]])
+        hooks = self.rows(handle, "node.tasks", where={"name": "async_events", "kind": "start"})
+        self.assertEqual({row["worker"] for row in hooks}, {"0", exits[1]["child"]})
+
     def test_terminated_worker_leaves_main_isolate_readable(self):
         path = "lost.mjs"
         (self.root / path).write_text("""
@@ -266,12 +301,20 @@ if (isMainThread) {
 }
 """
         path = "callback.mjs"
-        (self.root / path).write_text(script)
-        for runtime in ["deno", "bun"]:
-            with self.subTest(runtime=runtime):
+        for runtime, failure in [("deno", "export"), ("bun", "export"), ("deno", "setup")]:
+            with self.subTest(runtime=runtime, failure=failure):
+                program = script
+                if failure == "setup":
+                    program = program.replace(
+                        "let outcome;",
+                        """const {Session} = await import('node:inspector');
+ Session.prototype.connect = () => {throw Error('inspector unavailable')};
+ let outcome;""",
+                    ).replace("if(dir) mkdirSync(join(dir,threadId+'.cpuprofile'));", "")
+                (self.root / path).write_text(program)
                 handle, item = self.capture(
                     runtime,
-                    runtime,
+                    runtime + failure,
                     path,
                     [path, "worker-profile.mjs", "hunin.mjs"],
                     tasks=True,

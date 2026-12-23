@@ -8,6 +8,58 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, path::Path};
 pub(crate) mod bun;
 
+/// Node announces creation in the parent even when a worker disables
+/// preload inheritance. A child's start can race its parent's notification.
+#[derive(Default)]
+pub(crate) struct TaskHooks {
+    created: BTreeSet<u32>,
+    started: BTreeSet<u32>,
+}
+
+impl TaskHooks {
+    pub(crate) fn observe(&mut self, row: &Value) -> Result<()> {
+        let worker = |id: &Value| {
+            id.as_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .context("missing Node worker id")
+        };
+        match (row["name"].as_str(), row["kind"].as_str()) {
+            (Some("worker_created"), Some("event")) => {
+                let link = &row["links"][0];
+                let child = worker(&link["to"]["worker"])?;
+                ensure!(
+                    child > 0 && link["from"]["worker"] == row["worker"],
+                    "unbound Node worker"
+                );
+                self.created.insert(child);
+            }
+            (Some("async_events"), Some("start")) => {
+                let id = worker(&row["worker"])?;
+                ensure!(
+                    row["producer"] == format!("worker-{id}") && row["context"] == row["producer"],
+                    "unbound Node hook"
+                );
+                self.started.insert(id);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(&self, offer: &mut Value) -> Result<()> {
+        let missing = self.created.difference(&self.started);
+        let count = missing.clone().count();
+        offer["workers_without_hooks"] =
+            json!(missing.take(128).map(u32::to_string).collect::<Vec<_>>());
+        offer["omitted_workers_without_hooks"] = json!(count.saturating_sub(128));
+        ensure!(
+            count == 0,
+            "Node worker created without observed async hooks"
+        );
+        Ok(())
+    }
+}
+
 // Deno can remove only the trailing inline map before V8 sees a JS module.
 // Require an exact hash of that prefix, including its final newline.
 fn stripped_map(data: &[u8]) -> Option<Value> {
