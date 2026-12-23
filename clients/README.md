@@ -85,6 +85,12 @@ use **related work** for incoming and outgoing citations. editing a title or not
 
 `changes` returns publications after `from` through the selected revision, including late observations with their original acquisition times. to continue, repeat the arguments with the returned `cursor`. `related` supports the same paging. delegated readers see only authorized evidence. a relevance check considers the named use and declared dependencies. undisclosed evidence or unresolved problems limit what the check can establish.
 
+## remove an original file
+
+**review original removal** targets one retained file. **review removal** on the recording targets the entire recording. in the CLI or MCP, use `remove_preview` with `id` and `artifact` for one file. supply the recording `id`, the unchanged `preview` and a fresh `request` to `remove`. both operations require read and removal access across the full project. review again if the impact changed.
+
+removing the file preserves the digest, decoded observations and saved results. a portable recording carries the missing-file notice. further decoding and export of the original bytes are unavailable, including through earlier revisions. the input file outside the project is untouched. decoded observations can contain the same sensitive information as the original.
+
 ## compare and control experiments
 
 use **compare saved results** to select both sides. inspect the JSON to choose a zero-based row of a multirow selection, a trial position or a named case. review the comparison inputs and exclusions before choosing **save comparison** at the returned revision.

@@ -329,13 +329,16 @@ function evidence(item) {
   }
   for (const file of allowed('original') && Array.isArray(item.originals) ? item.originals : []) {
     const citation = {id:item.id,artifact:file.id,revision:item.revision};
-    bar.append(element('small',file.format + ' · ' + file.size + ' bytes · sha256 ' + file.sha256),
-      button('inspect original', () => execute('original',citation)));
+    bar.append(element('small',file.format + ' · ' + file.size + ' bytes · sha256 ' + file.sha256));
+    if (file.removed_at) bar.append(element('small','original removed · ' + file.removed_at,'warning'));
+    else bar.append(button('inspect original', () => execute('original',citation)));
     if (file.interpretation) bar.append(element('small', [file.interpretation,file.reason,...(file.tables ?? [])].filter(Boolean).join(' · ')));
     if (file.historical) bar.append(element('small','imported interpretation · ' + (file.historical.interpretation ?? 'unknown')));
     if ((file.delivery?.rows != null || file.projected_rows != null) && allowed('query')) bar.append(button('inspect decoded rows', () =>
       query({...citation,source:file.source,query:{op:'rows'}})));
-    if (allowed('export')) bar.append(button('export original',() => edit('export',citation)));
+    if (!file.removed_at && allowed('export')) bar.append(button('export original',() => edit('export',citation)));
+    if (!file.removed_at && allowed('remove') && !active(item)) bar.append(button('review original removal',
+      () => execute('remove_preview',{id:item.id,artifact:file.id})));
   }
   const references = Array.isArray(item.refs) ? item.refs : [item.input,item.origin];
   for (const ref of references.slice(0,8)) {
@@ -732,7 +735,15 @@ async function execute(name,input,signal) {
     actions.append(button('edit comparison',() => edit('compare_saved',input)));
     if (allowed('save_comparison')) actions.append(button('save comparison',() => edit('save_comparison',{...input,revision:response.revision})));
   }
-  if (name === 'remove_preview' && allowed('remove')) actions.append(button('review removal', () => edit('remove',{id:input.id,preview:response})));
+  if (name === 'remove_preview' && allowed('remove')) {
+    const label = response.artifact ? 'remove original only' : 'remove item';
+    $('summary').append(element('h3',label),element('p',response.affected.length + ' dependent items'));
+    for (const file of response.originals) $('summary').append(element('p',file.format + ' · ' +
+      file.size + ' bytes · sha256 ' + file.sha256));
+    if (response.retained) $('summary').append(element('p',response.retained,'warning'));
+    for (const id of response.affected) $('summary').append(button('review ' + short(id),() => openItem(id,response.versions[id])));
+    actions.append(button('review removal', () => edit('remove',{id:input.id,preview:response})));
+  }
   if (response.id && name !== 'remove' && allowed('get')) actions.append(button('open ' + short(response.id),() => openItem(response.id)));
   if (['read','read_inspection'].includes(name) && response.offset === 0 && response.next_offset == null) {
     const bytes = Uint8Array.from(atob(response.base64),ch => ch.charCodeAt(0));
@@ -894,13 +905,15 @@ $('command').onsubmit = async event => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('expected a JSON object');
     if (typeof input?.title === 'string' && !input.title.trim()) throw Error('enter a title');
     if (name === 'remove') {
-      const impact = await api('remove_preview',{id:input.id});
+      const impact = await api('remove_preview',{id:input.id,artifact:input.preview?.artifact});
       if (json(impact) !== json(input.preview)) {
         edit('remove',{...input,preview:impact,request:crypto.randomUUID()});
         throw Error('review the current removal impact and submit again');
       }
     }
-    if (name === 'remove' && !confirm('remove the reviewed material and invalidate the listed dependencies?')) return;
+    if (name === 'remove' && !confirm(input.preview.artifact ?
+      'remove only the reviewed original bytes and keep decoded observations and saved results?' :
+      'remove the reviewed item and invalidate the listed dependencies?')) return;
     if (name === 'wait') {
       $('editor').close();
       const pending = new AbortController();

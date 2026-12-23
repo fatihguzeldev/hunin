@@ -443,3 +443,34 @@ test('retained debug file can be selected, checked and reopened',{skip:process.p
     await close();
   }
 });
+
+test('reviewing original removal never expands to deleting the recording',async () => {
+  const {cli,start,dir,cleanup} = project();
+  const path = join(dir,'data.json');
+  writeFileSync(path,'[{"value":9}]');
+  const record = cli('import',{request:'input',format:'json',path});
+  const {page,close} = await gui(start);
+  try {
+    const item = page.locator('nav button[data-id="' + record.id + '"]');
+    await item.click();
+    await page.getByRole('button',{name:'review original removal'}).first().click();
+    await page.locator('#summary').getByText('remove original only').waitFor();
+    await page.locator('#actions').getByRole('button',{name:'review removal',exact:true}).click();
+    const pending = JSON.parse(await page.inputValue('#arguments'));
+    assert.equal(pending.preview.artifact,record.original.id);
+    cli('save',{request:'race',title:'new use',id:record.id,revision:record.revision,query:{op:'total'}});
+    await page.click('#submit');
+    await page.waitForFunction(() => JSON.parse(document.getElementById('arguments').value).preview.affected.length === 1);
+    assert.equal(cli('original',{id:record.id,artifact:record.original.id}).size,13);
+    page.once('dialog',dialog => dialog.accept());
+    await page.click('#submit');
+    await page.locator('#title').getByText(/remove · removed/).waitFor();
+    await item.click();
+    await page.getByText(/original removed · /).first().waitFor();
+    assert.equal(await page.getByRole('button',{name:'export original'}).count(),0);
+    assert.equal(cli('query',{id:record.id}).rows[0].value,9);
+  } finally {
+    await close();
+    cleanup();
+  }
+});

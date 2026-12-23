@@ -79,7 +79,7 @@ export function editorFields(name,input,latest,discover,schema) {
     args.value = json(data,true);
   }
   if (name === 'reevaluate' && input.query) {
-    const files = (latest?.recordings ?? []).filter(r => r.summary?.original?.interpretation === 'complete' &&
+    const files = (latest?.recordings ?? []).filter(r => r.summary?.original?.interpretation === 'complete' && !r.summary.original.removed_at &&
       ['macho-debug','elf-debug','pdb'].includes(r.summary.original.format));
     if (files.length || input.query.symbols) {
       const select = labelled(fields,'retained debug file',element('select'));

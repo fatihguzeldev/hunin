@@ -320,6 +320,16 @@ fn review(v: &View, item: &Value, scope: Option<&Scope>) -> Result<Value> {
 }
 
 pub fn describe(v: &View, item: &mut Value, scope: Option<&Scope>) -> Result<()> {
+    if item["kind"] == "recording"
+        && item["summary"]["original"].is_object()
+        && scope.is_none_or(|s| item["id"].as_str().is_some_and(|id| s.whole_item(id)))
+        && let Some(original) = v
+            .originals(text(item, "id")?)?
+            .into_iter()
+            .find(|o| o["id"] == item["summary"]["original"]["id"] && o.get("removed_at").is_some())
+    {
+        item["summary"]["original"]["removed_at"] = original["removed_at"].clone();
+    }
     if matches!(
         item["kind"].as_str(),
         Some("knowledge" | "investigation" | "selection" | "comparison")
