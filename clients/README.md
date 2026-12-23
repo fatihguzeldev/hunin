@@ -23,6 +23,8 @@ choose **discover capabilities** to filter sources by runtime, observation and s
 
 open a recording from the left pane. select a view and inspect it. for a flame graph with multiple weights, enter the exact type and unit, such as `cpu/nanoseconds`. the graph uses the paths on the current page. use the table to inspect overlapping marks and small frames. edit the query to restrict a source or field, for example `{"op":"count","where":{"queue.delay":{"min":7,"unit":"ns"}},"group_by":"queue.delay"}`.
 
+a `count` query returns the full count with up to 64 kib of inline references per group, subject to the page budget. `omitted_count` gives the number left out. to read all references, repeat the same selection with `op` set to `references` and pass the count's `revision`. use each returned `cursor` until it is null. saved counts include every reference and fail if the selection exceeds its storage budget.
+
 use **recording inputs** to open multiple recordings at one revision. the **fields** view shows reported types and units by source. inspect a field to group its values or find rows where it is present, missing or explicitly null. select an observation reference to open its row, then use **back** to return to the calculation.
 
 the displayed evidence stays at the indicated revision. use **inspect latest** for a fresh read or **follow publications** for an active recording. monitoring the project updates its sidebar independently. save a selection after applying the intended filters. **copy citation** copies arguments for `get` in the CLI or MCP. paste the citation into the search box and choose **open** to use it in another browser session.
