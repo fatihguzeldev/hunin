@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
     sync::{
@@ -13,8 +13,38 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+// A per-read timeout alone lets a trickle of bytes hold the recording open.
+// Use the same absolute deadline across every read and response write.
+struct Request {
+    socket: TcpStream,
+    deadline: Instant,
+}
+impl Request {
+    fn remaining(&self) -> io::Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
+    }
+}
+impl Read for Request {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.socket.set_read_timeout(Some(self.remaining()?))?;
+        self.socket.read(bytes)
+    }
+}
+impl Write for Request {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.socket.set_write_timeout(Some(self.remaining()?))?;
+        self.socket.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
 
 pub(crate) struct Page {
     socket: TcpListener,
@@ -79,38 +109,65 @@ impl Page {
             self.prefix
         ))
     }
-    fn handle(&mut self, mut stream: TcpStream, pid: u32) -> Result<()> {
+    fn handle(&mut self, stream: TcpStream, pid: u32) -> Result<()> {
         stream.set_nonblocking(false)?;
-        stream.set_read_timeout(Some(Duration::from_millis(200)))?;
-        stream.set_write_timeout(Some(Duration::from_millis(200)))?;
-        let mut reader = BufReader::new((&stream).take(81920));
+        let mut stream = Request {
+            socket: stream,
+            deadline: Instant::now() + Duration::from_millis(300),
+        };
+        let mut reader = BufReader::new((&mut stream).take(81920));
         let mut request = String::new();
-        reader.read_line(&mut request)?;
+        reader.by_ref().take(2048).read_line(&mut request)?;
+        ensure!(
+            request.ends_with("\r\n"),
+            "invalid or oversized request line"
+        );
         let mut words = request.split_ascii_whitespace();
         let method = words.next().context("missing method")?;
         let route = words
             .next()
             .and_then(|s| s.strip_prefix(&self.prefix))
             .context("unknown channel")?;
+        ensure!(
+            words.next() == Some("HTTP/1.1") && words.next().is_none(),
+            "invalid request line"
+        );
         let mut length = None;
-        let mut host = false;
-        let mut origin = false;
-        let mut content_type = false;
-        let start = std::time::Instant::now();
+        let mut host = None;
+        let mut origin = None;
+        let mut content_type = None;
         loop {
             let mut line = String::new();
             ensure!(
-                reader.read_line(&mut line)? > 0 && start.elapsed() < Duration::from_millis(300),
+                reader.read_line(&mut line)? > 0 && line.ends_with("\r\n"),
                 "incomplete header"
             );
             if line == "\r\n" {
                 break;
             }
             let (k, v) = line.split_once(':').context("header")?;
+            ensure!(
+                !k.is_empty() && !k.bytes().any(|c| c.is_ascii_whitespace()),
+                "invalid header"
+            );
             match k.to_ascii_lowercase().as_str() {
-                "host" => host = v.trim() == self.socket.local_addr()?.to_string(),
-                "origin" => origin = v.trim() == format!("http://{}", self.socket.local_addr()?),
-                "content-type" => content_type = v.trim() == "application/json",
+                "host" => ensure!(
+                    host.replace(v.trim() == self.socket.local_addr()?.to_string())
+                        .is_none(),
+                    "duplicate host"
+                ),
+                "origin" => ensure!(
+                    origin
+                        .replace(v.trim() == format!("http://{}", self.socket.local_addr()?))
+                        .is_none(),
+                    "duplicate origin"
+                ),
+                "content-type" => ensure!(
+                    content_type
+                        .replace(v.trim() == "application/json")
+                        .is_none(),
+                    "duplicate content type"
+                ),
                 "content-length" => {
                     ensure!(length.is_none(), "ambiguous length");
                     length = Some(v.trim().parse::<usize>()?)
@@ -119,7 +176,7 @@ impl Page {
                 _ => {}
             }
         }
-        ensure!(host, "invalid host");
+        ensure!(host == Some(true), "invalid host");
         let (content_type, bytes) = match (method, route) {
             ("GET", "index.html") => ("text/html", self.html.as_slice()),
             ("GET", "hunin.js") => (
@@ -130,7 +187,7 @@ impl Page {
                 "text/javascript",
                 self.script.as_deref().context("no script")?,
             ),
-            ("POST", "events") if origin && content_type => {
+            ("POST", "events") if origin == Some(true) && content_type == Some(true) => {
                 let size = length
                     .filter(|&n| n <= 65536)
                     .context("invalid event size")?;
@@ -158,7 +215,7 @@ impl Page {
         };
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nConnection: close\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'\r\nContent-Type: {content_type}; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nX-Content-Type-Options: nosniff\r\nContent-Type: {content_type}; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
             bytes.len()
         )?;
         stream.write_all(bytes)?;
@@ -196,5 +253,80 @@ impl Drop for Receiver {
         if let Some(job) = self.job.take() {
             let _ = job.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page() -> Page {
+        Page {
+            socket: TcpListener::bind(("127.0.0.1", 0)).unwrap(),
+            prefix: "/channel/".to_owned(),
+            html: vec![],
+            script: None,
+            writer: tempfile::tempfile().unwrap(),
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_headers_and_oversized_lines() {
+        let mut page = page();
+        let addr = page.socket.local_addr().unwrap();
+        for duplicate in [
+            format!("Host: {addr}"),
+            format!("Origin: http://{addr}"),
+            "Content-Type: application/json".to_owned(),
+            String::new(),
+        ] {
+            let mut client = TcpStream::connect(addr).unwrap();
+            let (server, _) = page.socket.accept().unwrap();
+            write!(client,"GET /channel/index.html HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nContent-Type: application/json\r\n{duplicate}\r\n").unwrap();
+            if !duplicate.is_empty() {
+                client.write_all(b"\r\n").unwrap();
+                assert!(page.handle(server, 1).is_err());
+            } else {
+                page.handle(server, 1).unwrap();
+                let mut response = String::new();
+                client.read_to_string(&mut response).unwrap();
+                for header in [
+                    "nosniff",
+                    "frame-ancestors 'none'",
+                    "base-uri 'none'",
+                    "form-action 'none'",
+                ] {
+                    assert!(response.contains(header), "{response}");
+                }
+            }
+        }
+        let mut client = TcpStream::connect(addr).unwrap();
+        let (server, _) = page.socket.accept().unwrap();
+        client.write_all(&[b'a'; 2048]).unwrap();
+        assert!(
+            page.handle(server, 1)
+                .unwrap_err()
+                .to_string()
+                .contains("oversized")
+        );
+    }
+
+    #[test]
+    fn trickle_cannot_reset_request_deadline() {
+        let mut page = page();
+        let mut client = TcpStream::connect(page.socket.local_addr().unwrap()).unwrap();
+        let (server, _) = page.socket.accept().unwrap();
+        let writer = thread::spawn(move || {
+            for _ in 0..30 {
+                if client.write_all(b"x").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        });
+        let start = Instant::now();
+        assert!(page.handle(server, 1).is_err());
+        assert!(start.elapsed() < Duration::from_millis(850));
+        writer.join().unwrap();
     }
 }
