@@ -221,6 +221,20 @@ pub fn record(
         .get(&pid)
         .map(|p| p.id())
         .unwrap_or_else(|| format!("unresolved:{pid}"));
+    let mut observer = None;
+    let native = sources
+        .iter()
+        .position(|source| source.enabled && source.id == "macos.sample");
+    if let Some(index) = native {
+        match instances
+            .get(&pid)
+            .context("missing root binding")
+            .and_then(|instance| platforms::observer::Observer::start(instance, dir))
+        {
+            Ok(instrument) => observer = Some(instrument),
+            Err(error) => sources[index].reject(error),
+        }
+    }
     let mut released = !gated;
     let mut released_ns = if released { Some(0) } else { None };
     let mut version = None;
@@ -234,6 +248,12 @@ pub fn record(
             if end.is_some() {
                 break "exit".to_owned();
             }
+        }
+        if let (Some(index), Some(instrument)) = (native, observer.as_mut())
+            && let Err(error) = instrument.poll()
+        {
+            sources[index].reject(error);
+            observer = None;
         }
         let mut stop = match control() {
             Ok(cmd) => cmd,
@@ -365,6 +385,11 @@ pub fn record(
         source.drain(pid, &target, ns(start), true, emit);
     }
     let exited = end.is_some();
+    if let (Some(index), Some(mut instrument)) = (native, observer)
+        && let Err(error) = instrument.close(exited)
+    {
+        sources[index].reject(error)
+    }
     let mut execution = json!({"pid":pid,"target":target,"mode":actual["mode"],"exited":exited,"exit_code":end.and_then(|s|s.code()),"signal":signal(end),"duration_ns":duration_ns,
         "duration_scope":"observation start through stop or observed exit","released":released,"released_ns":released_ns,"runtime":version,"stop_reason":reason,"cleanup_error":cleanup});
     if !attach {

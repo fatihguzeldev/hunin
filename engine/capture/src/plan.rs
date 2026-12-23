@@ -240,6 +240,8 @@ pub fn preview(plan: &Value) -> Result<Value> {
             offer = p.describe();
             if !p.modes.contains(&mode) {
                 Some("source requires prepared mode")
+            } else if id == "macos.sample" && !Path::new("/usr/bin/sample").is_file() {
+                Some("missing /usr/bin/sample")
             } else if let Some(reason) = sources::gpu::unavailable(id) {
                 Some(reason)
             } else if id.ends_with(".calls") && plan["function"].as_str().is_none_or(str::is_empty)
@@ -253,10 +255,10 @@ pub fn preview(plan: &Value) -> Result<Value> {
                 && args.iter().any(|a| a.starts_with("--cpu-prof"))
             {
                 Some("existing CPU profiler options conflict")
-            } else if !matches!(id, "sdk" | "process") && profile.is_some() {
+            } else if !matches!(id, "sdk" | "process" | "macos.sample") && profile.is_some() {
                 Some("incompatible launch helpers")
             } else {
-                if !matches!(id, "sdk" | "process") {
+                if !matches!(id, "sdk" | "process" | "macos.sample") {
                     profile = Some(id);
                 }
                 None

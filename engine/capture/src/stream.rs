@@ -238,7 +238,7 @@ impl Source {
         if self.enabled
             && let Some(Output::File(name, format)) = provider(&self.id).map(|p| p.output)
         {
-            if !exited {
+            if !exited && self.id != "macos.sample" {
                 self.reject("exit-only output pending, instrumentation may continue")
             } else {
                 match original(&dir.join(name), 64 * 1024 * 1024) {

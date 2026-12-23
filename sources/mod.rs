@@ -36,7 +36,7 @@ impl Provider {
         plan: &Value,
     ) -> Result<()> {
         match self.id {
-            "process" => Ok(()),
+            "process" | "macos.sample" => Ok(()),
             "sdk" => {
                 cmd.env("HUNIN_SDK", dir.join("sdk.jsonl"));
                 Ok(())
@@ -54,7 +54,7 @@ pub(crate) const PREPARED: &[&str] = &["prepared"];
 pub(crate) fn registered() -> impl Iterator<Item = Provider> {
     use Output::*;
     [Provider{id:"process",output:Process,modes:&["launch","prepared","attach"],scope:"process CPU time (cumulative ns) and resident memory (bytes)",setup:"OS accounting from first accessible sample. Startup and short work can be missed.",hold:false},
-    Provider{id:"sdk",output:Stream("sdk.jsonl"),modes:PREPARED,scope:"application events, values, checks, boundaries, counters and custom records",setup:"Instrument program with SDK. HUNIN_SDK points to a private JSONL file.",hold:false}].into_iter().chain(runtimes::providers()).chain(browsers::providers()).chain(gpu::providers())
+    Provider{id:"sdk",output:Stream("sdk.jsonl"),modes:PREPARED,scope:"application events, values, checks, boundaries, counters and custom records",setup:"Instrument program with SDK. HUNIN_SDK points to a private JSONL file.",hold:false}].into_iter().chain(runtimes::providers()).chain(browsers::providers()).chain(gpu::providers()).chain(crate::platforms::observer::native())
 }
 pub(crate) fn provider(id: &str) -> Option<Provider> {
     registered().find(|p| p.id == id)

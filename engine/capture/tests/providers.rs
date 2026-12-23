@@ -153,3 +153,49 @@ fn metal_commands() {
     assert_eq!(bad["execution"]["released"], false);
     assert!(!rows.iter().any(|row| row["name"] == "gpu_execution"));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires access to macOS sample"]
+fn macos_wall_stacks() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("work.c"),
+        r#"
+#include <time.h>
+#include <stdio.h>
+__attribute__((noinline)) void hot(void) {
+    clock_t start=clock();
+    while(clock()-start < 2*CLOCKS_PER_SEC) {}
+}
+int main(void){hot();puts("done");return 0;}"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("cc")
+            .args(["-g", "work.c", "-o", "probe"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let plan = json!({"mode":"launch","argv":["./probe"],"cwd":dir.path(),"sources":["process","macos.sample"],"checks":{"stdout":"done\n"}});
+    let mut report = String::new();
+    let out = record(
+        &plan,
+        &preview(&plan).unwrap(),
+        &mut |_, row| {
+            if let Some(data) = row["artifact"]["base64"].as_str() {
+                report = String::from_utf8(STANDARD.decode(data).unwrap()).unwrap();
+            }
+            Ok(())
+        },
+        &mut || Ok(None),
+    )
+    .unwrap();
+    assert!(
+        report.contains("Call graph:") && report.contains("hot  (in probe)"),
+        "{out} {}",
+        report.chars().take(1700).collect::<String>()
+    );
+}
