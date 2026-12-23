@@ -1,4 +1,8 @@
-"""Record host evidence. A successful smoke check alone never marks support verified."""
+"""Record host evidence. A successful smoke check alone never marks support verified.
+
+Windows native prepared/combined runs require a matching PDB and HUNIN_TEST_ETW=system.
+This opts into tracing all local processes and retaining the ETL during the check.
+"""
 
 import argparse
 import json
@@ -56,12 +60,64 @@ def inventory():
 def cli(root, operation, **options):
     cmd = [str(BIN), "--project", str(root / "project"), "--json", operation, "-"]
     result = subprocess.run(
-        cmd, input=json.dumps(options), capture_output=True, text=True, timeout=45
+        cmd, input=json.dumps(options), capture_output=True, encoding="utf-8", timeout=45
     )
     if result.returncode:
         detail = json.loads(result.stdout or result.stderr.splitlines()[-1])
         raise RuntimeError(str(detail.get("summary", detail))[:1000])
     return json.loads(result.stdout)
+
+
+def tool_path(name):
+    choices = [name]
+    if sys.platform == "win32":
+        choices += {
+            "cl.exe": ["clang-cl.exe"],
+            "python": ["python3", "py"],
+            "pypy3": ["pypy"],
+        }.get(name, [])
+    for choice in choices:
+        path = shutil.which(choice)
+        if path:
+            return str(Path(path).absolute())
+    raise FileNotFoundError("missing " + " or ".join(choices))
+
+
+def interpreter(runtime, launcher):
+    # A launcher can exec a different image, or select another implementation.
+    # Run the target with its own reported executable for both attach and launch.
+    if runtime in ("python", "pypy"):
+        expected = "PyPy" if runtime == "pypy" else "CPython"
+        args = [
+            "-c",
+            "import json,platform,sys; print(json.dumps([sys.executable,platform.python_implementation(),platform.python_version()]))",
+        ]
+    else:
+        expected = runtime
+        args = [
+            "eval" if runtime == "deno" else "-e",
+            "console.log(JSON.stringify(typeof Deno !== 'undefined' ? [Deno.execPath(), 'deno', Deno.version.deno] : "
+            "typeof Bun !== 'undefined' ? [process.execPath, 'bun', Bun.version] : "
+            "[process.execPath, process.release.name, process.versions.node]))",
+        ]
+    path, actual, version = json.loads(subprocess.check_output([launcher, *args], timeout=10))
+    if actual != expected:
+        raise RuntimeError(f"{launcher} selected {actual}, expected {expected}")
+    if not version or not Path(path).is_absolute() or not Path(path).is_file():
+        raise RuntimeError(f"unidentified interpreter from {launcher}")
+    return path, dict(implementation=actual, version=[version], launcher=launcher)
+
+
+def tool_version(tool, runtime):
+    if Path(tool).name.lower() == "cl.exe":
+        # cl prints its compiler banner on stderr when invoked without input.
+        flags = []
+    else:
+        flags = ["version" if runtime == "go" else "--version"]
+    info = subprocess.run(
+        [tool, *flags], capture_output=True, text=True, errors="replace", timeout=10, check=True
+    )
+    return (info.stdout or info.stderr).strip().splitlines()[:3]
 
 
 # Keep managed and interpreted targets alive over several sample periods.
@@ -91,12 +147,14 @@ def prepare(root, runtime, variant):
     elif runtime in ("c", "cpp"):
         name = "probe.c" if runtime == "c" else "probe.cpp"
         files[name] = (
-            "#include <time.h>\nvoid measured(void){clock_t t=clock();while(clock()-t<CLOCKS_PER_SEC/2){}}\n"
+            "#include <time.h>\n"
+            + ('extern "C" ' if runtime == "cpp" else "")
+            + "void measured(void){clock_t t=clock();while(clock()-t<CLOCKS_PER_SEC*3/2){}}\n"
             + files[name].replace("int checksum", "measured(); int checksum")
         )
     elif runtime == "rust":
         files["probe.rs"] = (
-            "fn measured(){let t=std::time::Instant::now();while t.elapsed().as_millis()<450 {}}\n"
+            '#[unsafe(no_mangle)] #[inline(never)] pub extern "C" fn measured(){let t=std::time::Instant::now();while t.elapsed().as_millis()<1500 {}}\n'
             + files["probe.rs"].replace("let checksum", "measured(); let checksum")
         )
     elif runtime == "ruby":
@@ -106,27 +164,40 @@ def prepare(root, runtime, variant):
             "<?php", "<?php\nfunction measured(){usleep(450000);} measured();"
         )
     elif runtime == "java":
-        files["Probe.java"] = files["Probe.java"].replace(
-            "int checksum",
-            "long end=System.nanoTime()+450000000; while (System.nanoTime()<end) {} int checksum",
+        files["Probe.java"] = (
+            files["Probe.java"]
+            .replace(
+                "public class Probe {",
+                "public class Probe {\n    static void measured() { long end=System.nanoTime()+450000000; while (System.nanoTime()<end) {} }",
+            )
+            .replace("int checksum", "measured(); int checksum")
         )
     elif runtime == "csharp":
-        files["Probe.cs"] = "System.Threading.Thread.Sleep(450);\n" + files["Probe.cs"]
+        files["Probe.cs"] = (
+            "Fixture.Measured();\n"
+            + files["Probe.cs"]
+            + """
+static class Fixture {
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    public static void Measured() {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < 450) {}
+    }
+}
+"""
+        )
     if runtime in ("c", "cpp") and sys.platform == "linux":
         files["calls.c"] = cli(root, "sdk", language="linux-calls")["files"]["calls.c"]
     if runtime == "rust" and sys.platform == "linux":
         files["wall.c"] = cli(root, "sdk", language="linux-wall")["files"]["wall.c"]
     for path, data in files.items():
-        (root / path).write_text(data)
-    if guide["build"]:
-        build = guide["build"].copy()
+        (root / path).write_bytes(data.encode())
+    build = guide["build"]
+    prebuild = None
+    if build:
+        build[0] = tool_path(build[0])
         if "wall.c" in files:
-            subprocess.run(
-                ["cc", "-O2", "-fPIC", "-c", "wall.c", "-o", "wall.o"],
-                cwd=root,
-                check=True,
-                timeout=30,
-            )
+            prebuild = [tool_path("cc"), "-O2", "-fPIC", "-c", "wall.c", "-o", "wall.o"]
             build += [
                 "-C",
                 "force-frame-pointers=yes",
@@ -136,46 +207,102 @@ def prepare(root, runtime, variant):
                 "link-arg=-lc",
             ]
         if "calls.c" in files:
-            subprocess.run(
-                ["cc", "-c", "calls.c", "-o", "calls.o"], cwd=root, check=True, timeout=30
-            )
+            prebuild = [tool_path("cc"), "-c", "calls.c", "-o", "calls.o"]
             build += ["-rdynamic", "-finstrument-functions", "calls.o", "-ldl"]
+        if prebuild:
+            subprocess.run(prebuild, cwd=root, check=True, timeout=30)
         if runtime == "csharp":
             build += ["--disable-build-servers", "-p:UseSharedCompilation=false"]
         subprocess.run(build, cwd=root, timeout=90, capture_output=True, check=True)
     plan = guide["plan"]
     plan.update(cwd=str(root), inputs=list(files), interval_ms=40, preparation_ms=30000)
+    if runtime in ("c", "cpp", "rust", "go"):
+        # Windows CreateProcess resolves a relative image before applying cwd.
+        plan["argv"][0] = str((root / plan["argv"][0]).resolve(strict=True))
+    else:
+        plan["argv"][0] = tool_path(plan["argv"][0])
+    if prebuild:
+        plan["inputs"].append(prebuild[-1])
+    for path in ("probe.pdb", "probe.dSYM/Contents/Resources/DWARF/probe"):
+        if (root / path).is_file():
+            plan["inputs"].append(path)
     if runtime == "csharp":
-        plan["inputs"].append("out/Probe.dll")
+        plan["inputs"] += ["out/Probe.dll", "out/Probe.deps.json", "out/Probe.runtimeconfig.json"]
+        if (root / "out/Probe.pdb").is_file():
+            plan["inputs"].append("out/Probe.pdb")
     if runtime == "java":
         plan["inputs"] += ["Probe.class", "Hunin.class"]
-    tool = (guide["build"] or plan["argv"])[0]
-    info = subprocess.run(
-        [tool, "version" if runtime == "go" else "--version"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=True,
-    )
-    version = (info.stdout or info.stderr).strip().splitlines()[:3]
+    if runtime in ("python", "pypy", "node", "deno", "bun"):
+        plan["argv"][0], versions = interpreter(runtime, plan["argv"][0])
+    else:
+        versions = dict(version=tool_version((build or plan["argv"])[0], runtime))
+    if runtime == "java":
+        versions["runtime_version"] = tool_version(plan["argv"][0], runtime)
     metadata = dict(
-        tool=shutil.which(tool),
-        version=version,
-        build=build if guide["build"] else None,
+        tool=(build or plan["argv"])[0],
+        **versions,
+        build=build,
+        prebuild=prebuild,
         sdk=guide["bundle_sha256"],
-        inputs={name: hashlib.sha256(data.encode()).hexdigest() for name, data in files.items()},
+        inputs={
+            name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in plan["inputs"]
+        },
     )
-    if runtime in ("python", "pypy"):
-        expected = "PyPy" if runtime == "pypy" else "CPython"
-        actual = subprocess.check_output(
-            [plan["argv"][0], "-c", "import platform; print(platform.python_implementation())"],
-            text=True,
-            timeout=10,
-        ).strip()
-        if actual != expected:
-            raise RuntimeError(f"{plan['argv'][0]} selected {actual}, expected {expected}")
-        metadata["implementation"] = actual
     return plan, metadata
+
+
+def profile_evidence(root, handle, profile, execution):
+    # Metadata, idle samples and unresolved stacks are not workload observations.
+    kind, function = {
+        "python.wall": ("sample", "measured_work"),
+        "linux.calls": ("sample", "measured"),
+        "linux.wall": ("sample", "measured"),
+        "macos.sample": ("macos.sample.aggregate", "measured"),
+        "windows.etw": ("windows.etw.sample", "measured"),
+        "node.cpu": ("cpuprofile.sample", "measured"),
+        "deno.cpu": ("cpuprofile.sample", "measured"),
+        "bun.cpu": ("cpuprofile.sample", "measured"),
+        "go.cpu": ("pprof.sample", "main.measuredLoop"),
+        "hotspot.jfr": ("jfr.sample", "Probe.measured"),
+        "coreclr.eventpipe": ("eventpipe.sample", "Fixture.Measured()"),
+        "ruby.calls": ("total", "measured"),
+        "php.calls": ("total", "measured"),
+    }[profile]
+    where = dict(kind=kind)
+    if profile in (
+        "windows.etw",
+        "linux.calls",
+        "linux.wall",
+        "python.wall",
+        "ruby.calls",
+        "php.calls",
+    ):
+        where.update(pid=execution["pid"], target=execution["target"])
+    if kind == "cpuprofile.sample":
+        where.update(pid=execution["pid"], worker="0")
+    if kind == "eventpipe.sample":
+        where.update(pid=execution["pid"])
+    query = dict(where=where)
+    if kind == "total":
+        where.update(name=function, unit="calls", value=1, complete=True)
+    else:
+        query["anywhere"] = function
+    matches = cli(root, "query", id=handle, source=profile, query=query, limit=1)
+    if not matches["rows"]:
+        return None
+    row = matches["rows"][0]
+    if any(row.get(k) != v for k, v in where.items()):
+        return None
+    evidence = dict(kind=kind, function=function, matches=matches["result"]["included"])
+    for key in ("pid", "target", "worker", "value", "unit", "sites", "calls"):
+        if key in row:
+            evidence[key] = row[key]
+    if kind != "total":
+        frame = next((f for f in row["stack"] if f.get("name") == function), None)
+        if not frame or (profile == "windows.etw" and not frame.get("build")):
+            return None
+        evidence["frame"] = frame
+    return evidence
 
 
 def exercise(root, runtime, mode, base):
@@ -214,8 +341,21 @@ def exercise(root, runtime, mode, base):
             profile = "linux.calls"
         if runtime == "rust" and sys.platform == "linux":
             profile = "linux.wall"
-        if profile is None and sys.platform == "darwin":
-            profile = "macos.sample"
+        if runtime in ("c", "cpp", "rust"):
+            if sys.platform == "darwin":
+                profile = "macos.sample"
+            if sys.platform == "win32":
+                if os.getenv("HUNIN_TEST_ETW") != "system":
+                    return dict(
+                        support="blocked",
+                        reason="HUNIN_TEST_ETW=system required for machine-wide ETW capture and ETL retention",
+                    )
+                if "probe.pdb" not in plan["inputs"]:
+                    return dict(
+                        support="blocked", reason="native ETW attribution requires probe.pdb"
+                    )
+                plan["etw_scope"] = "system"
+                profile = "windows.etw"
         if profile is None:
             return {
                 "support": "missing implementation",
@@ -229,7 +369,7 @@ def exercise(root, runtime, mode, base):
         if runtime == "php" and os.getenv("HUNIN_XDEBUG"):
             plan["xdebug"] = os.environ["HUNIN_XDEBUG"]
         if runtime == "java" and shutil.which("jfr"):
-            plan["jfr_tool"] = str(Path(shutil.which("jfr")).resolve())
+            plan["jfr_tool"] = str(Path(tool_path("jfr")).resolve())
         if runtime == "csharp" and os.getenv("HUNIN_TRACE_EXPORT"):
             plan["eventpipe_tool"] = os.environ["HUNIN_TRACE_EXPORT"]
     try:
@@ -259,9 +399,14 @@ def exercise(root, runtime, mode, base):
                 raise ValueError("independent attach output mismatch")
     summary = item["summary"]
     check = summary["checks"]
+    execution = summary["execution"]
+    pid = plan["pid"] if process else execution["pid"]
     metrics = cli(root, "query", id=handle, source="process", limit=1000)["rows"]
+    metrics = [r for r in metrics if r["pid"] == pid and r["target"] == execution["target"]]
     counts = {
-        name: sum(row["name"] == name for row in metrics)
+        name: len(
+            {row["time_ns"] for row in metrics if row["name"] == name and row["value"] is not None}
+        )
         for name in ("cpu_time", "resident_memory")
     }
     verified_output = process is not None or (len(check) >= 2 and all(c["passed"] for c in check))
@@ -284,16 +429,25 @@ def exercise(root, runtime, mode, base):
         "profile": profile,
         "program": review["binding"].get("program"),
         "options": plan.get("argv"),
-        "execution": summary["execution"]["target"],
+        "execution": execution["target"],
+        "pid": pid,
     }
     if profile:
-        rows = cli(root, "query", id=handle, source=profile, limit=2)
-        result["profile_rows"] = rows["result"]["included"]
-        result["smoke"] &= bool(result["profile_rows"])
+        if profile == "windows.etw":
+            result["etw_scope"] = plan["etw_scope"]
+        status = next(s for s in summary["sources"] if s["id"] == profile)
+        result["code"] = (
+            profile_evidence(root, handle, profile, execution) if status["observations"] else None
+        )
+        result["smoke"] &= bool(result["code"])
     if mode == "combined":
         sdk = cli(root, "query", id=handle, source="sdk")["rows"]
         result["sdk_agrees"] = any(
-            e.get("name") == "checksum" and e.get("value") == 1777 for e in sdk
+            e.get("name") == "checksum"
+            and e.get("value") == 1777
+            and e.get("pid") == pid
+            and e.get("target") == execution["target"]
+            for e in sdk
         )
         result["smoke"] &= result["sdk_agrees"]
     return result
@@ -359,7 +513,7 @@ def main():
         for item in row["variants"].values():
             if item["support"] == "unknown" and "missing" not in item:
                 item["missing"] = (
-                    "negative controls, code attribution and provider completeness"
+                    "negative controls, full source attribution and provider completeness"
                     if item.get("smoke")
                     else "unexercised configuration"
                 )

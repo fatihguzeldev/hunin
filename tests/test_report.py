@@ -1,10 +1,15 @@
 """Do not let mixed host evidence silently become a support claim."""
 
 import json
+import hashlib
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
+import browser_matrix
+import matrix
 from report import collect
 
 
@@ -51,6 +56,114 @@ class Report(unittest.TestCase):
         self.assertEqual(len(attempt["attempts"]), 2)
         self.assertEqual(attempt["support"], "unknown")
         self.assertEqual(attempt["latest_primary_smoke"], "blocked")
+
+
+@patch("sys.platform", "win32")
+class WindowsControls(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_native_build_uses_real_image_and_binds_debug_input(self):
+        guide = dict(
+            files={"probe.cpp": "int main(){int checksum = 0;}\n"},
+            build=["cl.exe", "/Zi", "/Feprobe.exe", "probe.cpp"],
+            plan=dict(argv=["./probe.exe"]),
+            bundle_sha256="example",
+        )
+        tool = self.root / "clang-cl.exe"
+        image = self.root / "probe.exe"
+        image.touch()
+        (self.root / "probe.pdb").write_bytes(b"symbols")
+        with (
+            patch("matrix.cli", return_value=guide),
+            patch(
+                "matrix.shutil.which",
+                side_effect=lambda name: str(tool) if name == "clang-cl.exe" else None,
+            ),
+            patch("matrix.subprocess.run") as build,
+            patch("matrix.tool_version", return_value=["clang"]),
+        ):
+            plan, configuration = matrix.prepare(self.root, "cpp", "default")
+        self.assertEqual(build.call_args.args[0][0], str(tool))
+        self.assertEqual(plan["argv"], [str(image.resolve())])
+        self.assertIn("probe.pdb", plan["inputs"])
+        for name in ["probe.cpp", "probe.pdb"]:
+            self.assertEqual(
+                configuration["inputs"][name],
+                hashlib.sha256((self.root / name).read_bytes()).hexdigest(),
+            )
+
+    def test_system_trace_requires_both_explicit_opt_in_and_symbols(self):
+        base = dict(inputs=["probe.pdb"], checks=dict(stdout="1777\r\n"))
+        with patch("matrix.cli", return_value={"admissible": False, "sources": []}) as cli:
+            for runtime in ("c", "cpp", "rust"):
+                for mode in ("prepared", "combined"):
+                    with patch.dict(os.environ, HUNIN_TEST_ETW="1"):
+                        self.assertEqual(
+                            matrix.exercise(self.root, runtime, mode, base)["support"], "blocked"
+                        )
+                        cli.assert_not_called()
+                    with patch.dict(os.environ, HUNIN_TEST_ETW="system"):
+                        matrix.exercise(self.root, runtime, mode, dict(base, inputs=[]))
+                        cli.assert_not_called()
+                        matrix.exercise(self.root, runtime, mode, base)
+                        plan = cli.call_args.kwargs["plan"]
+                        self.assertEqual(plan["etw_scope"], "system")
+                        self.assertNotIn("etw_io", plan)
+                        self.assertIn("windows.etw", plan["sources"])
+                        self.assertEqual("sdk" in plan["sources"], mode == "combined")
+                        cli.reset_mock()
+            matrix.exercise(self.root, "c", "launch", base)
+            self.assertEqual(cli.call_args.kwargs["plan"]["sources"], ["process"])
+            self.assertNotIn("etw_scope", cli.call_args.kwargs["plan"])
+
+    def test_etw_rejects_unrelated_or_unresolved_frames(self):
+        execution = dict(pid=10, target="windows:10:filetime:20000")
+        row = dict(
+            **execution, kind="windows.etw.sample", stack=[dict(name="measured", build="matched")]
+        )
+        with patch("matrix.cli") as cli:
+
+            def check(**fields):
+                cli.return_value = dict(rows=[dict(row, **fields)], result=dict(included=1))
+                return matrix.profile_evidence(self.root, "test", "windows.etw", execution)
+
+            self.assertEqual(check()["frame"]["build"], "matched")
+            self.assertEqual(
+                cli.call_args.kwargs["query"],
+                dict(where=dict(**execution, kind="windows.etw.sample"), anywhere="measured"),
+            )
+            self.assertIsNone(check(pid=11))
+            self.assertIsNone(check(target="windows:10:filetime:30000"))
+            self.assertIsNone(check(kind="windows.etw.report"))
+            self.assertIsNone(check(stack=[dict(name="idle", build="matched")]))
+            self.assertIsNone(check(stack=[dict(name="measured")]))
+
+    def test_launcher_identity_and_browser_version_without_starting_a_profile(self):
+        exe = self.root / "actual.exe"
+        exe.touch()
+        for runtime, implementation in [
+            ("python", "CPython"),
+            ("pypy", "PyPy"),
+            ("node", "node"),
+            ("bun", "bun"),
+            ("deno", "deno"),
+        ]:
+            with patch("matrix.subprocess.check_output") as launch:
+                launch.return_value = json.dumps([str(exe), implementation, "1.2.3"])
+                path, meta = matrix.interpreter(runtime, "launcher.exe")
+                self.assertEqual((path, meta["implementation"]), (str(exe), implementation))
+                with self.assertRaisesRegex(RuntimeError, "selected"):
+                    matrix.interpreter("node" if runtime != "node" else "bun", "launcher.exe")
+        with (
+            patch.dict(os.environ, SystemRoot=str(self.root)),
+            patch("browser_matrix.subprocess.check_output", return_value=b"140.5\r\n") as version,
+        ):
+            self.assertEqual(browser_matrix.browser_version(exe, self.root), "140.5")
+            self.assertNotIn(str(exe), version.call_args.args[0])
+            self.assertEqual(version.call_args.kwargs["env"]["HUNIN_BROWSER_FILE"], str(exe))
 
 
 if __name__ == "__main__":

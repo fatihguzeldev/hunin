@@ -6,6 +6,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,29 @@ from threading import Event, Thread
 
 def run(args, root):
     return subprocess.run(args, cwd=root, capture_output=True, check=True, timeout=35).stdout
+
+
+def browser_version(binary, root):
+    if sys.platform == "win32":
+        # On Windows a browser invoked with --version may open its default profile.
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        version = subprocess.check_output(
+            [
+                str(shell),
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-Item -LiteralPath $env:HUNIN_BROWSER_FILE).VersionInfo.ProductVersion",
+            ],
+            env=dict(os.environ, HUNIN_BROWSER_FILE=str(binary)),
+            cwd=root,
+            timeout=10,
+        )
+    else:
+        version = run([str(binary), "--version"], root)
+    if not version.strip():
+        raise ValueError("browser version unavailable")
+    return version.decode().strip()
 
 
 def direct(base, root, argv, service=None, attach=None):
@@ -152,8 +176,12 @@ document.documentElement.appendChild(frame);
 <script src="./probe.js">""",
     )
     for name, text in guide["files"].items():
-        (root / name).write_text(text)
+        (root / name).write_bytes(text.encode())
     if guide["build"]:
+        compiler = shutil.which(guide["build"][0])
+        if not compiler:
+            raise FileNotFoundError("missing TypeScript compiler")
+        guide["build"][0] = compiler
         run(guide["build"], root)
     base = guide["plan"]
     base["argv"][0] = str(binary)
@@ -162,17 +190,15 @@ document.documentElement.appendChild(frame);
     base.update(
         cwd=str(root), interval_ms=60, browser_worker="worker.js", browser_frame="frame.html"
     )
-    code = (root / "probe.js").read_text()
+    code = (root / "probe.js").read_bytes()
     prefix = '<!doctype html><meta charset="utf-8"><body>'
     plain = root / "standalone.html"
-    plain.write_text(prefix + "<script>function observe(...args){}\n" + code + "\n</script>")
+    plain.write_bytes(
+        prefix.encode() + b"<script>function observe(...args){}\n" + code + b"\n</script>"
+    )
     control = root / "expected.html"
     control.write_text(prefix + "1777")
-    version = (
-        run(["/usr/bin/safaridriver" if safari else str(binary), "--version"], root)
-        .decode()
-        .strip()
-    )
+    version = browser_version("/usr/bin/safaridriver" if safari else binary, root)
 
     def argv(name, url):
         profile = root / name
@@ -204,9 +230,12 @@ document.documentElement.appendChild(frame);
         tool=str(binary),
         version=version,
         build=guide["build"],
-        compiler=run(["tsc", "--version"], root).decode().strip() if variant == "ts" else None,
-        script=hashlib.sha256(code.encode()).hexdigest(),
+        compiler=run([compiler, "--version"], root).decode().strip() if variant == "ts" else None,
+        script=hashlib.sha256(code).hexdigest(),
         worker=hashlib.sha256((root / "worker.js").read_bytes()).hexdigest(),
+        inputs={
+            name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in guide["files"]
+        },
         permissions="existing Safari automation authorization"
         if safari
         else "headless, fresh profile",
@@ -270,7 +299,9 @@ def exercise_browser(cli, root, mode, prepared):
     metrics = cli(root, "query", id=handle, source="process", limit=1000)["rows"]
     metrics = [row for row in metrics if row["pid"] == pid]
     counts = {
-        name: sum(row.get("name") == name for row in metrics)
+        name: len(
+            {row["time_ns"] for row in metrics if row["name"] == name and row["value"] is not None}
+        )
         for name in ("cpu_time", "resident_memory")
     }
     evidence = dict(
@@ -285,9 +316,11 @@ def exercise_browser(cli, root, mode, prepared):
         profile=profile,
         sources=summary["sources"],
         execution=metrics[0]["target"] if metrics else None,
+        pid=pid,
         observed_ns=[metrics[0]["time_ns"], metrics[-1]["time_ns"]] if metrics else [],
         smoke=agrees
         and min(counts.values()) >= 2
+        and len({row["target"] for row in metrics}) == 1
         and item["status"] == ("stopped" if mode == "attach" else "complete"),
         missing="provider completeness, short-work and interruption controls",
     )
@@ -306,6 +339,8 @@ def exercise_browser(cli, root, mode, prepared):
             if (
                 original.get("lineNumber") == line
                 and Path(original.get("file", "")).name == source + "." + variant
+                and frame.get("build")
+                == hashlib.sha256((root / (source + ".js")).read_bytes()).hexdigest()
             ):
                 code[name] = dict(
                     file=Path(original["file"]).name,
@@ -318,11 +353,16 @@ def exercise_browser(cli, root, mode, prepared):
                 )
         evidence["code"] = code
         evidence["smoke"] &= set(code) == set(wanted)
+        if evidence["smoke"] and not safari:
+            evidence["smoke"] &= code["measured"]["worker"] != code["workerTask"]["worker"]
         evidence["method"] = "instrumented entry" if safari else "engine sample"
     if mode == "combined":
         sdk = cli(root, "query", id=handle, source="sdk")["rows"]
         evidence["sdk_agrees"] = any(
-            r.get("name") == "checksum" and r.get("value") == 1777 for r in sdk
+            r.get("context_kind") == "page"
+            and r.get("name") == "checksum"
+            and r.get("value") == 1777
+            for r in sdk
         )
         contexts = {r.get("context_kind"): r["context"] for r in sdk}
         evidence["sdk_contexts"] = sorted(contexts)
