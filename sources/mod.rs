@@ -117,7 +117,7 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         Provider{
             id:"windows.etw",output:Output::File("windows.etl","windows-etl"),modes:MODES,hold:false,
             scope:"system-wide ETW process, thread, image, scheduler, sampled CPU and stack events",
-            setup:"Requires explicit etw_scope=system for all processes, paths and command lines. Privileged kernel session, 32 MiB ETL. May contend with other profilers. Stops on detach."
+            setup:"Requires explicit etw_scope=system for all processes, paths and command lines. Privileged kernel session, 32 MiB ETL. Reads root PE debug records and explicitly bound .pdb inputs up to 32 MiB total for build-matched symbols. May contend with other profilers. Stops on detach."
         },
         Provider{
             id:"hardware",output:Process,modes:MODES,
