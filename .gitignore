@@ -1,5 +1,6 @@
 specs/
 /target/
+/.hunin/
 
 # python
 __pycache__/
@@ -19,7 +20,7 @@ node_modules/
 *.class
 
 # dotnet
-/runtimes/helpers/clr/bin/
-/runtimes/helpers/clr/obj/
-/runtimes/sdk/csharp/bin/
-/runtimes/sdk/csharp/obj/
+/sources/runtimes/eventpipe/bin/
+/sources/runtimes/eventpipe/obj/
+/sdk/csharp/bin/
+/sdk/csharp/obj/
