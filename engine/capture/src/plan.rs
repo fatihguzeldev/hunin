@@ -1,3 +1,4 @@
+mod limits;
 use crate::{platforms, sources};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -114,6 +115,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
                     | "stdin"
                     | "pid"
                     | "sources"
+                    | "max_instrumentation"
                     | "interval_ms"
                     | "duration_ms"
                     | "preparation_ms"
@@ -307,6 +309,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
         let mut offer = json!({"id":id});
         let mut reason = if let Some(p) = sources::provider(id) {
             offer = p.describe();
+            offer["launch_instrumentation"] = json!(p.launch_instrumentation());
             admission.check(&p, mode, plan, &binding, &args, &cwd)
         } else {
             Some("unimplemented source")
@@ -421,13 +424,7 @@ pub fn preview(plan: &Value) -> Result<Value> {
         );
         #[cfg(windows)]
         if let Some(offer) = offers.iter_mut().find(|o| o["id"] == "windows.etw") {
-            match platforms::profiles::selection(&platforms::profiles::discover(), &ids) {
-                Ok(group) => offer["pmc"] = group,
-                Err(error) => {
-                    offer["available"] = json!(false);
-                    offer["reason"] = json!(error.to_string());
-                }
-            }
+            limits::pmcs(offer, &platforms::profiles::discover(), &ids);
         }
     }
     ensure!(
@@ -524,12 +521,14 @@ pub fn preview(plan: &Value) -> Result<Value> {
         }
     }
     let passes = gpu["passes"].as_u64().unwrap_or(1);
+    limits::instrumentation(plan, &mut offers)?;
     let admissible = offers
         .iter()
         .all(|s| s["required"] == false || s["available"] == true);
     Ok(
         json!({"binding":binding,"admissible":admissible,"mode":mode,"sources":offers,"checks":plan["checks"],
         "interval_ms":millis(plan,"interval_ms",50)?,"duration_ms":millis(plan,"duration_ms",0)?,"preparation_ms":millis(plan,"preparation_ms",5000)?,
+        "max_instrumentation":plan["max_instrumentation"],
         "effects":{"launches":if attach{0}else{1},"attach":attach,"stop":"detach without termination","terminate":if attach{"denied"}else{"launched root only"},"passes":passes,"gpu":gpu,"instruments":instruments,"browser_context":binding["browser_context"],"bun_scripts":binding["bun_scripts"],
         "stdio":"explicit stdin or EOF. stdout and stderr drained into bounded 1 MiB prefixes, up to 100 ms close wait per pipe. Inherited HUNIN_* transport variables removed","sensitive":["output","paths","workload records","native profiles"],"storage":"64 MiB per original, 16 MiB per stream. Producer disk usage unbounded. Exit profiles after early stop remain in private staging for separate import. No automatic conversion after closure.","clock":"recording relative monotonic nanoseconds. SDK source timestamps kept separately.","overhead":"unmeasured"}}),
     )

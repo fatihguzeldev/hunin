@@ -6,6 +6,12 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 impl Provider {
+    /// One slot per source that configures instrumentation at process launch.
+    /// OS observers and late joins do not consume these slots.
+    pub fn launch_instrumentation(&self) -> bool {
+        self.modes.contains(&"prepared") && !self.modes.contains(&"attach")
+    }
+
     pub fn live_change(&self) -> bool {
         matches!(self.output, Output::Process)
             && self.modes.contains(&"attach")
@@ -321,6 +327,13 @@ impl Provider {
         item["runtimes"] = list(runtimes);
         item["observations"] = list(observations);
         item["plan_fields"] = list(options);
+        item["launch_instrumentation"] = json!(self.launch_instrumentation());
+        if self.launch_instrumentation() {
+            item["plan_fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("max_instrumentation"));
+        }
         item["timing"] = json!(time);
         item["rolling"] = json!(self.rolling());
         item["live_change"] = json!(self.live_change());

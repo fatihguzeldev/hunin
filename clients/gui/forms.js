@@ -44,6 +44,13 @@ function planFields(fields,plan,update,discover,schema) {
       argv.required = true;
       argv.oninput = () => change('argv',argv.value.split('\n'));
       field(target,'working directory',plan.cwd,value => change('cwd',value || undefined));
+      const limit = field(target,'launch instrumentation limit',plan.max_instrumentation,value => {
+        limit.setCustomValidity('');
+        change('max_instrumentation',value ? whole(limit,value) : undefined);
+      });
+      limit.inputMode = 'numeric';
+      limit.placeholder = 'optional · one slot per instrumented source';
+      target.append(element('small','counts sources that instrument the launched program. required sources come first, then optional sources in plan order. no automatic replay.'));
     }
   }
   showTarget();
@@ -52,6 +59,7 @@ function planFields(fields,plan,update,discover,schema) {
     if (mode.value === 'attach') {
       change('argv',undefined);
       change('cwd',undefined);
+      change('max_instrumentation',undefined);
     } else change('pid',undefined);
     showTarget();
   };

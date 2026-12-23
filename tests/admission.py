@@ -2,7 +2,10 @@
 
 import concurrent.futures
 from contextlib import closing
+from itertools import combinations
 import os
+import shlex
+import shutil
 import sqlite3
 import sys
 import time
@@ -60,6 +63,80 @@ class Discovery(Client):
 
 @unittest.skipIf(os.name == "nt", "posix shell control")
 class Admission(Client):
+    @unittest.skipUnless(shutil.which("node"), "Node runtime required")
+    def test_launch_instrumentation_limit_keeps_required_pairs_and_never_replays(self):
+        # A wrapper observes dispatch, and the workload observes entry after preloads.
+        wrapper = self.root / "node"
+        wrapper.write_text(
+            '#!/bin/sh\necho "$$" >> launches\nprintf "%s\\n" "$@" >> arguments\n'
+            f'exec {shlex.quote(shutil.which("node"))} "$@"\n'
+        )
+        wrapper.chmod(0o700)
+        work = self.root / "work.cjs"
+        work.write_text(
+            "require('node:fs').appendFileSync('entries',process.pid+'\\n');"
+            "setImmediate(() => {const end=performance.now()+100;"
+            "while(performance.now()<end) {} });"
+        )
+        helpers = {"node.cpu": "profile.cjs", "node.memory": "node_memory.cjs",
+                   "node.tasks": "tasks.cjs"}
+        plan = dict(
+            mode="prepared", cwd=str(self.root), argv=[str(wrapper), str(work)],
+            max_instrumentation=2, sources=["process", *helpers],
+        )
+        discovered = self.run_op("discover", mode="prepared")["sources"]
+        for offer in discovered:
+            if offer["id"] in helpers or offer["id"] == "process":
+                self.assertEqual(offer["launch_instrumentation"], offer["id"] in helpers)
+        blocked = self.run_op("preview", plan=plan)
+        self.assertFalse(blocked["admissible"])
+        self.assertTrue(blocked["sources"][0]["available"])
+        pairs = {frozenset(pair) for pair in combinations(helpers, 2)}
+        for source in blocked["sources"][1:]:
+            conflict = source["conflict"]
+            self.assertEqual(conflict["capacity"], 2)
+            self.assertEqual(conflict["requested"], list(helpers))
+            self.assertFalse(conflict["automatic_replay"])
+            self.assertEqual({frozenset(p) for p in conflict["one_pass_subsets"]}, pairs)
+            self.assertIn("same workload execution", conflict["effects"])
+        self.run_op("record", plan=plan, request="triple", preview=blocked, reject=True)
+        self.assertEqual(self.run_op("preview", plan=plan), blocked)
+        self.assertFalse((self.root / "launches").exists())
+        self.assertFalse((self.root / "entries").exists())
+        self.assertTrue(self.run_op("preview", plan=dict(plan, max_instrumentation=3))["admissible"])
+        zero = self.run_op("preview", plan=dict(plan, max_instrumentation=0))
+        self.assertTrue(zero["sources"][0]["available"])
+        self.assertFalse(zero["admissible"])
+        self.assertEqual(zero["sources"][1]["conflict"]["separate_passes"], [])
+        for bad in [-1, True, 0.4, None]:
+            self.run_op("preview", plan=dict(plan, max_instrumentation=bad), reject=True)
+
+        for i, pair in enumerate([*combinations(helpers, 2), ("node.cpu", "node.tasks")]):
+            selected = ["process", *pair]
+            if i == 3:
+                selected.insert(0, dict(id="node.memory", optional=True))
+            case = dict(plan, sources=selected)
+            review = self.run_op("preview", plan=case)
+            self.assertTrue(review["admissible"], review["sources"])
+            self.assertEqual(review["effects"]["launches"], 1)
+            rid = self.run_op("record", request=f"pair-{i}", preview=review, plan=case)["id"]
+            report = self.wait(rid)
+            self.assertEqual(report["status"], "complete", report)
+            results = {r["id"]: r for r in report["summary"]["sources"]}
+            for source in pair:
+                self.assertEqual(results[source]["status"], "complete", results[source])
+                self.assertGreater(results[source]["observations"], 0)
+            if i == 3:
+                self.assertEqual(results["node.memory"]["status"], "unavailable")
+                self.assertIn("max_instrumentation", results["node.memory"]["reason"])
+            args = (self.root / "arguments").read_text().splitlines()
+            self.assertEqual({a.rsplit("/", 1)[-1] for a in args if a.startswith("--require=")},
+                             {helpers[source] for source in pair})
+            (self.root / "arguments").unlink()
+            launches = (self.root / "launches").read_text().splitlines()
+            self.assertEqual(len(launches), i + 1)
+            self.assertEqual((self.root / "entries").read_text().splitlines(), launches)
+
     def test_withdraw_extension_after_review(self):
         # The shell fixture also records the untouched argv. With HUNIN_XDEBUG
         # run the same contract against the actual PHP CLI and extension.

@@ -308,6 +308,9 @@ test('counter controls preserve PMU group, overflow sampling and explicit GPU re
   await choose();
   const setting = name => page.locator('#fields').getByLabel(name,{exact:!['CPU PMU','privilege filter','precise_ip'].includes(name)});
   await setting('hardware').selectOption('optional');
+  const slots = setting('launch instrumentation limit');
+  await slots.fill('2');
+  assert.equal((await draft()).plan.max_instrumentation,2);
   await setting('cycles').check();
   await setting('counter group').fill('pair');
   await setting('CPU PMU').selectOption('cpu_core');
@@ -352,6 +355,11 @@ test('counter controls preserve PMU group, overflow sampling and explicit GPU re
   await add.selectOption('timestamp');
   assert.equal(await setting('one Metal set per line').evaluate(e => e.checkValidity()),false);
   assert.deepEqual((await draft()).plan.gpu.passes,[['statistic'],['timestamp']]);
+  assert.equal((await draft()).plan.max_instrumentation,2);
+  await slots.fill('0');
+  assert.equal((await draft()).plan.max_instrumentation,0);
+  await slots.fill('');
+  assert.equal((await draft()).plan.max_instrumentation,undefined);
   assert.ok(!requests.some(r => r.operation === 'record'));
 });
 
