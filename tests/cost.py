@@ -362,8 +362,19 @@ def main():
         return verify(args.verify)
     if args.platform:
         names = ["hardware"]
-        if platform.system() == "Linux":
-            names.extend(["linux.images", "linux.host", "linux.io", "linux.cgroup", "linux.perf"])
+        if platform.system() == "Darwin":
+            names.extend(["macos.sockets", "macos.vm"])
+        elif platform.system() == "Linux":
+            names.extend(
+                [
+                    "linux.images",
+                    "linux.host",
+                    "linux.io",
+                    "linux.sockets",
+                    "linux.cgroup",
+                    "linux.perf",
+                ]
+            )
         MODES.update({name: [name] for name in names})
         MODES["platform_group"] = MODES["combined"] + names
     require(platform.system() in ("Darwin", "Linux"), "macOS or Linux required")
