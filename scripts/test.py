@@ -50,6 +50,7 @@ def main():
             "gui",
             "calls",
             "disruption",
+            "portable",
             "javascript",
             "js-controls",
             "browser-network",
@@ -65,6 +66,7 @@ def main():
         print("gui         browser controls with HUNIN_CHROMIUM and playwright-core")
         print("calls       ordered interpreter and monitor controls")
         print("disruption  prepared helper refusal and process + SDK survival after profile loss")
+        print("portable    large streaming export, damaged transfer and checked restore")
         print("javascript  Node, Deno and Bun tasks, worker profiles, JS and TS locations")
         print("js-controls  Node, Deno, Bun and headless browser timing and loss controls")
         print("browser-network  loopback HTTP with headless HUNIN_CHROMIUM and HUNIN_FIREFOX")
@@ -77,6 +79,7 @@ def main():
     if args.suite in {
         "calls",
         "disruption",
+        "portable",
         "javascript",
         "js-controls",
         "browser-network",
@@ -130,6 +133,7 @@ def main():
         run(sys.executable, "tests/external.py", "-v")
         run(sys.executable, "tests/cpu_events.py", "-v")
         run(sys.executable, "tests/vm.py", "-v")
+        run(sys.executable, "tests/disk.py", "-v")
         run(sys.executable, "tests/node_memory.py", "-v")
         run(sys.executable, "tests/test_report.py", "-v")
     else:
