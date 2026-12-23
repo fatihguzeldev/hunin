@@ -100,7 +100,9 @@ def rolling_probe(root, owner, report):
         t = now()
         live = cli(root, "monitor", id=owner)
         live["read_ns"] = now() - t
-        del live["metrics"]
+        live["process_readings"] = [
+            row for row in live.pop("metrics").values() if row["source"] == "process"
+        ]
         snapshots.append(live)
         require(live["available_rows"] <= live["max_rows"] == BUFFER["max_rows"], live)
         require(live["bytes"] <= live["max_bytes"] == BUFFER["max_bytes"], live)
@@ -158,6 +160,31 @@ def rolling_probe(root, owner, report):
 def digest(value):
     data = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(data).hexdigest()
+
+
+def check_monitor(attempt, rows):
+    # Only the second read sets the save boundary. The first can be evicted,
+    # and the final one observes work after the save.
+    snapshots = attempt["monitor"]
+    require(len(snapshots) == 3, "missing monitor read")
+    for snapshot in snapshots:
+        readings = snapshot["process_readings"]
+        require(
+            sorted((r["name"], r["unit"]) for r in readings)
+            == [("cpu_time", "ns"), ("resident_memory", "bytes")],
+            "missing or repeated live process reading",
+        )
+    for reading in snapshots[1]["process_readings"]:
+        matches = [
+            row
+            for row in rows
+            if row["_source"] == reading["source"] == "process"
+            and all(
+                row[key] == reading[key]
+                for key in ("name", "unit", "target", "scope", "time_ns", "time_bounds", "value")
+            )
+        ]
+        require(len(matches) == 1, f"saved window disagrees with monitor for {reading['name']}")
 
 
 def all_rows(root, subject, page=None):
@@ -247,6 +274,8 @@ def verify(folder):
         )
         rows = all_rows(path, attempt["subject"])
         require(digest(rows) == attempt["rows_digest"], "saved observations changed")
+        if attempt["mode"] == "rolling" and report.get("monitor_readback"):
+            check_monitor(attempt, rows)
         if attempt["mode"] == "live":
             for name in ["cpu_time", "resident_memory"]:
                 subset = [r for r in rows if r["name"] == name]
@@ -355,6 +384,7 @@ def trial(root, binary, report):
                     source,
                 )
         if rolling:
+            check_monitor(report, captured)
             require(sum(rows.values()) == report["save"]["rows"], rows)
             for s in report["sources"]:
                 require(s["coverage"] == "partial" and s["missed_intervals"], s)
@@ -490,6 +520,7 @@ def main():
             "rounds": args.rounds,
             "interval_ms": INTERVAL_MS,
             "rolling_limits": BUFFER,
+            "monitor_readback": True,
             "results": results,
             "notes": [
                 "Uncontrolled host contention. Raw per-round differences from direct execution, no speed inference.",

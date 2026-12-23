@@ -64,6 +64,32 @@ class Report(unittest.TestCase):
         self.assertEqual(report["results"][1]["variants"]["default"]["latest_primary_source"], 1)
 
     @unittest.skipIf(os.name == "nt", "cost controls require resource")
+    def test_rolling_readback_binds_a_value_to_its_target_and_read_window(self):
+        import cost
+
+        readings = [
+            dict(
+                name=name,
+                unit=unit,
+                value=0,
+                time_ns=8,
+                time_bounds=[7, 8],
+                source="process",
+                target="root",
+                scope="process",
+            )
+            for name, unit in [("cpu_time", "ns"), ("resident_memory", "bytes")]
+        ]
+        attempt = {"monitor": [dict(process_readings=readings)] * 3}
+        rows = [dict(row, _source="process") for row in readings]
+        cost.check_monitor(attempt, rows)
+        for changed in [dict(target="peer"), dict(time_bounds=[6, 8]), dict(value=1)]:
+            with self.assertRaisesRegex(RuntimeError, "disagrees"):
+                cost.check_monitor(attempt, [rows[0], dict(rows[1], **changed)])
+        with self.assertRaisesRegex(RuntimeError, "disagrees"):
+            cost.check_monitor(attempt, [*rows, rows[0]])
+
+    @unittest.skipIf(os.name == "nt", "cost controls require resource")
     def test_cost_report_requires_all_trials_before_reopening(self):
         import cost
 
