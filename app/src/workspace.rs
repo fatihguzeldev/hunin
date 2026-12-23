@@ -38,9 +38,10 @@ pub fn artifact(
     source: &str,
     format: &str,
     bytes: &[u8],
+    bindings: Option<&Value>,
 ) -> Result<Value> {
     let mut metadata = c.retain(recording, source, format, bytes)?;
-    let interpretation = hunin_analysis::decode(format, bytes).and_then(|rows| {
+    let interpretation = hunin_analysis::decode_bound(format, bytes, bindings).and_then(|rows| {
         let receipt = c.interpret(recording, source, text(&metadata, "id")?, &rows)?;
         metadata["delivery"] = receipt;
         ensure!(
@@ -68,7 +69,7 @@ pub fn import(c: &Change, args: &Value) -> Result<Value> {
     let recording = id();
     let format = text(args, "format")?;
     let mut data=c.put(json!({"kind":"recording","id":recording,"title":args["title"],"status":"active","origin":"import","format":format}))?;
-    let original = artifact(c, &recording, "import", format, &bytes)?;
+    let original = artifact(c, &recording, "import", format, &bytes, None)?;
     data["status"] = json!(if original["interpretation"] == "complete" {
         "complete"
     } else {

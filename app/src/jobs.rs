@@ -289,8 +289,14 @@ impl Worker<'_> {
                     c.retain(recording, source, text(original, "format")?, &bytes)?;
                     return Ok(None);
                 }
-                let info =
-                    workspace::artifact(c, recording, source, text(original, "format")?, &bytes)?;
+                let info = workspace::artifact(
+                    c,
+                    recording,
+                    source,
+                    text(original, "format")?,
+                    &bytes,
+                    original.get("bindings"),
+                )?;
                 return Ok(Some(info));
             }
             let generation = row["source_generation"].as_str().unwrap_or(recording);
