@@ -154,6 +154,10 @@ impl LiveSources<'_> {
                         {
                             offer["events"] = json!(probe.counters.events.selected);
                         }
+                        #[cfg(any(target_os = "macos", windows))]
+                        {
+                            offer["events"] = platforms::counters::events();
+                        }
                     }
                     for row in probe.read(id, root)? {
                         ensure!(row["name"] != "counter_unavailable", "{}", row["reason"]);

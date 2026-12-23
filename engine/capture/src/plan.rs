@@ -355,9 +355,9 @@ pub fn preview(plan: &Value) -> Result<Value> {
             Err(error) => return Err(error),
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if let Some(offer) = offers.iter_mut().find(|o| o["id"] == "hardware") {
-        offer["events"] = platforms::counters::apple::events();
+        offer["events"] = platforms::counters::events();
     }
     if let Some(path) = plan.get("xdebug") {
         let extension = Path::new(path.as_str().context("expected absolute Xdebug path")?);

@@ -110,3 +110,40 @@ fn native_dictionary_belongs_to_the_running_cpu() {
         assert_eq!(events.as_object().unwrap().len(), db["cpu_event_count"]);
     }
 }
+
+#[test]
+fn late_hardware_reviews_the_same_native_definitions() {
+    let plan =
+        json!({"pid":std::process::id(),"duration_ms":300,"interval_ms":35,"sources":["process"]});
+    let mut with_hardware = plan.clone();
+    with_hardware["sources"] = json!(["hardware"]);
+    let definitions = preview(&with_hardware).unwrap()["sources"][0]["events"].clone();
+    let first = std::cell::Cell::new(false);
+    let mut outcome = json!(null);
+    let mut request =
+        Some(json!({"action":"add_source","id":"late-counters","source":"hardware"}).to_string());
+    let summary = record(
+        &plan,
+        &preview(&plan).unwrap(),
+        &mut |source, row| {
+            if source == "process" {
+                first.set(true);
+            }
+            if source == "@control" {
+                outcome = row;
+            }
+            Ok(())
+        },
+        &mut || Ok(if first.get() { request.take() } else { None }),
+    )
+    .unwrap();
+    if summary["sources"][1]["id"] == "hardware" {
+        assert_eq!(outcome["status"], "applied");
+        assert_eq!(summary["sources"][1]["generation"], "late-counters");
+        assert_eq!(summary["sources"][1]["events"], definitions);
+    } else {
+        // Some hosts expose the API but withhold both accounting fields.
+        assert_eq!(outcome["status"], "refused");
+        assert!(outcome["reason"].as_str().unwrap().contains("zero cannot"));
+    }
+}
