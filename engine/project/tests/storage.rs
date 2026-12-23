@@ -180,6 +180,70 @@ fn copied_store_and_rolled_back_receipts_cannot_authorize_a_second_launch() -> R
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn detached_dispatch_journal_invalidates_a_live_writer() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut db = Project::init(root.path(), None)?;
+    db.change(|tx| {
+        tx.reserve("owner", "secret")?;
+        tx.claim("owner", "secret")
+    })?;
+    db.update_monitor("owner", "secret", &json!({"rows":1}))?;
+    let live = root.path().join("dispatch.sqlite");
+    let old = root.path().join("inactive");
+    fs::rename(&live, &old)?;
+    fs::copy(&old, &live)?;
+    assert!(Project::open(root.path(), true).is_err());
+    let reader = Project::open(root.path(), false)?;
+    assert!(reader.monitor("owner").is_err());
+    assert!(reader.read(None, |v| v.worker_claimed("owner"))?);
+    assert!(
+        db.update_monitor("owner", "secret", &json!({"rows":2}))
+            .is_err()
+    );
+    assert!(db.finalize(|c| c.release("owner")).is_err());
+    fs::rename(&old, &live)?;
+    assert_eq!(db.monitor("owner")?, Some(json!({"rows":1})));
+    db.finalize(|c| c.release("owner"))
+}
+
+#[test]
+fn lost_authority_rolls_back_publication_and_request() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut db = Project::init(root.path(), None)?;
+    let prior = db.change(|c| c.put(json!({"id":"evidence","value":1})))?;
+    let guard = rusqlite::Connection::open(root.path().join("dispatch.sqlite"))?;
+    let binding: String = guard.query_row("SELECT binding FROM origin", [], |r| r.get(0))?;
+    let replace = || -> Result<()> {
+        guard.execute("UPDATE origin SET binding='changed'", [])?;
+        Ok(())
+    };
+    let result = db.change(|c| {
+        c.put(json!({"id":"evidence","value":2}))?;
+        replace()
+    });
+    assert!(result.is_err());
+    assert_eq!(db.read(None, |v| v.get("evidence"))?, prior);
+    guard.execute("UPDATE origin SET binding=?", [&binding])?;
+    let args = json!({"request":"dispatch"});
+    assert!(
+        db.submit("record", &args, |c| {
+            let item = c.put(json!({"id":"attempt"}))?;
+            replace()?;
+            Ok(item)
+        })
+        .is_err()
+    );
+    assert!(db.read(None, |v| v.get("attempt")).is_err());
+    guard.execute("UPDATE origin SET binding=?", [&binding])?;
+    assert!(
+        db.submit("record", &args, |c| c.put(json!({"id":"first"})))?
+            .1
+    );
+    Ok(())
+}
+
 #[test]
 fn quota_exhaustion_preserves_last_monitor_snapshot() -> Result<()> {
     let root = tempfile::tempdir()?;

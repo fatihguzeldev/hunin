@@ -155,13 +155,16 @@ impl Project {
     }
     fn write<T>(&mut self, finalizing: bool, f: impl FnOnce(&Change) -> Result<T>) -> Result<T> {
         let authority = self.authority.as_ref().context("read-only project")?;
-        authority.check(&self.identity)?;
         let tx = transaction(&mut self.db, !finalizing)?;
+        // BEGIN can wait for a writer. Decoding can also run long enough
+        // for the bound store to change before publication.
+        authority.check(&self.identity)?;
         let c = begin(&tx, &self.identity)?;
         let answer = f(&c)?;
         if !finalizing {
             check_quota(&tx)?;
         }
+        authority.check(&self.identity)?;
         tx.commit()?;
         Ok(answer)
     }
@@ -178,11 +181,11 @@ impl Project {
             .context("missing request identity")?)?;
         let fp = digest(&serde_json::to_vec(args)?);
         let authority = self.authority.as_ref().context("read-only project")?;
-        authority.check(&self.identity)?;
         let tx = transaction(
             &mut self.db,
             matches!(op, "import" | "restore" | "contribute" | "save"),
         )?;
+        authority.check(&self.identity)?;
         if let Some((prior, hash, result)) = tx
             .query_row(
                 "SELECT operation,fingerprint,receipt FROM receipts WHERE key=?",
@@ -221,8 +224,10 @@ impl Project {
                 // Every new dispatch needs a durable receipt, even for an empty run.
                 require_space(dir, 1)?;
             }
+            authority.check(&self.identity)?;
             authority.fence(request, &c.revision)?;
         }
+        authority.check(&self.identity)?;
         tx.commit()?;
         Ok((receipt, true))
     }

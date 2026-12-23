@@ -98,9 +98,12 @@ impl Project {
             .optional()?)
     }
     pub fn update_monitor(&self, owner: &str, secret: &str, metrics: &Value) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        let authority = self.authority.as_ref().context("read-only project")?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        authority.check(&self.identity)?;
         ensure!(tx.execute("INSERT OR REPLACE INTO monitor SELECT id,? FROM owners WHERE id=? AND authority=? AND started=1",params![metrics,owner,digest(secret.as_bytes())])?==1,"stale owner");
         check_quota(&tx)?;
+        authority.check(&self.identity)?;
         tx.commit()?;
         Ok(())
     }
