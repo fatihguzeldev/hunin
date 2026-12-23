@@ -9,6 +9,8 @@ use std::{
     path::Path,
 };
 
+const STREAM_LIMIT: u64 = 16 << 20;
+
 pub(crate) type Emit<'a> = dyn FnMut(&str, Value) -> Result<()> + 'a;
 pub(crate) struct Source {
     pub id: String,
@@ -25,7 +27,8 @@ pub(crate) struct Source {
     reason: Option<String>,
     open: BTreeSet<String>,
     seen: BTreeSet<String>,
-    sequence: Option<u64>,
+    sequence: BTreeMap<String, u64>,
+    overflow: bool,
     #[cfg(target_os = "linux")]
     pub symbols: crate::platforms::images::MainSymbols,
     completed: bool,
@@ -70,7 +73,7 @@ impl Source {
             offer: offer.clone(),
             file,
             buf: vec![],
-            remaining: 16 * 1024 * 1024,
+            remaining: STREAM_LIMIT,
             accepted: 0,
             failed: 0,
             last: None,
@@ -78,7 +81,8 @@ impl Source {
             reason: None,
             open: BTreeSet::new(),
             seen: BTreeSet::new(),
-            sequence: None,
+            sequence: BTreeMap::new(),
+            overflow: false,
             #[cfg(target_os = "linux")]
             symbols: Default::default(),
             completed: false,
@@ -161,50 +165,80 @@ impl Source {
             .filter(|s| !s.is_empty())
             .context("missing name")?
             .to_owned();
+        // Worker isolates and browser documents have independent writers.
+        // Their sequence 1 and operation IDs may legitimately be identical.
+        let producer = match row.get("producer") {
+            Some(value) => value
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("invalid producer")?
+                .to_owned(),
+            None if row["scope"] == "browser_document" => row["context"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("invalid document")?
+                .to_owned(),
+            None => String::new(),
+        };
+        let previous = self.sequence.get(&producer).copied().unwrap_or(0);
+        let sequence = row
+            .get("sequence")
+            .map(|seq| seq.as_u64().context("invalid producer sequence"))
+            .transpose()?;
+        if let Some(seq) = sequence {
+            ensure!(seq > previous, "duplicate or out of order sequence");
+            row["event_id"] = if producer.is_empty() {
+                json!(seq)
+            } else {
+                json!([producer, seq]).to_string().into()
+            };
+        }
         let kind = row["kind"].as_str().context("missing event kind")?;
-        match kind {
+        let operation = match kind {
             "start" | "end" => {
-                let key = row["operation"]
+                let id = row["operation"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .context("missing operation ID")?
-                    .to_owned();
-                if kind == "start" {
-                    ensure!(self.open.insert(key), "duplicate operation start")
+                    .context("missing operation ID")?;
+                let key = if producer.is_empty() {
+                    id.to_owned()
                 } else {
-                    ensure!(self.open.remove(&key), "unmatched operation end")
+                    json!([producer, id]).to_string()
+                };
+                if kind == "start" {
+                    ensure!(!self.open.contains(&key), "duplicate operation start")
+                } else {
+                    ensure!(self.open.contains(&key), "unmatched operation end")
                 }
+                Some((key, kind == "start"))
             }
             "value" | "metric" | "increment" | "total" | "gauge" => {
                 ensure!(
                     row["value"].is_number() && row["unit"].as_str().is_some_and(|s| !s.is_empty()),
                     "invalid numeric report"
-                )
+                );
+                None
             }
-            "custom" => ensure!(row["value"].is_object(), "invalid custom fields"),
-            "check" | "event" | "mark" | "sample" => (),
+            "custom" => {
+                ensure!(row["value"].is_object(), "invalid custom fields");
+                None
+            }
+            "check" | "event" | "mark" | "sample" => None,
             _ => anyhow::bail!("unsupported event kind"),
-        }
-        if let Some(seq) = row["sequence"].as_u64() {
-            ensure!(
-                seq > self.sequence.unwrap_or(0),
-                "duplicate or out of order sequence"
-            );
-            if seq != self.sequence.unwrap_or(0) + 1 {
-                self.reject("producer sequence gap")
-            }
-            self.sequence = Some(seq);
-            row["event_id"] = json!(seq);
-        }
+        };
         if let Some(id) = row.get("event_id") {
             ensure!(self.seen.insert(id.to_string()), "duplicate event identity")
+        }
+        if let Some(seq) = sequence {
+            if seq != previous + 1 {
+                self.reject("producer sequence gap")
+            }
+            self.sequence.insert(producer, seq);
         }
         if row["dropped"].as_u64().unwrap_or(0) > 0 {
             self.reject("producer dropped events")
         }
-        if let Some(v) = row.get("value") {
-            self.values.insert(name, v.clone());
-        }
+        let value = row.get("value").cloned();
         row["target"] = json!(target);
         row["received_ns"] = json!(now);
         if matches!(
@@ -235,14 +269,45 @@ impl Source {
             row["clock_origin_ns"] = json!(zero);
             row["alignment_uncertainty_ns"] = json!(uncertainty);
         }
+        let before = self.accepted;
         self.publish(row, now, emit);
+        if self.accepted != before {
+            if let Some((key, begin)) = operation {
+                if begin {
+                    self.open.insert(key);
+                } else {
+                    self.open.remove(&key);
+                }
+            }
+            if let Some(v) = value {
+                self.values.insert(name, v);
+            }
+        }
         Ok(())
     }
     pub fn drain(&mut self, pid: u32, target: &str, now: u64, finalizing: bool, emit: &mut Emit) {
-        if self.file.is_none() {
+        let Some(file) = self.file.as_ref() else {
+            return;
+        };
+        // Trim only the file handle we created. Never reopen a path that
+        // a target could have replaced with a symlink to another file.
+        if file.metadata().is_ok_and(|m| m.len() > STREAM_LIMIT) {
+            let result = file.set_len(STREAM_LIMIT);
+            if !self.overflow {
+                self.overflow = true;
+                self.reject("stream byte limit");
+            }
+            if let Err(e) = result {
+                self.reject(e);
+                self.file = None;
+                return;
+            }
+        }
+        if self.remaining == 0 && !finalizing {
             return;
         }
         let mut buf = std::mem::take(&mut self.buf);
+        let pending = buf.len();
         let budget = if finalizing {
             self.remaining + 1
         } else {
@@ -261,14 +326,17 @@ impl Source {
                 return;
             }
             Ok(n) if n as u64 > self.remaining => {
-                self.reject("stream byte limit");
-                self.file = None;
+                if !self.overflow {
+                    self.reject("stream byte limit")
+                }
+                self.overflow = true;
+                self.remaining = 0;
                 buf.pop();
             }
             Ok(n) => self.remaining -= n as u64,
         }
         let mut start = 0;
-        for (i, &byte) in buf.iter().enumerate() {
+        for (i, &byte) in buf.iter().enumerate().skip(pending) {
             if byte == b'\n' {
                 if let Err(e) = self.event(&buf[start..i], pid, target, now, emit) {
                     self.reject(e)
@@ -352,5 +420,51 @@ impl Source {
         outcome["missed_intervals"] = json!(self.missed);
         outcome["open_operations"] = json!(self.open);
         outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn source(dir: &Path) -> Source {
+        Source::start(&json!({"available":true,"required":true,"id":"sdk"}), dir).unwrap()
+    }
+    #[test]
+    fn independent_writers_and_failed_deliveries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sdk = source(dir.path());
+        let mut delivered = vec![];
+        let mut emit = |_: &str, row: Value| {
+            delivered.push(row["event_id"].clone());
+            Ok(())
+        };
+        for (kind, n) in [("start", 1), ("end", 2)] {
+            for producer in ["a", "b"] {
+                let event=json!({"pid":9,"producer":producer,"kind":kind,"operation":"same","name":"op","sequence":n}).to_string();
+                sdk.event(event.as_bytes(), 9, "p", 10, &mut emit).unwrap();
+                assert!(sdk.event(event.as_bytes(), 9, "p", 10, &mut emit).is_err());
+            }
+        }
+        assert_eq!(delivered.len(), 4);
+        assert_ne!(delivered[0], delivered[1]);
+        assert!(sdk.open.is_empty());
+        let event = json!({"pid":9,"name":"checksum","kind":"value","value":1777,"unit":"count"});
+        sdk.event(event.to_string().as_bytes(), 9, "p", 10, &mut |_, _| {
+            anyhow::bail!("storage full")
+        })
+        .unwrap();
+        assert!(!sdk.values.contains_key("checksum"));
+        assert_eq!(sdk.failed, 1);
+    }
+    #[test]
+    fn oversized_stream_trims_only_the_original_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sdk = source(dir.path());
+        let file = sdk.file.as_ref().unwrap().try_clone().unwrap();
+        file.set_len(STREAM_LIMIT + 4096).unwrap();
+        sdk.drain(9, "p", 10, false, &mut |_, _| panic!());
+        assert_eq!(file.metadata().unwrap().len(), STREAM_LIMIT);
+        assert!(sdk.overflow);
+        assert_eq!(sdk.failed, 1);
     }
 }

@@ -6,7 +6,7 @@ use std::{path::Path, process::Command};
 pub(super) fn providers() -> impl Iterator<Item = Provider> {
     [
         ("go.cpu",File("cpu.pprof","pprof"),"Go process CPU samples","Build cpu.go into the target and call ArmCPU before work. Exclusive runtime/pprof profiler, HUNIN_PPROF and file release gate.",true),
-        ("python.memory",Stream("python-memory.jsonl"),"interpreter live allocations and GC callback intervals","runpy + tracemalloc depth 16, up to 4096 sites, gc.callbacks. Includes helper activity and omits untraced allocators.",true),
+        ("python.memory",Stream("python-memory.jsonl"),"interpreter live allocations and GC callback intervals","CPython runpy + tracemalloc depth 16, up to 4096 sites, gc.callbacks. Includes helper activity and omits untraced allocators.",true),
         ("node.memory",Stream("node-memory.jsonl"),"main V8 isolate live heap samples and GC entries","--require preload, inspector HeapProfiler at 32768 bytes, perf_hooks and heap statistics. Allocations surviving at beforeExit include helper activity.",true),
         ("python.wall",Stream("wall.jsonl"),"wall stack snapshots by Python thread","runpy wrapper for CPython or PyPy script with a sampling thread. Can miss GIL-held intervals.",true),
         ("python.calls",Stream("calls.jsonl"),"named Python calls on main thread","runpy wrapper and sys.setprofile. Select function by code name in plan.function.",true),

@@ -15,6 +15,7 @@ export function observe(kind, name, value = null, unit = '', operation = '') {
     operation,
     pid: process.pid,
     worker: String(threadId),
+    producer: `worker-${threadId}`,
     sequence: ++sequence,
     unix_ms: Date.now(),
   };

@@ -10,8 +10,14 @@ trace = TracePoint.new(:call, :c_call) do |event|
     counts[[event.event, event.path, event.lineno, Thread.current.object_id, Fiber.current.object_id]] += 1
   end
 end
-File.write(ENV.fetch('HUNIN_READY'), RUBY_DESCRIPTION)
-sleep 0.001 until File.exist?(ENV.fetch('HUNIN_GO')) && File.read(ENV.fetch('HUNIN_GO')) == 'release'
+ready, release = ENV.fetch('HUNIN_READY'), ENV.fetch('HUNIN_GO')
+deadline = clock.call + Integer(ENV.fetch('HUNIN_PREPARATION_MS')) * 1_000_000
+raise 'stale recording gate' if File.exist?(release)
+File.open(ready, 'wx') { |io| io.write(RUBY_DESCRIPTION) }
+until File.exist?(release) && File.read(release) == 'release'
+  raise 'recording gate expired' if clock.call >= deadline || !File.exist?(ready)
+  sleep 0.001
+end
 complete = false
 begin
   start = clock.call

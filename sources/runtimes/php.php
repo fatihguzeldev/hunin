@@ -6,8 +6,17 @@ array_shift($argv);
 $argc--;
 $huninName = getenv('HUNIN_FUNCTION');
 xdebug_start_function_monitor([$huninName]);
-file_put_contents(getenv('HUNIN_READY'), PHP_VERSION . ' Xdebug ' . phpversion('xdebug'));
+$huninDeadline = hrtime(true) + (int)getenv('HUNIN_PREPARATION_MS') * 1000000;
+if (file_exists(getenv('HUNIN_GO')) || !($huninGate = fopen(getenv('HUNIN_READY'), 'x'))) {
+    throw new RuntimeException("stale recording gate");
+}
+fwrite($huninGate, PHP_VERSION . ' Xdebug ' . phpversion('xdebug'));
+fclose($huninGate);
 while (!is_file(getenv('HUNIN_GO')) || file_get_contents(getenv('HUNIN_GO')) !== 'release') {
+    clearstatcache();
+    if (hrtime(true) >= $huninDeadline || !is_file(getenv('HUNIN_READY'))) {
+        throw new RuntimeException("recording gate expired");
+    }
     usleep(1000);
 }
 xdebug_get_monitored_functions();

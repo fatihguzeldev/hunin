@@ -6,29 +6,66 @@ import (
 	"os"
 	"runtime"
 	"runtime/pprof"
+	"strconv"
 	"time"
 )
+
+// Keep one byte beyond the import limit so overflow cannot look like a
+// valid, complete profile. Continue consuming runtime output on overflow.
+type capProfile struct {
+	file *os.File
+	left int
+}
+
+func (w *capProfile) Write(p []byte) (int, error) {
+	n := len(p)
+	if w.left == 0 {
+		return n, nil
+	}
+	kept, err := w.file.Write(p[:min(n, w.left)])
+	w.left -= kept
+	if err != nil {
+		return kept, err
+	}
+	return n, nil
+}
 
 func ArmCPU() (func() error, error) {
 	path := os.Getenv("HUNIN_PPROF")
 	if path == "" {
 		return func() error { return nil }, nil
 	}
+	ms, err := strconv.Atoi(os.Getenv("HUNIN_PREPARATION_MS"))
+	ready, release := os.Getenv("HUNIN_READY"), os.Getenv("HUNIN_GO")
+	if err != nil || ms <= 0 || ms > 86400000 || ready == "" || release == "" {
+		return nil, errors.New("invalid recording gate")
+	}
+	if _, err = os.Stat(release); !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("stale recording gate")
+	}
+	deadline := time.Now().Add(time.Duration(ms) * time.Millisecond)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return nil, err
 	}
-	if err = pprof.StartCPUProfile(f); err != nil {
+	if err = pprof.StartCPUProfile(&capProfile{file: f, left: (64 << 20) + 1}); err != nil {
 		f.Close()
 		return nil, err
 	}
 	finish := func() error { pprof.StopCPUProfile(); return f.Close() }
-	if err = os.WriteFile(os.Getenv("HUNIN_READY"), []byte(runtime.Version()), 0600); err != nil {
+	flag, err := os.OpenFile(ready, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err == nil {
+		_, err = flag.WriteString(runtime.Version())
+		if closeErr := flag.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
 		finish()
 		return nil, err
 	}
-	for {
-		goFile, err := os.ReadFile(os.Getenv("HUNIN_GO"))
+	for time.Now().Before(deadline) {
+		goFile, err := os.ReadFile(release)
 		if err == nil && string(goFile) == "release" {
 			return finish, nil
 		}
@@ -36,10 +73,12 @@ func ArmCPU() (func() error, error) {
 			finish()
 			return nil, err
 		}
-		if _, err = os.Stat(os.Getenv("HUNIN_READY")); err != nil {
+		if _, err = os.Stat(ready); err != nil {
 			finish()
 			return nil, err
 		}
 		time.Sleep(time.Millisecond)
 	}
+	finish()
+	return nil, errors.New("recording gate expired")
 }
