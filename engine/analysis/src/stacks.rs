@@ -1,6 +1,7 @@
 use super::{
     select::{frame_matches, reference},
     statistics::{add, order},
+    time,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -80,11 +81,27 @@ fn unresolved(frame: &Value) -> bool {
         || (frame.is_object() && frame["name"].as_str().is_none_or(str::is_empty))
 }
 
+fn profile(row: &Value) -> [&Value; 4] {
+    [
+        if row["_origin"].is_null() || row["_generation"].is_null() {
+            &row["_recording"]
+        } else {
+            &Value::Null
+        },
+        &row["_source"],
+        &row["_generation"],
+        &row["_artifact"],
+    ]
+}
+
 // The index borrows the already-authorized view before applying the user's
 // interval. Identical dictionary IDs in independent exports never alias.
 type StackKey<'a> = [&'a str; 5];
 #[derive(Default)]
-pub(crate) struct Definitions<'a>(BTreeMap<StackKey<'a>, &'a [Value]>);
+pub(crate) struct Definitions<'a> {
+    stacks: BTreeMap<StackKey<'a>, &'a [Value]>,
+    rows: &'a [Value],
+}
 
 impl<'a> Definitions<'a> {
     fn key(row: &'a Value) -> Option<StackKey<'a>> {
@@ -120,13 +137,60 @@ impl<'a> Definitions<'a> {
                 );
             }
         }
-        Ok(Self(definitions))
+        Ok(Self {
+            stacks: definitions,
+            rows,
+        })
     }
     pub fn get(&self, row: &'a Value) -> Option<&'a [Value]> {
         row["stack"]
             .as_array()
             .map(Vec::as_slice)
-            .or_else(|| self.0.get(&Self::key(row)?).copied())
+            .or_else(|| self.stacks.get(&Self::key(row)?).copied())
+    }
+
+    // A discarded snapshot has no leaf to match. Check same-profile notices
+    // before frame filters, and keep a witness for any unweighted loss.
+    fn unweighted_loss(&self, first: &Value, interval: Option<(i128, i128)>) -> Option<&Value> {
+        for row in self.rows {
+            let dropped =
+                (row["lost"] == true || row["loss_unknown"] == true) && self.get(row).is_none();
+            let missed = row["sampling_missed_intervals"]
+                .as_u64()
+                .is_some_and(|n| n > 0);
+            if !dropped && !missed {
+                continue;
+            }
+            let scope = profile(row);
+            if scope.iter().any(|k| !k.is_null()) && scope != profile(first) {
+                continue;
+            }
+            if let Some((start, end)) = interval {
+                if time::has_timestamp(row) && !time::same_domain(first, row) {
+                    continue;
+                }
+                // Missed intervals are cumulative. A later successful read
+                // can still report the last gap from before the selection.
+                let gap = &row["sampling_last_gap"];
+                if missed
+                    && let (Some(after), Some(before)) =
+                        (gap["after_ns"].as_u64(), gap["before_ns"].as_u64())
+                    && after < before
+                {
+                    if i128::from(after) < end && i128::from(before) > start {
+                        return Some(row);
+                    }
+                    if !dropped {
+                        continue;
+                    }
+                }
+                if matches!(time::contains(row, (start, end), false), Ok(Some(false))) {
+                    continue;
+                }
+            }
+            return Some(row);
+        }
+        None
     }
 }
 
@@ -147,11 +211,10 @@ pub(crate) fn analyze<'a>(
     let mut total = json!(0);
     let mut missing = json!(0);
     let mut lost = json!(0);
-    let mut unknown_loss = false;
+    let mut first_stack = None;
     let mut truncated = json!(0);
     let mut filtered = json!(0);
     let mut budget = 128usize * 1024 * 1024;
-    let mut scope = None;
     let mut count = 0;
     let mut edge_focus = None;
     for row in rows {
@@ -160,21 +223,10 @@ pub(crate) fn analyze<'a>(
                 row["kind"] != "instruments.event" || row.get("stack_ref").is_none(),
                 "stack definition unavailable in this view"
             );
-            unknown_loss |= row["lost"] == true;
             continue;
         };
-        let origin = json!([
-            if row["_origin"].is_null() || row["_generation"].is_null() {
-                &row["_recording"]
-            } else {
-                &Value::Null
-            },
-            row["_source"],
-            row["_generation"],
-            row["_artifact"]
-        ]);
         ensure!(
-            scope.get_or_insert(origin.clone()) == &origin,
+            profile(first_stack.get_or_insert(*row)) == profile(row),
             "select one profile or source before combining stack weights"
         );
         let (value, units) = weight(row, &mut measure)?;
@@ -281,9 +333,15 @@ pub(crate) fn analyze<'a>(
     output["total"] = total;
     output["samples"] = json!(count);
     output["unresolved"] = missing;
-    output["lost"] = if unknown_loss { Value::Null } else { lost };
-    if unknown_loss {
-        output["loss_reason"] = json!("source reported loss without a measured weight");
+    if let Some(first) = first_stack
+        && let Some(row) = definitions.unweighted_loss(first, time::bounds(spec)?)
+    {
+        output["lost"] = Value::Null;
+        output["known_lost_weight"] = lost;
+        output["loss_ref"] = reference(row);
+        output["loss_reason"] = json!("source reported a gap without a measured loss weight");
+    } else {
+        output["lost"] = lost;
     }
     output["truncated_weight"] = truncated;
     output["filtered_weight"] = if unknown_filter {

@@ -281,6 +281,7 @@ impl Unwind {
         {
             rows.push(json!({"kind":"event","scope":"process","name":"unwind_incomplete",
                 "reason":if batch.generation==0 {"dyld mappings changed during stack copy"}else{"threads or images unavailable"},
+                "lost":batch.generation==0 || batch.threads.is_empty() || batch.unavailable>0,
                 "missed_threads":batch.unavailable,"untracked_images":batch.overflow}));
             if batch.generation == 0 {
                 return Ok(rows);

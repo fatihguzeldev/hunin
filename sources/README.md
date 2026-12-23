@@ -74,6 +74,8 @@ each request covers up to 64 threads and 128 frames each. dyld callbacks track u
 
 the same test checks address reuse on macOS and Linux. it unloads an optimized library, loads a second build at the same path and checks that the loader reused the address. the callers in the executable identify each phase independently. each stack and the combined ranking must identify the matching library.
 
+in a stack query, `lost: null` means a reported gap or discard has no measured loss weight. `loss_ref` identifies the report and `known_lost_weight` preserves any measured portion. a frame filter cannot establish which stack a missing observation would have contained. an earlier sampling gap outside the requested interval does not recur when a later snapshot repeats the cumulative missed count.
+
 ### linux shared libraries
 
 `linux.unwind` uses `PTRACE_SEIZE` and `PTRACE_INTERRUPT` on up to 64 selected process threads per scan. it can disrupt syscalls or conflict with debuggers. preview never attaches. select it at launch or initial attach. the reader checks lifetimes, copies up to 64 KiB of temporary stack data per thread and releases each thread before walking. the recording retains instruction pointers, including up to 128 frames per stack. raw stack bytes and registers are discarded.

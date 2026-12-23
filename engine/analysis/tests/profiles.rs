@@ -79,6 +79,43 @@ fn rolling_stack_references_choose_the_recursive_leaf_and_preserve_loss() {
 }
 
 #[test]
+fn stack_loss_survives_leaf_filters_but_prior_cumulative_misses_do_not_recur() {
+    let rows = [
+        json!({"time_ns":1,"stack":["hot"],"weight":3,"lost":true}),
+        json!({"time_ns":4,"name":"unwind_incomplete","lost":true}),
+        json!({"time_ns":8,"stack":["hot"],"weight":2,"truncated":true}),
+        json!({"time_ns":13,"stack":["hot"],"weight":6,
+               "sampling_missed_intervals":1,"sampling_last_gap":{"after_ns":8,"before_ns":12}}),
+        json!({"time_ns":14,"_source":"unrelated","lost":true}),
+    ];
+    let mut spec = json!({"op":"ranking","leaf":"hot","interval":[0,8]});
+    let unknown = query(&rows, &spec).unwrap();
+    assert_eq!(unknown["total"], 3);
+    assert!(unknown["lost"].is_null());
+    assert_eq!(unknown["known_lost_weight"], 3);
+    assert!(unknown["loss_ref"].is_object());
+    spec["interval"] = json!([8, 11]);
+    let clipped = query(&rows, &spec).unwrap();
+    assert_eq!(clipped["total"], 2);
+    assert_eq!(clipped["truncated_weight"], 2);
+    assert!(clipped["lost"].is_null());
+    spec["interval"] = json!([12, 15]);
+    let later = query(&rows, &spec).unwrap();
+    assert_eq!(later["total"], 6);
+    assert_eq!(later["lost"], 0);
+    spec["interval"] = json!([0, 4]);
+    assert_eq!(query(&rows, &spec).unwrap()["lost"], 3);
+    let summaries = [
+        json!({"kind":"sample","stack":["hot"],"value":4,"_source":"linux.perf"}),
+        json!({"name":"perf_summary","raw_ns":500,"loss_unknown":true,"_source":"linux.perf"}),
+    ];
+    let paths = query(&summaries, &json!({"op":"paths","anywhere":"hot"})).unwrap();
+    assert!(paths["lost"].is_null());
+    assert_eq!(paths["known_lost_weight"], 0);
+    assert_eq!(paths["total"], 4);
+}
+
+#[test]
 fn instruments_resolves_backtraces_within_one_authorized_original_before_filtering() {
     let xml = br#"<trace-query-result><node><schema name="syscall">
      <col><mnemonic>start</mnemonic></col><col><mnemonic>duration</mnemonic></col>

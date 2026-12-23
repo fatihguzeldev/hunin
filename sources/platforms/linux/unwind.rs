@@ -226,7 +226,7 @@ impl Unwind {
             self.maps.clear();
             return Ok(vec![
                 json!({"kind":"event","scope":"process","name":"unwind_incomplete",
-                "reason":"mappings changed during stack copy","discarded_threads":reads.len()}),
+                "reason":"mappings changed during stack copy","discarded_threads":reads.len(),"lost":true}),
             ]);
         }
         ensure!(!reads.is_empty(), "no threads visible");
@@ -239,7 +239,7 @@ impl Unwind {
                     row
                 }
                 Err(error) => {
-                    json!({"kind":"event","name":"unwind_incomplete","scope":"thread","reason":format!("{error:#}")})
+                    json!({"kind":"event","name":"unwind_incomplete","scope":"thread","reason":format!("{error:#}"),"lost":true})
                 }
             };
             row["tid"] = json!(reading.tid);
