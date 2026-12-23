@@ -300,6 +300,13 @@ pub fn preview(plan: &Value) -> Result<Value> {
             || (plan["etw_scope"] == "system" && seen.contains("windows.etw")),
         "etw_scope=system requires windows.etw"
     );
+    ensure!(
+        plan["etw_scope"] != "system"
+            || !plan["redact_args"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
+        "system ETW retains raw command lines and cannot honor private argument indices"
+    );
     if let Some(set) = plan.get("metal_set") {
         ensure!(
             seen.contains("metal.compute")

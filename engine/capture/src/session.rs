@@ -275,7 +275,7 @@ pub fn record(
         );
     }
     #[cfg(windows)]
-    let etw = platforms::Etw::arm(&mut sources, dir)?;
+    let mut etw = platforms::Etw::arm(&mut sources, dir)?;
     ensure!(
         preparation.elapsed() < deadline,
         "preparation deadline before launch"
@@ -319,6 +319,10 @@ pub fn record(
         .get(&pid)
         .map(|p| p.id())
         .unwrap_or_else(|| format!("unresolved:{pid}"));
+    #[cfg(windows)]
+    if let Some(etw) = etw.as_mut() {
+        etw.bind(instances.get(&pid), anchor, &actual["binding"]["inputs"]);
+    }
     #[cfg(target_os = "linux")]
     if let Some(source) = sources
         .iter_mut()
