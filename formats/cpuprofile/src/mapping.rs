@@ -37,6 +37,20 @@ fn map(script: &Value, source: &str) -> Result<(String, SourceMap<'static>)> {
     };
     ensure!(bytes.len() <= 4 * 1024 * 1024, "map exceeds 4 MiB");
     let raw: oxc_sourcemap::JSONSourceMap = serde_json::from_slice(&bytes)?;
+    // A separately supplied map can be current and correctly hashed yet
+    // generated for a different module. Compare against the bound file,
+    // never a filename inferred from the (possibly user-supplied) URL.
+    if script.get("map").is_some()
+        && let Some(name) = raw.file.as_deref()
+        && let Some(file) = script["javascript_file"]
+            .as_str()
+            .or_else(|| script["loader_file"].as_str())
+    {
+        ensure!(
+            name == file || file.rsplit(['/', '\\']).next() == Some(name),
+            "map names a different generated file"
+        );
+    }
     ensure!(
         raw.sources.len() + raw.names.len() + raw.mappings.split([',', ';']).count() <= 250_000,
         "map exceeds record budget"

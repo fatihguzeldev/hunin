@@ -120,6 +120,7 @@ function scripts(session) {
       }
       if (entry?.map && entry.bytes <= remaining) {
         remaining -= entry.bytes;
+        script.javascript_file = file.path;
         script.map = entry.map;
         script.map_sha256 = entry.sha256;
       }

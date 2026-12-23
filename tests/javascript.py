@@ -338,6 +338,49 @@ console.log(1777);
                     self.assertEqual(frame["original"]["lineNumber"], 0)
                     self.assertTrue(frame["mapping"])
 
+    def test_mismatched_map_file_keeps_generated_frames(self):
+        code = """export function measured() {
+ const end=performance.now()+120;
+ while(performance.now()<end) {}
+}
+measured();
+console.log(1777);
+//# sourceMappingURL=actual.mjs.map
+"""
+        (self.root / "actual.mjs").write_text(code)
+        (self.root / "actual.mjs.map").write_text(
+            json.dumps(
+                dict(version=3, file="other.mjs", sources=["wrong.ts"], names=[], mappings="AAAA")
+            )
+        )
+        for runtime in ["node", "deno", "bun"]:
+            with self.subTest(runtime=runtime):
+                handle, _ = self.capture(
+                    runtime,
+                    runtime,
+                    "actual.mjs",
+                    ["actual.mjs", "actual.mjs.map"],
+                    bun_scripts=["actual.mjs"] if runtime == "bun" else None,
+                )
+                rows = self.rows(handle, runtime + ".cpu", limit=1, anywhere="measured")
+                frame = next(f for f in rows[0]["stack"] if f["name"] == "measured")
+                self.assertEqual(
+                    frame["build"],
+                    hashlib.sha256((self.root / "actual.mjs").read_bytes()).hexdigest(),
+                )
+                self.assertNotIn("mapping", frame)
+                self.assertNotIn("original", frame)
+                self.assertTrue(
+                    self.rows(
+                        handle,
+                        runtime + ".cpu",
+                        where={
+                            "kind": "cpuprofile.script",
+                            "reason": "map names a different generated file",
+                        },
+                    )
+                )
+
     def test_deno_matches_transformed_typescript_and_original_bytes(self):
         if subprocess.run(
             ["deno", "transpile", "--help"], capture_output=True, timeout=10

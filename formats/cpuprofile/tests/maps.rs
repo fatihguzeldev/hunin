@@ -47,6 +47,36 @@ fn generated_location_survives_wrong_build_map_url_or_conflicting_script() {
 }
 
 #[test]
+fn separately_supplied_map_cannot_name_another_bound_module() {
+    for (field, file) in [
+        ("javascript_file", "/project/app.js"),
+        ("loader_file", r"C:\project\app.js"),
+    ] {
+        let mut input = profile();
+        input["scripts"][0][field] = json!(file);
+        for name in [file, "app.js", "other.js", "elsewhere/app.js"] {
+            let mut map: Value =
+                serde_json::from_str(input["scripts"][0]["map"].as_str().unwrap()).unwrap();
+            map["file"] = json!(name);
+            let text = map.to_string();
+            input["scripts"][0]["map"] = json!(text);
+            input["scripts"][0]["map_sha256"] = json!(digest(&text));
+            let rows = decoded(&input);
+            let frame = &rows.last().unwrap()["stack"][0];
+            assert_eq!(frame["build"], input["scripts"][0]["sha256"]);
+            assert_eq!(frame["columnNumber"], 4);
+            if name == file || name == "app.js" {
+                assert_eq!(frame["original"]["file"], "app.ts");
+            } else {
+                assert_eq!(rows[2]["reason"], "map names a different generated file");
+                assert!(frame.get("original").is_none());
+                assert!(frame.get("mapping").is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn embedded_map_is_bound_to_script_and_does_not_cross_generated_lines() {
     let mut input = profile();
     let encoded = STANDARD.encode(input["scripts"][0]["map"].as_str().unwrap());
