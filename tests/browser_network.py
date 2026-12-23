@@ -130,7 +130,13 @@ class Network(Client):
         self.assertNotEqual(peers["two"], peers["cancel"])
         scope = dict(id=handle, source=source, revision=self.run_op("get", id=handle)["revision"])
         query = dict(where={"kind": "browser.network"})
-        rows = self.run_op("query", **scope, query=query, limit=1000)["rows"]
+        # A browser can emit more than one page of unrelated startup markers
+        # before loading the controlled document. Keep the original revision.
+        page = self.run_op("query", **scope, query=query, limit=1000)
+        rows = page["rows"]
+        while page["cursor"]:
+            page = self.run_op("query", **scope, query=query, limit=1000, cursor=page["cursor"])
+            rows.extend(page["rows"])
         self.assertTrue(rows)
         self.assertNotIn("secret", json.dumps(rows))
         self.assertNotIn(prefix, json.dumps(rows))
