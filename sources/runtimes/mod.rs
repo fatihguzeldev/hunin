@@ -7,7 +7,7 @@ use std::{path::Path, process::Command};
 pub(super) fn providers() -> impl Iterator<Item = Provider> {
     [
         ("go.cpu",File("cpu.pprof","pprof"),"Go process CPU samples","Build cpu.go into the target and call ArmCPU before work. Exclusive runtime/pprof profiler, HUNIN_PPROF and file release gate.",true),
-        ("python.cprofile",File("aggregate.prof","cprofile"),"function totals and caller aggregates","cProfile runpy wrapper. Python or PyPy script. Exit only, worker coverage depends on interpreter. No worker identities or occurrence timing.",false),
+        ("python.cprofile",File("aggregate.prof","cprofile"),"function totals and caller aggregates","cProfile runpy wrapper. Python or PyPy script. Exit only, worker coverage depends on interpreter. No worker identities or occurrence timing. Verifies the profiler before release.",true),
         ("python.memory",Stream("python-memory.jsonl"),"interpreter live allocations and GC callback intervals","CPython runpy + tracemalloc depth 16, up to 4096 sites, gc.callbacks. Includes helper activity and omits untraced allocators.",true),
         ("node.memory",Stream("node-memory.jsonl"),"main V8 isolate live heap samples and GC entries","--require preload, inspector HeapProfiler at 32768 bytes, perf_hooks and heap statistics. Allocations surviving at beforeExit include helper activity.",true),
         ("node.tasks",Stream("tasks.jsonl"),"runtime async resource events and observed worker creation","--require async_hooks preload in main and inheriting workers. Up to 8192 reports per isolate. Hooks and synchronous writes affect scheduling. Worker creation does not identify messages.",false),
@@ -36,6 +36,9 @@ pub(super) fn prepare(
     if matches!(id, "deno.cpu" | "bun.cpu") {
         std::fs::write(dir.join("isolates.jsonl"), [])?;
         cmd.env("HUNIN_JS_PROFILE", dir);
+    }
+    if id.starts_with("python.") || id == "pypy.jit" {
+        std::fs::write(dir.join("_hunin_gate.py"), include_str!("python_gate.py"))?;
     }
     let helper = match id {
         "go.cpu" => {

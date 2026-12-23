@@ -10,16 +10,19 @@ import time
 import weakref
 from pathlib import Path
 
-jit = None
-if os.environ.get("HUNIN_PYPY_JIT") == "1":
-    import _hunin_jit as jit
+import _hunin_gate as gate
 
 script = Path(sys.argv[1]).resolve()
 sys.argv = sys.argv[1:]
+jit = None
+if os.environ.get("HUNIN_PYPY_JIT") == "1":
+    try:
+        import _hunin_jit as jit
+    except ImportError:
+        sys.path[0] = str(script.parent)
+        gate.unavailable("pypy.jit", "PyPy JIT hooks unavailable")
 sys.path[0] = str(script.parent)
 sink = open(os.environ["HUNIN_STREAM"], "a", encoding="utf8", buffering=1)
-ready = Path(os.environ["HUNIN_READY"])
-release = Path(os.environ["HUNIN_GO"])
 name = os.environ["HUNIN_FUNCTION"]
 period = int(os.environ["HUNIN_INTERVAL_MS"]) / 1000
 stop = threading.Event()
@@ -150,6 +153,7 @@ def sample():
     global sampler_error, dropped
     numbers = {}
     try:
+        released.wait()
         while not stop.wait(period):
             if getattr(sys, "_current_frames", None) is not snapshot:
                 sampler_error = "thread snapshot hook changed"
@@ -215,33 +219,20 @@ def sample_once(numbers):
 
 
 if jit:
+    # PyPy has no getters to restore prior hooks after a partial install.
+    # Decline before changing anything if any required setter is missing.
+    if not all(
+        callable(getattr(jit.pypyjit, hook, None))
+        for hook in ("set_compile_hook", "set_abort_hook", "set_trace_too_long_hook")
+    ):
+        gate.unavailable("pypy.jit", "PyPy JIT hooks unavailable")
     jit.arm(sink)
 elif name:
     thread_profile = getattr(threading, "getprofile", None)
     if sys.getprofile() is not None or (
         thread_profile and thread_profile() is not None
     ):
-        raise RuntimeError("existing Python profiler")
-else:
-    snapshot = getattr(sys, "_current_frames", None)
-    if not callable(snapshot):
-        raise RuntimeError("Python thread stack access unavailable")
-    sampler = threading.Thread(target=sample, daemon=True)
-
-deadline = time.monotonic() + int(os.environ["HUNIN_PREPARATION_MS"]) / 1000
-ready.write_text(sys.version)
-while not (release.is_file() and release.read_bytes() == b"release"):
-    if time.monotonic() >= deadline or not ready.exists():
-        raise RuntimeError("coordinator gone")
-    time.sleep(0.001)
-
-begin = time.monotonic_ns()
-if not name and not jit:
-    sampler.start()
-if jit:
-    jit.begin = begin
-elif name:
-    # Probe the actual interpreter, as builtins are not necessarily native.
+        gate.unavailable("python.calls", "existing Python profiler")
     native_sum = False
 
     def probe(frame, event, arg):
@@ -249,15 +240,42 @@ elif name:
         if event == "c_call" and arg is sum:
             native_sum = True
 
-    sys.setprofile(probe)
-    sum(())
-    sys.setprofile(None)
-    begin = time.monotonic_ns()
-    # Older threading modules cannot identify the current worker hook.
-    if thread_profile:
-        threading.setprofile(count)
-    sys.setprofile(count)
+    try:
+        # Probe the actual interpreter, as builtins are not necessarily native.
+        sys.setprofile(probe)
+        sum(())
+        sys.setprofile(count)
+        if thread_profile:
+            threading.setprofile(count)
+        if sys.getprofile() is not count or (thread_profile and thread_profile() is not count):
+            raise RuntimeError("profiling hook not installed")
+    except Exception:
+        if sys.getprofile() is probe or sys.getprofile() is count:
+            sys.setprofile(None)
+        if thread_profile and thread_profile() is count:
+            threading.setprofile(None)
+        gate.unavailable("python.calls", "Python profiling hook unavailable")
+else:
+    snapshot = getattr(sys, "_current_frames", None)
+    released = threading.Event()
+    try:
+        if threading.get_ident() not in snapshot():
+            raise RuntimeError("current thread not visible")
+        sampler = threading.Thread(target=sample, daemon=True)
+        sampler.start()
+    except Exception:
+        stop.set()
+        released.set()
+        gate.unavailable("python.wall", "Python thread snapshots unavailable")
+
+gate.wait()
+begin = time.monotonic_ns()
+if jit:
+    jit.begin = begin
+elif name:
     active = True
+else:
+    released.set()
 completed = False
 try:
     runpy.run_path(str(script), run_name="__main__")

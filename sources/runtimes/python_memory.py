@@ -10,12 +10,12 @@ import time
 import tracemalloc
 from pathlib import Path
 
+import _hunin_gate as gate
+
 script = Path(sys.argv[1]).resolve()
 sys.argv = sys.argv[1:]
 sys.path[0] = str(script.parent)
 sink = open(os.environ["HUNIN_STREAM"], "a", encoding="utf8", buffering=1)
-ready = Path(os.environ["HUNIN_READY"])
-release = Path(os.environ["HUNIN_GO"])
 collections = {}
 
 
@@ -37,15 +37,10 @@ def collection(phase, details):
 
 
 if tracemalloc.is_tracing():
-    raise RuntimeError("existing tracemalloc session")
+    gate.unavailable("python.memory", "existing tracemalloc session")
 tracemalloc.start(16)
 gc.callbacks.append(collection)
-deadline = time.monotonic() + int(os.environ["HUNIN_PREPARATION_MS"]) / 1000
-ready.write_text(sys.version)
-while not (release.is_file() and release.read_bytes() == b"release"):
-    if time.monotonic() >= deadline or not ready.exists():
-        raise RuntimeError("preparation expired")
-    time.sleep(0.001)
+gate.wait()
 
 emit("gauge", "traced_live", tracemalloc.get_traced_memory()[0], "bytes")
 tracemalloc.reset_peak()

@@ -1,7 +1,4 @@
 <?php
-if (!function_exists('xdebug_start_function_monitor')) {
-    throw new RuntimeException("requires Xdebug function monitoring");
-}
 array_shift($argv);
 $argc--;
 $_SERVER['argv'] = $argv;
@@ -11,6 +8,31 @@ function __hunin_monitor_probe() {}
 if (strcasecmp($huninName, '__hunin_monitor_probe') === 0) {
     throw new RuntimeException('reserved monitor name');
 }
+$huninDeadline = hrtime(true) + (int)getenv('HUNIN_PREPARATION_MS') * 1000000;
+$huninGate = static function ($message) use ($huninDeadline) {
+    if (file_exists(getenv('HUNIN_GO')) || !($flag = fopen(getenv('HUNIN_READY'), 'x'))) {
+        throw new RuntimeException("stale recording gate");
+    }
+    if (fwrite($flag, $message) !== strlen($message) || !fclose($flag)) {
+        throw new RuntimeException("cannot report readiness");
+    }
+    while (hrtime(true) < $huninDeadline) {
+        clearstatcache();
+        if (!is_file(getenv('HUNIN_READY'))) break;
+        if (is_file(getenv('HUNIN_GO')) && file_get_contents(getenv('HUNIN_GO')) === 'release') return;
+        usleep(1000);
+    }
+    throw new RuntimeException("recording gate expired");
+};
+if (!function_exists('xdebug_start_function_monitor') ||
+    !function_exists('xdebug_info') || !in_array('develop', xdebug_info('mode'), true)) {
+    if (getenv('HUNIN_OPTIONAL') !== 'php.calls') {
+        throw new RuntimeException('inactive Xdebug monitor');
+    }
+    $huninGate("!php.calls inactive Xdebug monitor\n");
+    require $argv[0];
+    return;
+}
 xdebug_start_function_monitor([$huninName, '__hunin_monitor_probe']);
 // Leave the opening marker in Xdebug's log. A second successful probe
 // alone cannot detect a target that cleared the log during measurement.
@@ -18,19 +40,7 @@ __hunin_monitor_probe();
 if (!in_array('__hunin_monitor_probe', array_column(xdebug_get_monitored_functions(false), 'function'), true)) {
     throw new RuntimeException('inactive Xdebug monitor');
 }
-$huninDeadline = hrtime(true) + (int)getenv('HUNIN_PREPARATION_MS') * 1000000;
-if (file_exists(getenv('HUNIN_GO')) || !($huninGate = fopen(getenv('HUNIN_READY'), 'x'))) {
-    throw new RuntimeException("stale recording gate");
-}
-fwrite($huninGate, PHP_VERSION . ' Xdebug ' . phpversion('xdebug'));
-fclose($huninGate);
-while (!is_file(getenv('HUNIN_GO')) || file_get_contents(getenv('HUNIN_GO')) !== 'release') {
-    clearstatcache();
-    if (hrtime(true) >= $huninDeadline || !is_file(getenv('HUNIN_READY'))) {
-        throw new RuntimeException("recording gate expired");
-    }
-    usleep(1000);
-}
+$huninGate(PHP_VERSION . ' Xdebug ' . phpversion('xdebug'));
 $huninOwner = getmypid();
 $huninSink = getenv('HUNIN_STREAM');
 $huninFinish = static function ($complete = false) use (

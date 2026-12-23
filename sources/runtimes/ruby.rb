@@ -7,21 +7,29 @@ name = ENV.fetch('HUNIN_FUNCTION')
 root = Process.pid
 clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) }
 native_tid = ->(thread) { thread.native_thread_id if thread.respond_to?(:native_thread_id) }
-gate = lambda do
+deadline = clock.call + Integer(ENV.fetch('HUNIN_PREPARATION_MS')) * 1_000_000
+gate = lambda do |message = RUBY_DESCRIPTION|
   ready, release = ENV.fetch('HUNIN_READY'), ENV.fetch('HUNIN_GO')
-  deadline = clock.call + Integer(ENV.fetch('HUNIN_PREPARATION_MS')) * 1_000_000
   raise 'stale recording gate' if File.exist?(release)
-  File.open(ready, 'wx') { |io| io.write(RUBY_DESCRIPTION) }
-  until File.exist?(release) && File.read(release) == 'release'
+  File.open(ready, 'wx') { |io| io.write(message) }
+  loop do
     raise 'recording gate expired' if clock.call >= deadline || !File.exist?(ready)
+    break if File.exist?(release) && File.read(release) == 'release'
     sleep 0.001
   end
 end
+unavailable = lambda do |source, reason|
+  raise reason unless ENV['HUNIN_OPTIONAL'] == source
+  gate.call("!#{source} #{reason}\n")
+  load script
+  exit
+end
 
 if name.empty?
-  raise 'thread snapshots unavailable' unless Thread.current.respond_to?(:backtrace_locations)
-
-  gate.call
+  unless Thread.current.respond_to?(:backtrace_locations)
+    unavailable.call('ruby.wall', 'thread snapshots unavailable')
+  end
+  released = Queue.new
   mutex = Mutex.new
   wake = ConditionVariable.new
   period = Integer(ENV.fetch('HUNIN_INTERVAL_MS')) / 1000.0
@@ -30,7 +38,8 @@ if name.empty?
   failure = nil
   File.open(ENV.fetch('HUNIN_STREAM'), 'a') do |io|
     io.sync = true
-    sampler = Thread.new do
+    sample = proc do
+      released.pop
       loop do
         break if mutex.synchronize do
           wake.wait(mutex, period) unless finished
@@ -67,6 +76,13 @@ if name.empty?
       failure = e.class.name
     end
     begin
+      sampler = Thread.new(&sample)
+    rescue ThreadError
+      unavailable.call('ruby.wall', 'sampling thread unavailable')
+    end
+    gate.call
+    released << true
+    begin
       load script
       complete = true
     ensure
@@ -90,9 +106,10 @@ events = []
 dropped = omitted = 0
 depths = Hash.new(0)
 limit = 8192
+measuring = false
 trace = TracePoint.new(:call, :return, :c_call, :c_return, :raise, :thread_begin,
                        :thread_end, :fiber_switch) do |event|
-  next if Process.pid != root || event.path == __FILE__
+  next if !measuring || Process.pid != root || event.path == __FILE__
 
   worker = Thread.current.object_id
   fiber = Fiber.current.object_id
@@ -129,15 +146,23 @@ trace = TracePoint.new(:call, :return, :c_call, :c_return, :raise, :thread_begin
     depths.delete(key) if depths[key].zero?
   end
 end
+begin
+  # On CRuby 4 block-form enable defaults to the calling thread only.
+  trace.enable
+  raise 'inactive TracePoint' unless trace.enabled?
+rescue StandardError
+  trace.disable if trace.enabled?
+  unavailable.call('ruby.calls', 'TracePoint unavailable')
+end
 gate.call
 complete = false
 begin
   start = clock.call
-  # On CRuby 4 block-form enable defaults to the calling thread only.
-  trace.enable
+  measuring = true
   load script
   complete = true
 ensure
+  measuring = false
   active = trace.enabled?
   trace.disable
   finish = clock.call

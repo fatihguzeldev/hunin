@@ -9,7 +9,6 @@ function collect() {
   const { HUNIN_STREAM: file, HUNIN_READY: ready, HUNIN_GO: go } = process.env;
   const deadline = performance.now() + Number(process.env.HUNIN_PREPARATION_MS);
   const session = new inspector.Session();
-  session.connect();
   let finished = false;
   let sequence = 0;
 
@@ -35,45 +34,61 @@ function collect() {
   }
 
   const observer = new PerformanceObserver((list) => gc(list.getEntries()));
-  observer.observe({ entryTypes: ['gc'] });
-  session.post('HeapProfiler.startSampling', { samplingInterval: 32768 }, (error) => {
-    if (error) throw error;
-    fs.writeFileSync(ready, process.version, { flag: 'wx' });
-    const delay = new Int32Array(new SharedArrayBuffer(4));
-    while (!(fs.existsSync(go) && fs.readFileSync(go, 'utf8') === 'release')) {
-      if (!(performance.now() < deadline) || !fs.existsSync(ready)) throw Error('preparation expired');
-      Atomics.wait(delay, 0, 0, 2);
-    }
+  // A --require preload must return only after readiness and release.
+  // Never rely on an eventual asynchronous inspector callback for this.
+  let notice = process.version;
+  try {
+    session.connect();
+    observer.observe({ entryTypes: ['gc'] });
+    let armed = false;
+    session.post('HeapProfiler.startSampling', {samplingInterval:32768}, error => {
+      armed = !error;
+    });
+    if (!armed) throw Error('heap sampling not armed during preload');
+  } catch (error) {
+    observer.disconnect();
+    session.disconnect();
+    if (process.env.HUNIN_OPTIONAL !== 'node.memory') throw error;
+    notice = '!node.memory heap sampling unavailable\n';
+  }
+  if (fs.existsSync(go)) throw Error('stale recording gate');
+  fs.writeFileSync(ready,notice,{flag:'wx'});
+  const delay = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    if (!(performance.now() < deadline) || !fs.existsSync(ready)) throw Error('preparation expired');
+    if (fs.existsSync(go) && fs.readFileSync(go,'utf8') === 'release') break;
+    Atomics.wait(delay,0,0,2);
+  }
+  if (notice !== process.version) return;
+  heap();
+  const timer = setInterval(heap, Number(process.env.HUNIN_INTERVAL_MS));
+  timer.unref();
+  process.once('beforeExit', () => {
+    clearInterval(timer);
     heap();
-    const timer = setInterval(heap, Number(process.env.HUNIN_INTERVAL_MS));
-    timer.unref();
-    process.once('beforeExit', () => {
-      clearInterval(timer);
-      heap();
-      gc(observer.takeRecords());
-      observer.disconnect();
-      session.post('HeapProfiler.stopSampling', {}, (failure, result) => {
-        session.disconnect();
-        if (failure) return;
-        const pending = [[result.profile.head, []]];
-        while (pending.length) {
-          const [node, path] = pending.pop();
-          const frame = node.callFrame;
-          const stack = [...path, { ...frame, name: frame.functionName || null }];
-          if (node.selfSize) {
-            emit('sample', 'sampled_live_allocations', node.selfSize, 'bytes', {
-              stack, node_id: node.id, interval_bytes: 32768,
-            });
-          }
-          for (const child of node.children || []) pending.push([child, stack]);
+    gc(observer.takeRecords());
+    observer.disconnect();
+    session.post('HeapProfiler.stopSampling', {}, (failure, result) => {
+      session.disconnect();
+      if (failure) return;
+      const pending = [[result.profile.head, []]];
+      while (pending.length) {
+        const [node, path] = pending.pop();
+        const frame = node.callFrame;
+        const stack = [...path, { ...frame, name: frame.functionName || null }];
+        if (node.selfSize) {
+          emit('sample', 'sampled_live_allocations', node.selfSize, 'bytes', {
+            stack, node_id: node.id, interval_bytes: 32768,
+          });
         }
-        emit('event', 'memory_end', null, '', { samples: result.profile.samples, complete: true });
-        finished = true;
-      });
+        for (const child of node.children || []) pending.push([child, stack]);
+      }
+      emit('event', 'memory_end', null, '', { samples: result.profile.samples, complete: true });
+      finished = true;
     });
-    process.once('exit', () => {
-      if (!finished) emit('event', 'memory_end', null, '', { complete: false });
-    });
+  });
+  process.once('exit', () => {
+    if (!finished) emit('event', 'memory_end', null, '', { complete: false });
   });
 }
 
