@@ -73,6 +73,8 @@ impl Snapshots {
             "linux.cgroup" => platforms::cgroup::rows(root),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             "linux.host" | "macos.host" => platforms::host::rows(root),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            "linux.disk" | "macos.disk" => platforms::disk::rows(root),
             #[cfg(target_os = "linux")]
             "linux.io" => platforms::io::rows(root),
             #[cfg(target_os = "linux")]

@@ -66,9 +66,9 @@ impl Provider {
         match self.id {
             "process" | "threads" | "hardware" | "macos.sample" | "macos.instruments"
             | "macos.unwind" | "macos.sockets" | "macos.nettop" | "macos.host" | "macos.vm"
-            | "linux.host" | "linux.vm" | "linux.io" | "linux.perf" | "linux.unwind"
-            | "linux.sockets" | "linux.images" | "linux.cgroup" | "windows.images"
-            | "windows.sockets" | "windows.vm" | "windows.etw" => Ok(()),
+            | "linux.disk" | "macos.disk" | "linux.host" | "linux.vm" | "linux.io"
+            | "linux.perf" | "linux.unwind" | "linux.sockets" | "linux.images" | "linux.cgroup"
+            | "windows.images" | "windows.sockets" | "windows.vm" | "windows.etw" => Ok(()),
             "linux.wall" => {
                 cmd.env("HUNIN_LINUX_WALL", dir.join("linux-wall.jsonl"))
                     .env(
@@ -155,6 +155,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
         },
         #[cfg(target_os="linux")]
         Provider{
+            id:"linux.disk",output:Process,modes:MODES,hold:false,
+            scope:"system-wide block storage, including other processes. No per-request application attribution",
+            setup:"Reads /sys/block device names, numbers, generation when available, queue gauge and cumulative byte and request times. Up to 128 whole devices per snapshot. Stacked devices can overlap."
+        },
+        #[cfg(target_os="linux")]
+        Provider{
             id:"linux.host",output:Process,modes:MODES,hold:false,
             scope:"visible host CPU counters, frequency policies, root process resource and namespace limits",
             setup:"Reads /proc/stat including up to 1024 logical processors, procfs process status and limits, and visible cpufreq policies and thermal throttle counters for up to 64 visible CPUs. Host CPU totals include unrelated work. Quotas require linux.cgroup."
@@ -188,6 +194,12 @@ pub(crate) fn registered() -> impl Iterator<Item = Provider> {
             id:"macos.sockets",output:Process,modes:MODES,hold:false,
             scope:"root process TCP and UDP descriptors, endpoints, socket states and queue gauges",
             setup:"libproc reads numeric addresses and ports. Up to 2048 descriptors and 256 sockets per tick. Aliases may share queues. Misses activity between reads. No payload."
+        },
+        #[cfg(target_os="macos")]
+        Provider{
+            id:"macos.disk",output:Process,modes:MODES,hold:false,
+            scope:"system-wide block storage, including other processes. No per-request application attribution",
+            setup:"Reads IOKit Statistics on up to 128 block storage drivers, including registry IDs, byte counts, errors, retries and timing. Virtual drivers can overlap."
         },
         #[cfg(target_os="macos")]
         Provider{

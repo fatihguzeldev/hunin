@@ -1,3 +1,4 @@
+pub(crate) mod disk;
 pub(crate) mod host;
 pub(crate) mod nettop;
 pub(crate) mod sockets;

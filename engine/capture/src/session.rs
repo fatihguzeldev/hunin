@@ -666,6 +666,8 @@ pub fn record_with_deadline(
                                     source.id.as_str(),
                                     "linux.host"
                                         | "macos.host"
+                                        | "macos.disk"
+                                        | "linux.disk"
                                         | "macos.vm"
                                         | "linux.vm"
                                         | "windows.vm"
@@ -688,6 +690,7 @@ pub fn record_with_deadline(
                                     Some(
                                         "io_incomplete"
                                             | "sockets_incomplete"
+                                            | "disk_incomplete"
                                             | "vm_incomplete"
                                             | "unwind_incomplete"
                                     )

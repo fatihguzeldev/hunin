@@ -23,6 +23,10 @@ impl Provider {
     }
     pub fn host_blocker(&self) -> Option<&'static str> {
         #[cfg(target_os = "linux")]
+        if self.id == "linux.disk" && !std::path::Path::new("/sys/block").is_dir() {
+            return Some("visible sysfs block directory unavailable");
+        }
+        #[cfg(target_os = "linux")]
         if self.id == "linux.cgroup" && !crate::platforms::cgroup::mounted() {
             return Some("visible cgroup v2 root unavailable");
         }
@@ -84,6 +88,12 @@ impl Provider {
                 "io file wait syscall thread descriptor",
                 "interval_ms",
                 "procfs snapshots and cumulative task accounting",
+            ),
+            "linux.disk" | "macos.disk" => (
+                "*",
+                "disk io storage device file host",
+                "interval_ms",
+                "system block driver counters by device, including unrelated activity",
             ),
             "linux.host" => (
                 "*",

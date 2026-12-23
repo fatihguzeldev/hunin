@@ -1,6 +1,7 @@
 use super::*;
 use anyhow::{Context, bail};
 pub(crate) mod cgroup;
+pub(crate) mod disk;
 pub(crate) mod events;
 pub(crate) mod host;
 pub(crate) mod images;
