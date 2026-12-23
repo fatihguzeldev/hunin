@@ -32,7 +32,6 @@ function collect() {
     provider: 'node:v8.getHeapStatistics', node: process.version, v8: process.versions.v8,
     executable: process.execPath, fields: fields.map(describe), selected,
   };
-  let finished = false;
   let sequence = 0;
 
   function emit(kind, name, value, unit, fields = {}) {
@@ -105,7 +104,9 @@ function collect() {
   heap();
   const timer = setInterval(heap, Number(process.env.HUNIN_INTERVAL_MS));
   timer.unref();
-  process.once('beforeExit', () => {
+  // beforeExit listeners can schedule another turn. The exit hook must finish synchronously.
+  process.once('exit', () => {
+    let finished = false;
     clearInterval(timer);
     heap();
     gc(observer.takeRecords());
@@ -128,8 +129,6 @@ function collect() {
       emit('event', 'memory_end', null, '', { samples: result.profile.samples, complete: true });
       finished = true;
     });
-  });
-  process.once('exit', () => {
     if (!finished) emit('event', 'memory_end', null, '', { complete: false });
   });
 }

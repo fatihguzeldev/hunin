@@ -22,11 +22,13 @@ class NodeMemory(Client):
 const fs = require('node:fs');
 const read = require('node:v8').getHeapStatistics;
 const before = read();
-global.keep = Array.from({length:50000},(_,i)=>({i}));
-const after = read();
-setTimeout(() => fs.appendFileSync('witness', JSON.stringify({
-  before, after, node:process.version, v8:process.versions.v8
-})+'\\n'), 90);
+process.once('beforeExit', () => setTimeout(() => {
+  global.keep = Array.from({length:50000},(_,i)=>({i}));
+  fs.appendFileSync('witness', JSON.stringify({
+    before, after:read(), node:process.version, v8:process.versions.v8,
+    after_ms:require('node:perf_hooks').performance.now()
+  })+'\\n');
+}, 90));
 """)
         self.witness = self.root / "witness"
 
@@ -75,6 +77,7 @@ setTimeout(() => fs.appendFileSync('witness', JSON.stringify({
         rows = self.run_op("query", **query)["rows"]
         samples = [r for r in rows if "native_field" in r]
         self.assertEqual({r["name"] for r in samples}, set(inventory["selected"]))
+        self.assertGreaterEqual(samples[-1]["begin_source_ms"], witness["after_ms"])
         original = next(a for a in result["originals"] if a["format"] == "jsonl")
         path = self.root / (label + ".jsonl")
         self.run_op(

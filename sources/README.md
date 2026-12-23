@@ -159,7 +159,7 @@ combine `process` and `sdk` with one runtime profiler. `node.cpu` and `node.memo
 | `bun.cpu` | javascriptcore cpu samples from the main vm with `--cpu-prof`. the profile arrives at exit. worker callbacks can emit `bun-sampling` traces on a separate clock. the export alone does not establish a script build. |
 | `deno.cpu` | use `deno run --allow-write --allow-sys=inspector` followed by the script. add `--allow-env=HUNIN_SDK` for sdk reports. the inspector preload exports on `beforeunload`. explicit exits can skip export. |
 | `node.tasks`, `deno.tasks` | use alone or with the matching cpu profiler. the preload records runtime `async_hooks` events, including available trigger ids. node also observes worker creation and inheritance. deno needs `--allow-write` and reports main-isolate callbacks only. expect up to 8192 reports per isolate, with synchronous writes that affect scheduling. |
-| `node.memory` | preload the main isolate with an inspector heap sampler at a 32768-byte interval. reports heap statistics, observed gc entries and sampled allocations still live at `beforeExit`. |
+| `node.memory` | preload the main isolate with an inspector heap sampler at a 32768-byte interval. reports heap statistics, observed gc entries and sampled allocations still live in the process `exit` callback. |
 | `hotspot.jfr` | start java with a profile recording dumped at exit. set `jfr_tool` to the jdk `jfr` executable for samples, gc, compilation, allocation, wait, file, socket and loss events. |
 | `coreclr.eventpipe` | run via `dotnet`. retain the startup eventpipe trace. for runtime event and stack conversion set `eventpipe_tool` to the executable built from [TraceExport](runtimes/eventpipe/TraceExport.csproj) with the .net 10 sdk. |
 

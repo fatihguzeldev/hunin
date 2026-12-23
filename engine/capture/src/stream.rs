@@ -385,9 +385,24 @@ impl Source {
             row["program_sha256"] = self.offer["gpu"]["program_sha256"].clone();
             row["pass_count"] = self.offer["gpu"]["passes"].clone();
         }
-        if self.id == "node.memory" && name == "heap_inventory" {
-            self.offer["node_heap_inventory"] =
-                crate::sources::node_heap::inventory(&self.offer, &row)?;
+        let mut inventory = None;
+        if self.id == "node.memory" {
+            ensure!(
+                !self.completed
+                    && row.get("producer").is_none()
+                    && row["scope"] == "v8_main_isolate"
+                    && sequence.is_some(),
+                "invalid main isolate heap event"
+            );
+            if name == "heap_inventory" {
+                ensure!(self.accepted == 0, "duplicate V8 heap inventory");
+                inventory = Some(crate::sources::node_heap::inventory(&self.offer, &row)?);
+            } else {
+                ensure!(
+                    self.offer.get("node_heap_inventory").is_some(),
+                    "missing initial V8 heap inventory"
+                );
+            }
         }
         if let Some(id) = row.get("event_id") {
             ensure!(self.seen.insert(id.to_string()), "duplicate event identity")
@@ -448,6 +463,9 @@ impl Source {
         let before = self.accepted;
         self.publish(row, now, emit);
         if self.accepted != before {
+            if let Some(inventory) = inventory {
+                self.offer["node_heap_inventory"] = inventory;
+            }
             if let Some((key, begin)) = operation {
                 if begin {
                     self.open.insert(key);
@@ -762,6 +780,26 @@ mod tests {
             });
             assert_eq!(summary["status"], "complete");
         }
+    }
+    #[test]
+    fn worker_cannot_replace_the_main_isolate_inventory() {
+        let dir = tempfile::tempdir().unwrap();
+        let offer =
+            json!({"available":true,"id":"node.memory","node_heap_fields":["used_heap_size"]});
+        let mut heap = Source::start(&offer, dir.path()).unwrap();
+        let mut row = json!({"pid":9,"kind":"event","name":"heap_inventory","sequence":1,
+            "scope":"v8_main_isolate","inventory":{"provider":"node:v8.getHeapStatistics",
+            "node":"v22","v8":"12","executable":"node","selected":["used_heap_size"],
+            "fields":[{"name":"used_heap_size","unit":"bytes","quantity":"gauge"}]}});
+        heap.event(row.to_string().as_bytes(), 9, "p", 10, &mut |_, _| Ok(()))
+            .unwrap();
+        row["inventory"]["v8"] = json!("replacement");
+        row["producer"] = json!("worker");
+        assert!(
+            heap.event(row.to_string().as_bytes(), 9, "p", 11, &mut |_, _| panic!())
+                .is_err()
+        );
+        assert_eq!(heap.offer["node_heap_inventory"]["v8"], "12");
     }
     #[test]
     fn gpu_requires_every_pass_and_preserves_the_original_stream() {
