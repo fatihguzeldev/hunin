@@ -3,65 +3,176 @@
 import hashlib
 import os
 import re
+import secrets
+import shutil
 import subprocess
+import tempfile
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Event, Thread
 
 
 def run(args, root):
     return subprocess.run(args, cwd=root, capture_output=True, check=True, timeout=35).stdout
 
 
+def direct(base, root, argv, service=None, attach=None):
+    """Serve only the control document. Attach after the first completed operation."""
+    prefix = "/" + secrets.token_hex(32) + "/"
+    page = (root / "standalone.html").read_bytes()
+    page = page.replace(
+        b"<body>",
+        b"<body><script>"
+        b"let before=0;for(let i=1;i<=4;i++)before+=i;"
+        b"if(before===10){const request=new XMLHttpRequest();"
+        b"request.open('GET','./started',false);request.send();}</script>",
+    )
+    entered = Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == prefix + "index.html":
+                data = page
+            elif self.path == prefix + "started":
+                entered.set()
+                data = b""
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with (
+        ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server,
+        tempfile.TemporaryDirectory() as tmp,
+    ):
+        url = f"http://127.0.0.1:{server.server_port}{prefix}index.html"
+        env = dict(os.environ)
+        if service:
+            # Start a separate session ourselves, without a Hunin recording or SDK.
+            driver = Path(tmp) / "driver.cjs"
+            shutil.copyfile(Path(__file__).parents[1] / "sources/browsers/safari.cjs", driver)
+            (driver.parent / "identify-browser").touch()
+            (driver.parent / "go").write_text("release")
+            env.pop("NODE_OPTIONS", None)
+            env.pop("NODE_USE_ENV_PROXY", None)
+            env.update(
+                HUNIN_SAFARI_TIMELINE=str(driver.parent / "result"),
+                HUNIN_SAFARI_SERVICE=service,
+                HUNIN_READY=str(driver.parent / "ready"),
+                HUNIN_GO=str(driver.parent / "go"),
+                HUNIN_PREPARATION_MS="30000",
+            )
+            command = [base["argv"][0], str(driver), url]
+        else:
+            command = argv("attach" if attach else "direct", url)
+        server_thread = Thread(target=server.serve_forever, args=(0.05,))
+        server_thread.start()
+        try:
+            with subprocess.Popen(
+                command, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            ) as child:
+                try:
+                    deadline = time.monotonic() + 30
+                    while not entered.wait(0.01):
+                        if child.poll() is not None or time.monotonic() >= deadline:
+                            raise RuntimeError("independent browser never reached work")
+                    if attach:
+                        pid = (
+                            int((driver.parent / "browser-pid").read_text())
+                            if service
+                            else child.pid
+                        )
+                        attach(pid)
+                        if child.poll() is not None:
+                            raise RuntimeError("browser workload ended before detach")
+                    data, err = child.communicate(timeout=25)
+                    if child.returncode:
+                        raise RuntimeError(err.decode(errors="replace")[:512])
+                    return data
+                finally:
+                    if child.poll() is None:
+                        child.terminate()
+                        try:
+                            child.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+        finally:
+            server.shutdown()
+            server_thread.join()
+
+
 def prepare_browser(cli, root, runtime, variant):
-    if runtime == "safari":
-        node = Path(os.environ["HUNIN_SAFARI_NODE"]).resolve(strict=True)
-        lang = "safari-typescript" if variant == "ts" else "safari"
-        guide = cli(root, "sdk", language=lang)
-        for name, data in guide["files"].items():
-            if name == "probe." + variant:
-                data = (
-                    "const deadline=performance.now()+550;while(performance.now()<deadline){}\n"
-                    + data
-                )
-            (root / name).write_text(data)
-        if guide["build"]:
-            run(guide["build"], root)
-        plan = guide["plan"]
-        plan["argv"][0] = str(node)
-        plan.update(cwd=str(root), interval_ms=75)
-        version = run(["/usr/bin/safaridriver", "--version"], root).decode().strip()
-        return plan, dict(
-            tool=str(node),
-            version=version,
-            build=guide["build"],
-            script=hashlib.sha256((root / "probe.js").read_bytes()).hexdigest(),
-        )
-    binary = Path(os.environ["HUNIN_" + runtime.upper()]).resolve(strict=True)
+    safari = runtime == "safari"
     chrome = runtime == "chromium"
+    key = "SAFARI_NODE" if safari else runtime.upper()
+    binary = Path(os.environ["HUNIN_" + key]).resolve(strict=True)
     language = runtime if variant == "js" else ("browser" if chrome else runtime) + "-typescript"
     guide = cli(root, "sdk", language=language)
+    script = guide["files"]["probe." + variant]
+    # The worker starts during recording. The hidden frame runs the same asset
+    # in another realm. All three leave a distinct, independently known leaf.
+    script = (
+        "function measured(){const end=performance.now()+950;while(performance.now()<end){}}\n"
+        "function nested(){const end=performance.now()+450;while(performance.now()<end){}}\n"
+        "if (window === top) {\n"
+        + script.replace("let checksum", "measured();\nlet checksum")
+        + "} else {nested(); observe('mark','frame_done');}\n"
+    )
+    worker = (
+        "function workerTask(){const end=performance.now()+120;while(performance.now()<end){}}\n"
+        "importScripts('./hunin.js');workerTask();observe('mark','worker_done');self.postMessage('done');\n"
+    )
+    if variant == "ts":
+        worker += "declare function importScripts(path:string):void;\n"
+        guide["build"].append("worker.ts")
+    guide["files"]["worker." + variant] = worker
+    guide["files"]["probe." + variant] = script
+    guide["files"]["frame.html"] = guide["files"]["probe.html"]
+    guide["files"]["probe.html"] = guide["files"]["probe.html"].replace(
+        '<script src="./probe.js">',
+        """<script>
+const worker = new Worker('./worker.js');
+worker.onmessage = event => {
+    if (event.data === 'done') performance.mark('worker finished');
+};
+const frame = document.createElement('iframe');
+frame.hidden = true;
+frame.src = './frame.html';
+document.documentElement.appendChild(frame);
+</script>
+<script src="./probe.js">""",
+    )
     for name, text in guide["files"].items():
-        if name == "probe." + variant:
-            text = (
-                "function measured(){const end=performance.now()+550;while(performance.now()<end){}}\nmeasured();\n"
-                + text
-            )
         (root / name).write_text(text)
     if guide["build"]:
         run(guide["build"], root)
     base = guide["plan"]
     base["argv"][0] = str(binary)
-    if not chrome:
+    if runtime == "firefox":
         base["argv"][-2] = str(root / "hunin-firefox-probe.png")
-    base.update(cwd=str(root), interval_ms=60)
-    # Use a stand-alone document and an independent reference with the expected
-    # text. The prepared case uses the same compiled JS with the actual SDK.
-    script = (root / "probe.js").read_text()
+    base.update(
+        cwd=str(root), interval_ms=60, browser_worker="worker.js", browser_frame="frame.html"
+    )
+    code = (root / "probe.js").read_text()
     prefix = '<!doctype html><meta charset="utf-8"><body>'
     plain = root / "standalone.html"
-    plain.write_text(prefix + "<script>function observe(...args){}\n" + script + "</script>")
+    plain.write_text(prefix + "<script>function observe(...args){}\n" + code + "\n</script>")
     control = root / "expected.html"
     control.write_text(prefix + "1777")
-    version = run([str(binary), "--version"], root).decode().strip()
+    version = (
+        run(["/usr/bin/safaridriver" if safari else str(binary), "--version"], root)
+        .decode()
+        .strip()
+    )
 
     def argv(name, url):
         profile = root / name
@@ -71,9 +182,11 @@ def prepare_browser(cli, root, runtime, variant):
             if chrome
             else ["-no-remote", "-profile", str(profile)]
         )
-        return [str(binary), *flags, *base["argv"][1:-1], url.as_uri()]
+        return [str(binary), *flags, *base["argv"][1:-1], url]
 
     def output(stdout):
+        if safari:
+            return stdout.strip()
         if chrome:
             return b"1777" if re.search(rb"<body>\s*1777\s*</body>", stdout) else b""
         path = root / "hunin-firefox-probe.png"
@@ -81,112 +194,146 @@ def prepare_browser(cli, root, runtime, variant):
         path.unlink()
         return digest
 
-    reference = output(run(argv("reference", control), root))
-    if not reference or output(run(argv("direct", plain), root)) != reference:
+    service = None
+    if safari:
+        service = cli(root, "preview", plan=base)["binding"]["safari"]["tools"][0]["path"]
+    reference = b"1777" if safari else output(run(argv("reference", control.as_uri()), root))
+    if not reference or output(direct(base, root, argv, service)) != reference:
         raise ValueError("standalone document differs from independent reference")
-    return (base, lambda key: argv(key, plain), output, reference), dict(
+    return (base, argv, output, reference, service, variant), dict(
         tool=str(binary),
         version=version,
         build=guide["build"],
-        script=hashlib.sha256(script.encode()).hexdigest(),
+        compiler=run(["tsc", "--version"], root).decode().strip() if variant == "ts" else None,
+        script=hashlib.sha256(code.encode()).hexdigest(),
+        worker=hashlib.sha256((root / "worker.js").read_bytes()).hexdigest(),
+        permissions="existing Safari automation authorization"
+        if safari
+        else "headless, fresh profile",
     )
 
 
 def exercise_browser(cli, root, mode, prepared):
-    if isinstance(prepared, dict):
-        if mode in ("launch", "attach"):
-            return dict(
-                support="missing implementation",
-                reason="the isolated Safari timeline requires preparation",
-            )
-        plan = dict(prepared)
-        if mode == "prepared":
-            plan["sources"] = ["process", "safari.timeline"]
-            plan["checks"] = {"exit_code": 0, "stdout": "1777\n"}
-        review = cli(root, "preview", plan=plan)
-        handle = cli(root, "record", request=mode, plan=plan, preview=review)["id"]
-        item = cli(root, "wait", id=handle, timeout_ms=30000)
-        summary = item["summary"]
-        timeline = cli(root, "query", id=handle, source="safari.timeline", limit=1)
-        measured = timeline["result"]["included"]
-        agrees = summary["execution"]["stdout"] == "1777\n"
-        if mode == "combined":
-            sdk = cli(root, "query", id=handle, source="sdk")["rows"]
-            agrees &= any(r.get("name") == "checksum" and r.get("value") == 1777 for r in sdk)
-        return dict(
-            support="unknown",
-            application_output=agrees,
-            smoke=agrees and item["status"] == "complete" and measured > 0,
-            scope="Node coordinator and WebKit page timing only",
-            timeline_rows=measured,
-            missing="Safari process resource attribution and independent code samples",
-            sources=summary["sources"],
-        )
-    base, argv, output, expected = prepared
-    process = None
+    base, argv, output, expected, service, variant = prepared
     profile = base["sources"][-1] if mode in ("combined", "prepared") else None
-    if profile:
-        plan = dict(base)
-        if mode == "prepared":
+    safari = service is not None
+    plan = dict(base)
+
+    def record(pid=None):
+        nonlocal plan, item, preview, handle
+        if pid:
+            plan = dict(mode="attach", pid=pid, interval_ms=20, duration_ms=175)
+        preview = cli(root, "preview", plan=plan)
+        if (
+            pid
+            and safari
+            and not preview["binding"]["target"]["image"].endswith(
+                "/Safari.app/Contents/MacOS/Safari"
+            )
+        ):
+            raise RuntimeError("unexpected application image")
+        handle = cli(root, "record", request=mode, preview=preview, plan=plan)["id"]
+        item = cli(root, "wait", id=handle, timeout_ms=40000)
+
+    item = preview = handle = None
+    if mode == "attach":
+        data = direct(base, root, argv, service, record)
+    else:
+        if mode == "launch":
+            plan = dict(mode="launch", cwd=str(root), interval_ms=60, preparation_ms=30000)
+            if safari:
+                plan.update(
+                    argv=base["argv"],
+                    sources=["process", "safari.timeline"],
+                    browser_page="standalone.html",
+                    checks={"stdout": "1777\n", "exit_code": 0},
+                )
+            else:
+                plan["argv"] = argv("launch", (root / "standalone.html").as_uri())
+        elif mode == "prepared":
             plan["sources"] = ["process", profile]
             plan["checks"] = {"exit_code": 0}
-    elif mode == "launch":
-        plan = dict(
-            mode="launch", argv=argv("launch"), cwd=str(root), interval_ms=60, preparation_ms=30000
-        )
-    else:
-        process = subprocess.Popen(
-            argv("attach"), cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        )
-        plan = dict(mode="attach", pid=process.pid, interval_ms=20, duration_ms=150)
-    try:
-        preview = cli(root, "preview", plan=plan)
-        handle = cli(root, "record", request=mode, preview=preview, plan=plan)["id"]
-        item = cli(root, "wait", id=handle, timeout_ms=30000)
-        if process and process.poll() is not None:
-            raise ValueError("borrowed browser exited before detach")
-    finally:
-        if process:
-            try:
-                data, _ = process.communicate(timeout=25)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-                raise
+        if safari and profile:
+            if "HUNIN_ACORN" not in os.environ:
+                return dict(
+                    support="blocked",
+                    reason="set HUNIN_ACORN to a trusted Acorn 8 CommonJS distribution",
+                )
+            plan["browser_wait"] = "worker finished"
+            plan["browser_instrument"] = str(Path(os.environ["HUNIN_ACORN"]).resolve(strict=True))
+        record()
+        data = (item["summary"]["execution"]["stdout"] or "").encode()
     summary = item["summary"]
     result = summary["execution"]
-    if not process:
-        data = (result["stdout"] or "").encode()
-    agrees = (
-        output(data) == expected and (process.returncode if process else result["exit_code"]) == 0
-    )
+    agrees = output(data) == expected and (mode == "attach" or result["exit_code"] == 0)
+    pid = plan["pid"] if mode == "attach" else result["browser"]["pid"] if safari else result["pid"]
     metrics = cli(root, "query", id=handle, source="process", limit=1000)["rows"]
+    metrics = [row for row in metrics if row["pid"] == pid]
     counts = {
-        name: sum(r.get("name") == name for r in metrics)
+        name: sum(row.get("name") == name for row in metrics)
         for name in ("cpu_time", "resident_memory")
     }
     evidence = dict(
         support="unknown",
         counts=counts,
         application_output=agrees,
-        scope="browser root process",
+        scope="shared Safari application excluding WebContent"
+        if safari
+        else "browser root process",
         launches=preview["effects"]["launches"],
         mode=plan["mode"],
         profile=profile,
         sources=summary["sources"],
-        execution=result["target"],
+        execution=metrics[0]["target"] if metrics else None,
+        observed_ns=[metrics[0]["time_ns"], metrics[-1]["time_ns"]] if metrics else [],
         smoke=agrees
         and min(counts.values()) >= 2
-        and item["status"] == ("stopped" if process else "complete"),
+        and item["status"] == ("stopped" if mode == "attach" else "complete"),
+        missing="provider completeness, short-work and interruption controls",
     )
     if profile:
-        rows = cli(root, "query", id=handle, source=profile, limit=1)
-        evidence["profile_rows"] = rows["result"]["included"]
-        evidence["smoke"] &= bool(evidence["profile_rows"])
+        wanted = {"measured": ("probe", 0), "nested": ("probe", 1), "workerTask": ("worker", 0)}
+        code = {}
+        for name, (source, line) in wanted.items():
+            matches = cli(
+                root, "query", id=handle, source=profile, query={"anywhere": name}, limit=1
+            )
+            if not matches["rows"]:
+                continue
+            sample = matches["rows"][0]
+            frame = next(f for f in sample["stack"] if f.get("name") == name)
+            original = frame.get("original", {})
+            if (
+                original.get("lineNumber") == line
+                and Path(original.get("file", "")).name == source + "." + variant
+            ):
+                code[name] = dict(
+                    file=Path(original["file"]).name,
+                    line=line,
+                    column=original["columnNumber"],
+                    weight=matches["result"]["included"],
+                    build=frame["build"],
+                    worker=sample.get("worker"),
+                    context=sample.get("context"),
+                )
+        evidence["code"] = code
+        evidence["smoke"] &= set(code) == set(wanted)
+        evidence["method"] = "instrumented entry" if safari else "engine sample"
     if mode == "combined":
         sdk = cli(root, "query", id=handle, source="sdk")["rows"]
         evidence["sdk_agrees"] = any(
             r.get("name") == "checksum" and r.get("value") == 1777 for r in sdk
         )
-        evidence["smoke"] &= evidence["sdk_agrees"]
+        contexts = {r.get("context_kind"): r["context"] for r in sdk}
+        evidence["sdk_contexts"] = sorted(contexts)
+        if safari:
+            evidence["sdk_linked"] = set(contexts.values()) == {
+                item["context"] for item in code.values()
+            }
+            evidence["smoke"] &= evidence["sdk_linked"]
+        evidence["smoke"] &= (
+            evidence["sdk_agrees"]
+            and set(contexts) == {"page", "worker", "frame"}
+            and len(set(contexts.values())) == 3
+        )
     return evidence
