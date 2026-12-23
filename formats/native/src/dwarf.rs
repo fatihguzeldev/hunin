@@ -217,6 +217,27 @@ fn debug_files(bindings: &Value) -> (BTreeMap<String, Symbols>, Vec<Value>) {
 
 pub fn sample(bytes: &[u8], bindings: Option<&Value>) -> Result<Vec<Value>> {
     let mut rows = crate::sample(bytes)?;
+    if let Some(binding) = bindings.filter(|b| b["pid"].is_u64()) {
+        let reported = rows[0]["metadata"]["Process"]
+            .as_str()
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.rsplit_once('['))
+            .and_then(|(_, id)| id.parse::<u32>().ok());
+        if reported.is_some_and(|pid| pid > 0 && binding["pid"] == pid) {
+            for row in &mut rows {
+                row["pid"] = binding["pid"].clone();
+                if binding["target"].is_string() {
+                    row["target"] = binding["target"].clone();
+                }
+            }
+            if !binding["target"].is_string() {
+                rows[0]["target_unverified"] =
+                    json!("process lifetime not verified after sampling");
+            }
+        } else {
+            rows[0]["target_unverified"] = json!("missing or mismatched sample process ID");
+        }
+    }
     let Some(binding) = bindings.filter(|b| b["dsym"].is_array()) else {
         return Ok(rows);
     };
@@ -280,6 +301,31 @@ pub fn sample(bytes: &[u8], bindings: Option<&Value>) -> Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aggregate_binding_requires_a_matching_process_and_lifetime() {
+        let input=b"Process: work [75]\nReport Version: 7\nCall graph:\n    2 Thread_1\n    + 2 foo  (in work) + 1  [0x1020]\nBinary images description not available\n";
+        let bound = sample(input, Some(&json!({"pid":75,"target":"macos:75:live"}))).unwrap();
+        assert!(
+            bound
+                .iter()
+                .all(|v| v["target"] == "macos:75:live" && v["pid"] == 75)
+        );
+        for binding in [
+            json!({"pid":76,"target":"macos:76:other"}),
+            json!({"pid":75}),
+        ] {
+            let unresolved = sample(input, Some(&binding)).unwrap();
+            assert!(unresolved.iter().all(|v| v.get("target").is_none()));
+            assert!(unresolved[0]["target_unverified"].is_string());
+        }
+        assert!(
+            sample(input, None)
+                .unwrap()
+                .iter()
+                .all(|v| v.get("pid").is_none() && v.get("target").is_none())
+        );
+    }
 
     #[test]
     fn malformed_and_changed_debug_inputs_leave_raw_addresses_intact() {

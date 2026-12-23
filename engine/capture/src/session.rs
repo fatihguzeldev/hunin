@@ -804,11 +804,18 @@ pub fn record_with_lifecycle(
         source.drain(pid, &target, ns(start), true, emit);
     }
     let exited = end.is_some();
-    if let (Some(index), Some(mut instrument)) = (native, observer)
+    if let (Some(index), Some(instrument)) = (native, observer.as_mut())
         && let Err(error) = instrument.close(exited)
     {
-        sources[index].reject(error)
+        sources[index].reject(error);
+        observer = None;
     }
+    #[cfg(target_os = "macos")]
+    let sample_target = observer
+        .as_ref()
+        .filter(|v| v.verified)
+        .map(|_| target.as_str());
+    drop(observer);
     let mut execution = json!({"pid":pid,"target":target,"mode":actual["mode"],"started":true,"exited":exited,"exit_code":end.and_then(|s|s.code()),"signal":signal(end),"duration_ns":duration_ns,
         "duration_scope":"observation start through stop or observed exit","released":released,"released_ns":released_ns,"runtime":version,"stop_reason":reason,"cleanup_error":cleanup});
     #[cfg(target_os = "macos")]
@@ -845,6 +852,8 @@ pub fn record_with_lifecycle(
                     && let Some(bindings) = platforms::observer::debug_bindings(
                         &actual["binding"]["inputs"],
                         plan["inputs"].as_array().map_or(0, Vec::len),
+                        sample_target,
+                        pid,
                     )
                 {
                     artifact["bindings"] = bindings;

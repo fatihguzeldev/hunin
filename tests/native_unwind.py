@@ -1,8 +1,11 @@
 """Exercise optimized native frames, thread separation and independent symbols."""
 
+import ctypes
 import hashlib
+import os
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -16,13 +19,13 @@ class Unwind(Client):
     def run_tool(self, *args):
         return subprocess.check_output(args, cwd=self.root, text=True)
 
-    def build(self, language):
+    def build(self, language, helper=True):
         flags = ["-O3", "-g", "-fomit-frame-pointer", "-fasynchronous-unwind-tables"]
         lib = self.root / ("libhot.dylib" if MAC else "libhot.so")
         self.run_tool("cc", *flags, "-fPIC", "-c", FIXTURE, "-o", "hot.o")
         shared = ["-dynamiclib", "-Wl,-install_name,@rpath/libhot.dylib"] if MAC else ["-shared"]
         self.run_tool("cc", *shared, "-pthread", "hot.o", "-o", lib)
-        if MAC:
+        if MAC and helper:
             sdk = self.run_op("sdk", language="macos-unwind")
             (self.root / "unwind.c").write_text(sdk["files"]["unwind.c"])
             self.run_tool(*sdk["prepare"])
@@ -45,7 +48,7 @@ fn main() {
                 "-g",
                 "-Cforce-frame-pointers=no",
                 "-Cforce-unwind-tables=yes",
-                *(["-Clink-arg=unwind.o"] if MAC else []),
+                *(["-Clink-arg=unwind.o"] if MAC and helper else []),
                 "main.rs",
                 "-L.",
                 "-lhot",
@@ -76,7 +79,7 @@ int main(void) {
             self.run_tool(
                 compiler,
                 "main.o",
-                *(["unwind.o"] if MAC else []),
+                *(["unwind.o"] if MAC and helper else []),
                 "-L.",
                 "-lhot",
                 "-Wl,-rpath," + str(self.root),
@@ -129,6 +132,8 @@ int main(void) {
         samples = [row for row in rows if row["kind"] == "sample"]
         self.assertTrue(samples, item["summary"]["sources"])
         self.assertGreaterEqual(len({s["worker"] for s in samples}), 2)
+        tids = {int((self.root / path).read_text()) for path in ("main.tid", "sleeper.tid")}
+        self.assertTrue(tids <= {s["tid"] for s in samples})
         hot = [
             s
             for s in samples
@@ -139,6 +144,7 @@ int main(void) {
             hot, [(s.get("unwind_gap"), [f.get("name") for f in s["stack"]]) for s in samples[:6]]
         )
         row = hot[0]
+        self.assertEqual(row["tid"], int((self.root / "main.tid").read_text()))
         self.assertEqual(row["name"], "wall")
         self.assertEqual(row["unit"], "count")
         self.assertEqual(row["ip"], row["stack"][-1]["address"])
@@ -188,6 +194,122 @@ int main(void) {
         self.assertFalse(
             any(f.get("image_role") == "shared_object" for row in samples for f in row["stack"])
         )
+
+    def attach(self, language, competing=False):
+        exe, lib = self.build(language, helper=False)
+        source = "macos.sample" if MAC else "linux.unwind"
+        inputs = [str(self.debug(lib)), str(self.debug(exe))] if MAC else [str(lib)]
+        worker = subprocess.Popen(
+            [str(exe)],
+            cwd=self.root,
+            stdout=subprocess.PIPE,
+            stdin=subprocess.PIPE,
+            env={**os.environ, "HOLD_NATIVE_PROBE": "yes"},
+        )
+        try:
+            deadline = time.monotonic() + 5
+            while not (self.root / "sleeper.tid").exists():
+                self.assertIsNone(worker.poll())
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.005)
+            if competing:
+                # Hold a tracer relationship without requesting a stop. Only
+                # this opt-in child is involved. Do not change ptrace policy.
+                tracer = ctypes.CDLL(None, use_errno=True)
+                self.assertEqual(
+                    tracer.ptrace(0x4206, worker.pid, 0, 0), 0, os.strerror(ctypes.get_errno())
+                )
+            plan = {
+                "pid": worker.pid,
+                "sources": ["process", source],
+                "duration_ms": 1700 if MAC else 650,
+                "interval_ms": 40,
+                "inputs": inputs,
+            }
+            review = self.run_op("preview", plan=plan)
+            self.assertTrue(review["admissible"], review["sources"])
+            if MAC:
+                restricted = {**plan, "sources": ["macos.unwind"]}
+                self.assertFalse(self.run_op("preview", plan=restricted)["admissible"])
+            rid = self.run_op("record", plan=plan, preview=review, request="attached")["id"]
+            report = self.wait(rid)
+            self.assertIsNone(worker.poll())
+            if competing:
+                status = Path(f"/proc/{worker.pid}/status").read_text()
+                self.assertIn(f"TracerPid:\t{os.getpid()}\n", status)
+        finally:
+            try:
+                stdout, _ = worker.communicate(b"x", timeout=6)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.wait()
+                raise
+        self.assertEqual(worker.returncode, 0)
+        self.assertEqual(stdout, b"1777\n")
+        identity = report["summary"]["execution"]["target"]
+        process = self.run_op("query", id=rid, source="process")["rows"]
+        self.assertGreater(len([r for r in process if r["target"] == identity]), 2)
+        rows = self.run_op("query", id=rid, source=source, limit=1000)["rows"]
+        if competing:
+            self.assertTrue(
+                any("PTRACE_SEIZE" in r.get("reason", "") for r in rows),
+                report["summary"]["sources"],
+            )
+            self.assertFalse(any(r["kind"] == "sample" for r in rows))
+            return
+        self.check_workers(rows, report, identity, worker.pid)
+        if MAC:
+            # Exercise launch on this exact uninstrumented binary too. A
+            # linked macos.unwind helper is not active in either case.
+            plan = {
+                "argv": [str(exe)],
+                "cwd": str(self.root),
+                "sources": ["process", source],
+                "inputs": inputs,
+                "checks": {"exit_code": 0, "stdout": "1777\n"},
+            }
+            rid = self.run_op("record", plan=plan, request="unprepared")["id"]
+            report = self.wait(rid)
+            execution = report["summary"]["execution"]
+            self.assertTrue(all(check["passed"] for check in report["summary"]["checks"]))
+            rows = self.run_op("query", id=rid, source=source, limit=1000)["rows"]
+            self.check_workers(rows, report, execution["target"], execution["pid"])
+
+    def check_workers(self, rows, report, identity, pid):
+        # sample can omit optimized callers without frame pointers. The
+        # prepared control above separately requires the measured caller.
+        names = ("arithmetic", "hot_library") if MAC else ("measured",)
+        hot = [
+            r
+            for r in rows
+            if any(name in (f.get("name") or "") for f in r.get("stack", []) for name in names)
+        ]
+        self.assertTrue(hot, report["summary"]["sources"])
+        self.assertTrue(all(r.get("target") == identity and r.get("pid") == pid for r in hot))
+        main = int((self.root / "main.tid").read_text())
+        sleeper = int((self.root / "sleeper.tid").read_text())
+        key = "worker" if MAC else "tid"
+        self.assertTrue(all(r.get(key) == main for r in hot))
+        self.assertTrue(any(r.get(key) == sleeper and r.get("stack") for r in rows))
+        if MAC:
+            self.assertTrue(
+                all(r["kind"] == "macos.sample.aggregate" and "time_ns" not in r for r in hot)
+            )
+        else:
+            self.assertTrue(all(r["kind"] == "sample" and "time_bounds" in r for r in hot))
+
+    def test_attach_c(self):
+        self.attach("c")
+
+    def test_attach_cpp(self):
+        self.attach("cpp")
+
+    def test_attach_rust(self):
+        self.attach("rust")
+
+    @unittest.skipUnless(sys.platform == "linux", "ptrace access control")
+    def test_competing_tracer(self):
+        self.attach("c", competing=True)
 
     def test_c(self):
         self.exercise("c")

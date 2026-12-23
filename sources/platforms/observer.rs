@@ -22,6 +22,7 @@ pub(crate) struct Observer {
     child: Child,
     started: Instant,
     instance: Instance,
+    pub verified: bool,
 }
 impl Observer {
     pub fn start(instance: &Instance, dir: &Path) -> Result<Self> {
@@ -39,11 +40,21 @@ impl Observer {
             child,
             started: Instant::now(),
             instance: current,
+            verified: false,
         })
     }
     pub fn poll(&mut self) -> Result<bool> {
+        if self.verified {
+            return Ok(true);
+        }
         if let Some(status) = self.child.try_wait()? {
             ensure!(status.success(), "sample failed or denied: {status}");
+            // A completed report and the same live instance provide the
+            // closing lifetime check. A -mayDie report can outlive the task.
+            if let Ok(after) = sample(self.instance.pid) {
+                self.instance.verify(&after.instance)?;
+                self.verified = true;
+            }
             return Ok(true);
         }
         ensure!(
@@ -80,6 +91,8 @@ impl Drop for Observer {
 pub(crate) fn debug_bindings(
     inputs: &serde_json::Value,
     count: usize,
+    verified_target: Option<&str>,
+    pid: u32,
 ) -> Option<serde_json::Value> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde_json::json;
@@ -109,5 +122,9 @@ pub(crate) fn debug_bindings(
         }
         files.push(meta);
     }
-    (!files.is_empty()).then(|| json!({"dsym":files}))
+    let mut bindings = json!({"pid":pid,"target":verified_target});
+    if !files.is_empty() {
+        bindings["dsym"] = json!(files);
+    }
+    Some(bindings)
 }
