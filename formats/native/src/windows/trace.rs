@@ -260,7 +260,14 @@ pub(super) fn project(
             .iter()
             .any(|&k| binding[k].as_u64().unwrap_or(0) > 0);
     report["lost"] = json!(lost);
-    report["bindings"] = binding.clone();
+    if let Some(meta) = binding.as_object() {
+        report["bindings"] = Value::Object(
+            meta.iter()
+                .filter(|(k, _)| k.as_str() != "pdb_data")
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        );
+    }
     let trace = binding["session"]
         .as_str()
         .or_else(|| report["trace_id"].as_str())
@@ -345,6 +352,12 @@ pub(super) fn project(
         rows[i] = row;
     }
     report["joined_samples"] = json!(joined);
+    if binding["pdb_inputs"]
+        .as_array()
+        .is_some_and(|v| !v.is_empty())
+    {
+        report["symbols"] = super::symbols::resolve(&mut rows, binding);
+    }
     report["events"] = json!(rows.len());
     rows.insert(0, report);
     Ok(rows)

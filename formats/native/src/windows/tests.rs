@@ -196,3 +196,113 @@ fn missing_or_rejected_images_do_not_hide_the_verified_process() {
     truncated.version = 3;
     assert!(truncated.decode(&[0; 8]).is_err());
 }
+
+#[test]
+fn changed_debug_inputs_cannot_name_frames() {
+    let mut bound = binding();
+    bound["pdb_inputs"] = json!([{"sha256":"old"}]);
+    bound["pdb_data"] = json!(["eA=="]);
+    let result = project(fixture(), report(), &bound).unwrap();
+    assert_eq!(
+        result[0]["symbols"][0]["reason"],
+        "PDB changed after preparation"
+    );
+    assert!(result[0]["bindings"].get("pdb_data").is_none());
+    assert!(sample(&result)["stack"][0].get("name").is_none());
+    assert!(result[1].get("stack").is_none());
+}
+
+// Clang and Rust's cross linker can generate real Windows debug data on
+// the macOS runner. The produced executable is never started.
+#[cfg(target_os = "macos")]
+#[test]
+fn cross_linked_cpp_symbols_require_the_exact_pe_guid_and_age() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    use std::{fs, path::Path, process::Command};
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let lib = Command::new("rustc")
+        .args(["--print", "target-libdir"])
+        .output()
+        .unwrap();
+    let lib = String::from_utf8(lib.stdout).unwrap();
+    let linker = Path::new(lib.trim()).parent().unwrap().join("bin/rust-lld");
+    fs::write(
+        dir.join("probe.cpp"),
+        r#"__declspec(noinline) unsigned measured(unsigned i) { return i*i+100; }
+extern "C" unsigned start() {return measured(7);}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("clang")
+            .current_dir(dir)
+            .args([
+                "--target=x86_64-pc-windows-msvc",
+                "-c",
+                "-g",
+                "-gcodeview",
+                "-O0",
+                "-fno-stack-protector",
+                "-ffreestanding",
+                "probe.cpp",
+                "-o",
+                "probe.obj"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new(linker)
+            .current_dir(dir)
+            .args([
+                "-flavor",
+                "link",
+                "/entry:start",
+                "/subsystem:console",
+                "/nodefaultlib",
+                "/debug:full",
+                "/out:probe.exe",
+                "/pdb:probe.pdb",
+                "/map",
+                "probe.obj"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let exe = fs::read(dir.join("probe.exe")).unwrap();
+    let codeview = exe.windows(4).position(|p| p == b"RSDS").unwrap() + 4;
+    let guid = uuid::Uuid::from_bytes_le(exe[codeview..codeview + 16].try_into().unwrap());
+    let age = u32::from_le_bytes(exe[codeview + 16..codeview + 20].try_into().unwrap());
+    let bytes = fs::read(dir.join("probe.pdb")).unwrap();
+    let map = fs::read_to_string(dir.join("probe.map")).unwrap();
+    let symbol = map.lines().find(|s| s.contains("?measured@@")).unwrap();
+    let va = u64::from_str_radix(symbol.split_whitespace().nth(2).unwrap(), 16).unwrap();
+    let base = map
+        .lines()
+        .find(|s| s.contains("Preferred load address"))
+        .unwrap();
+    let rva = va - u64::from_str_radix(base.split_whitespace().last().unwrap(), 16).unwrap();
+    let binding = json!({"pdb_inputs":[{"sha256":format!("{:x}",Sha256::digest(&bytes))}],"pdb_data":[STANDARD.encode(bytes)]});
+    for (candidate, matches) in [(age, true), (age + 1, false)] {
+        let mut rows = [
+            json!({"stack":[{"build":format!("{guid}:{candidate}"),"generation":1,"offset":rva,"address":va}]}),
+        ];
+        let outcome = super::symbols::resolve(&mut rows, &binding);
+        let f = &rows[0]["stack"][0];
+        assert_eq!(f["address"], va);
+        if matches {
+            assert_eq!(outcome[0]["resolved_offsets"], 1, "{outcome}");
+            assert!(f["name"].as_str().unwrap().contains("measured"));
+            assert!(f["file"].as_str().unwrap().ends_with("probe.cpp"));
+            assert_eq!(f["line"], 1);
+        } else {
+            assert!(outcome[0]["reason"].is_string());
+            assert!(f.get("name").is_none());
+        }
+    }
+}

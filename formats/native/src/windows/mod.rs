@@ -8,6 +8,8 @@ mod etl;
 #[cfg(any(windows, test))]
 mod events;
 #[cfg(any(windows, test))]
+mod symbols;
+#[cfg(any(windows, test))]
 mod trace;
 #[cfg(windows)]
 pub use etl::etl;

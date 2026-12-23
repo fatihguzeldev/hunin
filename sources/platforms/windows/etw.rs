@@ -139,7 +139,13 @@ impl Etw {
         Ok(session)
     }
 
-    pub fn bind(&mut self, root: Option<&Instance>, anchor: Option<(u64, u64)>, inputs: &Value) {
+    pub fn bind(
+        &mut self,
+        root: Option<&Instance>,
+        anchor: Option<(u64, u64)>,
+        inputs: &Value,
+        explicit: usize,
+    ) {
         self.bindings["anchor"] = json!(anchor);
         let Some(root) = root else { return };
         self.bindings["root"] = json!({"pid":root.pid,"target":root.id()});
@@ -162,11 +168,34 @@ impl Etw {
                 .as_array()
                 .into_iter()
                 .flatten()
+                .take(explicit)
                 .filter(|input| input["path"]
                     .as_str()
                     .is_some_and(|p| p.to_ascii_lowercase().ends_with(".pdb")))
                 .collect::<Vec<_>>()
         );
+    }
+
+    fn read_pdbs(&mut self) {
+        let mut available = 32u64 << 20;
+        let mut inputs = Vec::new();
+        for input in self.bindings["pdb_inputs"].as_array().into_iter().flatten() {
+            let bytes = input["path"]
+                .as_str()
+                .filter(|_| {
+                    input["bytes"]
+                        .as_u64()
+                        .is_some_and(|n| n > 0 && n <= available)
+                })
+                .and_then(|path| original(Path::new(path), available).ok())
+                .filter(|(_, truncated)| !*truncated)
+                .map(|(bytes, _)| {
+                    available -= bytes.len() as u64;
+                    STANDARD.encode(bytes)
+                });
+            inputs.push(bytes);
+        }
+        self.bindings["pdb_data"] = json!(inputs);
     }
 
     fn stop(&mut self) -> Result<()> {
@@ -213,6 +242,7 @@ impl Etw {
             "flags":p.EnableFlags,"clock":"QPC","buffer_size_kib":p.BufferSize}),now,emit);
         match original(&self.path, 64 << 20) {
             Ok((bytes, false)) if !bytes.is_empty() => {
+                self.read_pdbs();
                 source.publish(json!({"artifact":{"format":"windows-etl","base64":STANDARD.encode(bytes),"bindings":self.bindings}}),now,emit);
             }
             Ok(_) => source.reject("empty or oversized ETL"),
