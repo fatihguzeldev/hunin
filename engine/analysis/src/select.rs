@@ -1,7 +1,7 @@
 use super::{statistics::order, time};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Literal keys take precedence at each level, including native dictionaries
 /// such as units["queue.delay"]. Arrays use their zero-based indexes.
@@ -60,6 +60,12 @@ pub(crate) fn reference(row: &Value) -> Value {
         if let Some(value) = row.get(name) {
             result[name] = value.clone();
         }
+    }
+    if !row["producer"].is_null() {
+        result["producer"] = row["producer"].clone();
+    } else if row["scope"] == "browser_document" {
+        result["scope"] = row["scope"].clone();
+        result["context"] = row["context"].clone();
     }
     result
 }
@@ -431,6 +437,14 @@ pub(crate) fn select<'a>(
     Ok(selected)
 }
 
+fn producer(row: &Value) -> &Value {
+    if row["producer"].is_null() && row["scope"] == "browser_document" {
+        &row["context"]
+    } else {
+        &row["producer"]
+    }
+}
+
 fn origin(row: &Value) -> Option<String> {
     if let Some(id) = row.get("_origin").filter(|v| !v.is_null()) {
         Some(id.to_string())
@@ -438,22 +452,55 @@ fn origin(row: &Value) -> Option<String> {
         && !row["_source"].is_null()
         && !row["_generation"].is_null()
     {
-        Some(json!([row["_source"], row["_generation"], row["event_id"]]).to_string())
+        Some(
+            json!([
+                row["_source"],
+                row["_generation"],
+                producer(row),
+                row["event_id"]
+            ])
+            .to_string(),
+        )
     } else {
         None
     }
 }
 
 fn payload(row: &Value) -> impl Iterator<Item = (&String, &Value)> {
-    row.as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(key, _)| !key.starts_with('_') && key.as_str() != "event_id")
+    row.as_object().into_iter().flatten().filter(|(key, _)| {
+        !key.starts_with('_') && !matches!(key.as_str(), "event_id" | "producer")
+    })
 }
 
 /// Compare producer data after establishing shared event identity.
 pub fn same_report(a: &Value, b: &Value) -> bool {
-    payload(a).eq(payload(b))
+    producer(a) == producer(b) && payload(a).eq(payload(b))
+}
+
+// A shared generation links recordings, but does not turn consecutive
+// batches within one recording into overlapping windows. An explicit shared
+// session can span separate deliveries even in a single recording.
+#[derive(Eq, Hash, PartialEq)]
+struct Window<'a> {
+    source: &'a Value,
+    producer: &'a Value,
+    session: bool,
+    id: &'a Value,
+}
+
+fn window(row: &Value) -> Option<Window<'_>> {
+    let session = !row["session"].is_null();
+    let id = if session {
+        &row["session"]
+    } else {
+        &row["_generation"]
+    };
+    (!id.is_null()).then(|| Window {
+        source: &row["_source"],
+        producer: producer(row),
+        session,
+        id,
+    })
 }
 
 /// Select event identities first. A predicate on a conflicting value may
@@ -466,33 +513,44 @@ pub(crate) fn events<'a>(
     let mut known = BTreeMap::new();
     let mut unique = vec![];
     let mut conflicts = vec![];
-    let mut sessions = BTreeMap::new();
+    let mut anonymous = HashMap::new();
     for &row in selected {
+        if row["overlap"] == "unknown" {
+            let report = json!({"reason":"uncertain overlap","row":reference(row)});
+            budget = budget
+                .checked_sub(serde_json::to_vec(&report)?.len())
+                .context("conflict detail exceeds limit")?;
+            conflicts.push(report);
+        }
         if let Some(id) = origin(row) {
             let std::collections::btree_map::Entry::Vacant(slot) = known.entry(id) else {
                 continue;
             };
             slot.insert(row);
-        } else {
-            let session = row
-                .get("session")
-                .or_else(|| row.get("_generation"))
-                .filter(|s| !s.is_null());
-            let unproven = session.is_some_and(|s| {
-                let recording = sessions
-                    .entry(json!([row["_source"], s]).to_string())
-                    .or_insert(&row["_recording"]);
-                *recording != &row["_recording"]
-            });
-            if unproven || row["overlap"] == "unknown" {
-                let report = json!({"reason":"uncertain overlap","row":reference(row)});
+        } else if let Some(scope) = window(row) {
+            anonymous.entry(scope).or_insert(row);
+        }
+        unique.push(row);
+    }
+    // Match against all selected reports, including identified events. A
+    // known ID on just one side cannot prove disjointness in either order.
+    if !anonymous.is_empty() {
+        for &row in selected {
+            let Some(scope) = window(row) else { continue };
+            let Some(&other) = anonymous.get(&scope) else {
+                continue;
+            };
+            if other["_recording"] != row["_recording"]
+                || scope.session && other["_delivery"] != row["_delivery"]
+            {
+                let report = json!({"reason":"uncertain overlap","row":reference(row),"other":reference(other)});
                 budget = budget
                     .checked_sub(serde_json::to_vec(&report)?.len())
                     .context("conflict detail exceeds limit")?;
                 conflicts.push(report);
+                anonymous.remove(&scope);
             }
         }
-        unique.push(row);
     }
     if !known.is_empty() {
         for row in all {

@@ -39,6 +39,99 @@ class Delivery(Client):
             "query", id=recording, query=dict(op="exact_count", completion="end"), **args
         )
 
+    def test_event_distributions_and_pins_keep_producer_local_ids(self):
+        def send(request, rows, **kwargs):
+            return self.run_op(
+                "contribute",
+                request=request,
+                delivery=request,
+                source="measure",
+                generation="run",
+                rows=rows,
+                **kwargs,
+            )["id"]
+
+        def sample(local, value, producer=7):
+            return dict(event_id=local, producer=producer, value=value, unit="ns")
+
+        a, b, c = sample("one", 2), sample("two", 30), sample("three", 4)
+        first = send("first", [a, b], close=False)
+        send("second", [b, c], id=first, close=False)
+        q = dict(op="distribution", percentiles=[60])
+
+        def stats(population, **extra):
+            result = self.run_op(
+                "query",
+                id=first,
+                query=dict(q, population=population),
+                **extra,
+            )["rows"][0]
+            return result["sum"], result["mean"], result["median"], result["percentiles"]["60"]
+
+        self.assertEqual(stats("events"), (36, 12, 4, 4))
+        self.assertEqual(stats("rows"), (66, 16.5, 17, 30))
+        send("writer", [sample("two", 10, "7")], id=first, close=False)
+        view = self.run_op("query", id=first, query=q)["revision"]
+        saved = self.run_op(
+            "save", id=first, query=q, revision=view, title="before dispute", request="pin"
+        )
+        before = self.run_op("get", id=saved["id"])["result"]
+        self.assertEqual(before["rows"][0]["sum"], 46)
+        inputs = before["result"]["inputs"]
+        twos = [r for r in inputs if r["event_id"] == "two"]
+        self.assertEqual([r["producer"] for r in twos], [7, 7, "7"])
+        self.assertEqual(twos[0]["_origin"], twos[1]["_origin"])
+        self.assertNotEqual(twos[0]["_origin"], twos[2]["_origin"])
+        self.assertEqual(len({r["_delivery"] for r in twos}), 3)
+        send("dispute", [sample("two", 71)], id=first)
+        self.assertEqual(self.run_op("query", id=first, query=q)["rows"], [])
+        unaffected = self.run_op("query", id=first, query=dict(q, where=dict(producer="7")))
+        self.assertEqual(unaffected["rows"][0]["sum"], 10)
+        self.assertEqual(self.run_op("get", id=saved["id"])["result"], before)
+
+    def test_inspect_and_import_share_producer_scoping(self):
+        path = self.root / "stream.json"
+        row = dict(scope="browser_document", event_id=1, value=3)
+        rows = [dict(row, context="a"), dict(row, context="b"), dict(row, context="a")]
+        path.write_text(json.dumps(rows))
+        data = dict(format="json", path=str(path))
+        q = dict(op="total")
+        self.assertEqual(self.run_op("inspect", **data, query=q)["result"]["rows"][0]["value"], 6)
+        recording = self.run_op("import", **data, request="keep")["id"]
+        self.assertEqual(self.run_op("query", id=recording, query=q)["rows"][0]["value"], 6)
+        refs = self.run_op("query", id=recording, query=dict(op="references"))["rows"]
+        self.assertEqual([r["context"] for r in refs], ["a", "b", "a"])
+        self.assertEqual([r["scope"] for r in refs], ["browser_document"] * 3)
+        self.assertEqual(refs[0]["_origin"], refs[2]["_origin"])
+        self.assertNotEqual(refs[0]["_origin"], refs[1]["_origin"])
+        for n, invalid in enumerate(["", {}, [], True, -1, 3.5]):
+            self.run_op(
+                "contribute",
+                source="external",
+                request=f"bad-{n}",
+                rows=[dict(self.event, producer=invalid)],
+                reject=True,
+            )
+
+    def test_only_one_side_of_shared_session_has_an_event_id(self):
+        anonymous = dict(value=30, unit="ns", producer=7, session="shared")
+        known = dict(anonymous, event_id="two")
+        one, two = [
+            self.run_op("contribute", request=key, source="measure", rows=[row])["id"]
+            for key, row in [("one", anonymous), ("two", known)]
+        ]
+        for left, right in [(one, two), (two, one)]:
+            q = dict(op="distribution")
+            evidence = dict(id=left, also=[right])
+            merged = self.run_op("query", **evidence, query=q)
+            self.assertEqual(merged["rows"], [])
+            [conflict] = merged["result"]["conflicts"]
+            self.assertEqual(conflict["reason"], "uncertain overlap")
+            self.assertEqual(conflict["row"]["_recording"], two)
+            self.assertEqual(conflict["other"]["_recording"], one)
+            reported = self.run_op("query", **evidence, query=dict(q, population="rows"))
+            self.assertEqual(reported["rows"][0]["sum"], 60)
+
     def test_contradictory_collection(self):
         for i, field in enumerate(
             [

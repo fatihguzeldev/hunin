@@ -146,6 +146,8 @@ if the original arguments are large or contain redacted inputs, supply them agai
 
 the producer numbers batches from zero within a recording and supplies a unique `delivery` key per batch. an unchanged retry uses the same delivery key. each measured event needs its own stable `event_id`. `close` defaults to true, so leave it false while expecting more batches.
 
+use a unique `generation` for each source lifetime. when independent writers share a source generation, supply their stable `producer` on each event. use a nonempty string or unsigned integer. the number `7` and the string `"7"` identify different writers. for browser document observations without a producer, the document context identifies the writer. a shared `session` alone cannot identify an occurrence. for overlapping reports without stable IDs, use `population: "rows"` for delivery statistics.
+
 try receiving the final declaration first. replace `RECORDING_ID` below with the first reply's id.
 
 ```sh

@@ -34,6 +34,27 @@ fn a_value_predicate_cannot_hide_a_conflicting_delivery() {
 }
 
 #[test]
+fn a_session_cannot_resolve_overlapping_deliveries_for_one_writer() {
+    let mut reports = [
+        json!({"_delivery":"a","_source":"s","session":"shared","producer":1,"value":4}),
+        json!({"_delivery":"b","_source":"s","session":"shared","producer":1,"value":4}),
+    ];
+    let total = json!({"op":"total"});
+    assert_eq!(query(&reports, &total).unwrap()["rows"], json!([]));
+    reports[1]["producer"] = json!("1");
+    assert_eq!(row(&reports, total.clone())["value"], 8);
+    for event in &mut reports {
+        event["_generation"] = json!("r1");
+        event["event_id"] = json!(1);
+    }
+    assert_eq!(row(&reports, total.clone())["value"], 8);
+    reports[1]["producer"] = json!(1);
+    assert_eq!(row(&reports, total.clone())["value"], 4);
+    reports[1]["_generation"] = json!("r2");
+    assert_eq!(row(&reports, total)["value"], 8);
+}
+
+#[test]
 fn read_counters_require_established_continuity_and_matching_clock_worker_scope() {
     let mut rows = [
         json!({"kind":"metric","name":"thread_cpu_time","worker":1,"quantity":"cumulative","unit":"ns","value":100,"time_ns":0}),
